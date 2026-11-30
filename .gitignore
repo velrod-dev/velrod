@@ -1,0 +1,61 @@
+# Nx
+.nx/cache
+.nx/workspace-data
+
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+out/
+bin/
+.next/
+.vite/
+vite.config.*.timestamp-*
+*.tsbuildinfo
+
+# Tests & coverage
+coverage/
+*.test
+*.out
+*.prof
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Kubernetes credentials and keys (never commit these)
+kubeconfig
+*.kubeconfig
+admin.conf
+super-admin.conf
+*.pem
+*.key
+
+# SSH private keys (no file extension, so *.key does not catch them)
+id_rsa
+id_dsa
+id_ecdsa
+id_ecdsa_sk
+id_ed25519
+id_ed25519_sk
+*.ppk
+
+# Editors
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db

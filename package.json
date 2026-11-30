@@ -1,0 +1,21 @@
+{
+  "name": "veil",
+  "version": "0.0.0",
+  "private": true,
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "^12.23.0",
+      "onFail": "download"
+    },
+    "runtime": {
+      "name": "node",
+      "version": "^26.13.1",
+      "onFail": "download"
+    }
+  },
+  "devDependencies": {
+    "@naxodev/gonx": "^5.0.1",
+    "nx": "24.1.0"
+  }
+}

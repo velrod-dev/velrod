@@ -1,0 +1,64 @@
+import { Link, useMatchRoute } from '@tanstack/react-router'
+import { ServerIcon, ShipWheelIcon } from 'lucide-react'
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarGroup,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarRail,
+  useSidebar,
+} from '@/components/ui/sidebar'
+
+const navItems = [{ title: 'Clusters', to: '/clusters', icon: ServerIcon }] as const
+
+export function AppSidebar() {
+  const matchRoute = useMatchRoute()
+  const { setOpenMobile } = useSidebar()
+  // On phones the sidebar is a drawer; following a link should dismiss it
+  const closeDrawer = () => setOpenMobile(false)
+
+  return (
+    <Sidebar collapsible="icon">
+      <SidebarHeader>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              size="lg"
+              tooltip="Veil"
+              render={<Link to="/" activeOptions={{ exact: true }} onClick={closeDrawer} />}
+            >
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
+                <ShipWheelIcon aria-hidden="true" />
+              </span>
+              <span className="font-semibold">Veil</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarHeader>
+      <SidebarContent>
+        <nav aria-label="Primary">
+          <SidebarGroup>
+            <SidebarMenu>
+              {navItems.map((item) => (
+                <SidebarMenuItem key={item.to}>
+                  <SidebarMenuButton
+                    tooltip={item.title}
+                    isActive={!!matchRoute({ to: item.to, fuzzy: true })}
+                    render={<Link to={item.to} onClick={closeDrawer} />}
+                  >
+                    <item.icon aria-hidden="true" />
+                    <span>{item.title}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              ))}
+            </SidebarMenu>
+          </SidebarGroup>
+        </nav>
+      </SidebarContent>
+      <SidebarRail />
+    </Sidebar>
+  )
+}

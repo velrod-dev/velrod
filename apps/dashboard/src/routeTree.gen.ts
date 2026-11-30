@@ -10,33 +10,53 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ClustersIndexRouteImport } from './routes/clusters/index'
+import { Route as ClustersNewRouteImport } from './routes/clusters/new'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ClustersIndexRoute = ClustersIndexRouteImport.update({
+  id: '/clusters/',
+  path: '/clusters/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ClustersNewRoute = ClustersNewRouteImport.update({
+  id: '/clusters/new',
+  path: '/clusters/new',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/clusters/new': typeof ClustersNewRoute
+  '/clusters/': typeof ClustersIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/clusters/new': typeof ClustersNewRoute
+  '/clusters': typeof ClustersIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/clusters/new': typeof ClustersNewRoute
+  '/clusters/': typeof ClustersIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/'
+  fullPaths: '/' | '/clusters/new' | '/clusters/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/'
-  id: '__root__' | '/'
+  to: '/' | '/clusters/new' | '/clusters'
+  id: '__root__' | '/' | '/clusters/new' | '/clusters/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ClustersNewRoute: typeof ClustersNewRoute
+  ClustersIndexRoute: typeof ClustersIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -48,11 +68,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/clusters/': {
+      id: '/clusters/'
+      path: '/clusters'
+      fullPath: '/clusters/'
+      preLoaderRoute: typeof ClustersIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/clusters/new': {
+      id: '/clusters/new'
+      path: '/clusters/new'
+      fullPath: '/clusters/new'
+      preLoaderRoute: typeof ClustersNewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ClustersNewRoute: ClustersNewRoute,
+  ClustersIndexRoute: ClustersIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

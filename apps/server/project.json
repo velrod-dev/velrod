@@ -1,0 +1,18 @@
+{
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "name": "@veil/server",
+  "targets": {
+    "serve": {
+      "options": {
+        "main": "cmd/veil/main.go",
+        "args": ["api"]
+      }
+    },
+    "lint": {
+      "options": {
+        "linter": "go",
+        "args": ["vet"]
+      }
+    }
+  }
+}

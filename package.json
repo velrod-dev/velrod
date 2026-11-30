@@ -16,6 +16,10 @@
   },
   "devDependencies": {
     "@naxodev/gonx": "^5.0.1",
-    "nx": "24.1.0"
+    "@nx/vite": "24.1.0",
+    "@nx/web": "24.1.0",
+    "nx": "24.1.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "vite": "^8.4.0"
   }
 }

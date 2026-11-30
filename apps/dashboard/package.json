@@ -4,10 +4,14 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
-    "lint": "oxlint",
-    "preview": "vite preview"
+    "lint": "oxlint"
+  },
+  "nx": {
+    "targets": {
+      "build": {
+        "dependsOn": ["^build", "typecheck"]
+      }
+    }
   },
   "dependencies": {
     "react": "^19.3.1",

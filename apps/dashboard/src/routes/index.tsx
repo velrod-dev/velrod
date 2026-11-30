@@ -1,6 +1,11 @@
+import { createFileRoute } from '@tanstack/react-router'
 import { Button } from '@/components/ui/button'
 
-function App() {
+export const Route = createFileRoute('/')({
+  component: Home,
+})
+
+function Home() {
   return (
     <div className="flex min-h-svh flex-col items-center justify-center">
       <div className="flex flex-wrap items-center justify-center gap-2">
@@ -14,5 +19,3 @@ function App() {
     </div>
   )
 }
-
-export default App

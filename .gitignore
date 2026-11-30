@@ -51,6 +51,7 @@ id_ed25519_sk
 
 # Editors
 .idea/
+.claude/settings.local.json
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json

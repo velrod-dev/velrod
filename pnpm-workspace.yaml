@@ -5,3 +5,9 @@ packages:
 allowBuilds:
   nx: true
   tree-sitter-go: false
+
+permissions:
+  '@tanstack/react-router':
+    skills: true
+  '@tanstack/router-plugin':
+    skills: true

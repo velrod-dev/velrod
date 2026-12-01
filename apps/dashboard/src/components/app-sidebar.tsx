@@ -1,5 +1,6 @@
 import { Link, useMatchRoute } from '@tanstack/react-router'
-import { ServerIcon, ShipWheelIcon } from 'lucide-react'
+import { ServerIcon } from 'lucide-react'
+import { YoreLogo } from '@/components/yore-logo'
 import {
   Sidebar,
   SidebarContent,
@@ -30,8 +31,9 @@ export function AppSidebar() {
               tooltip="Yore"
               render={<Link to="/" activeOptions={{ exact: true }} onClick={closeDrawer} />}
             >
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
-                <ShipWheelIcon aria-hidden="true" />
+              <span className="flex size-8 shrink-0 items-center justify-center">
+                {/* The menu button sizes every nested svg to size-4; the logo keeps the full slot */}
+                <YoreLogo className="size-8!" />
               </span>
               <span className="font-semibold">Yore</span>
             </SidebarMenuButton>

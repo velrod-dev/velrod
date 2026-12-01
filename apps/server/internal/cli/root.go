@@ -17,7 +17,7 @@ func newRootCmd() *cobra.Command {
 		// Print usage only for usage mistakes, not for runtime failures
 		SilenceUsage: true,
 	}
-	root.AddCommand(newAPICmd(), newWorkerCmd())
+	root.AddCommand(newAPICmd(), newWorkerCmd(), newMigrateCmd())
 	return root
 }
 

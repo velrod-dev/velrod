@@ -32,6 +32,8 @@ func Connect(ctx context.Context, url, appName string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
 	}
 	cfg.ConnConfig.RuntimeParams["application_name"] = appName
+	// Pin the session to UTC so times never depend on the server's timezone setting
+	cfg.ConnConfig.RuntimeParams["timezone"] = "UTC"
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

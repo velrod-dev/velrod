@@ -52,11 +52,15 @@ func TestConnectToRealDatabase(t *testing.T) {
 	}
 	defer pool.Close()
 
-	var appName string
-	if err := pool.QueryRow(t.Context(), "select current_setting('application_name')").Scan(&appName); err != nil {
+	var appName, timezone string
+	err = pool.QueryRow(t.Context(), "select current_setting('application_name'), current_setting('TimeZone')").Scan(&appName, &timezone)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if appName != "yore-test" {
 		t.Fatalf("application_name = %q, want %q", appName, "yore-test")
+	}
+	if timezone != "UTC" {
+		t.Fatalf("TimeZone = %q, want %q", timezone, "UTC")
 	}
 }

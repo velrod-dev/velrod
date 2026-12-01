@@ -15,6 +15,13 @@
         "args": ["migrate", "up"]
       }
     },
+    "generate": {
+      "inputs": [
+        "goSource",
+        "{projectRoot}/internal/api/oapi-codegen.yaml",
+        "{workspaceRoot}/packages/api/openapi.yaml"
+      ]
+    },
     "lint": {
       "options": {
         "linter": "go",

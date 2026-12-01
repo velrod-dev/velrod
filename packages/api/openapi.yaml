@@ -1,0 +1,56 @@
+openapi: 3.1.1
+info:
+  title: Yore API
+  version: 0.1.0
+  description: >-
+    The contract between the Yore server and its clients. Server interfaces (Go) and client
+    types (TypeScript) are generated from this file, so change the API here first.
+  license:
+    name: Apache 2.0
+    identifier: Apache-2.0
+
+tags:
+  - name: health
+    description: Probes for process managers, container runtimes and load balancers.
+
+paths:
+  /healthz:
+    get:
+      operationId: getLiveness
+      tags: [health]
+      summary: Check that the process is up
+      description: >-
+        Liveness probe. It never touches the database, so a database outage does not get a
+        healthy process restarted.
+      responses:
+        '200':
+          description: The process is up and serving requests.
+          content:
+            text/plain:
+              schema:
+                type: string
+                examples: [ok]
+
+  /readyz:
+    get:
+      operationId: getReadiness
+      tags: [health]
+      summary: Check that the process can do useful work
+      description: >-
+        Readiness probe. It pings the database and reports unavailable when the database can't
+        be reached, so traffic is held back until it recovers.
+      responses:
+        '200':
+          description: The process is ready to serve requests.
+          content:
+            text/plain:
+              schema:
+                type: string
+                examples: [ok]
+        '503':
+          description: The database can't be reached.
+          content:
+            text/plain:
+              schema:
+                type: string
+                examples: [database unavailable]

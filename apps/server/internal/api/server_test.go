@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,9 +48,10 @@ func TestReadyz(t *testing.T) {
 		name       string
 		pingErr    error
 		wantStatus int
+		wantBody   string
 	}{
-		{name: "database reachable", wantStatus: http.StatusOK},
-		{name: "database down", pingErr: errors.New("connection refused"), wantStatus: http.StatusServiceUnavailable},
+		{name: "database reachable", wantStatus: http.StatusOK, wantBody: "ok"},
+		{name: "database down", pingErr: errors.New("connection refused"), wantStatus: http.StatusServiceUnavailable, wantBody: "database unavailable"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -57,7 +59,28 @@ func TestReadyz(t *testing.T) {
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
 			}
+			if body := rec.Body.String(); body != tt.wantBody {
+				t.Fatalf("body = %q, want %q", body, tt.wantBody)
+			}
 		})
+	}
+}
+
+// failingServer fails one operation the way a bug or an outage would.
+type failingServer struct{ server }
+
+func (*failingServer) GetLiveness(context.Context, GetLivenessRequestObject) (GetLivenessResponseObject, error) {
+	return nil, errors.New("password authentication failed for user yore")
+}
+
+func TestHandlerErrorsDoNotReachClients(t *testing.T) {
+	rec := do(t, newHandler(&failingServer{}), http.MethodGet, "/healthz")
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+	}
+	if body := rec.Body.String(); strings.Contains(body, "password") {
+		t.Fatalf("response leaks the internal error: %q", body)
 	}
 }
 

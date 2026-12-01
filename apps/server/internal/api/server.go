@@ -1,10 +1,9 @@
-// Package api serves Yore's HTTP API.
+// Package api serves Yore's HTTP API, as described by packages/api/openapi.yaml.
 package api
 
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,34 +20,43 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
-// NewHandler returns the HTTP handler with every API route registered.
-func NewHandler(db Pinger) http.Handler {
-	mux := http.NewServeMux()
-
-	// Liveness: the process is up and serving, regardless of its dependencies
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeText(w, http.StatusOK, "ok")
-	})
-
-	// Readiness: the process can do useful work because the database answers
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), readinessTimeout)
-		defer cancel()
-		if err := db.Ping(ctx); err != nil {
-			slog.Warn("readiness check failed", "err", err)
-			writeText(w, http.StatusServiceUnavailable, "database unavailable")
-			return
-		}
-		writeText(w, http.StatusOK, "ok")
-	})
-
-	return mux
+// server implements the operations of the OpenAPI contract.
+type server struct {
+	db Pinger
 }
 
-func writeText(w http.ResponseWriter, status int, body string) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(status)
-	_, _ = io.WriteString(w, body)
+var _ StrictServerInterface = (*server)(nil)
+
+// GetLiveness reports that the process is up, regardless of its dependencies.
+func (s *server) GetLiveness(context.Context, GetLivenessRequestObject) (GetLivenessResponseObject, error) {
+	return GetLiveness200TextResponse("ok"), nil
+}
+
+// GetReadiness reports whether the process can do useful work, which needs the database.
+func (s *server) GetReadiness(ctx context.Context, _ GetReadinessRequestObject) (GetReadinessResponseObject, error) {
+	ctx, cancel := context.WithTimeout(ctx, readinessTimeout)
+	defer cancel()
+	if err := s.db.Ping(ctx); err != nil {
+		slog.Warn("readiness check failed", "err", err)
+		return GetReadiness503TextResponse("database unavailable"), nil
+	}
+	return GetReadiness200TextResponse("ok"), nil
+}
+
+// NewHandler returns the HTTP handler with every operation of the contract registered.
+func NewHandler(db Pinger) http.Handler {
+	return newHandler(&server{db: db})
+}
+
+func newHandler(impl StrictServerInterface) http.Handler {
+	strict := NewStrictHandlerWithOptions(impl, nil, StrictHTTPServerOptions{
+		// The generated default writes err.Error() to the client, which can leak internals
+		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+			slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+		},
+	})
+	return Handler(strict)
 }
 
 // Serve listens on addr and serves the API until ctx is cancelled, then shuts down gracefully.

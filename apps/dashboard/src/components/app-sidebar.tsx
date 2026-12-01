@@ -27,13 +27,13 @@ export function AppSidebar() {
           <SidebarMenuItem>
             <SidebarMenuButton
               size="lg"
-              tooltip="Veil"
+              tooltip="Yore"
               render={<Link to="/" activeOptions={{ exact: true }} onClick={closeDrawer} />}
             >
               <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
                 <ShipWheelIcon aria-hidden="true" />
               </span>
-              <span className="font-semibold">Veil</span>
+              <span className="font-semibold">Yore</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

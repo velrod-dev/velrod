@@ -1,14 +1,14 @@
 # Local development services. Start with `docker compose up -d`; override settings in .env (see .env.example).
-name: veil
+name: yore
 
 services:
   postgres:
     image: postgres:18-trixie
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-veil}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-veil}
-      POSTGRES_DB: ${POSTGRES_DB:-veil}
+      POSTGRES_USER: ${POSTGRES_USER:-yore}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-yore}
+      POSTGRES_DB: ${POSTGRES_DB:-yore}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:

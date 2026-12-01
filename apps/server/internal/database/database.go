@@ -1,4 +1,4 @@
-// Package database opens Veil's Postgres connection pool.
+// Package database opens Yore's Postgres connection pool.
 package database
 
 import (

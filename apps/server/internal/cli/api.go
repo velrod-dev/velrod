@@ -3,8 +3,8 @@ package cli
 import (
 	"github.com/spf13/cobra"
 
-	"github.com/darseen/veil/apps/server/internal/api"
-	"github.com/darseen/veil/apps/server/internal/database"
+	"github.com/darseen/yore/apps/server/internal/api"
+	"github.com/darseen/yore/apps/server/internal/database"
 )
 
 func newAPICmd() *cobra.Command {
@@ -20,7 +20,7 @@ func newAPICmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			pool, err := database.Connect(cmd.Context(), url, "veil-api")
+			pool, err := database.Connect(cmd.Context(), url, "yore-api")
 			if err != nil {
 				return err
 			}

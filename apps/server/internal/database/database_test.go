@@ -16,7 +16,7 @@ func TestURLFromEnvRequiresValue(t *testing.T) {
 }
 
 func TestConnectRejectsInvalidURL(t *testing.T) {
-	_, err := Connect(t.Context(), "postgres://user:hunter2@localhost:notaport/db", "veil-test")
+	_, err := Connect(t.Context(), "postgres://user:hunter2@localhost:notaport/db", "yore-test")
 	if err == nil {
 		t.Fatal("expected an error for an invalid URL")
 	}
@@ -30,7 +30,7 @@ func TestConnectFailsFastWhenUnreachable(t *testing.T) {
 	defer cancel()
 
 	// Port 1 on loopback refuses connections immediately
-	_, err := Connect(ctx, "postgres://veil:secret@127.0.0.1:1/veil?sslmode=disable", "veil-test")
+	_, err := Connect(ctx, "postgres://yore:secret@127.0.0.1:1/yore?sslmode=disable", "yore-test")
 	if err == nil {
 		t.Fatal("expected an error for an unreachable database")
 	}
@@ -39,14 +39,14 @@ func TestConnectFailsFastWhenUnreachable(t *testing.T) {
 	}
 }
 
-// Runs only when VEIL_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+// Runs only when YORE_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestConnectToRealDatabase(t *testing.T) {
-	url := os.Getenv("VEIL_TEST_DATABASE_URL")
+	url := os.Getenv("YORE_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("set VEIL_TEST_DATABASE_URL to run against a real database")
+		t.Skip("set YORE_TEST_DATABASE_URL to run against a real database")
 	}
 
-	pool, err := Connect(t.Context(), url, "veil-test")
+	pool, err := Connect(t.Context(), url, "yore-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestConnectToRealDatabase(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), "select current_setting('application_name')").Scan(&appName); err != nil {
 		t.Fatal(err)
 	}
-	if appName != "veil-test" {
-		t.Fatalf("application_name = %q, want %q", appName, "veil-test")
+	if appName != "yore-test" {
+		t.Fatalf("application_name = %q, want %q", appName, "yore-test")
 	}
 }

@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/empty'
 
 export const Route = createFileRoute('/clusters/')({
-  head: () => ({ meta: [{ title: 'Clusters | Veil' }] }),
+  head: () => ({ meta: [{ title: 'Clusters | Yore' }] }),
   component: ClustersPage,
 })
 
@@ -29,7 +29,7 @@ function ClustersPage() {
             <h2>No clusters yet</h2>
           </EmptyTitle>
           <EmptyDescription>
-            Point Veil at a machine it can reach over SSH. It checks the machine and bootstraps
+            Point Yore at a machine it can reach over SSH. It checks the machine and bootstraps
             the Kubernetes control plane for you.
           </EmptyDescription>
         </EmptyHeader>

@@ -1,4 +1,4 @@
-module github.com/darseen/veil/apps/server
+module github.com/darseen/yore/apps/server
 
 go 1.27.4
 

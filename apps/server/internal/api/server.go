@@ -1,4 +1,4 @@
-// Package api serves Veil's HTTP API.
+// Package api serves Yore's HTTP API.
 package api
 
 import (

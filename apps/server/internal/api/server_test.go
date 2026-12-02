@@ -206,6 +206,15 @@ func TestCreateMachineErrors(t *testing.T) {
 			storeErr:   machines.ErrNameTaken,
 			wantStatus: http.StatusConflict,
 			wantTitle:  "Machine already exists",
+			wantFields: []string{"name"},
+		},
+		{
+			name:       "address taken",
+			body:       `{"name":"cp-2","address":"10.0.0.1","sshUser":"root"}`,
+			storeErr:   machines.ErrAddressTaken,
+			wantStatus: http.StatusConflict,
+			wantTitle:  "Machine already exists",
+			wantFields: []string{"address"},
 		},
 		{
 			name:       "malformed JSON",

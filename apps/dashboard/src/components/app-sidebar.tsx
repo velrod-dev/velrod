@@ -1,5 +1,5 @@
 import { Link, useMatchRoute } from '@tanstack/react-router'
-import { ServerIcon } from 'lucide-react'
+import { NetworkIcon, ServerIcon } from 'lucide-react'
 import { YoreLogo } from '@/components/yore-logo'
 import {
   Sidebar,
@@ -13,7 +13,10 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar'
 
-const navItems = [{ title: 'Clusters', to: '/clusters', icon: ServerIcon }] as const
+const navItems = [
+  { title: 'Clusters', to: '/clusters', icon: NetworkIcon },
+  { title: 'Machines', to: '/machines', icon: ServerIcon },
+] as const
 
 export function AppSidebar() {
   const matchRoute = useMatchRoute()

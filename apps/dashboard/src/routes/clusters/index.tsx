@@ -1,5 +1,5 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
-import { ServerIcon } from 'lucide-react'
+import { NetworkIcon } from 'lucide-react'
 import { PageTitle } from '@/components/page-title'
 import { buttonVariants } from '@/components/ui/button'
 import {
@@ -23,7 +23,7 @@ function ClustersPage() {
       <Empty className="border border-dashed">
         <EmptyHeader>
           <EmptyMedia variant="icon">
-            <ServerIcon aria-hidden="true" />
+            <NetworkIcon aria-hidden="true" />
           </EmptyMedia>
           <EmptyTitle>
             <h2>No clusters yet</h2>

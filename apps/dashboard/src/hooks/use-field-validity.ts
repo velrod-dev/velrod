@@ -1,0 +1,123 @@
+import { useEffect, type RefObject } from 'react'
+
+type Field = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+
+const isField = (target: EventTarget | null): target is Field =>
+  target instanceof HTMLInputElement ||
+  target instanceof HTMLSelectElement ||
+  target instanceof HTMLTextAreaElement
+
+// Text as a screen reader reads it: icons' text alternatives in, aria-hidden text out
+function spokenText(node: Node): string {
+  const copy = node.cloneNode(true) as Element
+  copy.querySelectorAll('[aria-hidden="true"]').forEach((n) => n.remove())
+  copy
+    .querySelectorAll('[role="img"][aria-label]')
+    .forEach((n) => n.replaceWith(`${n.getAttribute('aria-label')}: `))
+  return (copy.textContent ?? '').replace(/\s+/g, ' ').trim()
+}
+
+// Lists a field's error message (the id in data-error) in aria-describedby only while it shows,
+// because text that aria-describedby references is announced even when it's hidden
+function linkError(el: Field, shown: boolean) {
+  const errorId = el.dataset.error
+  if (!errorId) return
+  const ids = (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter((id) => id && id !== errorId)
+  if (shown) ids.push(errorId)
+  if (ids.length) el.setAttribute('aria-describedby', ids.join(' '))
+  else el.removeAttribute('aria-describedby')
+}
+
+/**
+ * Keeps each field's aria-invalid and error message link in step with :user-invalid, so a
+ * screen reader reports an error only once it is shown, and announces errors that appear when
+ * the user leaves a field through the polite live region. Fields name their error element's id
+ * in data-error. Editing a field also clears any server-side error set with setCustomValidity.
+ */
+export function useFieldValidity(
+  formRef: RefObject<HTMLFormElement | null>,
+  announcerRef: RefObject<HTMLElement | null>,
+) {
+  useEffect(() => {
+    const form = formRef.current
+    const announcer = announcerRef.current
+    if (!form || !announcer) return
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let announcedField: Field | undefined
+    const flagged = new WeakSet<Field>()
+    const announced = new WeakSet<Field>()
+
+    const announce = (el: Field) => {
+      const error = el.dataset.error ? document.getElementById(el.dataset.error) : null
+      if (!error) return
+      const label = el.labels?.[0] ? `${spokenText(el.labels[0])}: ` : ''
+      clearTimeout(timer)
+      announcer.textContent = ''
+      announcedField = el
+      // Wait until the screen reader has announced the field that receives focus next
+      timer = setTimeout(() => {
+        announcer.textContent = label + spokenText(error)
+      }, 500)
+    }
+
+    const sync = (el: Field, shouldAnnounce = false) => {
+      if (el.matches(':user-invalid')) {
+        if (shouldAnnounce && !announced.has(el)) {
+          announce(el)
+          announced.add(el)
+        }
+        el.setAttribute('aria-invalid', 'true')
+        linkError(el, true)
+        flagged.add(el)
+      } else if (flagged.has(el) || el.getAttribute('aria-invalid') !== 'true') {
+        el.setAttribute('aria-invalid', 'false')
+        linkError(el, false)
+        flagged.delete(el)
+        announced.delete(el)
+        if (announcedField === el) {
+          clearTimeout(timer)
+          announcer.textContent = ''
+        }
+      }
+    }
+
+    // Firefox and Safari report an empty required field as invalid from the start otherwise
+    for (const el of form.elements) if (isField(el)) sync(el)
+
+    const onBlur = (e: Event) => isField(e.target) && sync(e.target, true)
+    const onChange = (e: Event) => isField(e.target) && sync(e.target, true)
+    const onInput = (e: Event) => {
+      if (!isField(e.target)) return
+      // A server-side error no longer applies once the value changes
+      e.target.setCustomValidity('')
+      sync(e.target)
+    }
+    // A failed submit focuses the first invalid field, which reads its error, so don't announce
+    const onInvalid = (e: Event) => {
+      if (!isField(e.target)) return
+      announced.add(e.target)
+      sync(e.target)
+    }
+    // Reset clears :user-invalid only after the event, so sync each field afterwards
+    const onReset = () => {
+      setTimeout(() => {
+        for (const el of form.elements) if (isField(el)) sync(el)
+      })
+    }
+
+    form.addEventListener('blur', onBlur, true)
+    form.addEventListener('change', onChange, true)
+    form.addEventListener('input', onInput)
+    form.addEventListener('invalid', onInvalid, true)
+    form.addEventListener('reset', onReset, true)
+    return () => {
+      clearTimeout(timer)
+      form.removeEventListener('blur', onBlur, true)
+      form.removeEventListener('change', onChange, true)
+      form.removeEventListener('input', onInput)
+      form.removeEventListener('invalid', onInvalid, true)
+      form.removeEventListener('reset', onReset, true)
+    }
+  }, [formRef, announcerRef])
+}

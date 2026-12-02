@@ -83,14 +83,27 @@ func (s *server) CreateMachine(ctx context.Context, req CreateMachineRequestObje
 		p.Errors = &fields
 		return CreateMachine400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
 	}
-	if errors.Is(err, machines.ErrNameTaken) || errors.Is(err, machines.ErrAddressTaken) {
+	if conflict, ok := conflictField(err); ok {
 		p := problem(http.StatusConflict, "Machine already exists", err.Error())
+		p.Errors = &[]FieldError{conflict}
 		return CreateMachine409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	return CreateMachine201JSONResponse(toAPIMachine(m)), nil
+}
+
+// conflictField names the field that clashes with an existing machine, so a form can mark it.
+// Like validation messages, the message reads as a continuation of the field's name.
+func conflictField(err error) (FieldError, bool) {
+	switch {
+	case errors.Is(err, machines.ErrNameTaken):
+		return FieldError{Field: "name", Message: "is already used by another machine"}, true
+	case errors.Is(err, machines.ErrAddressTaken):
+		return FieldError{Field: "address", Message: "is already used by another machine on the same SSH port"}, true
+	}
+	return FieldError{}, false
 }
 
 func toAPIMachine(m machines.Machine) Machine {

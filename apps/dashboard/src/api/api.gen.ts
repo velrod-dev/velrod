@@ -6,8 +6,10 @@
  * OpenAPI spec version: 0.1.0
  */
 import {
+  queryOptions as queryOptionsBuilder,
   useMutation,
-  useQuery
+  useQuery,
+  useSuspenseQuery
 } from '@tanstack/react-query';
 import type {
   DataTag,
@@ -21,9 +23,13 @@ import type {
   UseMutationOptions,
   UseMutationResult,
   UseQueryOptions,
-  UseQueryResult
+  UseQueryResult,
+  UseSuspenseQueryOptions,
+  UseSuspenseQueryResult
 } from '@tanstack/react-query';
 
+import { apiFetch } from './fetch';
+import type { ErrorType } from './fetch';
 export interface NewMachine {
   /**
      * A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit.
@@ -93,6 +99,9 @@ export type BadRequestResponse = Problem;
  */
 export type ConflictResponse = Problem;
 
+type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
+
+
 const getHeaders = (...sources: (RequestInit['headers'] | Record<string, string | number | boolean | bigint | readonly string[] | undefined>)[]) => {
   const seen = new Set<string>();
   const layers: [string, string | readonly string[]][][] = [];
@@ -153,23 +162,16 @@ export const getGetLivenessUrl = () => {
  * Liveness probe. It never touches the database, so a database outage does not get a healthy process restarted.
  * @summary Check that the process is up
  */
-export const getLiveness = async ( options?: RequestInit): Promise<getLivenessResponse> => {
+export const getLiveness = async ( options?: Parameters<typeof apiFetch>[1]): Promise<getLivenessResponse> => {
 
-  const res = await fetch(getGetLivenessUrl(),
+  return apiFetch<getLivenessResponse>(getGetLivenessUrl(),
   {
     ...options,
     method: 'GET'
 
 
   }
-)
-
-
-  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
-
-  const data: getLivenessResponse['data'] = body !== null ? body : ''
-  return { data, status: res.status, headers: res.headers } as getLivenessResponse
-}
+);}
 
 
 
@@ -182,16 +184,16 @@ export const getGetLivenessQueryKey = () => {
     }
 
 
-export const getGetLivenessQueryOptions = <TData = Awaited<ReturnType<typeof getLiveness>>, TError = unknown>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>>, fetch?: RequestInit}
+export const getGetLivenessQueryOptions = <TData = Awaited<ReturnType<typeof getLiveness>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
-const {query: queryOptions, fetch: fetchOptions} = options ?? {};
+const {query: queryOptions, request: requestOptions} = options ?? {};
 
   const queryKey =  queryOptions?.queryKey ?? getGetLivenessQueryKey();
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLiveness>>> = ({ signal }) => getLiveness({ signal, ...fetchOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLiveness>>> = ({ signal }) => getLiveness({ signal, ...requestOptions });
 
 
 
@@ -201,57 +203,124 @@ const {query: queryOptions, fetch: fetchOptions} = options ?? {};
 }
 
 export type GetLivenessQueryResult = NonNullable<Awaited<ReturnType<typeof getLiveness>>>
-export type GetLivenessQueryError = unknown
+export type GetLivenessQueryError = ErrorType<unknown>
 
 
 /**
  * Liveness probe. It never touches the database, so a database outage does not get a healthy process restarted.
  * @summary Check that the process is up
  */
-export function useGetLiveness<TData = Awaited<ReturnType<typeof getLiveness>>, TError = unknown>(
+export function useGetLiveness<TData = Awaited<ReturnType<typeof getLiveness>>, TError = ErrorType<unknown>>(
   options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLiveness>>,
           TError,
           Awaited<ReturnType<typeof getLiveness>>
         > , 'initialData'
-      >, fetch?: RequestInit}
+      >, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
  * Liveness probe. It never touches the database, so a database outage does not get a healthy process restarted.
  * @summary Check that the process is up
  */
-export function useGetLiveness<TData = Awaited<ReturnType<typeof getLiveness>>, TError = unknown>(
+export function useGetLiveness<TData = Awaited<ReturnType<typeof getLiveness>>, TError = ErrorType<unknown>>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLiveness>>,
           TError,
           Awaited<ReturnType<typeof getLiveness>>
         > , 'initialData'
-      >, fetch?: RequestInit}
+      >, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
  * Liveness probe. It never touches the database, so a database outage does not get a healthy process restarted.
  * @summary Check that the process is up
  */
-export function useGetLiveness<TData = Awaited<ReturnType<typeof getLiveness>>, TError = unknown>(
-  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>>, fetch?: RequestInit}
+export function useGetLiveness<TData = Awaited<ReturnType<typeof getLiveness>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
  * Liveness probe. It never touches the database, so a database outage does not get a healthy process restarted.
  * @summary Check that the process is up
  */
-export function useGetLiveness<TData = Awaited<ReturnType<typeof getLiveness>>, TError = unknown>(
-  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>>, fetch?: RequestInit}
+export function useGetLiveness<TData = Awaited<ReturnType<typeof getLiveness>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getGetLivenessQueryOptions(options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetLivenessSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLiveness>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLivenessQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLiveness>>> = ({ signal }) => getLiveness({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetLivenessSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLiveness>>>
+export type GetLivenessSuspenseQueryError = ErrorType<unknown>
+
+
+/**
+ * Liveness probe. It never touches the database, so a database outage does not get a healthy process restarted.
+ * @summary Check that the process is up
+ */
+export function useGetLivenessSuspense<TData = Awaited<ReturnType<typeof getLiveness>>, TError = ErrorType<unknown>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Liveness probe. It never touches the database, so a database outage does not get a healthy process restarted.
+ * @summary Check that the process is up
+ */
+export function useGetLivenessSuspense<TData = Awaited<ReturnType<typeof getLiveness>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Liveness probe. It never touches the database, so a database outage does not get a healthy process restarted.
+ * @summary Check that the process is up
+ */
+export function useGetLivenessSuspense<TData = Awaited<ReturnType<typeof getLiveness>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Liveness probe. It never touches the database, so a database outage does not get a healthy process restarted.
+ * @summary Check that the process is up
+ */
+export function useGetLivenessSuspense<TData = Awaited<ReturnType<typeof getLiveness>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLiveness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLivenessSuspenseQueryOptions(options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 
   return withQueryKey(query, queryOptions.queryKey);
 }
@@ -293,23 +362,16 @@ export const getGetReadinessUrl = () => {
  * Readiness probe. It pings the database and reports unavailable when the database can't be reached, so traffic is held back until it recovers.
  * @summary Check that the process can do useful work
  */
-export const getReadiness = async ( options?: RequestInit): Promise<getReadinessResponse> => {
+export const getReadiness = async ( options?: Parameters<typeof apiFetch>[1]): Promise<getReadinessResponse> => {
 
-  const res = await fetch(getGetReadinessUrl(),
+  return apiFetch<getReadinessResponse>(getGetReadinessUrl(),
   {
     ...options,
     method: 'GET'
 
 
   }
-)
-
-
-  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
-
-  const data: getReadinessResponse['data'] = body !== null ? body : ''
-  return { data, status: res.status, headers: res.headers } as getReadinessResponse
-}
+);}
 
 
 
@@ -322,16 +384,16 @@ export const getGetReadinessQueryKey = () => {
     }
 
 
-export const getGetReadinessQueryOptions = <TData = Awaited<ReturnType<typeof getReadiness>>, TError = string>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>>, fetch?: RequestInit}
+export const getGetReadinessQueryOptions = <TData = Awaited<ReturnType<typeof getReadiness>>, TError = ErrorType<string>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
-const {query: queryOptions, fetch: fetchOptions} = options ?? {};
+const {query: queryOptions, request: requestOptions} = options ?? {};
 
   const queryKey =  queryOptions?.queryKey ?? getGetReadinessQueryKey();
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof getReadiness>>> = ({ signal }) => getReadiness({ signal, ...fetchOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getReadiness>>> = ({ signal }) => getReadiness({ signal, ...requestOptions });
 
 
 
@@ -341,57 +403,124 @@ const {query: queryOptions, fetch: fetchOptions} = options ?? {};
 }
 
 export type GetReadinessQueryResult = NonNullable<Awaited<ReturnType<typeof getReadiness>>>
-export type GetReadinessQueryError = string
+export type GetReadinessQueryError = ErrorType<string>
 
 
 /**
  * Readiness probe. It pings the database and reports unavailable when the database can't be reached, so traffic is held back until it recovers.
  * @summary Check that the process can do useful work
  */
-export function useGetReadiness<TData = Awaited<ReturnType<typeof getReadiness>>, TError = string>(
+export function useGetReadiness<TData = Awaited<ReturnType<typeof getReadiness>>, TError = ErrorType<string>>(
   options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getReadiness>>,
           TError,
           Awaited<ReturnType<typeof getReadiness>>
         > , 'initialData'
-      >, fetch?: RequestInit}
+      >, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
  * Readiness probe. It pings the database and reports unavailable when the database can't be reached, so traffic is held back until it recovers.
  * @summary Check that the process can do useful work
  */
-export function useGetReadiness<TData = Awaited<ReturnType<typeof getReadiness>>, TError = string>(
+export function useGetReadiness<TData = Awaited<ReturnType<typeof getReadiness>>, TError = ErrorType<string>>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getReadiness>>,
           TError,
           Awaited<ReturnType<typeof getReadiness>>
         > , 'initialData'
-      >, fetch?: RequestInit}
+      >, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
  * Readiness probe. It pings the database and reports unavailable when the database can't be reached, so traffic is held back until it recovers.
  * @summary Check that the process can do useful work
  */
-export function useGetReadiness<TData = Awaited<ReturnType<typeof getReadiness>>, TError = string>(
-  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>>, fetch?: RequestInit}
+export function useGetReadiness<TData = Awaited<ReturnType<typeof getReadiness>>, TError = ErrorType<string>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
  * Readiness probe. It pings the database and reports unavailable when the database can't be reached, so traffic is held back until it recovers.
  * @summary Check that the process can do useful work
  */
-export function useGetReadiness<TData = Awaited<ReturnType<typeof getReadiness>>, TError = string>(
-  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>>, fetch?: RequestInit}
+export function useGetReadiness<TData = Awaited<ReturnType<typeof getReadiness>>, TError = ErrorType<string>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getGetReadinessQueryOptions(options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetReadinessSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getReadiness>>, TError = ErrorType<string>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetReadinessQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getReadiness>>> = ({ signal }) => getReadiness({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetReadinessSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getReadiness>>>
+export type GetReadinessSuspenseQueryError = ErrorType<string>
+
+
+/**
+ * Readiness probe. It pings the database and reports unavailable when the database can't be reached, so traffic is held back until it recovers.
+ * @summary Check that the process can do useful work
+ */
+export function useGetReadinessSuspense<TData = Awaited<ReturnType<typeof getReadiness>>, TError = ErrorType<string>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Readiness probe. It pings the database and reports unavailable when the database can't be reached, so traffic is held back until it recovers.
+ * @summary Check that the process can do useful work
+ */
+export function useGetReadinessSuspense<TData = Awaited<ReturnType<typeof getReadiness>>, TError = ErrorType<string>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Readiness probe. It pings the database and reports unavailable when the database can't be reached, so traffic is held back until it recovers.
+ * @summary Check that the process can do useful work
+ */
+export function useGetReadinessSuspense<TData = Awaited<ReturnType<typeof getReadiness>>, TError = ErrorType<string>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Readiness probe. It pings the database and reports unavailable when the database can't be reached, so traffic is held back until it recovers.
+ * @summary Check that the process can do useful work
+ */
+export function useGetReadinessSuspense<TData = Awaited<ReturnType<typeof getReadiness>>, TError = ErrorType<string>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getReadiness>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetReadinessSuspenseQueryOptions(options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 
   return withQueryKey(query, queryOptions.queryKey);
 }
@@ -426,23 +555,16 @@ export const getListMachinesUrl = () => {
  * Every machine Yore knows about, oldest first.
  * @summary List machines
  */
-export const listMachines = async ( options?: RequestInit): Promise<listMachinesResponse> => {
+export const listMachines = async ( options?: Parameters<typeof apiFetch>[1]): Promise<listMachinesResponse> => {
 
-  const res = await fetch(getListMachinesUrl(),
+  return apiFetch<listMachinesResponse>(getListMachinesUrl(),
   {
     ...options,
     method: 'GET'
 
 
   }
-)
-
-
-  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
-
-  const data: listMachinesResponse['data'] = body ? JSON.parse(body) : {}
-  return { data, status: res.status, headers: res.headers } as listMachinesResponse
-}
+);}
 
 
 
@@ -455,16 +577,16 @@ export const getListMachinesQueryKey = () => {
     }
 
 
-export const getListMachinesQueryOptions = <TData = Awaited<ReturnType<typeof listMachines>>, TError = unknown>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, fetch?: RequestInit}
+export const getListMachinesQueryOptions = <TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
-const {query: queryOptions, fetch: fetchOptions} = options ?? {};
+const {query: queryOptions, request: requestOptions} = options ?? {};
 
   const queryKey =  queryOptions?.queryKey ?? getListMachinesQueryKey();
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof listMachines>>> = ({ signal }) => listMachines({ signal, ...fetchOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listMachines>>> = ({ signal }) => listMachines({ signal, ...requestOptions });
 
 
 
@@ -474,57 +596,124 @@ const {query: queryOptions, fetch: fetchOptions} = options ?? {};
 }
 
 export type ListMachinesQueryResult = NonNullable<Awaited<ReturnType<typeof listMachines>>>
-export type ListMachinesQueryError = unknown
+export type ListMachinesQueryError = ErrorType<unknown>
 
 
 /**
  * Every machine Yore knows about, oldest first.
  * @summary List machines
  */
-export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = unknown>(
+export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
   options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof listMachines>>,
           TError,
           Awaited<ReturnType<typeof listMachines>>
         > , 'initialData'
-      >, fetch?: RequestInit}
+      >, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
  * Every machine Yore knows about, oldest first.
  * @summary List machines
  */
-export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = unknown>(
+export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof listMachines>>,
           TError,
           Awaited<ReturnType<typeof listMachines>>
         > , 'initialData'
-      >, fetch?: RequestInit}
+      >, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
  * Every machine Yore knows about, oldest first.
  * @summary List machines
  */
-export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = unknown>(
-  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, fetch?: RequestInit}
+export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
  * Every machine Yore knows about, oldest first.
  * @summary List machines
  */
-export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = unknown>(
-  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, fetch?: RequestInit}
+export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getListMachinesQueryOptions(options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListMachinesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListMachinesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listMachines>>> = ({ signal }) => listMachines({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListMachinesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listMachines>>>
+export type ListMachinesSuspenseQueryError = ErrorType<unknown>
+
+
+/**
+ * Every machine Yore knows about, oldest first.
+ * @summary List machines
+ */
+export function useListMachinesSuspense<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every machine Yore knows about, oldest first.
+ * @summary List machines
+ */
+export function useListMachinesSuspense<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every machine Yore knows about, oldest first.
+ * @summary List machines
+ */
+export function useListMachinesSuspense<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every machine Yore knows about, oldest first.
+ * @summary List machines
+ */
+export function useListMachinesSuspense<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListMachinesSuspenseQueryOptions(options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 
   return withQueryKey(query, queryOptions.queryKey);
 }
@@ -571,23 +760,16 @@ export const getCreateMachineUrl = () => {
  * Records a machine for Yore to reach over SSH. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same machine can't be added twice under different spellings.
  * @summary Add a machine
  */
-export const createMachine = async (newMachine: NewMachine, options?: RequestInit): Promise<createMachineResponse> => {
+export const createMachine = async (newMachine: NewMachine, options?: Parameters<typeof apiFetch>[1]): Promise<createMachineResponse> => {
 
-  const res = await fetch(getCreateMachineUrl(),
+  return apiFetch<createMachineResponse>(getCreateMachineUrl(),
   {
     ...options,
     method: 'POST',
     headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
     body: JSON.stringify(newMachine)
   }
-)
-
-
-  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
-
-  const data: createMachineResponse['data'] = body ? JSON.parse(body) : {}
-  return { data, status: res.status, headers: res.headers } as createMachineResponse
-}
+);}
 
 
 
@@ -595,16 +777,16 @@ export const createMachine = async (newMachine: NewMachine, options?: RequestIni
 
 export const getCreateMachineMutationKey = () => ['createMachine'] as const;
 
-export const getCreateMachineMutationOptions = <TError = BadRequestResponse | ConflictResponse,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMachine>>, TError,CreateMachineMutationVariables, TContext>, fetch?: RequestInit}
+export const getCreateMachineMutationOptions = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMachine>>, TError,CreateMachineMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof createMachine>>, TError,CreateMachineMutationVariables, TContext> => {
 
 const mutationKey = getCreateMachineMutationKey();
-const {mutation: mutationOptions, fetch: fetchOptions} = options ?
+const {mutation: mutationOptions, request: requestOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
       : {...options, mutation: {...options.mutation, mutationKey}}
-      : {mutation: { mutationKey, }, fetch: undefined};
+      : {mutation: { mutationKey, }, request: undefined};
 
 
 
@@ -612,7 +794,7 @@ const {mutation: mutationOptions, fetch: fetchOptions} = options ?
       const mutationFn: MutationFunction<Awaited<ReturnType<typeof createMachine>>, CreateMachineMutationVariables> = (props) => {
           const {data} = props ?? {};
 
-          return  createMachine(data,fetchOptions)
+          return  createMachine(data,requestOptions)
         }
 
 
@@ -624,15 +806,15 @@ const {mutation: mutationOptions, fetch: fetchOptions} = options ?
 
     export type CreateMachineMutationResult = NonNullable<Awaited<ReturnType<typeof createMachine>>>
     export type CreateMachineMutationBody = NewMachine
-    export type CreateMachineMutationError = BadRequestResponse | ConflictResponse
+    export type CreateMachineMutationError = ErrorType<BadRequestResponse | ConflictResponse>
     export type CreateMachineMutationVariables = {data: NewMachine}
 
     /**
  * Records a machine for Yore to reach over SSH. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same machine can't be added twice under different spellings.
  * @summary Add a machine
  */
-export const useCreateMachine = <TError = BadRequestResponse | ConflictResponse,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMachine>>, TError,CreateMachineMutationVariables, TContext>, fetch?: RequestInit}
+export const useCreateMachine = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMachine>>, TError,CreateMachineMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof createMachine>>,
         TError,

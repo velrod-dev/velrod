@@ -1,18 +1,14 @@
-package database
+package database_test
 
 import (
-	"context"
 	"database/sql"
-	"fmt"
-	"net/url"
-	"os"
 	"regexp"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
+
+	"github.com/darseen/yore/apps/server/internal/database"
+	"github.com/darseen/yore/apps/server/internal/database/databasetest"
 )
 
 var migrationName = regexp.MustCompile(`^\d{5}_[a-z0-9_]+\.sql$`)
@@ -25,7 +21,7 @@ func TestMigrationsAreNumberedInSequence(t *testing.T) {
 	}
 	defer db.Close()
 
-	m, err := NewMigrator(db)
+	m, err := database.NewMigrator(db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +37,12 @@ func TestMigrationsAreNumberedInSequence(t *testing.T) {
 
 // Runs only when YORE_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestMigrationsApplyAndRollBack(t *testing.T) {
-	m := newIsolatedMigrator(t)
+	db := stdlib.OpenDBFromPool(databasetest.New(t))
+	t.Cleanup(func() { _ = db.Close() })
+	m, err := database.NewMigrator(db)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := t.Context()
 
 	if _, err := m.Up(ctx); err != nil {
@@ -60,53 +61,4 @@ func TestMigrationsApplyAndRollBack(t *testing.T) {
 	if pending, err := m.HasPending(ctx); err != nil || pending {
 		t.Fatalf("pending after up = %v (err %v), want false", pending, err)
 	}
-}
-
-// newIsolatedMigrator runs migrations in a throwaway schema, so tests never touch real data.
-func newIsolatedMigrator(t *testing.T) *goose.Provider {
-	t.Helper()
-	rawURL := os.Getenv("YORE_TEST_DATABASE_URL")
-	if rawURL == "" {
-		t.Skip("set YORE_TEST_DATABASE_URL to run against a real database")
-	}
-
-	admin, err := Connect(t.Context(), rawURL, "yore-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(admin.Close)
-
-	schema := pgx.Identifier{fmt.Sprintf("yore_test_%d", time.Now().UnixNano())}.Sanitize()
-	if _, err := admin.Exec(t.Context(), "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		// t.Context() is already cancelled when cleanups run
-		if _, err := admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
-			t.Errorf("drop test schema: %v", err)
-		}
-	})
-
-	// Unqualified names, including goose's version table, resolve to the throwaway schema
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-
-	pool, err := Connect(t.Context(), u.String(), "yore-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	db := stdlib.OpenDBFromPool(pool)
-	t.Cleanup(func() { _ = db.Close() })
-
-	m, err := NewMigrator(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return m
 }

@@ -1,0 +1,74 @@
+// Package databasetest gives tests their own throwaway Postgres database.
+package databasetest
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/darseen/yore/apps/server/internal/database"
+)
+
+// New creates an empty database for the test and drops it when the test ends. The test is
+// skipped unless YORE_TEST_DATABASE_URL points at a server where that user may create databases.
+func New(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	rawURL := os.Getenv("YORE_TEST_DATABASE_URL")
+	if rawURL == "" {
+		t.Skip("set YORE_TEST_DATABASE_URL to run against a real database")
+	}
+
+	admin, err := database.Connect(t.Context(), rawURL, "yore-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(admin.Close)
+
+	name := fmt.Sprintf("yore_test_%d", time.Now().UnixNano())
+	ident := pgx.Identifier{name}.Sanitize()
+	if _, err := admin.Exec(t.Context(), "CREATE DATABASE "+ident); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// t.Context() is already cancelled when cleanups run
+		if _, err := admin.Exec(context.Background(), "DROP DATABASE "+ident+" WITH (FORCE)"); err != nil {
+			t.Errorf("drop test database: %v", err)
+		}
+	})
+
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + name
+	pool, err := database.Connect(t.Context(), u.String(), "yore-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// NewMigrated is New with every migration applied.
+func NewMigrated(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool := New(t)
+	db := stdlib.OpenDBFromPool(pool)
+	t.Cleanup(func() { _ = db.Close() })
+
+	m, err := database.NewMigrator(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Up(t.Context()); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+	return pool
+}

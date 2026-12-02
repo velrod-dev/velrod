@@ -25,7 +25,7 @@ func newWorkerCmd() *cobra.Command {
 			}
 			defer pool.Close()
 
-			// Job processing arrives with the queue; until then the worker idles until stopped
+			// River won't start without a registered job kind, so the worker idles until the first one lands
 			slog.Info("worker started")
 			<-cmd.Context().Done()
 			slog.Info("worker stopped")

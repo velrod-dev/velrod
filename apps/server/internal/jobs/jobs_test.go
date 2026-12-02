@@ -1,0 +1,119 @@
+package jobs
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivermigrate"
+
+	"github.com/darseen/yore/apps/server/internal/database/databasetest"
+	"github.com/darseen/yore/apps/server/internal/database/migrations"
+)
+
+// River's migration SQL marks where the schema prefix goes; the exported files fill in "river."
+const schemaTemplate = "/* TEMPLATE: schema */"
+
+// Fails when River is upgraded without exporting its new migrations, or when an export is edited.
+func TestMigrationsMatchRiver(t *testing.T) {
+	migrator, err := rivermigrate.New(riverpgxv5.New(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exported := map[string]bool{}
+	for _, v := range migrator.AllVersions() {
+		// Version 1 only creates River's own version table, which goose replaces
+		if v.Version == 1 {
+			continue
+		}
+		matches, err := fs.Glob(migrations.FS, fmt.Sprintf("*_river_%03d_*.sql", v.Version))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(matches) != 1 {
+			t.Errorf("River migration %03d (%s): want one exported file, found %v", v.Version, v.Name, matches)
+			continue
+		}
+		content, err := fs.ReadFile(migrations.FS, matches[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for direction, sql := range map[string]string{"up": v.SQLUp, "down": v.SQLDown} {
+			want := strings.TrimSpace(strings.ReplaceAll(sql, schemaTemplate, Schema+"."))
+			if !strings.Contains(string(content), want) {
+				t.Errorf("%s: %s SQL differs from River's version %03d; re-export it", matches[0], direction, v.Version)
+			}
+		}
+		exported[matches[0]] = true
+	}
+
+	files, err := fs.Glob(migrations.FS, "*_river_[0-9][0-9][0-9]_*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if !exported[f] {
+			t.Errorf("%s: River does not have this migration version", f)
+		}
+	}
+}
+
+type testArgs struct{}
+
+func (testArgs) Kind() string { return "test_job" }
+
+type testWorker struct {
+	river.WorkerDefaults[testArgs]
+}
+
+func (testWorker) Work(context.Context, *river.Job[testArgs]) error { return nil }
+
+// Runs only when YORE_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestJobRunsOnMigratedSchema(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+
+	workers := river.NewWorkers()
+	river.AddWorker(workers, &testWorker{})
+	worker, err := NewClient(pool, workers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed, cancel := worker.Subscribe(river.EventKindJobCompleted)
+	defer cancel()
+	if err := worker.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if err := worker.Stop(stopCtx); err != nil {
+			t.Errorf("stop worker: %v", err)
+		}
+	})
+
+	// The API enqueues with an insert-only client; the worker's client picks the job up
+	inserter, err := NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inserted, err := inserter.Insert(ctx, testArgs{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case event := <-completed:
+		if event.Job.ID != inserted.Job.ID {
+			t.Fatalf("completed job %d, want %d", event.Job.ID, inserted.Job.ID)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the job did not complete")
+	}
+}

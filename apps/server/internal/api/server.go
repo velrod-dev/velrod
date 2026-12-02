@@ -3,11 +3,14 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/darseen/yore/apps/server/internal/machines"
 )
 
 const (
@@ -20,9 +23,16 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
+// MachineStore stores the machines Yore reaches over SSH.
+type MachineStore interface {
+	Create(ctx context.Context, n machines.New) (machines.Machine, error)
+	List(ctx context.Context) ([]machines.Machine, error)
+}
+
 // server implements the operations of the OpenAPI contract.
 type server struct {
-	db Pinger
+	db       Pinger
+	machines MachineStore
 }
 
 var _ StrictServerInterface = (*server)(nil)
@@ -43,29 +53,95 @@ func (s *server) GetReadiness(ctx context.Context, _ GetReadinessRequestObject) 
 	return GetReadiness200TextResponse("ok"), nil
 }
 
+// ListMachines returns every machine, oldest first.
+func (s *server) ListMachines(ctx context.Context, _ ListMachinesRequestObject) (ListMachinesResponseObject, error) {
+	list, err := s.machines.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]Machine, len(list))
+	for i, m := range list {
+		items[i] = toAPIMachine(m)
+	}
+	return ListMachines200JSONResponse{Items: items}, nil
+}
+
+// CreateMachine validates and stores a new machine.
+func (s *server) CreateMachine(ctx context.Context, req CreateMachineRequestObject) (CreateMachineResponseObject, error) {
+	n := machines.New{Name: req.Body.Name, Address: req.Body.Address, SSHPort: 22, SSHUser: req.Body.SSHUser}
+	if req.Body.SSHPort != nil {
+		n.SSHPort = *req.Body.SSHPort
+	}
+
+	m, err := s.machines.Create(ctx, n)
+	if invalid, ok := errors.AsType[*machines.ValidationError](err); ok {
+		fields := make([]FieldError, len(invalid.Fields))
+		for i, f := range invalid.Fields {
+			fields[i] = FieldError{Field: f.Field, Message: f.Message}
+		}
+		p := problem(http.StatusBadRequest, "Invalid machine", "Some fields are invalid.")
+		p.Errors = &fields
+		return CreateMachine400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	if errors.Is(err, machines.ErrNameTaken) || errors.Is(err, machines.ErrAddressTaken) {
+		p := problem(http.StatusConflict, "Machine already exists", err.Error())
+		return CreateMachine409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return CreateMachine201JSONResponse(toAPIMachine(m)), nil
+}
+
+func toAPIMachine(m machines.Machine) Machine {
+	return Machine{
+		ID:        m.ID,
+		Name:      m.Name,
+		Address:   m.Address,
+		SSHPort:   m.SSHPort,
+		SSHUser:   m.SSHUser,
+		// pgx returns times in the server's local zone; the API always speaks UTC
+		CreatedAt: m.CreatedAt.UTC(),
+	}
+}
+
+func problem(status int, title, detail string) Problem {
+	return Problem{Status: status, Title: title, Detail: &detail}
+}
+
+func writeProblem(w http.ResponseWriter, p Problem) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(p.Status)
+	_ = json.NewEncoder(w).Encode(p)
+}
+
 // NewHandler returns the HTTP handler with every operation of the contract registered.
-func NewHandler(db Pinger) http.Handler {
-	return newHandler(&server{db: db})
+func NewHandler(db Pinger, machines MachineStore) http.Handler {
+	return newHandler(&server{db: db, machines: machines})
 }
 
 func newHandler(impl StrictServerInterface) http.Handler {
 	strict := NewStrictHandlerWithOptions(impl, nil, StrictHTTPServerOptions{
+		// Malformed requests, such as a body that isn't JSON; the message describes the client's input
+		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
+			writeProblem(w, problem(http.StatusBadRequest, "Malformed request", err.Error()))
+		},
 		// The generated default writes err.Error() to the client, which can leak internals
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
+			writeProblem(w, problem(http.StatusInternalServerError, "Internal server error", "Something went wrong on the server."))
 		},
 	})
 	return Handler(strict)
 }
 
 // Serve listens on addr and serves the API until ctx is cancelled, then shuts down gracefully.
-func Serve(ctx context.Context, addr string, db Pinger) error {
+func Serve(ctx context.Context, addr string, db Pinger, machines MachineStore) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	return serve(ctx, ln, NewHandler(db))
+	return serve(ctx, ln, NewHandler(db, machines))
 }
 
 func serve(ctx context.Context, ln net.Listener, handler http.Handler) error {

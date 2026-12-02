@@ -5,6 +5,7 @@ import (
 
 	"github.com/darseen/yore/apps/server/internal/api"
 	"github.com/darseen/yore/apps/server/internal/database"
+	"github.com/darseen/yore/apps/server/internal/machines"
 )
 
 func newAPICmd() *cobra.Command {
@@ -26,7 +27,7 @@ func newAPICmd() *cobra.Command {
 			}
 			defer pool.Close()
 
-			return api.Serve(cmd.Context(), addr, pool)
+			return api.Serve(cmd.Context(), addr, pool, machines.NewStore(pool))
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "address to listen on")

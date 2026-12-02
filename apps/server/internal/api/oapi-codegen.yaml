@@ -5,3 +5,6 @@ generate:
   strict-server: true
   models: true
 output: api.gen.go
+output-options:
+  # Idiomatic Go names: ID, SSHPort, HTTP rather than Id, SshPort, Http
+  name-normalizer: ToCamelCaseWithInitialisms

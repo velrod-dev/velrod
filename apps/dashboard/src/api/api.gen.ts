@@ -6,19 +6,113 @@
  * OpenAPI spec version: 0.1.0
  */
 import {
+  useMutation,
   useQuery
 } from '@tanstack/react-query';
 import type {
   DataTag,
   DefinedInitialDataOptions,
   DefinedUseQueryResult,
+  MutationFunction,
   QueryClient,
   QueryFunction,
   QueryKey,
   UndefinedInitialDataOptions,
+  UseMutationOptions,
+  UseMutationResult,
   UseQueryOptions,
   UseQueryResult
 } from '@tanstack/react-query';
+
+export interface NewMachine {
+  /**
+     * A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit.
+     * @minLength 1
+     * @maxLength 63
+     * @pattern ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+     */
+  name: string;
+  /**
+     * The host name or IP address Yore connects to over SSH.
+     * @minLength 1
+     * @maxLength 253
+     */
+  address: string;
+  /**
+     * @minimum 1
+     * @maximum 65535
+     */
+  sshPort?: number;
+  /**
+     * The Linux user Yore logs in as. It needs passwordless sudo.
+     * @pattern ^[a-z_][a-z0-9_-]{0,31}$
+     */
+  sshUser: string;
+}
+
+export interface Machine {
+  id: string;
+  name: string;
+  address: string;
+  sshPort: number;
+  sshUser: string;
+  createdAt: string;
+}
+
+export interface MachineList {
+  items: Machine[];
+}
+
+export interface FieldError {
+  /** The request body field, as named in this contract. */
+  field: string;
+  message: string;
+}
+
+/**
+ * An error, as RFC 9457 problem details.
+ */
+export interface Problem {
+  /** A short summary of the kind of problem. */
+  title: string;
+  /** The HTTP status code. */
+  status: number;
+  /** What went wrong in this particular request. */
+  detail?: string;
+  /** The fields that failed validation, when the problem is invalid input. */
+  errors?: FieldError[];
+}
+
+/**
+ * The request is malformed or has invalid fields.
+ */
+export type BadRequestResponse = Problem;
+
+/**
+ * It clashes with something that already exists.
+ */
+export type ConflictResponse = Problem;
+
+const getHeaders = (...sources: (RequestInit['headers'] | Record<string, string | number | boolean | bigint | readonly string[] | undefined>)[]) => {
+  const seen = new Set<string>();
+  const layers: [string, string | readonly string[]][][] = [];
+  for (const source of sources.reverse()) {
+    if (!source) continue;
+    const entries = source instanceof Headers
+      ? source.entries()
+      : Symbol.iterator in source
+        ? Array.from(source as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string])
+        : Object.entries<string | number | boolean | bigint | readonly string[] | undefined>(source);
+    const layer: [string, string | readonly string[]][] = [];
+    for (const [name, value] of entries) {
+      if (value !== undefined && !seen.has(name.toLowerCase())) layer.push([name, typeof value === 'object' ? value : String(value)]);
+    }
+    for (const [name] of layer) seen.add(name.toLowerCase());
+    layers.push(layer);
+  }
+  return Object.fromEntries(layers.reverse().flat()) as Extract<RequestInit['headers'], Record<string, unknown>>;
+};
+
 
 const withQueryKey = <T extends object, K>(query: T, queryKey: K): T & { queryKey: K } => {
   const result = { queryKey } as T & { queryKey: K };
@@ -301,3 +395,249 @@ export function useGetReadiness<TData = Awaited<ReturnType<typeof getReadiness>>
 
   return withQueryKey(query, queryOptions.queryKey);
 }
+
+
+
+
+
+
+
+export type listMachinesResponse200 = {
+  data: MachineList
+  status: 200
+}
+
+export type listMachinesResponseSuccess = (listMachinesResponse200) & {
+  headers: Headers;
+};
+;
+
+export type listMachinesResponse = (listMachinesResponseSuccess)
+
+export const getListMachinesUrl = () => {
+
+
+
+
+  return `/api/v1/machines`
+}
+
+/**
+ * Every machine Yore knows about, oldest first.
+ * @summary List machines
+ */
+export const listMachines = async ( options?: RequestInit): Promise<listMachinesResponse> => {
+
+  const res = await fetch(getListMachinesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listMachinesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listMachinesResponse
+}
+
+
+
+
+
+export const getListMachinesQueryKey = () => {
+    return [
+    `/api/v1/machines`
+    ] as const;
+    }
+
+
+export const getListMachinesQueryOptions = <TData = Awaited<ReturnType<typeof listMachines>>, TError = unknown>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, fetch?: RequestInit}
+) => {
+
+const {query: queryOptions, fetch: fetchOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListMachinesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listMachines>>> = ({ signal }) => listMachines({ signal, ...fetchOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListMachinesQueryResult = NonNullable<Awaited<ReturnType<typeof listMachines>>>
+export type ListMachinesQueryError = unknown
+
+
+/**
+ * Every machine Yore knows about, oldest first.
+ * @summary List machines
+ */
+export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = unknown>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listMachines>>,
+          TError,
+          Awaited<ReturnType<typeof listMachines>>
+        > , 'initialData'
+      >, fetch?: RequestInit}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every machine Yore knows about, oldest first.
+ * @summary List machines
+ */
+export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = unknown>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listMachines>>,
+          TError,
+          Awaited<ReturnType<typeof listMachines>>
+        > , 'initialData'
+      >, fetch?: RequestInit}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every machine Yore knows about, oldest first.
+ * @summary List machines
+ */
+export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = unknown>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, fetch?: RequestInit}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every machine Yore knows about, oldest first.
+ * @summary List machines
+ */
+export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = unknown>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, fetch?: RequestInit}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListMachinesQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type createMachineResponse201 = {
+  data: Machine
+  status: 201
+}
+
+export type createMachineResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type createMachineResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type createMachineResponseSuccess = (createMachineResponse201) & {
+  headers: Headers;
+};
+export type createMachineResponseError = (createMachineResponse400 | createMachineResponse409) & {
+  headers: Headers;
+};
+
+export type createMachineResponse = (createMachineResponseSuccess | createMachineResponseError)
+
+export const getCreateMachineUrl = () => {
+
+
+
+
+  return `/api/v1/machines`
+}
+
+/**
+ * Records a machine for Yore to reach over SSH. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same machine can't be added twice under different spellings.
+ * @summary Add a machine
+ */
+export const createMachine = async (newMachine: NewMachine, options?: RequestInit): Promise<createMachineResponse> => {
+
+  const res = await fetch(getCreateMachineUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(newMachine)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createMachineResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createMachineResponse
+}
+
+
+
+
+
+export const getCreateMachineMutationKey = () => ['createMachine'] as const;
+
+export const getCreateMachineMutationOptions = <TError = BadRequestResponse | ConflictResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMachine>>, TError,CreateMachineMutationVariables, TContext>, fetch?: RequestInit}
+): UseMutationOptions<Awaited<ReturnType<typeof createMachine>>, TError,CreateMachineMutationVariables, TContext> => {
+
+const mutationKey = getCreateMachineMutationKey();
+const {mutation: mutationOptions, fetch: fetchOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, fetch: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createMachine>>, CreateMachineMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  createMachine(data,fetchOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateMachineMutationResult = NonNullable<Awaited<ReturnType<typeof createMachine>>>
+    export type CreateMachineMutationBody = NewMachine
+    export type CreateMachineMutationError = BadRequestResponse | ConflictResponse
+    export type CreateMachineMutationVariables = {data: NewMachine}
+
+    /**
+ * Records a machine for Yore to reach over SSH. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same machine can't be added twice under different spellings.
+ * @summary Add a machine
+ */
+export const useCreateMachine = <TError = BadRequestResponse | ConflictResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMachine>>, TError,CreateMachineMutationVariables, TContext>, fetch?: RequestInit}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createMachine>>,
+        TError,
+        CreateMachineMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateMachineMutationOptions(options), queryClient);
+    }

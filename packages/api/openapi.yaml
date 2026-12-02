@@ -12,6 +12,8 @@ info:
 tags:
   - name: health
     description: Probes for process managers, container runtimes and load balancers.
+  - name: machines
+    description: Machines Yore reaches over SSH, which become the nodes of its clusters.
 
 paths:
   /healthz:
@@ -54,3 +56,149 @@ paths:
               schema:
                 type: string
                 examples: [database unavailable]
+
+  /api/v1/machines:
+    get:
+      operationId: listMachines
+      tags: [machines]
+      summary: List machines
+      description: Every machine Yore knows about, oldest first.
+      responses:
+        '200':
+          description: The machines.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineList'
+    post:
+      operationId: createMachine
+      tags: [machines]
+      summary: Add a machine
+      description: >-
+        Records a machine for Yore to reach over SSH. Nothing connects to it yet. Host names
+        are stored in lowercase and IP addresses in their standard form, so the same machine
+        can't be added twice under different spellings.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewMachine'
+      responses:
+        '201':
+          description: The machine was added.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Machine'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+components:
+  schemas:
+    NewMachine:
+      type: object
+      additionalProperties: false
+      required: [name, address, sshUser]
+      properties:
+        name:
+          type: string
+          description: >-
+            A short label: lowercase letters, digits and hyphens, starting and ending with a
+            letter or digit.
+          minLength: 1
+          maxLength: 63
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+          examples: [control-plane-1]
+        address:
+          type: string
+          description: The host name or IP address Yore connects to over SSH.
+          minLength: 1
+          maxLength: 253
+          examples: [203.0.113.10]
+        sshPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          default: 22
+        sshUser:
+          type: string
+          description: The Linux user Yore logs in as. It needs passwordless sudo.
+          pattern: '^[a-z_][a-z0-9_-]{0,31}$'
+          examples: [root]
+
+    Machine:
+      type: object
+      required: [id, name, address, sshPort, sshUser, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        address:
+          type: string
+        sshPort:
+          type: integer
+        sshUser:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    MachineList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Machine'
+
+    Problem:
+      type: object
+      description: An error, as RFC 9457 problem details.
+      required: [title, status]
+      properties:
+        title:
+          type: string
+          description: A short summary of the kind of problem.
+        status:
+          type: integer
+          description: The HTTP status code.
+        detail:
+          type: string
+          description: What went wrong in this particular request.
+        errors:
+          type: array
+          description: The fields that failed validation, when the problem is invalid input.
+          items:
+            $ref: '#/components/schemas/FieldError'
+
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          description: The request body field, as named in this contract.
+          examples: [sshPort]
+        message:
+          type: string
+          examples: [must be between 1 and 65535]
+
+  responses:
+    BadRequest:
+      description: The request is malformed or has invalid fields.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: It clashes with something that already exists.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'

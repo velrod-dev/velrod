@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 
 export const Route = createFileRoute('/machines/new')({
-  head: () => ({ meta: [{ title: 'Add machine | Yore' }] }),
+  head: () => ({ meta: [{ title: 'Add machine | Velrod' }] }),
   component: NewMachinePage,
 })
 
@@ -103,7 +103,7 @@ function NewMachinePage() {
       <div className="flex flex-col gap-2">
         <PageTitle>Add machine</PageTitle>
         <p className="text-muted-foreground">
-          Yore reaches the machine over SSH. Nothing connects to it yet: checking the connection
+          Velrod reaches the machine over SSH. Nothing connects to it yet: checking the connection
           comes when you use it in a cluster.
         </p>
       </div>
@@ -124,7 +124,7 @@ function NewMachinePage() {
           />
           <FormField
             name="address"
-            hint="The host name or IP address Yore connects to, without a port."
+            hint="The host name or IP address Velrod connects to, without a port."
             constraintMessage="Enter a host name or an IP address."
             serverError={serverErrors.address}
             onEdit={clearServerError}
@@ -147,7 +147,7 @@ function NewMachinePage() {
           />
           <FormField
             name="sshUser"
-            hint="The Linux user Yore logs in as. It needs passwordless sudo."
+            hint="The Linux user Velrod logs in as. It needs passwordless sudo."
             constraintMessage="Enter a Linux user name: lowercase letters, digits, underscores or hyphens, starting with a letter or an underscore."
             serverError={serverErrors.sshUser}
             onEdit={clearServerError}

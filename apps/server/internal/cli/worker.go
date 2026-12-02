@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/darseen/yore/apps/server/internal/database"
+	"github.com/darseen/velrod/apps/server/internal/database"
 )
 
 func newWorkerCmd() *cobra.Command {
@@ -19,7 +19,7 @@ func newWorkerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			pool, err := database.Connect(cmd.Context(), url, "yore-worker")
+			pool, err := database.Connect(cmd.Context(), url, "velrod-worker")
 			if err != nil {
 				return err
 			}

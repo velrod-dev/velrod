@@ -1,6 +1,6 @@
 import { Link, useMatchRoute } from '@tanstack/react-router'
 import { NetworkIcon, ServerIcon } from 'lucide-react'
-import { YoreLogo } from '@/components/yore-logo'
+import { VelrodLogo } from '@/components/velrod-logo'
 import {
   Sidebar,
   SidebarContent,
@@ -31,14 +31,14 @@ export function AppSidebar() {
           <SidebarMenuItem>
             <SidebarMenuButton
               size="lg"
-              tooltip="Yore"
+              tooltip="Velrod"
               render={<Link to="/" activeOptions={{ exact: true }} onClick={closeDrawer} />}
             >
               <span className="flex size-8 shrink-0 items-center justify-center">
                 {/* The menu button sizes every nested svg to size-4; the logo keeps the full slot */}
-                <YoreLogo className="size-8!" />
+                <VelrodLogo className="size-8!" />
               </span>
-              <span className="font-semibold">Yore</span>
+              <span className="font-semibold">Velrod</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

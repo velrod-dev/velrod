@@ -13,25 +13,25 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/darseen/yore/apps/server/internal/database"
+	"github.com/darseen/velrod/apps/server/internal/database"
 )
 
 // New creates an empty database for the test and drops it when the test ends. The test is
-// skipped unless YORE_TEST_DATABASE_URL points at a server where that user may create databases.
+// skipped unless VELROD_TEST_DATABASE_URL points at a server where that user may create databases.
 func New(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	rawURL := os.Getenv("YORE_TEST_DATABASE_URL")
+	rawURL := os.Getenv("VELROD_TEST_DATABASE_URL")
 	if rawURL == "" {
-		t.Skip("set YORE_TEST_DATABASE_URL to run against a real database")
+		t.Skip("set VELROD_TEST_DATABASE_URL to run against a real database")
 	}
 
-	admin, err := database.Connect(t.Context(), rawURL, "yore-test")
+	admin, err := database.Connect(t.Context(), rawURL, "velrod-test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(admin.Close)
 
-	name := fmt.Sprintf("yore_test_%d", time.Now().UnixNano())
+	name := fmt.Sprintf("velrod_test_%d", time.Now().UnixNano())
 	ident := pgx.Identifier{name}.Sanitize()
 	if _, err := admin.Exec(t.Context(), "CREATE DATABASE "+ident); err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func New(t *testing.T) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	u.Path = "/" + name
-	pool, err := database.Connect(t.Context(), u.String(), "yore-test")
+	pool, err := database.Connect(t.Context(), u.String(), "velrod-test")
 	if err != nil {
 		t.Fatal(err)
 	}

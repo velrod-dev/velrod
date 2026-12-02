@@ -3,9 +3,9 @@ package cli
 import (
 	"github.com/spf13/cobra"
 
-	"github.com/darseen/yore/apps/server/internal/api"
-	"github.com/darseen/yore/apps/server/internal/database"
-	"github.com/darseen/yore/apps/server/internal/machines"
+	"github.com/darseen/velrod/apps/server/internal/api"
+	"github.com/darseen/velrod/apps/server/internal/database"
+	"github.com/darseen/velrod/apps/server/internal/machines"
 )
 
 func newAPICmd() *cobra.Command {
@@ -21,7 +21,7 @@ func newAPICmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			pool, err := database.Connect(cmd.Context(), url, "yore-api")
+			pool, err := database.Connect(cmd.Context(), url, "velrod-api")
 			if err != nil {
 				return err
 			}

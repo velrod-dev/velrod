@@ -2,7 +2,7 @@ import type { ComponentProps } from 'react'
 import { cn } from '@/lib/utils'
 
 // Keystone mark: the stones take the text color and the keystone takes the theme's primary red
-export function YoreLogo({ className, ...props }: ComponentProps<'svg'>) {
+export function VelrodLogo({ className, ...props }: ComponentProps<'svg'>) {
   return (
     <svg viewBox="4 5.6 40 40" aria-hidden="true" className={cn('size-6', className)} {...props}>
       <path

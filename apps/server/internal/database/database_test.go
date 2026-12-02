@@ -16,7 +16,7 @@ func TestURLFromEnvRequiresValue(t *testing.T) {
 }
 
 func TestConnectRejectsInvalidURL(t *testing.T) {
-	_, err := Connect(t.Context(), "postgres://user:hunter2@localhost:notaport/db", "yore-test")
+	_, err := Connect(t.Context(), "postgres://user:hunter2@localhost:notaport/db", "velrod-test")
 	if err == nil {
 		t.Fatal("expected an error for an invalid URL")
 	}
@@ -30,7 +30,7 @@ func TestConnectFailsFastWhenUnreachable(t *testing.T) {
 	defer cancel()
 
 	// Port 1 on loopback refuses connections immediately
-	_, err := Connect(ctx, "postgres://yore:secret@127.0.0.1:1/yore?sslmode=disable", "yore-test")
+	_, err := Connect(ctx, "postgres://velrod:secret@127.0.0.1:1/velrod?sslmode=disable", "velrod-test")
 	if err == nil {
 		t.Fatal("expected an error for an unreachable database")
 	}
@@ -39,14 +39,14 @@ func TestConnectFailsFastWhenUnreachable(t *testing.T) {
 	}
 }
 
-// Runs only when YORE_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestConnectToRealDatabase(t *testing.T) {
-	url := os.Getenv("YORE_TEST_DATABASE_URL")
+	url := os.Getenv("VELROD_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("set YORE_TEST_DATABASE_URL to run against a real database")
+		t.Skip("set VELROD_TEST_DATABASE_URL to run against a real database")
 	}
 
-	pool, err := Connect(t.Context(), url, "yore-test")
+	pool, err := Connect(t.Context(), url, "velrod-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,8 +57,8 @@ func TestConnectToRealDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if appName != "yore-test" {
-		t.Fatalf("application_name = %q, want %q", appName, "yore-test")
+	if appName != "velrod-test" {
+		t.Fatalf("application_name = %q, want %q", appName, "velrod-test")
 	}
 	if timezone != "UTC" {
 		t.Fatalf("TimeZone = %q, want %q", timezone, "UTC")

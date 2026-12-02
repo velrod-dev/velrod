@@ -12,7 +12,7 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/spf13/cobra"
 
-	"github.com/darseen/yore/apps/server/internal/database"
+	"github.com/darseen/velrod/apps/server/internal/database"
 )
 
 func newMigrateCmd() *cobra.Command {
@@ -20,7 +20,7 @@ func newMigrateCmd() *cobra.Command {
 		Use:   "migrate",
 		Short: "Apply or roll back database migrations",
 		Long: "Apply or roll back the database migrations compiled into this binary. " +
-			"Run \"yore migrate up\" before starting the api and worker. Reads the database connection from DATABASE_URL.",
+			"Run \"velrod migrate up\" before starting the api and worker. Reads the database connection from DATABASE_URL.",
 		Args: cobra.NoArgs,
 	}
 	cmd.AddCommand(
@@ -53,7 +53,7 @@ func withMigrator(run func(*cobra.Command, *goose.Provider) error) func(*cobra.C
 		if err != nil {
 			return err
 		}
-		pool, err := database.Connect(cmd.Context(), url, "yore-migrate")
+		pool, err := database.Connect(cmd.Context(), url, "velrod-migrate")
 		if err != nil {
 			return err
 		}

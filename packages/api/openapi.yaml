@@ -1,9 +1,9 @@
 openapi: 3.1.1
 info:
-  title: Yore API
+  title: Velrod API
   version: 0.1.0
   description: >-
-    The contract between the Yore server and its clients. Server interfaces (Go) and client
+    The contract between the Velrod server and its clients. Server interfaces (Go) and client
     types (TypeScript) are generated from this file, so change the API here first.
   license:
     name: Apache 2.0
@@ -13,7 +13,7 @@ tags:
   - name: health
     description: Probes for process managers, container runtimes and load balancers.
   - name: machines
-    description: Machines Yore reaches over SSH, which become the nodes of its clusters.
+    description: Machines Velrod reaches over SSH, which become the nodes of its clusters.
 
 paths:
   /healthz:
@@ -62,7 +62,7 @@ paths:
       operationId: listMachines
       tags: [machines]
       summary: List machines
-      description: Every machine Yore knows about, oldest first.
+      description: Every machine Velrod knows about, oldest first.
       responses:
         '200':
           description: The machines.
@@ -75,7 +75,7 @@ paths:
       tags: [machines]
       summary: Add a machine
       description: >-
-        Records a machine for Yore to reach over SSH. Nothing connects to it yet. Host names
+        Records a machine for Velrod to reach over SSH. Nothing connects to it yet. Host names
         are stored in lowercase and IP addresses in their standard form, so the same machine
         can't be added twice under different spellings.
       requestBody:
@@ -114,7 +114,7 @@ components:
           examples: [control-plane-1]
         address:
           type: string
-          description: The host name or IP address Yore connects to over SSH.
+          description: The host name or IP address Velrod connects to over SSH.
           minLength: 1
           maxLength: 253
           examples: [203.0.113.10]
@@ -125,7 +125,7 @@ components:
           default: 22
         sshUser:
           type: string
-          description: The Linux user Yore logs in as. It needs passwordless sudo.
+          description: The Linux user Velrod logs in as. It needs passwordless sudo.
           pattern: '^[a-z_][a-z0-9_-]{0,31}$'
           examples: [root]
 

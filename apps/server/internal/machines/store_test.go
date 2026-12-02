@@ -4,10 +4,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/darseen/yore/apps/server/internal/database/databasetest"
+	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
 )
 
-// Runs only when YORE_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestStoreCreateAndList(t *testing.T) {
 	store := NewStore(databasetest.NewMigrated(t))
 	ctx := t.Context()

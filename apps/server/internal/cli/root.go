@@ -1,4 +1,4 @@
-// Package cli defines the yore command and its subcommands.
+// Package cli defines the velrod command and its subcommands.
 package cli
 
 import (
@@ -12,8 +12,8 @@ import (
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "yore",
-		Short: "Yore is a self-hosted platform for creating and managing Kubernetes clusters and running apps on them",
+		Use:   "velrod",
+		Short: "Velrod is a self-hosted platform for creating and managing Kubernetes clusters and running apps on them",
 		// Print usage only for usage mistakes, not for runtime failures
 		SilenceUsage: true,
 	}

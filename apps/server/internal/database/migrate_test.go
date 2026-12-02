@@ -7,8 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/darseen/yore/apps/server/internal/database"
-	"github.com/darseen/yore/apps/server/internal/database/databasetest"
+	"github.com/darseen/velrod/apps/server/internal/database"
+	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
 )
 
 var migrationName = regexp.MustCompile(`^\d{5}_[a-z0-9_]+\.sql$`)
@@ -35,7 +35,7 @@ func TestMigrationsAreNumberedInSequence(t *testing.T) {
 	}
 }
 
-// Runs only when YORE_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestMigrationsApplyAndRollBack(t *testing.T) {
 	db := stdlib.OpenDBFromPool(databasetest.New(t))
 	t.Cleanup(func() { _ = db.Close() })

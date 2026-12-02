@@ -18,7 +18,7 @@ interface RouterContext {
 const sidebarDefaultOpen = !document.cookie.split('; ').includes('sidebar_state=false')
 
 export const Route = createRootRouteWithContext<RouterContext>()({
-  head: () => ({ meta: [{ title: 'Yore' }] }),
+  head: () => ({ meta: [{ title: 'Velrod' }] }),
   component: RootLayout,
   notFoundComponent: NotFound,
 })

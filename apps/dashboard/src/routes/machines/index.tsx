@@ -16,7 +16,7 @@ import {
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 export const Route = createFileRoute('/machines/')({
-  head: () => ({ meta: [{ title: 'Machines | Yore' }] }),
+  head: () => ({ meta: [{ title: 'Machines | Velrod' }] }),
   // Set after adding a machine, to confirm it on the list
   validateSearch: (search: Record<string, unknown>): { added?: string } => ({
     added: typeof search.added === 'string' ? search.added : undefined,
@@ -56,7 +56,7 @@ function MachinesPage() {
               <h2>No machines yet</h2>
             </EmptyTitle>
             <EmptyDescription>
-              Add the machines Yore will turn into cluster nodes. Yore reaches them over SSH.
+              Add the machines Velrod will turn into cluster nodes. Velrod reaches them over SSH.
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
@@ -143,7 +143,7 @@ function MachinesError({ error }: ErrorComponentProps) {
       <PageTitle>Machines</PageTitle>
       <div role="alert" className="flex max-w-2xl flex-col items-start gap-3 rounded-lg border border-destructive/40 p-4">
         <p className="font-medium">Couldn't load the machines.</p>
-        <p className="text-sm text-muted-foreground">Check that the Yore API is running, then try again.</p>
+        <p className="text-sm text-muted-foreground">Check that the Velrod API is running, then try again.</p>
         <p className="text-sm text-muted-foreground">
           Details: {error instanceof Error ? error.message : String(error)}
         </p>

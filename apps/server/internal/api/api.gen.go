@@ -44,7 +44,7 @@ type MachineList struct {
 
 // NewMachine defines model for NewMachine.
 type NewMachine struct {
-	// Address The host name or IP address Yore connects to over SSH.
+	// Address The host name or IP address Velrod connects to over SSH.
 	//
 	// Examples: 203.0.113.10
 	Address string `json:"address"`
@@ -55,7 +55,7 @@ type NewMachine struct {
 	Name    string `json:"name"`
 	SSHPort *int   `json:"sshPort,omitempty"`
 
-	// SSHUser The Linux user Yore logs in as. It needs passwordless sudo.
+	// SSHUser The Linux user Velrod logs in as. It needs passwordless sudo.
 	//
 	// Examples: root
 	SSHUser string `json:"sshUser"`

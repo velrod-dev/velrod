@@ -1,4 +1,4 @@
-// Package jobs runs Yore's background work on River, a job queue stored in Postgres.
+// Package jobs runs Velrod's background work on River, a job queue stored in Postgres.
 package jobs
 
 import (

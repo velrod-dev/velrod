@@ -12,8 +12,8 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivermigrate"
 
-	"github.com/darseen/yore/apps/server/internal/database/databasetest"
-	"github.com/darseen/yore/apps/server/internal/database/migrations"
+	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
+	"github.com/darseen/velrod/apps/server/internal/database/migrations"
 )
 
 // River's migration SQL marks where the schema prefix goes; the exported files fill in "river."
@@ -74,7 +74,7 @@ type testWorker struct {
 
 func (testWorker) Work(context.Context, *river.Job[testArgs]) error { return nil }
 
-// Runs only when YORE_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestJobRunsOnMigratedSchema(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	ctx := t.Context()

@@ -1,17 +1,17 @@
 {
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
-  "name": "@yore/server",
+  "name": "@velrod/server",
   "targets": {
     "serve": {
       "options": {
-        "main": "cmd/yore/main.go",
+        "main": "cmd/velrod/main.go",
         "args": ["api"]
       }
     },
     "migrate": {
       "executor": "@naxodev/gonx:serve",
       "options": {
-        "main": "cmd/yore/main.go",
+        "main": "cmd/velrod/main.go",
         "args": ["migrate", "up"]
       }
     },

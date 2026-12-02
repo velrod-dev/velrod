@@ -1,4 +1,4 @@
--- Machines Yore reaches over SSH, which become the nodes of the clusters it builds.
+-- Machines Velrod reaches over SSH, which become the nodes of the clusters it builds.
 
 -- +goose Up
 CREATE TABLE machines (

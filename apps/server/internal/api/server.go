@@ -1,4 +1,4 @@
-// Package api serves Yore's HTTP API, as described by packages/api/openapi.yaml.
+// Package api serves Velrod's HTTP API, as described by packages/api/openapi.yaml.
 package api
 
 import (
@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/darseen/yore/apps/server/internal/machines"
+	"github.com/darseen/velrod/apps/server/internal/machines"
 )
 
 const (
@@ -23,7 +23,7 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
-// MachineStore stores the machines Yore reaches over SSH.
+// MachineStore stores the machines Velrod reaches over SSH.
 type MachineStore interface {
 	Create(ctx context.Context, n machines.New) (machines.Machine, error)
 	List(ctx context.Context) ([]machines.Machine, error)
@@ -108,11 +108,11 @@ func conflictField(err error) (FieldError, bool) {
 
 func toAPIMachine(m machines.Machine) Machine {
 	return Machine{
-		ID:        m.ID,
-		Name:      m.Name,
-		Address:   m.Address,
-		SSHPort:   m.SSHPort,
-		SSHUser:   m.SSHUser,
+		ID:      m.ID,
+		Name:    m.Name,
+		Address: m.Address,
+		SSHPort: m.SSHPort,
+		SSHUser: m.SSHUser,
 		// pgx returns times in the server's local zone; the API always speaks UTC
 		CreatedAt: m.CreatedAt.UTC(),
 	}

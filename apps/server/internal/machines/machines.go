@@ -1,4 +1,4 @@
-// Package machines keeps track of the machines Yore reaches over SSH.
+// Package machines keeps track of the machines Velrod reaches over SSH.
 package machines
 
 import (
@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// Machine is a machine Yore knows how to reach.
+// Machine is a machine Velrod knows how to reach.
 type Machine struct {
 	ID        uuid.UUID
 	Name      string

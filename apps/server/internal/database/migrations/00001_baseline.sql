@@ -1,4 +1,4 @@
--- Starting point of Yore's schema history; tables arrive in later migrations.
+-- Starting point of Velrod's schema history; tables arrive in later migrations.
 
 -- +goose Up
 

@@ -2,7 +2,7 @@ import { defineConfig } from 'orval'
 
 // Generates the typed API client and TanStack Query helpers from the shared contract
 export default defineConfig({
-  yore: {
+  velrod: {
     input: { target: '../../packages/api/openapi.yaml' },
     output: {
       mode: 'single',

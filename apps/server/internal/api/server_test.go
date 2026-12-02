@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/darseen/yore/apps/server/internal/machines"
+	"github.com/darseen/velrod/apps/server/internal/machines"
 )
 
 type fakePinger struct{ err error }
@@ -107,7 +107,7 @@ func TestReadyz(t *testing.T) {
 type failingServer struct{ server }
 
 func (*failingServer) GetLiveness(context.Context, GetLivenessRequestObject) (GetLivenessResponseObject, error) {
-	return nil, errors.New("password authentication failed for user yore")
+	return nil, errors.New("password authentication failed for user velrod")
 }
 
 func TestHandlerErrorsDoNotReachClients(t *testing.T) {

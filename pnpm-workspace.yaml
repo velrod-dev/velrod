@@ -3,6 +3,7 @@ packages:
   - "packages/*"
 
 allowBuilds:
+  esbuild: false
   nx: true
   tree-sitter-go: false
 

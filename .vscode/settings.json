@@ -1,6 +1,7 @@
 {
   "files.readonlyInclude": {
-    "**/routeTree.gen.ts": true
+    "**/*.gen.ts": true,
+    "**/*.gen.go": true
   },
   "files.watcherExclude": {
     "**/routeTree.gen.ts": true

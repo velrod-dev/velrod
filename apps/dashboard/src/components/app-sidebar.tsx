@@ -10,6 +10,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
+  SidebarTrigger,
   useSidebar,
 } from '@/components/ui/sidebar'
 
@@ -25,34 +26,32 @@ export function AppSidebar() {
   const closeDrawer = () => setOpenMobile(false)
 
   return (
-    <Sidebar collapsible="icon">
-      <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              size="lg"
-              tooltip="Velrod"
-              render={<Link to="/" activeOptions={{ exact: true }} onClick={closeDrawer} />}
-            >
-              <span className="flex size-8 shrink-0 items-center justify-center">
-                {/* The menu button sizes every nested svg to size-4; the logo keeps the full slot */}
-                <VelrodLogo className="size-8!" />
-              </span>
-              <span className="font-semibold">Velrod</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+    <Sidebar variant="inset" collapsible="icon">
+      <SidebarHeader className="flex-row items-center justify-between px-1 py-1.5 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:px-2">
+        <Link
+          to="/"
+          onClick={closeDrawer}
+          className="flex h-8 min-w-0 items-center gap-2 rounded-md px-1 outline-hidden ring-sidebar-ring focus-visible:ring-2 group-data-[collapsible=icon]:w-8 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+        >
+          <VelrodLogo className="shrink-0" />
+          {/* Visually hidden, not removed, when collapsed: it stays the link's name */}
+          <span className="truncate text-[0.9375rem] font-semibold tracking-tight group-data-[collapsible=icon]:sr-only">
+            Velrod
+          </span>
+        </Link>
+        <SidebarTrigger className="text-muted-foreground" />
       </SidebarHeader>
       <SidebarContent>
         <nav aria-label="Primary">
-          <SidebarGroup>
-            <SidebarMenu>
+          <SidebarGroup className="px-0 group-data-[collapsible=icon]:px-2">
+            <SidebarMenu className="gap-0.5">
               {navItems.map((item) => (
                 <SidebarMenuItem key={item.to}>
                   <SidebarMenuButton
                     tooltip={item.title}
                     isActive={!!matchRoute({ to: item.to, fuzzy: true })}
                     render={<Link to={item.to} onClick={closeDrawer} />}
+                    className="px-3 text-muted-foreground"
                   >
                     <item.icon aria-hidden="true" />
                     <span>{item.title}</span>

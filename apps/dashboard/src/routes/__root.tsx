@@ -1,11 +1,17 @@
-import type { MouseEvent } from 'react'
+import type { CSSProperties, MouseEvent } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools'
-import { HeadContent, Link, Outlet, createRootRouteWithContext } from '@tanstack/react-router'
+import {
+  HeadContent,
+  Link,
+  Outlet,
+  createRootRouteWithContext,
+  rootRouteId,
+  useMatches,
+} from '@tanstack/react-router'
 import { TanStackRouterDevtools } from '@tanstack/react-router-devtools'
 import { AppSidebar } from '@/components/app-sidebar'
 import { ColorSchemeToggle } from '@/components/color-scheme-toggle'
-import { MAIN_CONTENT_ID, PageTitle } from '@/components/page-title'
 import { buttonVariants } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -13,6 +19,9 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 interface RouterContext {
   queryClient: QueryClient
 }
+
+// The skip link moves focus to the page's h1, so it must be programmatically focusable
+const MAIN_CONTENT_ID = 'main-content'
 
 // The sidebar saves its open state in this cookie; read it back so the choice survives reloads
 const sidebarDefaultOpen = !document.cookie.split('; ').includes('sidebar_state=false')
@@ -28,7 +37,21 @@ function skipToContent(event: MouseEvent<HTMLAnchorElement>) {
   document.getElementById(MAIN_CONTENT_ID)?.focus()
 }
 
+// Routes name their page in staticData.title, and the deepest one wins, so a dialog route keeps its page's title.
+// Only the root matches when no route does.
+function usePageTitle() {
+  return useMatches({
+    select: (matches) => {
+      const leaf = matches.at(-1)
+      if (!leaf || leaf.routeId === rootRouteId || leaf.status === 'notFound') return 'Page not found'
+      return matches.findLast((match) => match.staticData.title)?.staticData.title ?? 'Velrod'
+    },
+  })
+}
+
 function RootLayout() {
+  const title = usePageTitle()
+
   return (
     <>
       <HeadContent />
@@ -40,17 +63,26 @@ function RootLayout() {
         Skip to main content
       </a>
       <TooltipProvider>
-        <SidebarProvider defaultOpen={sidebarDefaultOpen}>
+        <SidebarProvider
+          defaultOpen={sidebarDefaultOpen}
+          style={{ '--sidebar-width': '13rem' } as CSSProperties}
+        >
           <AppSidebar />
-          <SidebarInset>
-            <header className="flex h-14 shrink-0 items-center gap-2 border-b px-4">
-              <SidebarTrigger />
-              <div className="ms-auto">
-                <ColorSchemeToggle />
+          <SidebarInset className="md:border md:shadow-none">
+            <main className="flex flex-1 flex-col">
+              <div className="flex h-11 shrink-0 items-center gap-2 border-b px-4">
+                {/* On phones the sidebar is a drawer, so its toggle lives here */}
+                <SidebarTrigger className="-ms-1.5 md:hidden" />
+                <h1 id={MAIN_CONTENT_ID} tabIndex={-1} className="truncate text-[0.9375rem] font-medium">
+                  {title}
+                </h1>
+                <ColorSchemeToggle className="ms-auto -me-1.5" />
               </div>
-            </header>
-            <main className="flex-1 p-6">
-              <Outlet />
+              <div className="flex-1 px-4 py-5">
+                <div className="mx-auto w-full max-w-5xl">
+                  <Outlet />
+                </div>
+              </div>
             </main>
           </SidebarInset>
         </SidebarProvider>
@@ -64,7 +96,6 @@ function RootLayout() {
 function NotFound() {
   return (
     <div className="flex flex-col items-start gap-4">
-      <PageTitle>Page not found</PageTitle>
       <p className="text-muted-foreground">The page you were looking for doesn't exist.</p>
       <Link to="/" className={buttonVariants()}>
         Back to clusters

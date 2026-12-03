@@ -21,6 +21,10 @@ declare module '@tanstack/react-router' {
   interface Register {
     router: typeof router
   }
+  // Shown as the page's h1 in the panel header
+  interface StaticDataRouteOption {
+    title?: string
+  }
 }
 
 createRoot(document.getElementById('root')!).render(

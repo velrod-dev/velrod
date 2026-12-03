@@ -1,7 +1,9 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/geist";
+@import "@fontsource-variable/dm-sans";
+@import "@fontsource-variable/geist-mono";
+@import "@fontsource/space-mono/400.css";
 
 /* Dark when the system is dark and light isn't pinned, or when dark is pinned via <meta name="color-scheme"> */
 @custom-variant dark {
@@ -23,7 +25,10 @@
 
 @theme inline {
   --font-heading: var(--font-sans);
-  --font-sans: 'Geist Variable', sans-serif;
+  --font-sans: 'DM Sans Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+  /* Column headings and other small labels */
+  --font-label: 'Space Mono', ui-monospace, monospace;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -32,6 +37,7 @@
   --color-sidebar-primary: var(--sidebar-primary);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar: var(--sidebar);
+  --color-table-header: var(--table-header);
   --color-chart-5: var(--chart-5);
   --color-chart-4: var(--chart-4);
   --color-chart-3: var(--chart-3);
@@ -89,7 +95,7 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
+  --radius: 0.25rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-primary: oklch(0.55 0.22 22);
@@ -98,6 +104,8 @@
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.708 0 0);
+  /* Table heading band; the light sidebar tone keeps muted text above 4.5:1 */
+  --table-header: var(--sidebar);
 
   /* Native UI (scrollbars, form controls) follows the system unless the meta pins a scheme */
   color-scheme: light dark;
@@ -140,6 +148,7 @@
     --sidebar-accent-foreground: oklch(0.985 0 0);
     --sidebar-border: oklch(1 0 0 / 10%);
     --sidebar-ring: oklch(0.556 0 0);
+    --table-header: var(--muted);
   }
 }
 
@@ -155,5 +164,7 @@
   }
   html {
     @apply font-sans;
+    /* DM Sans's from-font aspect, as a number so the fallback matches it while DM Sans loads; mono text inherits it */
+    font-size-adjust: 0.504;
   }
 }

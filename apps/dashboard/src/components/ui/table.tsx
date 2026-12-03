@@ -20,7 +20,11 @@ function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header"
-      className={cn("[&_tr]:border-b", className)}
+      // Opaque so a sticky header covers the rows scrolling under it
+      className={cn(
+        "bg-table-header [&_th]:font-label [&_th]:text-xs [&_th]:font-normal [&_th]:text-muted-foreground [&_tr]:border-b [&_tr]:hover:bg-transparent",
+        className
+      )}
       {...props}
     />
   )

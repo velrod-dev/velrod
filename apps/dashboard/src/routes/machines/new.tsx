@@ -5,13 +5,13 @@ import { useRef, useState, type ComponentProps, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { getListMachinesQueryKey, useCreateMachine } from '@/api/api.gen'
 import { ApiError } from '@/api/fetch'
-import { PageTitle } from '@/components/page-title'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 
 export const Route = createFileRoute('/machines/new')({
+  staticData: { title: 'Add machine' },
   head: () => ({ meta: [{ title: 'Add machine | Velrod' }] }),
   component: NewMachinePage,
 })
@@ -100,13 +100,10 @@ function NewMachinePage() {
 
   return (
     <div className="flex max-w-xl flex-col gap-6">
-      <div className="flex flex-col gap-2">
-        <PageTitle>Add machine</PageTitle>
-        <p className="text-muted-foreground">
-          Velrod reaches the machine over SSH. Nothing connects to it yet: checking the connection
-          comes when you use it in a cluster.
-        </p>
-      </div>
+      <p className="text-muted-foreground">
+        Velrod reaches the machine over SSH. Nothing connects to it yet: checking the connection
+        comes when you use it in a cluster.
+      </p>
 
       <form ref={formRef} method="post" onSubmit={onSubmit} className="flex flex-col gap-6">
         <p className="text-sm text-muted-foreground">All fields are required.</p>

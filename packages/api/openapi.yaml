@@ -12,10 +12,10 @@ info:
 tags:
   - name: health
     description: Probes for process managers, container runtimes and load balancers.
-  - name: machines
-    description: Machines Velrod reaches over SSH, which become the nodes of its clusters.
+  - name: nodes
+    description: The servers Velrod reaches over SSH and turns into Kubernetes nodes.
   - name: ssh-key
-    description: The SSH key pair Velrod logs in to machines with.
+    description: The SSH key pair Velrod logs in to nodes with.
 
 paths:
   /healthz:
@@ -59,40 +59,40 @@ paths:
                 type: string
                 examples: [database unavailable]
 
-  /api/v1/machines:
+  /api/v1/nodes:
     get:
-      operationId: listMachines
-      tags: [machines]
-      summary: List machines
-      description: Every machine Velrod knows about, oldest first.
+      operationId: listNodes
+      tags: [nodes]
+      summary: List nodes
+      description: Every node Velrod knows about, oldest first.
       responses:
         '200':
-          description: The machines.
+          description: The nodes.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/MachineList'
+                $ref: '#/components/schemas/NodeList'
     post:
-      operationId: createMachine
-      tags: [machines]
-      summary: Add a machine
+      operationId: createNode
+      tags: [nodes]
+      summary: Add a node
       description: >-
-        Records a machine for Velrod to reach over SSH. Nothing connects to it yet. Host names
-        are stored in lowercase and IP addresses in their standard form, so the same machine
+        Records a node for Velrod to reach over SSH. Nothing connects to it yet. Host names
+        are stored in lowercase and IP addresses in their standard form, so the same node
         can't be added twice under different spellings.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NewMachine'
+              $ref: '#/components/schemas/NewNode'
       responses:
         '201':
-          description: The machine was added.
+          description: The node was added.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Machine'
+                $ref: '#/components/schemas/Node'
         '400':
           $ref: '#/components/responses/BadRequest'
         '409':
@@ -104,8 +104,8 @@ paths:
       tags: [ssh-key]
       summary: Get Velrod's public SSH key
       description: >-
-        The public half of the key pair Velrod logs in to machines with. Add it to the
-        `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the
+        The public half of the key pair Velrod logs in to nodes with. Add it to the
+        `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the
         first time the API starts, and its private half never leaves the server.
       responses:
         '200':
@@ -117,7 +117,7 @@ paths:
 
 components:
   schemas:
-    NewMachine:
+    NewNode:
       type: object
       additionalProperties: false
       required: [name, address, sshUser]
@@ -144,11 +144,11 @@ components:
           default: 22
         sshUser:
           type: string
-          description: The Linux user Velrod logs in as. It needs passwordless sudo.
+          description: The Linux user Velrod logs in as. It must be root or have passwordless sudo.
           pattern: '^[a-z_][a-z0-9_-]{0,31}$'
           examples: [root]
 
-    Machine:
+    Node:
       type: object
       required: [id, name, address, sshPort, sshUser, createdAt]
       properties:
@@ -167,14 +167,14 @@ components:
           type: string
           format: date-time
 
-    MachineList:
+    NodeList:
       type: object
       required: [items]
       properties:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/Machine'
+            $ref: '#/components/schemas/Node'
 
     SSHKey:
       type: object
@@ -187,7 +187,7 @@ components:
         fingerprint:
           type: string
           description: >-
-            The SHA256 fingerprint, as `ssh-keygen -l` prints it, for checking that a machine
+            The SHA256 fingerprint, as `ssh-keygen -l` prints it, for checking that a node
             has the right key.
           examples: ['SHA256:Dv8zkQzYvPvEAqAlRo21cTAB9gDw/EiZzMY3Rx53qx4']
         createdAt:

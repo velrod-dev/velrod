@@ -1,4 +1,4 @@
-package machines
+package nodes
 
 import (
 	"errors"

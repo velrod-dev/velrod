@@ -9,7 +9,7 @@ export const Route = createFileRoute('/clusters/new')({
 function NewClusterPage() {
   return (
     <p className="max-w-2xl text-muted-foreground">
-      Velrod connects to your control plane machine over SSH, checks that it meets the
+      Velrod connects to your control plane node over SSH, checks that it meets the
       requirements, and bootstraps Kubernetes with kubeadm.
     </p>
   )

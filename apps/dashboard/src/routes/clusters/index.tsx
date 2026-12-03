@@ -27,7 +27,7 @@ function ClustersPage() {
           <h2>No clusters yet</h2>
         </EmptyTitle>
         <EmptyDescription>
-          Point Velrod at a machine it can reach over SSH. It checks the machine and bootstraps the
+          Point Velrod at a node it can reach over SSH. It checks the node and bootstraps the
           Kubernetes control plane for you.
         </EmptyDescription>
       </EmptyHeader>

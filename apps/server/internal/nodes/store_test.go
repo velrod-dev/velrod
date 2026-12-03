@@ -1,4 +1,4 @@
-package machines
+package nodes
 
 import (
 	"errors"
@@ -45,7 +45,7 @@ func TestStoreRejectsDuplicates(t *testing.T) {
 		want error
 	}{
 		{"same name", New{Name: "cp-1", Address: "10.0.0.9", SSHPort: 22, SSHUser: "root"}, ErrNameTaken},
-		// A different spelling of the same host must still count as the same machine
+		// A different spelling of the same host must still count as the same node
 		{"same address and port", New{Name: "cp-2", Address: "NODE1.example.com.", SSHPort: 22, SSHUser: "root"}, ErrAddressTaken},
 	}
 	for _, tt := range tests {

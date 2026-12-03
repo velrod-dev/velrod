@@ -1,5 +1,5 @@
-// Package machines keeps track of the machines Velrod reaches over SSH.
-package machines
+// Package nodes keeps track of the nodes Velrod reaches over SSH.
+package nodes
 
 import (
 	"net/netip"
@@ -10,8 +10,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// Machine is a machine Velrod knows how to reach.
-type Machine struct {
+// Node is a node Velrod knows how to reach.
+type Node struct {
 	ID        uuid.UUID
 	Name      string
 	Address   string
@@ -20,7 +20,7 @@ type Machine struct {
 	CreatedAt time.Time
 }
 
-// New is a machine as submitted, before it is checked and stored.
+// New is a node as submitted, before it is checked and stored.
 type New struct {
 	Name    string
 	Address string
@@ -34,7 +34,7 @@ type FieldError struct {
 	Message string
 }
 
-// ValidationError lists every invalid field of a submitted machine.
+// ValidationError lists every invalid field of a submitted node.
 type ValidationError struct {
 	Fields []FieldError
 }
@@ -44,17 +44,17 @@ func (e *ValidationError) Error() string {
 	for i, f := range e.Fields {
 		parts[i] = f.Field + " " + f.Message
 	}
-	return "invalid machine: " + strings.Join(parts, "; ")
+	return "invalid node: " + strings.Join(parts, "; ")
 }
 
 var (
-	// A DNS label (RFC 1123): machine names and each part of a host name follow it
+	// A DNS label (RFC 1123): node names and each part of a host name follow it
 	labelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	userRe  = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 )
 
 // normalize trims every field and writes the address in one canonical form, so the same
-// machine can't be stored twice under different spellings. It reports every invalid field.
+// node can't be stored twice under different spellings. It reports every invalid field.
 func (n New) normalize() (New, error) {
 	n.Name = strings.TrimSpace(n.Name)
 	n.Address = strings.TrimSpace(n.Address)
@@ -84,7 +84,7 @@ func (n New) normalize() (New, error) {
 // canonicalAddress accepts an IP address or an RFC 1123 host name and returns its standard form.
 func canonicalAddress(s string) (string, bool) {
 	if ip, err := netip.ParseAddr(s); err == nil {
-		// A zone (fe80::1%eth0) only means something on one host, so it can't identify a machine
+		// A zone (fe80::1%eth0) only means something on one host, so it can't identify a node
 		if ip.Zone() != "" {
 			return "", false
 		}

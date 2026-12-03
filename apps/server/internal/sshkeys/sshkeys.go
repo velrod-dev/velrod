@@ -1,5 +1,5 @@
-// Package sshkeys manages Velrod's own SSH key pair, which it logs in to machines with.
-// The public half goes into each machine's authorized_keys; the private half is stored
+// Package sshkeys manages Velrod's own SSH key pair, which it logs in to nodes with.
+// The public half goes into each node's authorized_keys; the private half is stored
 // encrypted and never leaves the server.
 package sshkeys
 

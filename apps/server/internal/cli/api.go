@@ -7,7 +7,7 @@ import (
 
 	"github.com/darseen/velrod/apps/server/internal/api"
 	"github.com/darseen/velrod/apps/server/internal/database"
-	"github.com/darseen/velrod/apps/server/internal/machines"
+	"github.com/darseen/velrod/apps/server/internal/nodes"
 	"github.com/darseen/velrod/apps/server/internal/secrets"
 	"github.com/darseen/velrod/apps/server/internal/sshkeys"
 )
@@ -47,7 +47,7 @@ func newAPICmd() *cobra.Command {
 				slog.Info("ssh key ready", "fingerprint", key.Fingerprint)
 			}
 
-			return api.Serve(cmd.Context(), addr, pool, machines.NewStore(pool), keys)
+			return api.Serve(cmd.Context(), addr, pool, nodes.NewStore(pool), keys)
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "address to listen on")

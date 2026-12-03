@@ -30,7 +30,7 @@ import type {
 
 import { apiFetch } from './fetch';
 import type { ErrorType } from './fetch';
-export interface NewMachine {
+export interface NewNode {
   /**
      * A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit.
      * @minLength 1
@@ -50,13 +50,13 @@ export interface NewMachine {
      */
   sshPort?: number;
   /**
-     * The Linux user Velrod logs in as. It needs passwordless sudo.
+     * The Linux user Velrod logs in as. It must be root or have passwordless sudo.
      * @pattern ^[a-z_][a-z0-9_-]{0,31}$
      */
   sshUser: string;
 }
 
-export interface Machine {
+export interface Node {
   id: string;
   name: string;
   address: string;
@@ -65,14 +65,14 @@ export interface Machine {
   createdAt: string;
 }
 
-export interface MachineList {
-  items: Machine[];
+export interface NodeList {
+  items: Node[];
 }
 
 export interface SSHKey {
   /** One line for an authorized_keys file. */
   publicKey: string;
-  /** The SHA256 fingerprint, as `ssh-keygen -l` prints it, for checking that a machine has the right key. */
+  /** The SHA256 fingerprint, as `ssh-keygen -l` prints it, for checking that a node has the right key. */
   fingerprint: string;
   createdAt: string;
 }
@@ -539,33 +539,33 @@ export function useGetReadinessSuspense<TData = Awaited<ReturnType<typeof getRea
 
 
 
-export type listMachinesResponse200 = {
-  data: MachineList
+export type listNodesResponse200 = {
+  data: NodeList
   status: 200
 }
 
-export type listMachinesResponseSuccess = (listMachinesResponse200) & {
+export type listNodesResponseSuccess = (listNodesResponse200) & {
   headers: Headers;
 };
 ;
 
-export type listMachinesResponse = (listMachinesResponseSuccess)
+export type listNodesResponse = (listNodesResponseSuccess)
 
-export const getListMachinesUrl = () => {
-
-
+export const getListNodesUrl = () => {
 
 
-  return `/api/v1/machines`
+
+
+  return `/api/v1/nodes`
 }
 
 /**
- * Every machine Velrod knows about, oldest first.
- * @summary List machines
+ * Every node Velrod knows about, oldest first.
+ * @summary List nodes
  */
-export const listMachines = async ( options?: Parameters<typeof apiFetch>[1]): Promise<listMachinesResponse> => {
+export const listNodes = async ( options?: Parameters<typeof apiFetch>[1]): Promise<listNodesResponse> => {
 
-  return apiFetch<listMachinesResponse>(getListMachinesUrl(),
+  return apiFetch<listNodesResponse>(getListNodesUrl(),
   {
     ...options,
     method: 'GET'
@@ -578,81 +578,81 @@ export const listMachines = async ( options?: Parameters<typeof apiFetch>[1]): P
 
 
 
-export const getListMachinesQueryKey = () => {
+export const getListNodesQueryKey = () => {
     return [
-    `/api/v1/machines`
+    `/api/v1/nodes`
     ] as const;
     }
 
 
-export const getListMachinesQueryOptions = <TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getListNodesQueryOptions = <TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
 
-  const queryKey =  queryOptions?.queryKey ?? getListMachinesQueryKey();
+  const queryKey =  queryOptions?.queryKey ?? getListNodesQueryKey();
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof listMachines>>> = ({ signal }) => listMachines({ signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listNodes>>> = ({ signal }) => listNodes({ signal, ...requestOptions });
 
 
 
 
 
-   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
 }
 
-export type ListMachinesQueryResult = NonNullable<Awaited<ReturnType<typeof listMachines>>>
-export type ListMachinesQueryError = ErrorType<unknown>
+export type ListNodesQueryResult = NonNullable<Awaited<ReturnType<typeof listNodes>>>
+export type ListNodesQueryError = ErrorType<unknown>
 
 
 /**
- * Every machine Velrod knows about, oldest first.
- * @summary List machines
+ * Every node Velrod knows about, oldest first.
+ * @summary List nodes
  */
-export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
-  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>> & Pick<
+export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
-          Awaited<ReturnType<typeof listMachines>>,
+          Awaited<ReturnType<typeof listNodes>>,
           TError,
-          Awaited<ReturnType<typeof listMachines>>
+          Awaited<ReturnType<typeof listNodes>>
         > , 'initialData'
       >, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every machine Velrod knows about, oldest first.
- * @summary List machines
+ * Every node Velrod knows about, oldest first.
+ * @summary List nodes
  */
-export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
-  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>> & Pick<
+export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
-          Awaited<ReturnType<typeof listMachines>>,
+          Awaited<ReturnType<typeof listNodes>>,
           TError,
-          Awaited<ReturnType<typeof listMachines>>
+          Awaited<ReturnType<typeof listNodes>>
         > , 'initialData'
       >, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every machine Velrod knows about, oldest first.
- * @summary List machines
+ * Every node Velrod knows about, oldest first.
+ * @summary List nodes
  */
-export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
-  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every machine Velrod knows about, oldest first.
- * @summary List machines
+ * Every node Velrod knows about, oldest first.
+ * @summary List nodes
  */
-export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
-  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
-  const queryOptions = getListMachinesQueryOptions(options)
+  const queryOptions = getListNodesQueryOptions(options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 
@@ -664,62 +664,62 @@ export function useListMachines<TData = Awaited<ReturnType<typeof listMachines>>
 
 
 
-export const getListMachinesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getListNodesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
 
-  const queryKey =  queryOptions?.queryKey ?? getListMachinesQueryKey();
+  const queryKey =  queryOptions?.queryKey ?? getListNodesQueryKey();
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof listMachines>>> = ({ signal }) => listMachines({ signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listNodes>>> = ({ signal }) => listNodes({ signal, ...requestOptions });
 
 
 
 
 
-   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
 }
 
-export type ListMachinesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listMachines>>>
-export type ListMachinesSuspenseQueryError = ErrorType<unknown>
+export type ListNodesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listNodes>>>
+export type ListNodesSuspenseQueryError = ErrorType<unknown>
 
 
 /**
- * Every machine Velrod knows about, oldest first.
- * @summary List machines
+ * Every node Velrod knows about, oldest first.
+ * @summary List nodes
  */
-export function useListMachinesSuspense<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
-  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every machine Velrod knows about, oldest first.
- * @summary List machines
+ * Every node Velrod knows about, oldest first.
+ * @summary List nodes
  */
-export function useListMachinesSuspense<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
-  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every machine Velrod knows about, oldest first.
- * @summary List machines
+ * Every node Velrod knows about, oldest first.
+ * @summary List nodes
  */
-export function useListMachinesSuspense<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
-  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every machine Velrod knows about, oldest first.
- * @summary List machines
+ * Every node Velrod knows about, oldest first.
+ * @summary List nodes
  */
-export function useListMachinesSuspense<TData = Awaited<ReturnType<typeof listMachines>>, TError = ErrorType<unknown>>(
-  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listMachines>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
-  const queryOptions = getListMachinesSuspenseQueryOptions(options)
+  const queryOptions = getListNodesSuspenseQueryOptions(options)
 
   const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 
@@ -732,50 +732,50 @@ export function useListMachinesSuspense<TData = Awaited<ReturnType<typeof listMa
 
 
 
-export type createMachineResponse201 = {
-  data: Machine
+export type createNodeResponse201 = {
+  data: Node
   status: 201
 }
 
-export type createMachineResponse400 = {
+export type createNodeResponse400 = {
   data: BadRequestResponse
   status: 400
 }
 
-export type createMachineResponse409 = {
+export type createNodeResponse409 = {
   data: ConflictResponse
   status: 409
 }
 
-export type createMachineResponseSuccess = (createMachineResponse201) & {
+export type createNodeResponseSuccess = (createNodeResponse201) & {
   headers: Headers;
 };
-export type createMachineResponseError = (createMachineResponse400 | createMachineResponse409) & {
+export type createNodeResponseError = (createNodeResponse400 | createNodeResponse409) & {
   headers: Headers;
 };
 
-export type createMachineResponse = (createMachineResponseSuccess | createMachineResponseError)
+export type createNodeResponse = (createNodeResponseSuccess | createNodeResponseError)
 
-export const getCreateMachineUrl = () => {
-
-
+export const getCreateNodeUrl = () => {
 
 
-  return `/api/v1/machines`
+
+
+  return `/api/v1/nodes`
 }
 
 /**
- * Records a machine for Velrod to reach over SSH. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same machine can't be added twice under different spellings.
- * @summary Add a machine
+ * Records a node for Velrod to reach over SSH. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings.
+ * @summary Add a node
  */
-export const createMachine = async (newMachine: NewMachine, options?: Parameters<typeof apiFetch>[1]): Promise<createMachineResponse> => {
+export const createNode = async (newNode: NewNode, options?: Parameters<typeof apiFetch>[1]): Promise<createNodeResponse> => {
 
-  return apiFetch<createMachineResponse>(getCreateMachineUrl(),
+  return apiFetch<createNodeResponse>(getCreateNodeUrl(),
   {
     ...options,
     method: 'POST',
     headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
-    body: JSON.stringify(newMachine)
+    body: JSON.stringify(newNode)
   }
 );}
 
@@ -783,13 +783,13 @@ export const createMachine = async (newMachine: NewMachine, options?: Parameters
 
 
 
-export const getCreateMachineMutationKey = () => ['createMachine'] as const;
+export const getCreateNodeMutationKey = () => ['createNode'] as const;
 
-export const getCreateMachineMutationOptions = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMachine>>, TError,CreateMachineMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
-): UseMutationOptions<Awaited<ReturnType<typeof createMachine>>, TError,CreateMachineMutationVariables, TContext> => {
+export const getCreateNodeMutationOptions = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createNode>>, TError,CreateNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createNode>>, TError,CreateNodeMutationVariables, TContext> => {
 
-const mutationKey = getCreateMachineMutationKey();
+const mutationKey = getCreateNodeMutationKey();
 const {mutation: mutationOptions, request: requestOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -799,10 +799,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createMachine>>, CreateMachineMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createNode>>, CreateNodeMutationVariables> = (props) => {
           const {data} = props ?? {};
 
-          return  createMachine(data,requestOptions)
+          return  createNode(data,requestOptions)
         }
 
 
@@ -812,24 +812,24 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
   return  { mutationFn, ...mutationOptions }}
 
-    export type CreateMachineMutationResult = NonNullable<Awaited<ReturnType<typeof createMachine>>>
-    export type CreateMachineMutationBody = NewMachine
-    export type CreateMachineMutationError = ErrorType<BadRequestResponse | ConflictResponse>
-    export type CreateMachineMutationVariables = {data: NewMachine}
+    export type CreateNodeMutationResult = NonNullable<Awaited<ReturnType<typeof createNode>>>
+    export type CreateNodeMutationBody = NewNode
+    export type CreateNodeMutationError = ErrorType<BadRequestResponse | ConflictResponse>
+    export type CreateNodeMutationVariables = {data: NewNode}
 
     /**
- * Records a machine for Velrod to reach over SSH. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same machine can't be added twice under different spellings.
- * @summary Add a machine
+ * Records a node for Velrod to reach over SSH. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings.
+ * @summary Add a node
  */
-export const useCreateMachine = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMachine>>, TError,CreateMachineMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+export const useCreateNode = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createNode>>, TError,CreateNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
-        Awaited<ReturnType<typeof createMachine>>,
+        Awaited<ReturnType<typeof createNode>>,
         TError,
-        CreateMachineMutationVariables,
+        CreateNodeMutationVariables,
         TContext
       > => {
-      return useMutation(getCreateMachineMutationOptions(options), queryClient);
+      return useMutation(getCreateNodeMutationOptions(options), queryClient);
     }
 
 export type getSSHKeyResponse200 = {
@@ -853,7 +853,7 @@ export const getGetSSHKeyUrl = () => {
 }
 
 /**
- * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
 export const getSSHKey = async ( options?: Parameters<typeof apiFetch>[1]): Promise<getSSHKeyResponse> => {
@@ -901,7 +901,7 @@ export type GetSSHKeyQueryError = ErrorType<unknown>
 
 
 /**
- * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
 export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
@@ -915,7 +915,7 @@ export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TErr
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
 export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
@@ -929,7 +929,7 @@ export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TErr
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
 export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
@@ -937,7 +937,7 @@ export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TErr
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
 export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
@@ -980,7 +980,7 @@ export type GetSSHKeySuspenseQueryError = ErrorType<unknown>
 
 
 /**
- * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
 export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
@@ -988,7 +988,7 @@ export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
 export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
@@ -996,7 +996,7 @@ export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
 export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
@@ -1004,7 +1004,7 @@ export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
 export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(

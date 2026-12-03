@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/darseen/velrod/apps/server/internal/machines"
+	"github.com/darseen/velrod/apps/server/internal/nodes"
 	"github.com/darseen/velrod/apps/server/internal/sshkeys"
 )
 
@@ -23,20 +23,20 @@ type fakePinger struct{ err error }
 func (f fakePinger) Ping(context.Context) error { return f.err }
 
 type fakeStore struct {
-	created   machines.New
+	created   nodes.New
 	createErr error
-	list      []machines.Machine
+	list      []nodes.Node
 }
 
-func (f *fakeStore) Create(_ context.Context, n machines.New) (machines.Machine, error) {
+func (f *fakeStore) Create(_ context.Context, n nodes.New) (nodes.Node, error) {
 	f.created = n
 	if f.createErr != nil {
-		return machines.Machine{}, f.createErr
+		return nodes.Node{}, f.createErr
 	}
-	return machines.Machine{ID: uuid.New(), Name: n.Name, Address: n.Address, SSHPort: n.SSHPort, SSHUser: n.SSHUser, CreatedAt: time.Now()}, nil
+	return nodes.Node{ID: uuid.New(), Name: n.Name, Address: n.Address, SSHPort: n.SSHPort, SSHUser: n.SSHUser, CreatedAt: time.Now()}, nil
 }
 
-func (f *fakeStore) List(context.Context) ([]machines.Machine, error) { return f.list, nil }
+func (f *fakeStore) List(context.Context) ([]nodes.Node, error) { return f.list, nil }
 
 type fakeKeys struct {
 	key sshkeys.Key
@@ -132,14 +132,14 @@ func TestHandlerErrorsDoNotReachClients(t *testing.T) {
 	}
 }
 
-func TestListMachines(t *testing.T) {
+func TestListNodes(t *testing.T) {
 	// A server in UTC+3 must still answer in UTC
 	created := time.Date(2026, 12, 2, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
-	store := &fakeStore{list: []machines.Machine{
+	store := &fakeStore{list: []nodes.Node{
 		{ID: uuid.New(), Name: "cp-1", Address: "10.0.0.1", SSHPort: 22, SSHUser: "root", CreatedAt: created},
 		{ID: uuid.New(), Name: "worker-1", Address: "10.0.0.2", SSHPort: 2222, SSHUser: "admin", CreatedAt: created},
 	}}
-	rec := do(t, NewHandler(fakePinger{}, store, fakeKeys{}), http.MethodGet, "/api/v1/machines", "")
+	rec := do(t, NewHandler(fakePinger{}, store, fakeKeys{}), http.MethodGet, "/api/v1/nodes", "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -155,7 +155,7 @@ func TestListMachines(t *testing.T) {
 	}
 	for _, key := range []string{"id", "name", "address", "sshPort", "sshUser", "createdAt"} {
 		if _, ok := got.Items[0][key]; !ok {
-			t.Errorf("machine is missing %q: %v", key, got.Items[0])
+			t.Errorf("node is missing %q: %v", key, got.Items[0])
 		}
 	}
 	if got.Items[0]["createdAt"] != "2026-12-02T07:00:00Z" {
@@ -163,17 +163,17 @@ func TestListMachines(t *testing.T) {
 	}
 }
 
-func TestListMachinesEmptyIsAnArray(t *testing.T) {
-	rec := do(t, NewHandler(fakePinger{}, &fakeStore{}, fakeKeys{}), http.MethodGet, "/api/v1/machines", "")
+func TestListNodesEmptyIsAnArray(t *testing.T) {
+	rec := do(t, NewHandler(fakePinger{}, &fakeStore{}, fakeKeys{}), http.MethodGet, "/api/v1/nodes", "")
 
 	if body := strings.TrimSpace(rec.Body.String()); body != `{"items":[]}` {
 		t.Fatalf("body = %s, want {\"items\":[]}", body)
 	}
 }
 
-func TestCreateMachineDefaultsThePort(t *testing.T) {
+func TestCreateNodeDefaultsThePort(t *testing.T) {
 	store := &fakeStore{}
-	rec := do(t, NewHandler(fakePinger{}, store, fakeKeys{}), http.MethodPost, "/api/v1/machines",
+	rec := do(t, NewHandler(fakePinger{}, store, fakeKeys{}), http.MethodPost, "/api/v1/nodes",
 		`{"name":"cp-1","address":"10.0.0.1","sshUser":"root"}`)
 
 	if rec.Code != http.StatusCreated {
@@ -182,16 +182,16 @@ func TestCreateMachineDefaultsThePort(t *testing.T) {
 	if store.created.SSHPort != 22 {
 		t.Fatalf("SSH port = %d, want the default 22", store.created.SSHPort)
 	}
-	var m Machine
+	var m Node
 	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
 		t.Fatal(err)
 	}
 	if m.Name != "cp-1" || m.SSHPort != 22 {
-		t.Fatalf("machine = %+v", m)
+		t.Fatalf("node = %+v", m)
 	}
 }
 
-func TestCreateMachineErrors(t *testing.T) {
+func TestCreateNodeErrors(t *testing.T) {
 	tests := []struct {
 		name       string
 		body       string
@@ -203,25 +203,25 @@ func TestCreateMachineErrors(t *testing.T) {
 		{
 			name:       "invalid fields",
 			body:       `{"name":"CP","address":"x","sshUser":"root"}`,
-			storeErr:   &machines.ValidationError{Fields: []machines.FieldError{{Field: "name", Message: "bad"}, {Field: "sshPort", Message: "bad"}}},
+			storeErr:   &nodes.ValidationError{Fields: []nodes.FieldError{{Field: "name", Message: "bad"}, {Field: "sshPort", Message: "bad"}}},
 			wantStatus: http.StatusBadRequest,
-			wantTitle:  "Invalid machine",
+			wantTitle:  "Invalid node",
 			wantFields: []string{"name", "sshPort"},
 		},
 		{
 			name:       "name taken",
 			body:       `{"name":"cp-1","address":"10.0.0.1","sshUser":"root"}`,
-			storeErr:   machines.ErrNameTaken,
+			storeErr:   nodes.ErrNameTaken,
 			wantStatus: http.StatusConflict,
-			wantTitle:  "Machine already exists",
+			wantTitle:  "Node already exists",
 			wantFields: []string{"name"},
 		},
 		{
 			name:       "address taken",
 			body:       `{"name":"cp-2","address":"10.0.0.1","sshUser":"root"}`,
-			storeErr:   machines.ErrAddressTaken,
+			storeErr:   nodes.ErrAddressTaken,
 			wantStatus: http.StatusConflict,
-			wantTitle:  "Machine already exists",
+			wantTitle:  "Node already exists",
 			wantFields: []string{"address"},
 		},
 		{
@@ -233,7 +233,7 @@ func TestCreateMachineErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := do(t, NewHandler(fakePinger{}, &fakeStore{createErr: tt.storeErr}, fakeKeys{}), http.MethodPost, "/api/v1/machines", tt.body)
+			rec := do(t, NewHandler(fakePinger{}, &fakeStore{createErr: tt.storeErr}, fakeKeys{}), http.MethodPost, "/api/v1/nodes", tt.body)
 
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tt.wantStatus, rec.Body.String())

@@ -16,7 +16,7 @@ import {
 
 const navItems = [
   { title: 'Clusters', to: '/clusters', icon: NetworkIcon },
-  { title: 'Machines', to: '/machines', icon: ServerIcon },
+  { title: 'Nodes', to: '/nodes', icon: ServerIcon },
 ] as const
 
 export function AppSidebar() {

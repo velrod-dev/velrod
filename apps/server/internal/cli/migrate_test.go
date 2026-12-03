@@ -12,7 +12,7 @@ func TestWriteStatus(t *testing.T) {
 	appliedAt := time.Date(2026, 12, 1, 15, 4, 5, 0, time.Local)
 	statuses := []*goose.MigrationStatus{
 		{Source: &goose.Source{Path: "00001_baseline.sql", Version: 1}, State: goose.StateApplied, AppliedAt: appliedAt},
-		{Source: &goose.Source{Path: "00002_create_machines.sql", Version: 2}, State: goose.StatePending},
+		{Source: &goose.Source{Path: "00002_create_nodes.sql", Version: 2}, State: goose.StatePending},
 	}
 
 	var out strings.Builder
@@ -21,9 +21,9 @@ func TestWriteStatus(t *testing.T) {
 	}
 
 	want := "" +
-		"MIGRATION                  STATE    APPLIED AT\n" +
-		"00001_baseline.sql         applied  2026-12-01 15:04:05\n" +
-		"00002_create_machines.sql  pending  -\n"
+		"MIGRATION               STATE    APPLIED AT\n" +
+		"00001_baseline.sql      applied  2026-12-01 15:04:05\n" +
+		"00002_create_nodes.sql  pending  -\n"
 	if out.String() != want {
 		t.Fatalf("output:\n%s\nwant:\n%s", out.String(), want)
 	}

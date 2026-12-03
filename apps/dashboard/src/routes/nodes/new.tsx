@@ -11,8 +11,8 @@ import { useRef, useState, type ComponentProps, type FormEvent, type RefObject }
 import { flushSync } from 'react-dom'
 import {
   getGetSSHKeySuspenseQueryOptions,
-  getListMachinesQueryKey,
-  useCreateMachine,
+  getListNodesQueryKey,
+  useCreateNode,
   useGetSSHKeySuspense,
 } from '@/api/api.gen'
 import { ApiError } from '@/api/fetch'
@@ -33,18 +33,18 @@ import { Input } from '@/components/ui/input'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 
-// A dialog over the machines list; as a route, Back closes it and a reload keeps it open
-export const Route = createFileRoute('/machines/new')({
-  head: () => ({ meta: [{ title: 'Add machine | Velrod' }] }),
+// A dialog over the nodes list; as a route, Back closes it and a reload keeps it open
+export const Route = createFileRoute('/nodes/new')({
+  head: () => ({ meta: [{ title: 'Add node | Velrod' }] }),
   // The key is created once when the API first starts, so it never goes stale
   loader: ({ context }) =>
     context.queryClient.query({ ...getGetSSHKeySuspenseQueryOptions(), staleTime: 'static' }),
-  errorComponent: NewMachineError,
-  component: NewMachineDialog,
+  errorComponent: NewNodeError,
+  component: NewNodeDialog,
 })
 
 const description =
-  'Velrod reaches the machine over SSH. Nothing connects to it yet: checking the connection comes when you use it in a cluster.'
+  'Velrod reaches the node over SSH. Nothing connects to it yet: checking the connection comes when you use it in a cluster.'
 
 // Open while the route is; closing plays the exit animation, then leaves. Leaving steps back to the list, so Back
 // there doesn't reopen the dialog; opened by a fresh load, the dialog replaces itself with the list instead.
@@ -59,9 +59,9 @@ function useRouteDialog() {
 
   const leave = () => {
     const name = added.current
-    if (name !== undefined) void navigate({ to: '/machines', search: { added: name }, replace: true, resetScroll: false })
+    if (name !== undefined) void navigate({ to: '/nodes', search: { added: name }, replace: true, resetScroll: false })
     else if (canGoBack) router.history.back()
-    else void navigate({ to: '/machines', replace: true, resetScroll: false })
+    else void navigate({ to: '/nodes', replace: true, resetScroll: false })
   }
 
   return {
@@ -75,7 +75,7 @@ function useRouteDialog() {
       disablePointerDismissal: true,
     },
     contentProps: {
-      // Back to what opened the dialog; if that is gone (the first machine replaces the empty state) or the dialog
+      // Back to what opened the dialog; if that is gone (the first node replaces the empty state) or the dialog
       // opened with the page, to the page title, so focus doesn't fall to the top of the document
       finalFocus: () =>
         opener instanceof HTMLElement && opener !== document.body && opener.isConnected
@@ -92,7 +92,7 @@ function useRouteDialog() {
 // The dialog over the list, laid out so the fields scroll between a fixed header and an always visible footer
 const contentClass = 'max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto overscroll-contain p-0 sm:max-w-xl'
 
-function NewMachineDialog() {
+function NewNodeDialog() {
   const { rootProps, contentProps, closeAfterAdding } = useRouteDialog()
   const nameRef = useRef<HTMLInputElement>(null)
 
@@ -100,22 +100,22 @@ function NewMachineDialog() {
     <Dialog {...rootProps}>
       <DialogContent {...contentProps} initialFocus={nameRef} className={contentClass}>
         <DialogHeader className="px-5 pt-5 pe-12">
-          <DialogTitle>Add machine</DialogTitle>
+          <DialogTitle>Add node</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <AddMachineForm nameRef={nameRef} onAdded={closeAfterAdding} />
+        <AddNodeForm nameRef={nameRef} onAdded={closeAfterAdding} />
       </DialogContent>
     </Dialog>
   )
 }
 
-function NewMachineError({ error }: ErrorComponentProps) {
+function NewNodeError({ error }: ErrorComponentProps) {
   const { rootProps, contentProps } = useRouteDialog()
   return (
     <Dialog {...rootProps}>
       <DialogContent {...contentProps} className="sm:max-w-xl">
         <DialogHeader className="pe-8">
-          <DialogTitle>Add machine</DialogTitle>
+          <DialogTitle>Add node</DialogTitle>
         </DialogHeader>
         <LoadError title="Couldn't load Velrod's SSH key." error={error} />
       </DialogContent>
@@ -143,7 +143,7 @@ const identifierInput = {
 } as const
 
 // Its own component so its effects run once the dialog's portal has mounted the form
-function AddMachineForm({
+function AddNodeForm({
   nameRef,
   onAdded,
 }: {
@@ -151,7 +151,7 @@ function AddMachineForm({
   onAdded: (name?: string) => void
 }) {
   const queryClient = useQueryClient()
-  const createMachine = useCreateMachine()
+  const createNode = useCreateNode()
   const formRef = useRef<HTMLFormElement>(null)
   const announcerRef = useRef<HTMLDivElement>(null)
   useFieldValidity(formRef, announcerRef)
@@ -173,7 +173,7 @@ function AddMachineForm({
     const values = new FormData(form)
     setFormError(undefined)
 
-    createMachine.mutate(
+    createNode.mutate(
       {
         data: {
           name: String(values.get('name')),
@@ -184,7 +184,7 @@ function AddMachineForm({
       },
       {
         onSuccess: async (res) => {
-          await queryClient.invalidateQueries({ queryKey: getListMachinesQueryKey() })
+          await queryClient.invalidateQueries({ queryKey: getListNodesQueryKey() })
           onAdded(res.status === 201 ? res.data.name : undefined)
         },
         onError: (err) => {
@@ -270,7 +270,7 @@ function AddMachineForm({
             <div role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/40 p-3 text-sm">
               <CircleAlertIcon role="img" aria-label="Error" className="mt-0.5 size-4 shrink-0 text-destructive" />
               <div className="flex flex-col gap-1">
-                <p className="font-medium">Couldn't add the machine.</p>
+                <p className="font-medium">Couldn't add the node.</p>
                 <p className="text-muted-foreground">Details: {formError}</p>
               </div>
             </div>
@@ -281,8 +281,8 @@ function AddMachineForm({
         <DialogFooter className="sticky bottom-0 m-0 bg-popover px-5 py-3">
           <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
           {/* Disabled only while a valid submission is in flight, to prevent double posts */}
-          <Button type="submit" disabled={createMachine.isPending}>
-            {createMachine.isPending ? 'Adding machine…' : 'Add machine'}
+          <Button type="submit" disabled={createNode.isPending}>
+            {createNode.isPending ? 'Adding node…' : 'Add node'}
           </Button>
         </DialogFooter>
       </form>
@@ -310,7 +310,7 @@ function SSHKeySection() {
           Authorize Velrod's SSH key
         </h3>
         <p className="text-sm text-muted-foreground">
-          Velrod logs in with its own key. On the machine, run this as the SSH user you enter below:
+          Velrod logs in with its own key. On the node, run this as the SSH user you enter below:
         </p>
       </div>
       <CodeBlock text={command} copyLabel="Copy command" />
@@ -353,7 +353,7 @@ type FormFieldProps = {
 } & Omit<ComponentProps<typeof Input>, 'name' | 'id'>
 
 function FormField({ name, hint, constraintMessage, serverError, onEdit, ...inputProps }: FormFieldProps) {
-  const id = `machine-${name}`
+  const id = `node-${name}`
   const message = serverError ?? constraintMessage
   return (
     <Field>

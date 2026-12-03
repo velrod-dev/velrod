@@ -136,7 +136,7 @@ func TestEnsureFailsWithADifferentEncryptionKey(t *testing.T) {
 	if !errors.Is(err, secrets.ErrDecrypt) || !strings.Contains(err.Error(), secrets.KeyEnv) {
 		t.Fatalf("Ensure with another key: err = %v, want ErrDecrypt naming %s", err, secrets.KeyEnv)
 	}
-	// The existing key must survive; making a new one would lock Velrod out of every machine
+	// The existing key must survive; making a new one would lock Velrod out of every node
 	assertRowCount(t, pool, 1)
 }
 

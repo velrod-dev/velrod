@@ -27,23 +27,8 @@ type FieldError struct {
 	Message string `json:"message"`
 }
 
-// Machine defines model for Machine.
-type Machine struct {
-	Address   string             `json:"address"`
-	CreatedAt time.Time          `json:"createdAt"`
-	ID        openapi_types.UUID `json:"id"`
-	Name      string             `json:"name"`
-	SSHPort   int                `json:"sshPort"`
-	SSHUser   string             `json:"sshUser"`
-}
-
-// MachineList defines model for MachineList.
-type MachineList struct {
-	Items []Machine `json:"items"`
-}
-
-// NewMachine defines model for NewMachine.
-type NewMachine struct {
+// NewNode defines model for NewNode.
+type NewNode struct {
 	// Address The host name or IP address Velrod connects to over SSH.
 	//
 	// Examples: 203.0.113.10
@@ -55,10 +40,25 @@ type NewMachine struct {
 	Name    string `json:"name"`
 	SSHPort *int   `json:"sshPort,omitempty"`
 
-	// SSHUser The Linux user Velrod logs in as. It needs passwordless sudo.
+	// SSHUser The Linux user Velrod logs in as. It must be root or have passwordless sudo.
 	//
 	// Examples: root
 	SSHUser string `json:"sshUser"`
+}
+
+// Node defines model for Node.
+type Node struct {
+	Address   string             `json:"address"`
+	CreatedAt time.Time          `json:"createdAt"`
+	ID        openapi_types.UUID `json:"id"`
+	Name      string             `json:"name"`
+	SSHPort   int                `json:"sshPort"`
+	SSHUser   string             `json:"sshUser"`
+}
+
+// NodeList defines model for NodeList.
+type NodeList struct {
+	Items []Node `json:"items"`
 }
 
 // Problem An error, as RFC 9457 problem details.
@@ -80,7 +80,7 @@ type Problem struct {
 type SSHKey struct {
 	CreatedAt time.Time `json:"createdAt"`
 
-	// Fingerprint The SHA256 fingerprint, as `ssh-keygen -l` prints it, for checking that a machine has the right key.
+	// Fingerprint The SHA256 fingerprint, as `ssh-keygen -l` prints it, for checking that a node has the right key.
 	//
 	// Examples: SHA256:Dv8zkQzYvPvEAqAlRo21cTAB9gDw/EiZzMY3Rx53qx4
 	Fingerprint string `json:"fingerprint"`
@@ -97,17 +97,17 @@ type BadRequest = Problem
 // Conflict An error, as RFC 9457 problem details.
 type Conflict = Problem
 
-// CreateMachineJSONRequestBody defines body for CreateMachine for application/json ContentType.
-type CreateMachineJSONRequestBody = NewMachine
+// CreateNodeJSONRequestBody defines body for CreateNode for application/json ContentType.
+type CreateNodeJSONRequestBody = NewNode
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
-	// ListMachines List machines
-	// (GET /api/v1/machines)
-	ListMachines(w http.ResponseWriter, r *http.Request)
-	// CreateMachine Add a machine
-	// (POST /api/v1/machines)
-	CreateMachine(w http.ResponseWriter, r *http.Request)
+	// ListNodes List nodes
+	// (GET /api/v1/nodes)
+	ListNodes(w http.ResponseWriter, r *http.Request)
+	// CreateNode Add a node
+	// (POST /api/v1/nodes)
+	CreateNode(w http.ResponseWriter, r *http.Request)
 	// GetSSHKey Get Velrod's public SSH key
 	// (GET /api/v1/ssh-key)
 	GetSSHKey(w http.ResponseWriter, r *http.Request)
@@ -128,11 +128,11 @@ type ServerInterfaceWrapper struct {
 
 type MiddlewareFunc func(http.Handler) http.Handler
 
-// ListMachines operation middleware
-func (siw *ServerInterfaceWrapper) ListMachines(w http.ResponseWriter, r *http.Request) {
+// ListNodes operation middleware
+func (siw *ServerInterfaceWrapper) ListNodes(w http.ResponseWriter, r *http.Request) {
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListMachines(w, r)
+		siw.Handler.ListNodes(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -142,11 +142,11 @@ func (siw *ServerInterfaceWrapper) ListMachines(w http.ResponseWriter, r *http.R
 	handler.ServeHTTP(w, r)
 }
 
-// CreateMachine operation middleware
-func (siw *ServerInterfaceWrapper) CreateMachine(w http.ResponseWriter, r *http.Request) {
+// CreateNode operation middleware
+func (siw *ServerInterfaceWrapper) CreateNode(w http.ResponseWriter, r *http.Request) {
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.CreateMachine(w, r)
+		siw.Handler.CreateNode(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -320,8 +320,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/healthz", wrapper.GetLiveness)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/readyz", wrapper.GetReadiness)
-	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/machines", wrapper.ListMachines)
-	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/machines", wrapper.CreateMachine)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes", wrapper.ListNodes)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes", wrapper.CreateNode)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/ssh-key", wrapper.GetSSHKey)
 
 	return m
@@ -331,16 +331,16 @@ type BadRequestApplicationProblemPlusJSONResponse Problem
 
 type ConflictApplicationProblemPlusJSONResponse Problem
 
-type ListMachinesRequestObject struct {
+type ListNodesRequestObject struct {
 }
 
-type ListMachinesResponseObject interface {
-	VisitListMachinesResponse(w http.ResponseWriter) error
+type ListNodesResponseObject interface {
+	VisitListNodesResponse(w http.ResponseWriter) error
 }
 
-type ListMachines200JSONResponse MachineList
+type ListNodes200JSONResponse NodeList
 
-func (response ListMachines200JSONResponse) VisitListMachinesResponse(w http.ResponseWriter) error {
+func (response ListNodes200JSONResponse) VisitListNodesResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
@@ -352,17 +352,17 @@ func (response ListMachines200JSONResponse) VisitListMachinesResponse(w http.Res
 	return err
 }
 
-type CreateMachineRequestObject struct {
-	Body *CreateMachineJSONRequestBody
+type CreateNodeRequestObject struct {
+	Body *CreateNodeJSONRequestBody
 }
 
-type CreateMachineResponseObject interface {
-	VisitCreateMachineResponse(w http.ResponseWriter) error
+type CreateNodeResponseObject interface {
+	VisitCreateNodeResponse(w http.ResponseWriter) error
 }
 
-type CreateMachine201JSONResponse Machine
+type CreateNode201JSONResponse Node
 
-func (response CreateMachine201JSONResponse) VisitCreateMachineResponse(w http.ResponseWriter) error {
+func (response CreateNode201JSONResponse) VisitCreateNodeResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
@@ -374,11 +374,11 @@ func (response CreateMachine201JSONResponse) VisitCreateMachineResponse(w http.R
 	return err
 }
 
-type CreateMachine400ApplicationProblemPlusJSONResponse struct {
+type CreateNode400ApplicationProblemPlusJSONResponse struct {
 	BadRequestApplicationProblemPlusJSONResponse
 }
 
-func (response CreateMachine400ApplicationProblemPlusJSONResponse) VisitCreateMachineResponse(w http.ResponseWriter) error {
+func (response CreateNode400ApplicationProblemPlusJSONResponse) VisitCreateNodeResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
@@ -390,11 +390,11 @@ func (response CreateMachine400ApplicationProblemPlusJSONResponse) VisitCreateMa
 	return err
 }
 
-type CreateMachine409ApplicationProblemPlusJSONResponse struct {
+type CreateNode409ApplicationProblemPlusJSONResponse struct {
 	ConflictApplicationProblemPlusJSONResponse
 }
 
-func (response CreateMachine409ApplicationProblemPlusJSONResponse) VisitCreateMachineResponse(w http.ResponseWriter) error {
+func (response CreateNode409ApplicationProblemPlusJSONResponse) VisitCreateNodeResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
@@ -476,12 +476,12 @@ func (response GetReadiness503TextResponse) VisitGetReadinessResponse(w http.Res
 
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
-	// ListMachines List machines
-	// (GET /api/v1/machines)
-	ListMachines(ctx context.Context, request ListMachinesRequestObject) (ListMachinesResponseObject, error)
-	// CreateMachine Add a machine
-	// (POST /api/v1/machines)
-	CreateMachine(ctx context.Context, request CreateMachineRequestObject) (CreateMachineResponseObject, error)
+	// ListNodes List nodes
+	// (GET /api/v1/nodes)
+	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
+	// CreateNode Add a node
+	// (POST /api/v1/nodes)
+	CreateNode(ctx context.Context, request CreateNodeRequestObject) (CreateNodeResponseObject, error)
 	// GetSSHKey Get Velrod's public SSH key
 	// (GET /api/v1/ssh-key)
 	GetSSHKey(ctx context.Context, request GetSSHKeyRequestObject) (GetSSHKeyResponseObject, error)
@@ -535,23 +535,23 @@ type strictHandler struct {
 	options     StrictHTTPServerOptions
 }
 
-// ListMachines operation middleware
-func (sh *strictHandler) ListMachines(w http.ResponseWriter, r *http.Request) {
-	var request ListMachinesRequestObject
+// ListNodes operation middleware
+func (sh *strictHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
+	var request ListNodesRequestObject
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.ListMachines(ctx, request.(ListMachinesRequestObject))
+		return sh.ssi.ListNodes(ctx, request.(ListNodesRequestObject))
 	}
 	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "ListMachines")
+		handler = middleware(handler, "ListNodes")
 	}
 
 	response, err := handler(r.Context(), w, r, request)
 
 	if err != nil {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(ListMachinesResponseObject); ok {
-		if err := validResponse.VisitListMachinesResponse(w); err != nil {
+	} else if validResponse, ok := response.(ListNodesResponseObject); ok {
+		if err := validResponse.VisitListNodesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -559,11 +559,11 @@ func (sh *strictHandler) ListMachines(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// CreateMachine operation middleware
-func (sh *strictHandler) CreateMachine(w http.ResponseWriter, r *http.Request) {
-	var request CreateMachineRequestObject
+// CreateNode operation middleware
+func (sh *strictHandler) CreateNode(w http.ResponseWriter, r *http.Request) {
+	var request CreateNodeRequestObject
 
-	var body CreateMachineJSONRequestBody
+	var body CreateNodeJSONRequestBody
 	if err := runtime.BindJSONBody(r, &body); err != nil {
 		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
 		return
@@ -571,18 +571,18 @@ func (sh *strictHandler) CreateMachine(w http.ResponseWriter, r *http.Request) {
 	request.Body = &body
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.CreateMachine(ctx, request.(CreateMachineRequestObject))
+		return sh.ssi.CreateNode(ctx, request.(CreateNodeRequestObject))
 	}
 	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "CreateMachine")
+		handler = middleware(handler, "CreateNode")
 	}
 
 	response, err := handler(r.Context(), w, r, request)
 
 	if err != nil {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(CreateMachineResponseObject); ok {
-		if err := validResponse.VisitCreateMachineResponse(w); err != nil {
+	} else if validResponse, ok := response.(CreateNodeResponseObject); ok {
+		if err := validResponse.VisitCreateNodeResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

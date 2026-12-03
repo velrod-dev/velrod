@@ -1,0 +1,65 @@
+now=1796335684
+os.id=debian
+os.like=
+os.version=13
+os.codename=trixie
+os.name=Debian GNU/Linux 13 (trixie)
+apt=yes
+systemd=yes
+glibc=glibc 2.41
+virt=none
+arch=x86_64
+kernel=6.12.118+deb13-cloud-amd64
+cgroupfs=cgroup2fs
+cpus=2
+memkb=2021552
+disk=20431752 18941796 /
+hostname=control-plane-1
+machineid=9746678dc90a4d9eba29bb11e0e07411
+productuuid=
+mac=ens3 52:54:00:12:34:56
+addr=lo 127.0.0.1/8
+addr=ens3 10.0.2.15/24 dynamic
+route=default via 10.0.2.2 dev ens3 proto dhcp src 10.0.2.15 metric 100 
+route=10.0.2.0/24 dev ens3 proto kernel scope link src 10.0.2.15 metric 100 
+route=10.0.2.2 dev ens3 proto dhcp scope link src 10.0.2.15 metric 100 
+route=10.0.2.3 dev ens3 proto dhcp scope link src 10.0.2.15 metric 100 
+defaultsrc=10.0.2.15
+tcp=0.0.0.0:5355 users:(("systemd-resolve",pid=370,fd=12))
+tcp=0.0.0.0:22 users:(("sshd",pid=794,fd=6))
+tcp=127.0.0.53%lo:53 users:(("systemd-resolve",pid=370,fd=19))
+tcp=127.0.0.54:53 users:(("systemd-resolve",pid=370,fd=21))
+tcp=[::]:5355 users:(("systemd-resolve",pid=370,fd=14))
+tcp=[::]:22 users:(("sshd",pid=794,fd=7))
+udp=127.0.0.54:53 users:(("systemd-resolve",pid=370,fd=20))
+udp=127.0.0.53%lo:53 users:(("systemd-resolve",pid=370,fd=18))
+udp=10.0.2.15%ens3:68 users:(("systemd-network",pid=694,fd=30))
+udp=0.0.0.0:5355 users:(("systemd-resolve",pid=370,fd=11))
+udp=[::]:5355 users:(("systemd-resolve",pid=370,fd=13))
+module=br_netfilter
+module=overlay
+kconfig.source=/boot/config-6.12.118+deb13-cloud-amd64
+kconfig=CONFIG_BPF=y
+kconfig=CONFIG_BPF_SYSCALL=y
+kconfig=CONFIG_CGROUPS=y
+kconfig=CONFIG_MEMCG=y
+kconfig=CONFIG_CGROUP_SCHED=y
+kconfig=CONFIG_FAIR_GROUP_SCHED=y
+kconfig=CONFIG_CGROUP_PIDS=y
+kconfig=CONFIG_CPUSETS=y
+kconfig=CONFIG_CGROUP_BPF=y
+kconfig=CONFIG_NAMESPACES=y
+kconfig=CONFIG_UTS_NS=y
+kconfig=CONFIG_IPC_NS=y
+kconfig=CONFIG_PID_NS=y
+kconfig=CONFIG_NET_NS=y
+kconfig=CONFIG_INET=y
+kconfig=CONFIG_NETFILTER_XT_TARGET_REDIRECT=m
+kconfig=CONFIG_NETFILTER_XT_MATCH_COMMENT=m
+kconfig=CONFIG_IP_NF_TARGET_REDIRECT=m
+kconfig=CONFIG_VXLAN=m
+kconfig=CONFIG_EXT4_FS=y
+kconfig=CONFIG_PROC_FS=y
+kconfig=CONFIG_DEBUG_INFO_BTF=y
+ntp=yes
+reach=pkgs.k8s.io ok

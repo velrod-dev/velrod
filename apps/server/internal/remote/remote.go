@@ -1,0 +1,166 @@
+// Package remote runs commands on nodes over SSH, logged in with Velrod's own key.
+package remote
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+const (
+	// handshakeTimeout bounds connecting, the SSH handshake and logging in
+	handshakeTimeout = 15 * time.Second
+	// maxOutput caps what a command's stdout and stderr each keep, so a runaway command can't exhaust memory
+	maxOutput = 4 << 20
+)
+
+// ErrUnreachable means no TCP connection to the node's SSH port could be made.
+var ErrUnreachable = errors.New("can't connect to the node")
+
+// ErrAuth means the node's SSH server refused Velrod's key for the user.
+var ErrAuth = errors.New("the node refused Velrod's key")
+
+// HostKeyError means the node presented a different host key from the one Velrod recorded for it.
+type HostKeyError struct {
+	Want, Got ssh.PublicKey
+}
+
+func (e *HostKeyError) Error() string {
+	return fmt.Sprintf("the node's SSH host key is %s, not %s as recorded", ssh.FingerprintSHA256(e.Got), ssh.FingerprintSHA256(e.Want))
+}
+
+// Target is where and as whom Velrod logs in to a node.
+type Target struct {
+	Address string
+	Port    int
+	User    string
+}
+
+func (t Target) String() string {
+	return net.JoinHostPort(t.Address, strconv.Itoa(t.Port))
+}
+
+// Client is a logged-in SSH connection to a node.
+type Client struct {
+	conn *ssh.Client
+	// HostKey is the host key the node presented, which a first connection records
+	HostKey ssh.PublicKey
+}
+
+// Dial connects to t and logs in with signer. Given the node's recorded host key, it refuses any other
+// with a *HostKeyError; given nil, it accepts the key the node presents, for the caller to record.
+func Dial(ctx context.Context, t Target, signer ssh.Signer, known ssh.PublicKey) (*Client, error) {
+	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
+
+	var presented ssh.PublicKey
+	cfg := &ssh.ClientConfig{
+		User: t.User,
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			presented = key
+			if known != nil && !bytes.Equal(key.Marshal(), known.Marshal()) {
+				return &HostKeyError{Want: known, Got: key}
+			}
+			return nil
+		},
+		HostKeyAlgorithms: hostKeyAlgorithms(known),
+	}
+
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "tcp", t.String())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
+	}
+	// The handshake doesn't watch ctx, so closing the connection is what stops it
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	sshConn, chans, reqs, err := ssh.NewClientConn(conn, t.String(), cfg)
+	if !stop() {
+		if err == nil {
+			sshConn.Close()
+		}
+		return nil, fmt.Errorf("log in to %s: %w", t, ctx.Err())
+	}
+	if err != nil {
+		conn.Close()
+		if hostKeyErr, ok := errors.AsType[*HostKeyError](err); ok {
+			return nil, hostKeyErr
+		}
+		if strings.Contains(err.Error(), "unable to authenticate") {
+			return nil, fmt.Errorf("%w: %w", ErrAuth, err)
+		}
+		return nil, fmt.Errorf("log in to %s: %w", t, err)
+	}
+	return &Client{conn: ssh.NewClient(sshConn, chans, reqs), HostKey: presented}, nil
+}
+
+// hostKeyAlgorithms asks for the type of key Velrod recorded, so a node with several host keys presents
+// the same one each time; for a first connection, it prefers the modern types.
+func hostKeyAlgorithms(known ssh.PublicKey) []string {
+	if known == nil {
+		return []string{
+			ssh.KeyAlgoED25519,
+			ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521,
+			ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256,
+		}
+	}
+	if known.Type() == ssh.KeyAlgoRSA {
+		return []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+	}
+	return []string{known.Type()}
+}
+
+// Output is what a command printed and how it exited.
+type Output struct {
+	Stdout, Stderr []byte
+	ExitCode       int
+}
+
+// Run runs cmd through the login user's shell, with stdin as its input, and waits for it to exit or for
+// ctx to end. A command that exits with a non-zero status is not an error: its code is in the Output.
+func (c *Client) Run(ctx context.Context, cmd string, stdin io.Reader) (Output, error) {
+	session, err := c.conn.NewSession()
+	if err != nil {
+		return Output{}, err
+	}
+	defer session.Close()
+
+	var stdout, stderr cappedBuffer
+	session.Stdout, session.Stderr, session.Stdin = &stdout, &stderr, stdin
+	stop := context.AfterFunc(ctx, func() { session.Close() })
+	err = session.Run(cmd)
+	if !stop() {
+		return Output{}, ctx.Err()
+	}
+	out := Output{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
+	if exitErr, ok := errors.AsType[*ssh.ExitError](err); ok {
+		out.ExitCode = exitErr.ExitStatus()
+		return out, nil
+	}
+	return out, err
+}
+
+// Close ends the connection.
+func (c *Client) Close() error {
+	return c.conn.Close()
+}
+
+// cappedBuffer keeps the first maxOutput bytes written to it and drops the rest.
+type cappedBuffer struct {
+	bytes.Buffer
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if room := maxOutput - b.Len(); room > 0 {
+		b.Buffer.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}

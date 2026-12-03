@@ -1,0 +1,311 @@
+package precheck
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/darseen/velrod/apps/server/internal/clusters"
+	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/darseen/velrod/apps/server/internal/remote"
+)
+
+func testCluster() clusters.Cluster {
+	return clusters.Cluster{
+		KubernetesVersion: "1.37",
+		ContainerRuntime:  clusters.RuntimeContainerd,
+		CNI:               clusters.CNIFlannel,
+		PodNetworkCIDR:    netip.MustParsePrefix("10.244.0.0/16"),
+		ServiceCIDR:       netip.MustParsePrefix("10.96.0.0/12"),
+	}
+}
+
+// healthy is the Debian 13 VM's facts, with a static address and every download and kernel option there.
+func healthy(t *testing.T) facts {
+	t.Helper()
+	f := probeOutput(t)
+	f.addrs[1].dynamic = false
+	for _, d := range slices.Concat(downloads(testCluster()), downloads(clusters.Cluster{ContainerRuntime: clusters.RuntimeCRIO, CNI: clusters.CNICilium})) {
+		f.reach[d.host] = "ok"
+	}
+	for _, o := range strings.Split(kernelOptionsPattern(), "|") {
+		f.kconfig[o] = true
+	}
+	return f
+}
+
+func controlPlane() nodes.Node { return nodes.Node{Name: "control-plane-1", Role: nodes.RoleControlPlane} }
+func worker() nodes.Node       { return nodes.Node{Name: "worker-1", Role: nodes.RoleWorker} }
+
+func TestHealthyNodePassesEveryCheck(t *testing.T) {
+	for _, n := range []nodes.Node{controlPlane(), worker()} {
+		results := evaluate(testCluster(), n, healthy(t), time.Second)
+		var ids []string
+		for _, r := range results {
+			if r.Status != Passed {
+				t.Errorf("%s %s: %s, %q", n.Role, r.Check, r.Status, r.Message)
+			}
+			if r.Title == "" || r.Message == "" {
+				t.Errorf("%s has no title or message", r.Check)
+			}
+			ids = append(ids, r.Check)
+		}
+		if len(slices.Compact(slices.Sorted(slices.Values(ids)))) != len(ids) {
+			t.Errorf("check IDs repeat: %v", ids)
+		}
+	}
+}
+
+func TestChecks(t *testing.T) {
+	cases := []struct {
+		name  string
+		check string
+		// change turns the healthy control plane into the case
+		change func(c *clusters.Cluster, n *nodes.Node, f *facts, offset *time.Duration)
+		want   Status
+		// message holds this, when set
+		message string
+	}{
+		{"container", "machine", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.virt = "lxc" }, Failed, "lxc container"},
+		{"not apt-based", "os", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.apt, f.osName = false, "Fedora Linux 43"
+		}, Failed, "this server runs Fedora Linux 43"},
+		{"no systemd", "os", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.systemd = false }, Failed, "systemd"},
+		{"no glibc", "os", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.glibc = "" }, Failed, "glibc"},
+		{"release without Docker packages", "os", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.osCodename, f.osName = "bullseye", "Debian GNU/Linux 11 (bullseye)"
+		}, Failed, "not for Debian GNU/Linux 11"},
+		{"CRI-O doesn't need Docker's repository", "os", func(c *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			c.ContainerRuntime, f.osCodename = clusters.RuntimeCRIO, "bullseye"
+		}, Passed, ""},
+		{"Ubuntu derivative", "os", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.osID, f.osLike, f.osCodename = "linuxmint", "ubuntu debian", "noble"
+		}, Passed, ""},
+		{"interrupted install", "packages", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.dpkgBroken = true }, Failed, "dpkg --configure -a"},
+		{"arm64", "arch", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.arch = "aarch64" }, Passed, "arm64"},
+		{"32-bit ARM", "arch", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.arch = "armv7l" }, Failed, "armv7l"},
+		{"old kernel for Cilium", "kernel", func(c *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			c.CNI, f.kernel = clusters.CNICilium, "5.4.0-200-generic"
+		}, Failed, "Cilium needs Linux 5.10"},
+		{"long-term 5.4 kernel", "kernel", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.kernel = "5.4.0-200-generic" }, Passed, ""},
+		{"kernel kubeadm warns about", "kernel", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.kernel = "5.8.0-1-amd64" }, Warning, "5.8.0-1-amd64"},
+		{"kernel without kubeadm's options", "kernel-features", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			delete(f.kconfig, "MEMCG")
+			delete(f.kconfig, "NETFILTER_XT_TARGET_REDIRECT")
+			delete(f.kconfig, "IP_NF_TARGET_REDIRECT")
+		}, Failed, "kubeadm requires CONFIG_MEMCG and CONFIG_NETFILTER_XT_TARGET_REDIRECT"},
+		{"either name for REDIRECT", "kernel-features", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			delete(f.kconfig, "NETFILTER_XT_TARGET_REDIRECT")
+		}, Passed, ""},
+		{"kernel without Cilium's options", "kernel-features", func(c *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			c.CNI = clusters.CNICilium
+			delete(f.kconfig, "DEBUG_INFO_BTF")
+		}, Failed, "Cilium requires CONFIG_DEBUG_INFO_BTF"},
+		{"no kernel config", "kernel-features", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.kconfigSource = "" }, Warning, "kubeadm checks them"},
+		{"cgroup v1", "cgroups", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.cgroupFS = "tmpfs" }, Failed, "cgroup v1"},
+		{"Flannel without br_netfilter", "modules", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			delete(f.modules, "br_netfilter")
+		}, Failed, "Flannel doesn't start"},
+		{"Cilium without br_netfilter", "modules", func(c *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			c.CNI = clusters.CNICilium
+			delete(f.modules, "br_netfilter")
+		}, Passed, ""},
+		{"no overlay", "modules", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { delete(f.modules, "overlay") }, Warning, "containerd stores"},
+		{"one CPU on a control plane", "cpus", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.cpus = 1 }, Failed, "at least 2 CPUs"},
+		{"one CPU on a worker", "cpus", func(_ *clusters.Cluster, n *nodes.Node, f *facts, _ *time.Duration) { *n, f.cpus = worker(), 1 }, Passed, ""},
+		{"1 GB on a control plane", "memory", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.memKB = 990000 }, Failed, "this server has 967 MB"},
+		{"1 GB on a worker", "memory", func(_ *clusters.Cluster, n *nodes.Node, f *facts, _ *time.Duration) { *n, f.memKB = worker(), 990000 }, Warning, "967 MB"},
+		{"disk nearly full", "disk", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.disk = disk{sizeKB: 100 << 20, availKB: 10 << 20, mount: "/"}
+		}, Failed, "is 90% full"},
+		{"small disk", "disk", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.disk = disk{sizeKB: 8 << 20, availKB: 3 << 20, mount: "/var"}
+		}, Warning, "Only 3.0 GB is free on the disk holding /var"},
+		{"swap", "swap", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.swapKB = 2 << 20 }, Warning, "Swap is on (2.0 GB)"},
+		{"Kubernetes set up before", "existing-kubernetes", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.k8sFiles = []string{"/etc/kubernetes/kubelet.conf", "/var/lib/etcd"}
+		}, Failed, "found /etc/kubernetes/kubelet.conf and 1 more"},
+		{"older kubeadm installed", "existing-kubernetes", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.packages["kubeadm"] = "1.35.4-1.1"
+		}, Warning, "replaces kubelet, kubeadm and kubectl with 1.37"},
+		{"same kubeadm installed", "existing-kubernetes", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.packages["kubeadm"] = "1.37.1-1.1"
+		}, Passed, "installed already"},
+		{"distribution's Docker", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.packages["docker.io"] = "26.1.5+dfsg1-9"
+		}, Failed, "would remove Docker"},
+		{"distribution's containerd", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.packages["containerd"], f.packages["runc"] = "1.7.24~ds1-6", "1.1.15+ds1-2"
+		}, Warning, "Setup removes containerd 1.7.24~ds1-6 and runc 1.1.15+ds1-2"},
+		{"containerd 1 from Docker", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.packages["containerd.io"] = "1.7.28-1~debian.12~bookworm"
+		}, Warning, "upgrades it to containerd 2"},
+		{"containerd 2 from Docker", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.packages["containerd.io"] = "2.1.4-1~debian.13~trixie"
+		}, Passed, ""},
+		{"CRI-O beside containerd", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.sockets = []string{"/var/run/crio/crio.sock"}
+		}, Warning, "CRI-O is installed too"},
+		{"older CRI-O", "runtime", func(c *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			c.ContainerRuntime, f.packages["cri-o"] = clusters.RuntimeCRIO, "1.36.2-1.1"
+		}, Warning, "replaces it with 1.37"},
+		{"API server port taken", "ports", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.tcp = append(f.tcp, listener{port: 6443, process: "kube-apiserver"})
+		}, Failed, "TCP 6443, for the API server, is used by kube-apiserver"},
+		{"control plane port free to use on a worker", "ports", func(_ *clusters.Cluster, n *nodes.Node, f *facts, _ *time.Duration) {
+			*n = worker()
+			f.tcp = append(f.tcp, listener{port: 6443})
+		}, Passed, ""},
+		{"VXLAN port taken", "ports", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.udp = append(f.udp, listener{port: 8472})
+		}, Failed, "UDP 8472, for Flannel's VXLAN network"},
+		{"internal IP elsewhere", "address", func(_ *clusters.Cluster, n *nodes.Node, _ *facts, _ *time.Duration) {
+			n.InternalIP = netip.MustParseAddr("192.168.1.9")
+		}, Failed, "192.168.1.9, isn't an address of this server, which has 10.0.2.15"},
+		{"internal IP on the server", "address", func(_ *clusters.Cluster, n *nodes.Node, _ *facts, _ *time.Duration) {
+			n.InternalIP = netip.MustParseAddr("10.0.2.15")
+		}, Passed, "the node's internal IP"},
+		{"no default route", "address", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.defaultRoute, f.defaultSrc = false, netip.Addr{}
+		}, Failed, "no default route"},
+		{"control plane on DHCP", "address", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.addrs[1].dynamic = true }, Warning, "assigned by DHCP"},
+		{"worker on DHCP", "address", func(_ *clusters.Cluster, n *nodes.Node, f *facts, _ *time.Duration) {
+			*n = worker()
+			f.addrs[1].dynamic = true
+		}, Passed, ""},
+		{"Service network overlaps", "networks", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.addrs = append(f.addrs, ifaddr{iface: "eth1", prefix: netip.MustParsePrefix("10.100.0.7/16")})
+		}, Failed, "the Service network, 10.96.0.0/12, overlaps 10.100.0.0/16 on eth1"},
+		{"Pod network overlaps a route", "networks", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.routes = append(f.routes, netip.MustParsePrefix("10.0.0.0/8"))
+		}, Failed, "overlaps 10.0.0.0/8 on a route"},
+		{"download blocked", "downloads", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.reach["registry.k8s.io"], f.reach["ghcr.io"] = "dns", "tcp"
+		}, Failed, "registry.k8s.io, for the Kubernetes images, doesn't resolve; ghcr.io, for Flannel, doesn't answer on port 443"},
+		{"Cilium's registry", "downloads", func(c *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			c.CNI = clusters.CNICilium
+			delete(f.reach, "quay.io")
+		}, Failed, "quay.io, for Cilium"},
+		{"clock ahead", "clock", func(_ *clusters.Cluster, _ *nodes.Node, _ *facts, offset *time.Duration) { *offset = 3 * time.Minute }, Warning, "3 minutes ahead of"},
+		{"clock behind", "clock", func(_ *clusters.Cluster, _ *nodes.Node, _ *facts, offset *time.Duration) { *offset = -45 * time.Second }, Warning, "45 seconds behind"},
+		{"no time sync", "clock", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.ntp = "no" }, Warning, "isn't synchronized"},
+		{"ufw on a control plane", "firewall", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.firewalls = []string{"ufw"}
+		}, Warning, "ufw is active. Allow TCP 6443, TCP 10250 and UDP 8472"},
+		{"firewalld on a Cilium worker", "firewall", func(c *clusters.Cluster, n *nodes.Node, f *facts, _ *time.Duration) {
+			c.CNI, *n, f.firewalls = clusters.CNICilium, worker(), []string{"firewalld"}
+		}, Warning, "Allow TCP 10250, TCP and UDP 30000-32767, TCP 4240 and UDP 8472"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, n, f, offset := testCluster(), controlPlane(), healthy(t), time.Second
+			tc.change(&c, &n, &f, &offset)
+			results := evaluate(c, n, f, offset)
+			i := slices.IndexFunc(results, func(r Result) bool { return r.Check == tc.check })
+			if i < 0 {
+				t.Fatalf("no %s result", tc.check)
+			}
+			r := results[i]
+			if r.Status != tc.want || !strings.Contains(r.Message, tc.message) {
+				t.Errorf("%s: %s, %q; want %s, containing %q", tc.check, r.Status, r.Message, tc.want, tc.message)
+			}
+		})
+	}
+}
+
+func TestCheckIdentity(t *testing.T) {
+	list := []nodes.Node{{Name: "a"}, {Name: "b"}, {Name: "c"}, {Name: "d"}}
+	base := func(n int) *facts {
+		return &facts{
+			hostname:    fmt.Sprintf("host-%d", n),
+			machineID:   fmt.Sprintf("machine-%d", n),
+			productUUID: fmt.Sprintf("uuid-%d", n),
+			macs:        []nic{{"eth0", fmt.Sprintf("52:54:00:00:00:0%d", n)}},
+		}
+	}
+	a, b, c := base(1), base(2), base(3)
+	// b is a clone of a; c only shares a host name with a; d couldn't be reached
+	b.machineID, b.productUUID, b.macs = a.machineID, a.productUUID, a.macs
+	c.hostname = a.hostname
+	probed := []*facts{a, b, c, nil}
+
+	got := checkIdentity(list, probed, 0)
+	if got.Status != Failed || !strings.Contains(got.Message, "same product UUID, machine ID and MAC address 52:54:00:00:00:01 as b") {
+		t.Errorf("a: %s, %q", got.Status, got.Message)
+	}
+	if got := checkIdentity(list, probed, 1); got.Status != Failed || !strings.Contains(got.Message, "as a,") {
+		t.Errorf("b: %s, %q", got.Status, got.Message)
+	}
+	if got := checkIdentity(list, probed, 2); got.Status != Warning || !strings.Contains(got.Message, "host name, host-1, as a") {
+		t.Errorf("c: %s, %q", got.Status, got.Message)
+	}
+
+	// An empty product UUID, where the firmware has none, matches nothing
+	a.productUUID, b.productUUID = "", ""
+	b.machineID, b.macs = "machine-2", base(2).macs
+	if got := checkIdentity(list, probed, 1); got.Status != Passed {
+		t.Errorf("b after giving it its own IDs: %s, %q", got.Status, got.Message)
+	}
+}
+
+func TestLoginFailed(t *testing.T) {
+	target := remote.Target{Address: "10.0.1.10", Port: 22, User: "ops"}
+	key := func() ssh.PublicKey {
+		k, _, _, _, err := ssh.ParseAuthorizedKey([]byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{&remote.HostKeyError{Want: key(), Got: key()}, "host key has changed"},
+		{fmt.Errorf("%w: ssh: unable to authenticate", remote.ErrAuth), "refused Velrod's key for ops. Run the authorize command on the server as ops"},
+		{fmt.Errorf("%w: %w", remote.ErrUnreachable, &net.DNSError{Err: "no such host", Name: "nope", IsNotFound: true}), "Couldn't find 10.0.1.10"},
+		{fmt.Errorf("%w: %w", remote.ErrUnreachable, &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}), "refused the connection"},
+		{fmt.Errorf("%w: %w", remote.ErrUnreachable, context.DeadlineExceeded), "didn't answer in time"},
+		{errors.New("ssh: handshake failed: EOF"), "Couldn't log in to 10.0.1.10 on port 22: ssh: handshake failed: EOF."},
+	}
+	for _, tc := range cases {
+		got := loginFailed(target, tc.err)
+		if got.Status != Failed || !strings.Contains(got.Message, tc.want) {
+			t.Errorf("loginFailed(%v) = %q, want it to contain %q", tc.err, got.Message, tc.want)
+		}
+	}
+}
+
+func TestProbeScriptSyntax(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash isn't installed")
+	}
+	if out, err := exec.Command(bash, "-n", "-c", probeScript).CombinedOutput(); err != nil {
+		t.Errorf("probe.sh: %v\n%s", err, out)
+	}
+}
+
+func TestKernelOptionsPatternIsPlain(t *testing.T) {
+	// It becomes part of a grep -E pattern in the script, so it holds only option names
+	if p := kernelOptionsPattern(); !regexp.MustCompile(`^[A-Z0-9_]+(\|[A-Z0-9_]+)*$`).MatchString(p) {
+		t.Errorf("pattern = %q", p)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	if got, want := shellQuote(`it's "x" $HOME`), `'it'\''s "x" $HOME'`; got != want {
+		t.Errorf("shellQuote = %s, want %s", got, want)
+	}
+}

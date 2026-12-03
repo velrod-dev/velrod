@@ -1,0 +1,196 @@
+// Package precheck checks a cluster's nodes over SSH before setup, for everything that would make
+// setting them up with kubeadm fail: access, the system, its resources, conflicts and the network.
+// It only reads; it changes nothing on the nodes.
+package precheck
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/darseen/velrod/apps/server/internal/clusters"
+	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/darseen/velrod/apps/server/internal/remote"
+)
+
+//go:embed probe.sh
+var probeScript string
+
+// nodeTimeout bounds all the checks of one node
+const nodeTimeout = 2 * time.Minute
+
+// NodeReport is the outcome of the checks on one node.
+type NodeReport struct {
+	NodeID uuid.UUID
+	// HostKey is the SSH host key the node presented, for Velrod to recognize it by; nil if login failed
+	HostKey ssh.PublicKey
+	// Results stop after login or sudo when either fails, since the other checks need both
+	Results []Result
+}
+
+// Run checks every node of c in parallel, logging in with signer. known holds the host keys
+// recorded for nodes Velrod logged in to before, by node ID.
+func Run(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey) []NodeReport {
+	reports := make([]NodeReport, len(c.Nodes))
+	probed := make([]*facts, len(c.Nodes))
+	var wg sync.WaitGroup
+	for i, n := range c.Nodes {
+		wg.Go(func() {
+			reports[i], probed[i] = checkNode(ctx, signer, c, n, known[n.ID])
+		})
+	}
+	wg.Wait()
+	for i := range reports {
+		if probed[i] != nil {
+			reports[i].Results = append(reports[i].Results, checkIdentity(c.Nodes, probed, i))
+		}
+	}
+	return reports
+}
+
+func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nodes.Node, known ssh.PublicKey) (NodeReport, *facts) {
+	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
+	defer cancel()
+	report := NodeReport{NodeID: n.ID}
+	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
+
+	client, err := remote.Dial(ctx, target, signer, known)
+	if err != nil {
+		report.Results = append(report.Results, loginFailed(target, err))
+		return report, nil
+	}
+	defer client.Close()
+	report.HostKey = client.HostKey
+	report.Results = append(report.Results, result("login", "SSH login", Passed,
+		"Logged in as %s. The server's host key is %s.", target.User, ssh.FingerprintSHA256(client.HostKey)))
+
+	root, sudo := checkSudo(ctx, client, target.User)
+	report.Results = append(report.Results, sudo)
+	if sudo.Status == Failed {
+		return report, nil
+	}
+
+	cmd := "bash -s -- " + shellQuote(kernelOptionsPattern())
+	for _, d := range downloads(c) {
+		cmd += " " + shellQuote(d.host)
+	}
+	if !root {
+		cmd = "sudo -n " + cmd
+	}
+	started := time.Now()
+	out, err := client.Run(ctx, cmd, strings.NewReader(probeScript))
+	if err == nil && out.ExitCode != 0 {
+		err = fmt.Errorf("the script exited with status %d: %s", out.ExitCode, strings.TrimSpace(string(out.Stderr)))
+	}
+	if err != nil {
+		report.Results = append(report.Results, result("probe", "Server details", Failed, "Couldn't read the server's details: %v.", err))
+		return report, nil
+	}
+	f := parseFacts(out.Stdout)
+	// The script reads the clock first, so the time it took to run barely counts
+	offset := time.Unix(f.now, 0).Sub(started.Truncate(time.Second))
+	report.Results = append(report.Results, evaluate(c, n, f, offset)...)
+	return report, &f
+}
+
+func loginFailed(t remote.Target, err error) Result {
+	const id, title = "login", "SSH login"
+	where := fmt.Sprintf("%s on port %d", t.Address, t.Port)
+	if hostKeyErr, ok := errors.AsType[*remote.HostKeyError](err); ok {
+		return result(id, title, Failed, "The server's SSH host key has changed: it was %s, and now it's %s. That's expected if the server was reinstalled; "+
+			"otherwise someone may be intercepting the connection, so Velrod didn't log in.",
+			ssh.FingerprintSHA256(hostKeyErr.Want), ssh.FingerprintSHA256(hostKeyErr.Got))
+	}
+	if errors.Is(err, remote.ErrAuth) {
+		return result(id, title, Failed, "The server refused Velrod's key for %s. Run the authorize command on the server as %s, then check again.", t.User, t.User)
+	}
+	if dnsErr, ok := errors.AsType[*net.DNSError](err); ok && dnsErr.IsNotFound {
+		return result(id, title, Failed, "Couldn't find %s: no such host. Check the node's address.", t.Address)
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return result(id, title, Failed, "%s refused the connection. Check the address and SSH port, and that the SSH server is running.", where)
+	}
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() || errors.Is(err, context.DeadlineExceeded) {
+		return result(id, title, Failed, "%s didn't answer in time. Check the address, and that firewalls let Velrod reach the SSH port.", where)
+	}
+	return result(id, title, Failed, "Couldn't log in to %s: %v.", where, err)
+}
+
+// checkSudo reports whether the login user is root, and whether setup can run as root at all.
+func checkSudo(ctx context.Context, client *remote.Client, user string) (bool, Result) {
+	const id, title = "sudo", "Root access"
+	out, err := client.Run(ctx, "sh -c "+shellQuote(`if [ "$(id -u)" = 0 ]; then echo root; `+
+		`elif ! command -v sudo >/dev/null 2>&1; then echo no-sudo; `+
+		`elif sudo -n true 2>/dev/null; then echo sudo; else echo password; fi`), nil)
+	if err != nil {
+		return false, result(id, title, Failed, "Couldn't check whether %s can run commands as root: %v.", user, err)
+	}
+	switch strings.TrimSpace(string(out.Stdout)) {
+	case "root":
+		return true, result(id, title, Passed, "Logged in as root.")
+	case "sudo":
+		return false, result(id, title, Passed, "%s can run commands as root with sudo, without a password.", user)
+	case "no-sudo":
+		return false, result(id, title, Failed, "%s isn't root, and sudo isn't installed. Setup runs as root, so install sudo and give %s passwordless sudo, or log in as root.", user, user)
+	}
+	return false, result(id, title, Failed, "%s can't use sudo without a password. Setup runs as root, so give %s passwordless sudo, such as with the line "+
+		"\"%s ALL=(ALL) NOPASSWD: ALL\" in a file under /etc/sudoers.d, or log in as root.", user, user, user)
+}
+
+// checkIdentity compares node i's identity with every other node's that was probed.
+func checkIdentity(list []nodes.Node, probed []*facts, i int) Result {
+	const id, title = "identity", "Unique identity"
+	me := probed[i]
+	var shared []string
+	var with []string
+	var sameHostname []string
+	same := func(what string, match bool, other string) {
+		if match && !slices.Contains(shared, what) {
+			shared = append(shared, what)
+		}
+		if match && !slices.Contains(with, other) {
+			with = append(with, other)
+		}
+	}
+	for j, other := range probed {
+		if j == i || other == nil {
+			continue
+		}
+		name := list[j].Name
+		same("product UUID", me.productUUID != "" && me.productUUID == other.productUUID, name)
+		same("machine ID", me.machineID != "" && me.machineID == other.machineID, name)
+		for _, a := range me.macs {
+			for _, b := range other.macs {
+				same("MAC address "+a.mac, a.mac == b.mac, name)
+			}
+		}
+		if me.hostname != "" && me.hostname == other.hostname {
+			sameHostname = append(sameHostname, name)
+		}
+	}
+	if len(shared) > 0 {
+		return result(id, title, Failed, "This server has the same %s as %s, so it's the same server or a clone of it. kubeadm needs every node to have its own: "+
+			"give a cloned virtual machine a new UUID and MAC address in the hypervisor, and a new machine ID with systemd-machine-id-setup.",
+			joinAnd(shared), joinAnd(with))
+	}
+	if len(sameHostname) > 0 {
+		return result(id, title, Warning, "This server has the same host name, %s, as %s. Velrod names each node itself, but the Kubernetes docs ask for unique host names, "+
+			"and tools that go by host name will mix the servers up.", me.hostname, joinAnd(sameHostname))
+	}
+	return result(id, title, Passed, "Its host name, MAC addresses, product UUID and machine ID differ from the other nodes'.")
+}
+
+// shellQuote single-quotes s for a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

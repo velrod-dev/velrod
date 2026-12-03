@@ -25,6 +25,24 @@
         "outputs": [
           "{projectRoot}/src/api/api.gen.ts"
         ]
+      },
+      "dev": {
+        "dependsOn": [
+          "generate",
+          {
+            "projects": [
+              "@velrod/server"
+            ],
+            "target": "serve",
+            "waitFor": "ready"
+          },
+          {
+            "projects": [
+              "@velrod/server"
+            ],
+            "target": "worker"
+          }
+        ]
       }
     }
   },

@@ -2,18 +2,42 @@
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "name": "@velrod/server",
   "targets": {
-    "serve": {
-      "options": {
-        "main": "cmd/velrod/main.go",
-        "args": ["api"]
-      }
+    "db": {
+      "command": "docker compose -f compose.dev.yaml up -d --wait",
+      "options": { "cwd": "{workspaceRoot}" },
+      "metadata": { "description": "Start the development Postgres and wait until it is healthy" }
     },
     "migrate": {
       "executor": "@naxodev/gonx:serve",
       "options": {
         "main": "cmd/velrod/main.go",
         "args": ["migrate", "up"]
-      }
+      },
+      "dependsOn": ["db"]
+    },
+    "serve": {
+      "options": {
+        "main": "cmd/velrod/main.go",
+        "args": ["api"]
+      },
+      "dependsOn": ["generate", "migrate"],
+      "readyWhen": { "url": "http://127.0.0.1:8080/readyz" },
+      "metadata": { "description": "Run the API on 127.0.0.1:8080" }
+    },
+    "worker": {
+      "executor": "@naxodev/gonx:serve",
+      "continuous": true,
+      "options": {
+        "main": "cmd/velrod/main.go",
+        "args": ["worker"]
+      },
+      "dependsOn": ["generate", "migrate"],
+      "metadata": { "description": "Run the background job worker" }
+    },
+    "dev": {
+      "executor": "nx:noop",
+      "dependsOn": ["serve", "worker"],
+      "metadata": { "description": "Run the API and the worker, with the database they need" }
     },
     "generate": {
       "inputs": [

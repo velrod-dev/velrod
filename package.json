@@ -2,6 +2,9 @@
   "name": "velrod",
   "version": "0.0.0",
   "private": true,
+  "scripts": {
+    "dev": "nx dev @velrod/dashboard"
+  },
   "devEngines": {
     "packageManager": {
       "name": "pnpm",
@@ -16,6 +19,7 @@
   },
   "devDependencies": {
     "@naxodev/gonx": "^5.0.1",
+    "@nx/js": "24.1.0",
     "@nx/vite": "24.1.0",
     "@nx/web": "24.1.0",
     "nx": "24.1.0",

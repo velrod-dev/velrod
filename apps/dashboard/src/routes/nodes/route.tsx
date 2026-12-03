@@ -2,6 +2,14 @@ import { Link, Outlet, createFileRoute } from '@tanstack/react-router'
 import { PlusIcon, ServerIcon } from 'lucide-react'
 import { useEffect, useRef, type RefObject } from 'react'
 import { getListNodesSuspenseQueryOptions, useListNodesSuspense, type Node, type NodeRole } from '@/api/api.gen'
+import {
+  DataTable,
+  DataTableBody,
+  DataTableCell,
+  DataTableHeader,
+  DataTableRow,
+  DataTableRowHeader,
+} from '@/components/data-table'
 import { LoadError } from '@/components/load-error'
 import { buttonVariants } from '@/components/ui/button'
 import {
@@ -12,7 +20,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
-import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { TableHead, TableRow } from '@/components/ui/table'
 
 export const Route = createFileRoute('/nodes')({
   staticData: { title: 'Nodes' },
@@ -30,14 +38,6 @@ export const Route = createFileRoute('/nodes')({
 const roleLabels: Record<NodeRole, string> = { 'control-plane': 'Control plane', worker: 'Worker' }
 
 const addedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-
-// The band's color behind the sticky header, so partly covered pixels at fractional column edges don't show as seams
-const headerBand =
-  'bg-[linear-gradient(var(--table-header),var(--table-header))] bg-size-[100%_2.5rem] bg-no-repeat @max-xl:bg-none'
-
-// Below 36rem of table width, rows become cards and each cell shows its column name
-const stackedCell =
-  '@max-xl:flex @max-xl:justify-between @max-xl:gap-4 @max-xl:px-0 @max-xl:py-1 @max-xl:before:font-medium @max-xl:before:text-muted-foreground @max-xl:before:content-[attr(data-label)]'
 
 function NodesPage() {
   const { data: nodes } = useListNodesSuspense({ query: { select: (res) => res.data.items } })
@@ -101,60 +101,40 @@ function NodeList({
         </Link>
       </div>
 
-      {/* The query container wraps the region, so the region's own background can follow the layout */}
-      <div className="@container">
-        {/* A focusable, named region so keyboard users can scroll the table */}
-        <div
-          tabIndex={0}
-          role="region"
-          aria-labelledby="nodes-caption"
-          className={`max-h-[min(32rem,80vh)] overflow-auto rounded-lg border focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${headerBand}`}
-        >
-          <table className="w-full text-sm @max-xl:block">
-            <caption id="nodes-caption" className="sr-only">
-              Nodes
-            </caption>
-            <TableHeader className="sticky top-0 z-10 @max-xl:hidden">
-              <TableRow>
-                <TableHead scope="col" className="px-4">Name</TableHead>
-                <TableHead scope="col">Cluster</TableHead>
-                <TableHead scope="col">Role</TableHead>
-                <TableHead scope="col">Address</TableHead>
-                <TableHead scope="col">SSH port</TableHead>
-                <TableHead scope="col">SSH user</TableHead>
-                <TableHead scope="col" className="px-4">Added</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody className="@max-xl:block">
-              {nodes.map((node) => (
-                <TableRow key={node.id} className="@max-xl:block @max-xl:px-4 @max-xl:py-3">
-                  <TableHead scope="row" className="px-4 @max-xl:block @max-xl:h-auto @max-xl:px-0 @max-xl:pb-1">
-                    {node.name}
-                  </TableHead>
-                  <TableCell data-label="Cluster" className={stackedCell}>
-                    {node.clusterName}
-                  </TableCell>
-                  <TableCell data-label="Role" className={stackedCell}>
-                    {roleLabels[node.role]}
-                  </TableCell>
-                  <TableCell data-label="Address" className={stackedCell}>
-                    <span className="font-mono">{node.address}</span>
-                  </TableCell>
-                  <TableCell data-label="SSH port" className={`tabular-nums ${stackedCell}`}>
-                    {node.sshPort}
-                  </TableCell>
-                  <TableCell data-label="SSH user" className={stackedCell}>
-                    <span className="font-mono">{node.sshUser}</span>
-                  </TableCell>
-                  <TableCell data-label="Added" className={`px-4 ${stackedCell}`}>
-                    <time dateTime={node.createdAt}>{addedFormat.format(new Date(node.createdAt))}</time>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </table>
-        </div>
-      </div>
+      <DataTable caption="Nodes">
+        <DataTableHeader>
+          <TableRow>
+            <TableHead scope="col" className="px-4">Name</TableHead>
+            <TableHead scope="col">Cluster</TableHead>
+            <TableHead scope="col">Role</TableHead>
+            <TableHead scope="col">Address</TableHead>
+            <TableHead scope="col">SSH port</TableHead>
+            <TableHead scope="col">SSH user</TableHead>
+            <TableHead scope="col" className="px-4">Added</TableHead>
+          </TableRow>
+        </DataTableHeader>
+        <DataTableBody>
+          {nodes.map((node) => (
+            <DataTableRow key={node.id}>
+              <DataTableRowHeader>{node.name}</DataTableRowHeader>
+              <DataTableCell label="Cluster">{node.clusterName}</DataTableCell>
+              <DataTableCell label="Role">{roleLabels[node.role]}</DataTableCell>
+              <DataTableCell label="Address">
+                <span className="font-mono">{node.address}</span>
+              </DataTableCell>
+              <DataTableCell label="SSH port" className="tabular-nums">
+                {node.sshPort}
+              </DataTableCell>
+              <DataTableCell label="SSH user">
+                <span className="font-mono">{node.sshUser}</span>
+              </DataTableCell>
+              <DataTableCell label="Added" className="px-4">
+                <time dateTime={node.createdAt}>{addedFormat.format(new Date(node.createdAt))}</time>
+              </DataTableCell>
+            </DataTableRow>
+          ))}
+        </DataTableBody>
+      </DataTable>
     </div>
   )
 }

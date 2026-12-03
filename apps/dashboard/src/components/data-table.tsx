@@ -1,0 +1,69 @@
+import { useId, type ComponentProps, type ReactNode } from 'react'
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { cn } from '@/lib/utils'
+
+// The band's color behind the sticky header, so partly covered pixels at fractional column edges don't show as seams
+const headerBand =
+  'bg-[linear-gradient(var(--table-header),var(--table-header))] bg-size-[100%_2.5rem] bg-no-repeat @max-xl:bg-none'
+
+// A scrollable table with a sticky header. Below 36rem of its own width, rows become cards and each cell shows its
+// column name, so every DataTableCell needs a label.
+export function DataTable({ caption, children }: { caption: string; children: ReactNode }) {
+  const captionId = useId()
+
+  // The query container wraps the region, so the region's own background can follow the layout
+  return (
+    <div className="@container">
+      {/* A focusable, named region so keyboard users can scroll the table */}
+      <div
+        tabIndex={0}
+        role="region"
+        aria-labelledby={captionId}
+        className={`max-h-[min(32rem,80vh)] overflow-auto rounded-lg border focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${headerBand}`}
+      >
+        <table className="w-full text-sm @max-xl:block">
+          <caption id={captionId} className="sr-only">
+            {caption}
+          </caption>
+          {children}
+        </table>
+      </div>
+    </div>
+  )
+}
+
+export function DataTableHeader({ className, ...props }: ComponentProps<typeof TableHeader>) {
+  return <TableHeader className={cn('sticky top-0 z-10 @max-xl:hidden', className)} {...props} />
+}
+
+export function DataTableBody({ className, ...props }: ComponentProps<typeof TableBody>) {
+  return <TableBody className={cn('@max-xl:block', className)} {...props} />
+}
+
+export function DataTableRow({ className, ...props }: ComponentProps<typeof TableRow>) {
+  return <TableRow className={cn('@max-xl:block @max-xl:px-4 @max-xl:py-3', className)} {...props} />
+}
+
+// The first cell of a row, naming it; a card's title when stacked
+export function DataTableRowHeader({ className, ...props }: ComponentProps<typeof TableHead>) {
+  return (
+    <TableHead
+      scope="row"
+      className={cn('px-4 @max-xl:block @max-xl:h-auto @max-xl:px-0 @max-xl:pb-1', className)}
+      {...props}
+    />
+  )
+}
+
+export function DataTableCell({ label, className, ...props }: ComponentProps<typeof TableCell> & { label: string }) {
+  return (
+    <TableCell
+      data-label={label}
+      className={cn(
+        '@max-xl:flex @max-xl:justify-between @max-xl:gap-4 @max-xl:px-0 @max-xl:py-1 @max-xl:before:font-medium @max-xl:before:text-muted-foreground @max-xl:before:content-[attr(data-label)]',
+        className,
+      )}
+      {...props}
+    />
+  )
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,6 +80,10 @@ type valid struct {
 	services   netip.Prefix
 }
 
+// kubeadm puts no rule on the cluster name; it becomes the kubeconfig's cluster and the
+// "kubernetes-admin@<name>" context, so it stays free of spaces and other shell-unfriendly characters
+var clusterName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$`)
+
 // Each node gets a /24 of the Pod network: kube-controller-manager's default for IPv4
 const nodePodPrefix = 24
 
@@ -90,8 +95,8 @@ func (n New) normalize() (valid, error) {
 	n.ControlPlaneEndpoint = strings.TrimSpace(n.ControlPlaneEndpoint)
 
 	var errs validation.Errors
-	if !validation.IsDNSLabel(n.Name) {
-		errs.Add("name", "must be 1 to 63 lowercase letters, digits or hyphens, starting and ending with a letter or digit")
+	if !clusterName.MatchString(n.Name) {
+		errs.Add("name", "must be 1 to 63 letters, digits, hyphens, underscores or dots, starting and ending with a letter or digit")
 	}
 	if !slices.Contains(KubernetesVersions, n.KubernetesVersion) {
 		errs.Add("kubernetesVersion", "must be one of "+strings.Join(KubernetesVersions, ", "))

@@ -145,10 +145,10 @@ export const Cni = {
 
 export interface NewCluster {
   /**
-     * A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit.
+     * Letters, digits, hyphens, underscores and dots, starting and ending with a letter or digit. It keeps its case, but must be unique ignoring case. kubeadm uses it in the kubeconfig, as the cluster and the kubernetes-admin@<name> context.
      * @minLength 1
      * @maxLength 63
-     * @pattern ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+     * @pattern ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$
      */
   name: string;
   kubernetesVersion?: KubernetesVersion;

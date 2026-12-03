@@ -59,6 +59,16 @@ func TestNormalizeCanonicalizes(t *testing.T) {
 	}
 }
 
+func TestNormalizeKeepsTheNamesCase(t *testing.T) {
+	for _, name := range []string{"Prod", "prod-EU_1.a", "7"} {
+		n := validNew()
+		n.Name = name
+		if got, err := n.normalize(); err != nil || got.Name != name {
+			t.Errorf("name %q: got %q, %v; want it kept as is", name, got.Name, err)
+		}
+	}
+}
+
 func TestNormalizeAcceptsEndpointWithoutPort(t *testing.T) {
 	n := validNew()
 	n.ControlPlaneEndpoint = "10.0.0.100"
@@ -73,7 +83,9 @@ func TestNormalizeRejects(t *testing.T) {
 		change     func(*New)
 		wantFields []string
 	}{
-		{"name with uppercase", func(n *New) { n.Name = "Prod" }, []string{"name"}},
+		{"name with a space", func(n *New) { n.Name = "my cluster" }, []string{"name"}},
+		{"name starting with a dot", func(n *New) { n.Name = ".prod" }, []string{"name"}},
+		{"name longer than 63 characters", func(n *New) { n.Name = strings.Repeat("a", 64) }, []string{"name"}},
 		{"unmaintained Kubernetes version", func(n *New) { n.KubernetesVersion = "1.34" }, []string{"kubernetesVersion"}},
 		{"unknown runtime", func(n *New) { n.ContainerRuntime = "docker" }, []string{"containerRuntime"}},
 		{"unknown CNI", func(n *New) { n.CNI = "calico" }, []string{"cni"}},

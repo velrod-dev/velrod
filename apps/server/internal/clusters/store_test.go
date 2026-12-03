@@ -65,8 +65,9 @@ func TestStoreCreateIsAllOrNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("name taken", func(t *testing.T) {
+	t.Run("name taken, in another case", func(t *testing.T) {
 		n := validNew()
+		n.Name = "PROD"
 		n.Nodes[0].Address, n.Nodes[1].Address = "10.1.0.1", "10.1.0.2"
 		if _, err := store.Create(ctx, n); !errors.Is(err, ErrNameTaken) {
 			t.Fatalf("err = %v, want ErrNameTaken", err)

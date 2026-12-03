@@ -157,9 +157,9 @@ type NewCluster struct {
 	DNSDomain         *string            `json:"dnsDomain,omitempty"`
 	KubernetesVersion *KubernetesVersion `json:"kubernetesVersion,omitempty"`
 
-	// Name A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit.
+	// Name Letters, digits, hyphens, underscores and dots, starting and ending with a letter or digit. It keeps its case, but must be unique ignoring case. kubeadm uses it in the kubeconfig, as the cluster and the kubernetes-admin@<name> context.
 	//
-	// Examples: production
+	// Examples: Production
 	Name string `json:"name"`
 
 	// Nodes Exactly one control plane node, and any number of workers.

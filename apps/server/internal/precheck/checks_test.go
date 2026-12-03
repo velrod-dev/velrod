@@ -45,8 +45,13 @@ func healthy(t *testing.T) facts {
 	return f
 }
 
-func controlPlane() nodes.Node { return nodes.Node{Name: "control-plane-1", Role: nodes.RoleControlPlane} }
-func worker() nodes.Node       { return nodes.Node{Name: "worker-1", Role: nodes.RoleWorker} }
+func controlPlane() nodes.Node {
+	return nodes.Node{Name: "control-plane-1", Role: nodes.RoleControlPlane}
+}
+
+func worker() nodes.Node {
+	return nodes.Node{Name: "worker-1", Role: nodes.RoleWorker}
+}
 
 func TestHealthyNodePassesEveryCheck(t *testing.T) {
 	for _, n := range []nodes.Node{controlPlane(), worker()} {

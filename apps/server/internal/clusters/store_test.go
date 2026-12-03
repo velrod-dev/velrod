@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
 	"github.com/darseen/velrod/apps/server/internal/nodes"
 	"github.com/darseen/velrod/apps/server/internal/validation"
@@ -104,5 +106,27 @@ func TestStoreValidatesBeforeTouchingTheDatabase(t *testing.T) {
 	_, err := NewStore(nil).Create(t.Context(), n)
 	if _, ok := errors.AsType[*validation.Error](err); !ok {
 		t.Fatalf("err = %v, want a *validation.Error", err)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStoreGet(t *testing.T) {
+	store := NewStore(databasetest.NewMigrated(t))
+	ctx := t.Context()
+	created, err := store.Create(ctx, validNew())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := store.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "prod" || got.CNI != CNIFlannel || len(got.Nodes) != 2 || got.Nodes[0].Name != "cp-1" || got.Nodes[1].Name != "worker-1" {
+		t.Fatalf("Get = %+v", got)
+	}
+
+	if _, err := store.Get(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Get of an unknown cluster: err = %v, want ErrNotFound", err)
 	}
 }

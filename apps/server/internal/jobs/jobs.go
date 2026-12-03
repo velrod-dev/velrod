@@ -3,6 +3,7 @@ package jobs
 
 import (
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -13,7 +14,11 @@ import (
 // Schema is the Postgres schema holding River's tables; the goose migrations create it.
 const Schema = "river"
 
-const defaultQueueWorkers = 10
+const (
+	defaultQueueWorkers = 10
+	// On shutdown, running jobs get this long to finish before their contexts are cancelled
+	softStopTimeout = 30 * time.Second
+)
 
 // NewClient returns a River client. Given workers, it can be started to process jobs, which
 // is the worker's role. Given nil, it can only insert jobs, which is all the API needs.
@@ -27,6 +32,7 @@ func NewClient(pool *pgxpool.Pool, workers *river.Workers) (*river.Client[pgx.Tx
 		cfg.Queues = map[string]river.QueueConfig{
 			river.QueueDefault: {MaxWorkers: defaultQueueWorkers},
 		}
+		cfg.SoftStopTimeout = softStopTimeout
 	}
 	return river.NewClient(riverpgxv5.New(pool), cfg)
 }

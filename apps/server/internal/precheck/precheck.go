@@ -38,9 +38,9 @@ type NodeReport struct {
 	Results []Result
 }
 
-// Run checks every node of c in parallel, logging in with signer. known holds the host keys
+// CheckNodes checks every node of c in parallel, logging in with signer. known holds the host keys
 // recorded for nodes Velrod logged in to before, by node ID.
-func Run(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey) []NodeReport {
+func CheckNodes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey) []NodeReport {
 	reports := make([]NodeReport, len(c.Nodes))
 	probed := make([]*facts, len(c.Nodes))
 	var wg sync.WaitGroup

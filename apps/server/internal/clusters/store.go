@@ -14,8 +14,12 @@ import (
 	"github.com/darseen/velrod/apps/server/internal/nodes"
 )
 
-// ErrNameTaken means another cluster already has the submitted name.
-var ErrNameTaken = errors.New("a cluster with this name already exists")
+var (
+	// ErrNameTaken means another cluster already has the submitted name.
+	ErrNameTaken = errors.New("a cluster with this name already exists")
+	// ErrNotFound means no cluster has the ID.
+	ErrNotFound = errors.New("the cluster doesn't exist")
+)
 
 // NodeError says which submitted node clashed with an existing one. Err is nodes.ErrAddressTaken.
 type NodeError struct {
@@ -119,6 +123,20 @@ func (s *Store) List(ctx context.Context) ([]Cluster, error) {
 		list[i].Nodes = byCluster[list[i].ID]
 	}
 	return list, nil
+}
+
+// Get returns the cluster with its nodes, or ErrNotFound.
+func (s *Store) Get(ctx context.Context, id uuid.UUID) (Cluster, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT `+clusterColumns+` FROM clusters WHERE id = $1`, id)
+	c, err := pgx.CollectExactlyOneRow(rows, scanCluster)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Cluster{}, ErrNotFound
+	}
+	if err != nil {
+		return Cluster{}, err
+	}
+	c.Nodes, err = s.nodes.InCluster(ctx, id)
+	return c, err
 }
 
 func sortNodes(list []nodes.Node) {

@@ -1,0 +1,336 @@
+package precheck
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/darseen/velrod/apps/server/internal/clusters"
+	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
+	"github.com/darseen/velrod/apps/server/internal/jobs"
+	"github.com/darseen/velrod/apps/server/internal/nodes"
+)
+
+func createCluster(t *testing.T, pool *pgxpool.Pool, name string, list ...nodes.New) clusters.Cluster {
+	t.Helper()
+	if len(list) == 0 {
+		list = []nodes.New{
+			{Role: nodes.RoleControlPlane, Name: "cp-1", Address: name + "-cp.example.com", SSHPort: 22, SSHUser: "root"},
+			{Role: nodes.RoleWorker, Name: "worker-1", Address: name + "-w1.example.com", SSHPort: 22, SSHUser: "root"},
+		}
+	}
+	c, err := clusters.NewStore(pool).Create(t.Context(), clusters.New{
+		Name: name, KubernetesVersion: "1.37", ContainerRuntime: clusters.RuntimeContainerd, CNI: clusters.CNIFlannel,
+		PodNetworkCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12", DNSDomain: "cluster.local", Nodes: list,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// signerFunc gives a fixed signer, or an error.
+type signerFunc func() (ssh.Signer, error)
+
+func (f signerFunc) Signer(context.Context) (ssh.Signer, error) { return f() }
+
+func newSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer
+}
+
+// work starts a River client running w, and returns a function that waits for the next job to end
+// and reports how: completed or cancelled.
+func work(t *testing.T, pool *pgxpool.Pool, w *Worker) func() river.EventKind {
+	t.Helper()
+	workers := river.NewWorkers()
+	river.AddWorker(workers, w)
+	client, err := jobs.NewClient(pool, workers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, cancel := client.Subscribe(river.EventKindJobCompleted, river.EventKindJobCancelled, river.EventKindJobFailed)
+	t.Cleanup(cancel)
+	if err := client.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if err := client.Stop(ctx); err != nil {
+			t.Errorf("stop worker: %v", err)
+		}
+	})
+	return func() river.EventKind {
+		t.Helper()
+		select {
+		case e := <-events:
+			return e.Kind
+		case <-time.After(15 * time.Second):
+			t.Fatal("the job didn't finish")
+			return ""
+		}
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStartQueuesOneRunAtATime(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod")
+
+	if _, err := store.Latest(ctx, c.ID); !errors.Is(err, ErrNoRun) {
+		t.Errorf("Latest before any run: err = %v, want ErrNoRun", err)
+	}
+	run, err := store.Start(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != RunQueued || run.ClusterID != c.ID || !run.StartedAt.IsZero() {
+		t.Errorf("Start = %+v, want a queued run of the cluster", run)
+	}
+	var kind, args string
+	if err := pool.QueryRow(ctx, `SELECT kind, args->>'runId' FROM river.river_job`).Scan(&kind, &args); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "precheck" || args != run.ID.String() {
+		t.Errorf("job = %s %s, want precheck for run %s", kind, args, run.ID)
+	}
+
+	if _, err := store.Start(ctx, c.ID); !errors.Is(err, ErrRunning) {
+		t.Errorf("second Start: err = %v, want ErrRunning", err)
+	}
+	if _, err := store.Start(ctx, uuid.New()); !errors.Is(err, ErrClusterNotFound) {
+		t.Errorf("Start of an unknown cluster: err = %v, want ErrClusterNotFound", err)
+	}
+	// Another cluster has its own runs
+	if _, err := store.Start(ctx, createCluster(t, pool, "staging").ID); err != nil {
+		t.Errorf("Start of another cluster: %v", err)
+	}
+
+	latest, err := store.Latest(ctx, c.ID)
+	if err != nil || latest.ID != run.ID || latest.Status != RunQueued || len(latest.Nodes) != 0 {
+		t.Errorf("Latest = %+v, %v; want the queued run, without results", latest, err)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestWorkerStoresResultsAndHostKeys(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod")
+	cp, worker := c.Nodes[0], c.Nodes[1]
+	signer := newSigner(t)
+	firstKey, secondKey := newSigner(t).PublicKey(), newSigner(t).PublicKey()
+
+	// The control plane presents firstKey, then secondKey; the worker can't be reached
+	var mu sync.Mutex
+	var seen []map[uuid.UUID]ssh.PublicKey
+	presented := firstKey
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	w.check = func(_ context.Context, s ssh.Signer, got clusters.Cluster, known map[uuid.UUID]ssh.PublicKey) []NodeReport {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, known)
+		if s != signer || got.ID != c.ID || len(got.Nodes) != 2 {
+			t.Errorf("check got signer %v and cluster %+v", s, got)
+		}
+		return []NodeReport{
+			// Reported worker first: the stored results still list the control plane first
+			{NodeID: worker.ID, Results: []Result{{"login", "SSH login", Failed, "refused"}}},
+			{NodeID: cp.ID, HostKey: presented, Results: []Result{
+				{"login", "SSH login", Passed, "Logged in."},
+				{"memory", "Memory", Warning, "Little."},
+				{"ports", "Ports", Failed, "Taken."},
+			}},
+		}
+	}
+	next := work(t, pool, w)
+
+	run, err := store.Start(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("job ended as %s, want completed", kind)
+	}
+	latest, err := store.Latest(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest.ID != run.ID || latest.Status != RunDone || latest.StartedAt.IsZero() || latest.FinishedAt.Before(latest.StartedAt) {
+		t.Fatalf("Latest = %+v, want the run done, with its times", latest)
+	}
+	if len(latest.Nodes) != 2 || latest.Nodes[0].NodeID != cp.ID || latest.Nodes[1].NodeID != worker.ID {
+		t.Fatalf("Latest nodes = %+v, want the control plane, then the worker", latest.Nodes)
+	}
+	var checks []string
+	for _, r := range latest.Nodes[0].Results {
+		checks = append(checks, string(r.Status)+" "+r.Check)
+	}
+	if strings.Join(checks, ", ") != "passed login, warning memory, failed ports" {
+		t.Errorf("control plane results = %v, in the order they ran", checks)
+	}
+	if r := latest.Nodes[0].Results[2]; r.Title != "Ports" || r.Message != "Taken." {
+		t.Errorf("result = %+v", r)
+	}
+
+	// A second run gets the recorded key, and a different one presented then doesn't replace it
+	mu.Lock()
+	presented = secondKey
+	mu.Unlock()
+	if _, err := store.Start(ctx, c.ID); err != nil {
+		t.Fatalf("Start after the first run finished: %v", err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("second job ended as %s, want completed", kind)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 || len(seen[0]) != 0 || seen[1][cp.ID] == nil || string(seen[1][cp.ID].Marshal()) != string(firstKey.Marshal()) {
+		t.Errorf("known host keys passed to the checks = %v, want none, then the control plane's first key", seen)
+	}
+	keys, err := nodes.HostKeys(ctx, pool, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 || string(keys[cp.ID].Marshal()) != string(firstKey.Marshal()) {
+		t.Errorf("recorded host keys = %v, want only the control plane's first key", keys)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestWorkerFailsRunWithoutSSHKey(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod")
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) {
+		return nil, errors.New("wrong encryption key")
+	}))
+	w.check = func(context.Context, ssh.Signer, clusters.Cluster, map[uuid.UUID]ssh.PublicKey) []NodeReport {
+		t.Error("the nodes were checked without an SSH key")
+		return nil
+	}
+	next := work(t, pool, w)
+
+	if _, err := store.Start(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Cancelled, not retried: trying again wouldn't help
+	if kind := next(); kind != river.EventKindJobCancelled {
+		t.Fatalf("job ended as %s, want cancelled", kind)
+	}
+	latest, err := store.Latest(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest.Status != RunFailed || latest.Error != "Velrod couldn't read its SSH key: wrong encryption key." || latest.FinishedAt.IsZero() {
+		t.Errorf("Latest = %+v, want a failed run saying why", latest)
+	}
+	if _, err := store.Start(ctx, c.ID); err != nil {
+		t.Errorf("Start after a failed run: %v", err)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestWorkerSkipsDeletedCluster(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := createCluster(t, pool, "prod")
+	if _, err := NewStore(pool, inserter).Start(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Deleted before the worker gets to it, taking the run with it
+	if _, err := pool.Exec(ctx, `DELETE FROM clusters WHERE id = $1`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	var runs int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM precheck_runs`).Scan(&runs); err != nil || runs != 0 {
+		t.Fatalf("runs left = %d, %v", runs, err)
+	}
+
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return newSigner(t), nil }))
+	w.check = func(context.Context, ssh.Signer, clusters.Cluster, map[uuid.UUID]ssh.PublicKey) []NodeReport {
+		t.Error("a deleted cluster was checked")
+		return nil
+	}
+	if kind := work(t, pool, w)(); kind != river.EventKindJobCompleted {
+		t.Errorf("job ended as %s, want completed with nothing to do", kind)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestWorkerFailsRunOnLastAttempt(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	run, err := store.Start(ctx, createCluster(t, pool, "prod").ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), nil)
+	job := func(attempt int) *river.Job[Args] {
+		return &river.Job[Args]{JobRow: &rivertype.JobRow{Attempt: attempt, MaxAttempts: 3}, Args: Args{RunID: run.ID}}
+	}
+	cause := errors.New("connection reset")
+
+	if err := w.retryOrFail(ctx, job(2), cause); err != cause {
+		t.Errorf("before the last attempt: err = %v, want the cause, for River to retry", err)
+	}
+	if latest, _ := store.Latest(ctx, run.ClusterID); latest.Status != RunQueued {
+		t.Errorf("status before the last attempt = %s, want it unchanged", latest.Status)
+	}
+
+	err = w.retryOrFail(ctx, job(3), cause)
+	if _, ok := errors.AsType[*river.JobCancelError](err); !ok {
+		t.Errorf("on the last attempt: err = %v, want the job cancelled", err)
+	}
+	latest, err := store.Latest(ctx, run.ClusterID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest.Status != RunFailed || latest.Error != "Velrod couldn't finish the checks: connection reset." {
+		t.Errorf("Latest = %+v, want a failed run saying why", latest)
+	}
+}

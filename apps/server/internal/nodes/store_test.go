@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
 	"github.com/darseen/velrod/apps/server/internal/validation"
@@ -161,4 +162,71 @@ func TestDatabaseKeepsAControlPlaneInEveryCluster(t *testing.T) {
 			t.Fatalf("%d nodes left (err %v), want 0", left, err)
 		}
 	})
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestHostKeys(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	prod := newCluster(t, pool, "prod")
+	other := newCluster(t, pool, "other")
+	worker, err := NewStore(pool).AddWorker(ctx, New{ClusterID: prod, Name: "w", Address: "10.0.0.2", SSHPort: 22, SSHUser: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keys, err := HostKeys(ctx, pool, prod)
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("HostKeys before any login = %v, %v; want none", keys, err)
+	}
+
+	first, second := hostKey(t, "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"),
+		hostKey(t, "AAAAC3NzaC1lZDI1NTE5AAAAILYMx5ThlBUbQ9Tl5fb9lCnZ1Ep3Ov8xg0Nfvj/kSMDg")
+	if err := RecordHostKey(ctx, pool, worker.ID, first); err != nil {
+		t.Fatal(err)
+	}
+	// Only the first key a node presents is kept
+	if err := RecordHostKey(ctx, pool, worker.ID, second); err != nil {
+		t.Fatal(err)
+	}
+
+	keys, err = HostKeys(ctx, pool, prod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 || keys[worker.ID] == nil || string(keys[worker.ID].Marshal()) != string(first.Marshal()) {
+		t.Fatalf("HostKeys = %v, want only the worker's first key", keys)
+	}
+	if keys, _ := HostKeys(ctx, pool, other); len(keys) != 0 {
+		t.Errorf("another cluster's keys = %v, want none", keys)
+	}
+}
+
+func hostKey(t *testing.T, base64 string) ssh.PublicKey {
+	t.Helper()
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte("ssh-ed25519 " + base64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStoreInCluster(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	ctx := t.Context()
+	prod := newCluster(t, pool, "prod")
+	newCluster(t, pool, "other")
+	if _, err := store.AddWorker(ctx, New{ClusterID: prod, Name: "w", Address: "10.0.0.2", SSHPort: 22, SSHUser: "root"}); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := store.InCluster(ctx, prod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].Name != "cp" || list[1].Name != "w" || list[1].ClusterName != "prod" {
+		t.Fatalf("InCluster = %+v, want cp then w, both of prod", list)
+	}
 }

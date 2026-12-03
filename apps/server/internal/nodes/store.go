@@ -3,10 +3,14 @@ package nodes
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/ssh"
 )
 
 var (
@@ -22,6 +26,7 @@ var (
 // same transaction as their cluster.
 type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
 // Store keeps nodes in Postgres.
@@ -85,4 +90,37 @@ func (s *Store) List(ctx context.Context) ([]Node, error) {
 	rows, _ := s.pool.Query(ctx, `SELECT `+nodeColumns+` FROM nodes n JOIN clusters c ON c.id = n.cluster_id
 		ORDER BY c.created_at, c.id, n.role = 'worker', n.created_at, n.id`)
 	return pgx.CollectRows(rows, scanNode)
+}
+
+// InCluster returns the nodes of one cluster, control planes first, each role in the order added.
+func (s *Store) InCluster(ctx context.Context, clusterID uuid.UUID) ([]Node, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT `+nodeColumns+` FROM nodes n JOIN clusters c ON c.id = n.cluster_id
+		WHERE n.cluster_id = $1 ORDER BY n.role = 'worker', n.created_at, n.id`, clusterID)
+	return pgx.CollectRows(rows, scanNode)
+}
+
+// HostKeys returns the SSH host keys recorded for a cluster's nodes, by node ID. Nodes Velrod
+// hasn't logged in to yet have none.
+func HostKeys(ctx context.Context, q Querier, clusterID uuid.UUID) (map[uuid.UUID]ssh.PublicKey, error) {
+	rows, _ := q.Query(ctx, `SELECT id, ssh_host_key FROM nodes WHERE cluster_id = $1 AND ssh_host_key IS NOT NULL`, clusterID)
+	keys := map[uuid.UUID]ssh.PublicKey{}
+	var id uuid.UUID
+	var line string
+	_, err := pgx.ForEachRow(rows, []any{&id, &line}, func() error {
+		key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+		if err != nil {
+			return fmt.Errorf("node %s: parse its SSH host key: %w", id, err)
+		}
+		keys[id] = key
+		return nil
+	})
+	return keys, err
+}
+
+// RecordHostKey keeps the SSH host key a node presented at Velrod's first login. A key recorded
+// earlier stays, since only a person can tell whether a changed key is expected.
+func RecordHostKey(ctx context.Context, q Querier, nodeID uuid.UUID, key ssh.PublicKey) error {
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+	_, err := q.Exec(ctx, `UPDATE nodes SET ssh_host_key = $2 WHERE id = $1 AND ssh_host_key IS NULL`, nodeID, line)
+	return err
 }

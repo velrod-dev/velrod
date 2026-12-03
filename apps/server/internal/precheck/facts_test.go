@@ -89,4 +89,3 @@ func TestParseFactsSkipsUnknownAndBrokenLines(t *testing.T) {
 		t.Errorf("packages = %v", f.packages)
 	}
 }
-

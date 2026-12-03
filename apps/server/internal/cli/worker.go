@@ -1,21 +1,33 @@
 package cli
 
 import (
+	"errors"
 	"log/slog"
 
+	"github.com/riverqueue/river"
 	"github.com/spf13/cobra"
 
+	"github.com/darseen/velrod/apps/server/internal/clusters"
 	"github.com/darseen/velrod/apps/server/internal/database"
+	"github.com/darseen/velrod/apps/server/internal/jobs"
+	"github.com/darseen/velrod/apps/server/internal/precheck"
+	"github.com/darseen/velrod/apps/server/internal/secrets"
+	"github.com/darseen/velrod/apps/server/internal/sshkeys"
 )
 
 func newWorkerCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "worker",
 		Short: "Run the background job worker",
-		Long:  "Run the background job worker. Reads the database connection from DATABASE_URL.",
-		Args:  cobra.NoArgs,
+		Long: "Run the background job worker. Reads the database connection from DATABASE_URL and the key " +
+			"that encrypts stored secrets from " + secrets.KeyEnv + ", the same one the API uses.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			url, err := database.URLFromEnv()
+			if err != nil {
+				return err
+			}
+			box, err := secrets.FromEnv()
 			if err != nil {
 				return err
 			}
@@ -25,9 +37,26 @@ func newWorkerCmd() *cobra.Command {
 			}
 			defer pool.Close()
 
-			// River won't start without a registered job kind, so the worker idles until the first one lands
+			keys := sshkeys.NewStore(pool, box)
+			// A wrong encryption key stops the worker now, rather than failing every job; the API creates the key itself
+			if _, err := keys.Signer(cmd.Context()); errors.Is(err, sshkeys.ErrNoKey) {
+				slog.Info("velrod's ssh key doesn't exist yet; the api creates it when it first starts")
+			} else if err != nil {
+				return err
+			}
+
+			workers := river.NewWorkers()
+			river.AddWorker(workers, precheck.NewWorker(precheck.NewStore(pool, nil), clusters.NewStore(pool), keys))
+			client, err := jobs.NewClient(pool, workers)
+			if err != nil {
+				return err
+			}
+			// Ctrl+C or SIGTERM cancels the context, which stops River gracefully
+			if err := client.Start(cmd.Context()); err != nil {
+				return err
+			}
 			slog.Info("worker started")
-			<-cmd.Context().Done()
+			<-client.Stopped()
 			slog.Info("worker stopped")
 			return nil
 		},

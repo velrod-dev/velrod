@@ -1,0 +1,125 @@
+package precheck
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/riverqueue/river"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/darseen/velrod/apps/server/internal/clusters"
+	"github.com/darseen/velrod/apps/server/internal/nodes"
+)
+
+// Args is the job that works one run.
+type Args struct {
+	RunID uuid.UUID `json:"runId"`
+}
+
+func (Args) Kind() string { return "precheck" }
+
+// InsertOpts gives a run two more tries after a database error; problems on the nodes are results, not errors.
+func (Args) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 3} }
+
+// ClusterGetter reads a cluster with its nodes.
+type ClusterGetter interface {
+	Get(ctx context.Context, id uuid.UUID) (clusters.Cluster, error)
+}
+
+// SignerSource gives Velrod's SSH key for logging in to nodes.
+type SignerSource interface {
+	Signer(ctx context.Context) (ssh.Signer, error)
+}
+
+// Worker works runs: it checks the nodes and stores what it found.
+type Worker struct {
+	river.WorkerDefaults[Args]
+	store    *Store
+	clusters ClusterGetter
+	keys     SignerSource
+	// check is CheckNodes, unless a test replaces it
+	check func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey) []NodeReport
+}
+
+// NewWorker returns a Worker that stores results in store.
+func NewWorker(store *Store, clusters ClusterGetter, keys SignerSource) *Worker {
+	return &Worker{store: store, clusters: clusters, keys: keys, check: CheckNodes}
+}
+
+// Timeout leaves a minute beyond the nodes' own limit, which they share since they run in parallel.
+func (w *Worker) Timeout(*river.Job[Args]) time.Duration { return nodeTimeout + time.Minute }
+
+// Work checks the run's cluster and stores the results.
+func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
+	clusterID, err := w.store.begin(ctx, job.Args.RunID)
+	if errors.Is(err, errRunGone) {
+		return nil
+	}
+	if err != nil {
+		return w.retryOrFail(ctx, job, err)
+	}
+	c, err := w.clusters.Get(ctx, clusterID)
+	if errors.Is(err, clusters.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return w.retryOrFail(ctx, job, err)
+	}
+	signer, err := w.keys.Signer(ctx)
+	if err != nil {
+		// Trying again won't help: the key is missing, or the encryption key doesn't open it
+		return w.giveUp(ctx, job, fmt.Sprintf("Velrod couldn't read its SSH key: %v.", err))
+	}
+	known, err := nodes.HostKeys(ctx, w.store.pool, c.ID)
+	if err != nil {
+		return w.retryOrFail(ctx, job, err)
+	}
+
+	reports := w.check(ctx, signer, c, known)
+	// Stopped part way, as when the worker shuts down: results from then would be misleading, so try later
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := w.store.finish(ctx, job, reports); err != nil {
+		return w.retryOrFail(ctx, job, err)
+	}
+	passed, warnings, failed := tally(reports)
+	slog.Info("checked nodes", "cluster", c.Name, "run", job.Args.RunID, "passed", passed, "warnings", warnings, "failed", failed)
+	return nil
+}
+
+// retryOrFail lets River retry after err, or marks the run failed on its last attempt.
+func (w *Worker) retryOrFail(ctx context.Context, job *river.Job[Args], err error) error {
+	if job.Attempt < job.MaxAttempts {
+		return err
+	}
+	return w.giveUp(ctx, job, fmt.Sprintf("Velrod couldn't finish the checks: %v.", err))
+}
+
+// giveUp marks the run failed with message and stops River from trying again.
+func (w *Worker) giveUp(ctx context.Context, job *river.Job[Args], message string) error {
+	if err := w.store.fail(ctx, job.Args.RunID, message); err != nil {
+		return err
+	}
+	return river.JobCancel(errors.New(message))
+}
+
+func tally(reports []NodeReport) (passed, warnings, failed int) {
+	for _, report := range reports {
+		for _, r := range report.Results {
+			switch r.Status {
+			case Passed:
+				passed++
+			case Warning:
+				warnings++
+			case Failed:
+				failed++
+			}
+		}
+	}
+	return passed, warnings, failed
+}

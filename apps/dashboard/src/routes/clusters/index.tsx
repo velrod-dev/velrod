@@ -1,13 +1,7 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { NetworkIcon, PlugIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useRef } from 'react'
-import {
-  getListClustersSuspenseQueryOptions,
-  useListClustersSuspense,
-  type Cluster,
-  type Cni,
-  type ContainerRuntime,
-} from '@/api/api.gen'
+import { getListClustersSuspenseQueryOptions, useListClustersSuspense, type Cluster } from '@/api/api.gen'
 import {
   DataTable,
   DataTableBody,
@@ -27,6 +21,7 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { TableHead, TableRow } from '@/components/ui/table'
+import { cniLabels, nodeSummary, runtimeLabels } from '@/lib/clusters'
 import { cn } from '@/lib/utils'
 
 export const Route = createFileRoute('/clusters/')({
@@ -41,10 +36,6 @@ export const Route = createFileRoute('/clusters/')({
   errorComponent: ({ error }) => <LoadError title="Couldn't load the clusters." error={error} />,
   component: ClustersPage,
 })
-
-const runtimeLabels: Record<ContainerRuntime, string> = { containerd: 'containerd', 'cri-o': 'CRI-O' }
-
-const cniLabels: Record<Cni, string> = { flannel: 'Flannel', cilium: 'Cilium' }
 
 const createdFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -100,18 +91,6 @@ function EmptyClusters() {
       </EmptyContent>
     </Empty>
   )
-}
-
-function plural(count: number, one: string, many: string) {
-  return `${count} ${count === 1 ? one : many}`
-}
-
-// "1 control plane, 2 workers"; a cluster without workers shows only its control planes
-function nodeSummary(nodes: Cluster['nodes']) {
-  const controlPlanes = nodes.filter((node) => node.role === 'control-plane').length
-  const workers = nodes.length - controlPlanes
-  const summary = plural(controlPlanes, 'control plane', 'control planes')
-  return workers === 0 ? summary : `${summary}, ${plural(workers, 'worker', 'workers')}`
 }
 
 function ClusterList({ clusters }: { clusters: Cluster[] }) {

@@ -1,6 +1,6 @@
-import { Link, Outlet, createFileRoute } from '@tanstack/react-router'
+import { Link, createFileRoute } from '@tanstack/react-router'
 import { PlusIcon, ServerIcon } from 'lucide-react'
-import { useEffect, useRef, type RefObject } from 'react'
+import { useEffect, useRef } from 'react'
 import { getListNodesSuspenseQueryOptions, useListNodesSuspense, type Node, type NodeRole } from '@/api/api.gen'
 import {
   DataTable,
@@ -22,7 +22,7 @@ import {
 } from '@/components/ui/empty'
 import { TableHead, TableRow } from '@/components/ui/table'
 
-export const Route = createFileRoute('/nodes')({
+export const Route = createFileRoute('/nodes/')({
   staticData: { title: 'Nodes' },
   head: () => ({ meta: [{ title: 'Nodes | Velrod' }] }),
   // Set after adding a node, to confirm it on the list
@@ -41,24 +41,21 @@ const addedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', ti
 
 function NodesPage() {
   const { data: nodes } = useListNodesSuspense({ query: { select: (res) => res.data.items } })
-  const { added } = Route.useSearch()
-  const statusRef = useRef<HTMLParagraphElement>(null)
-
-  // A live region that appears with text already in it isn't announced reliably, so fill it in after
-  useEffect(() => {
-    if (statusRef.current) statusRef.current.textContent = added ? `Added ${added}.` : ''
-  }, [added])
-
-  // The add node dialog renders in the Outlet. It sits outside both branches, so the first node
-  // switching the empty state to the table doesn't remount (and reopen) the dialog.
-  return (
-    <>
-      {nodes.length === 0 ? <EmptyNodes /> : <NodeList nodes={nodes} statusRef={statusRef} />}
-      <Outlet />
-    </>
-  )
+  return nodes.length === 0 ? <EmptyNodes /> : <NodeList nodes={nodes} />
 }
 
+// A live region that appears with text already in it isn't announced reliably, so it fills in after mounting
+function AddedStatus() {
+  const { added } = Route.useSearch()
+  const ref = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (ref.current) ref.current.textContent = added ? `Added ${added}.` : ''
+  }, [added])
+  // Visually hidden while empty so it takes no space
+  return <p ref={ref} role="status" className="text-sm empty:sr-only" />
+}
+
+// Every cluster has a control plane, so no nodes means no clusters: getting one comes first, on the clusters page
 function EmptyNodes() {
   return (
     <Empty className="border border-dashed">
@@ -70,32 +67,26 @@ function EmptyNodes() {
           <h2>No nodes yet</h2>
         </EmptyTitle>
         <EmptyDescription>
-          Nodes belong to clusters: a cluster's control plane and workers are added when you create it,
-          and more workers can join it here. Velrod reaches every node over SSH.
+          Nodes belong to clusters. Create a cluster with its control plane and workers, or connect one you
+          already run, from the Clusters page; more workers can then join it here. Velrod reaches every node
+          over SSH.
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
-        <Link to="/nodes/new" resetScroll={false} className={buttonVariants()}>
-          Add node
+        <Link to="/clusters" className={buttonVariants()}>
+          Go to clusters
         </Link>
       </EmptyContent>
     </Empty>
   )
 }
 
-function NodeList({
-  nodes,
-  statusRef,
-}: {
-  nodes: Node[]
-  statusRef: RefObject<HTMLParagraphElement | null>
-}) {
+function NodeList({ nodes }: { nodes: Node[] }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-4">
-        {/* Kept in the page so it can announce; visually hidden while empty so it takes no space */}
-        <p ref={statusRef} role="status" className="text-sm empty:sr-only" />
-        <Link to="/nodes/new" resetScroll={false} className={buttonVariants({ className: 'ms-auto' })}>
+        <AddedStatus />
+        <Link to="/nodes/new" className={buttonVariants({ className: 'ms-auto' })}>
           <PlusIcon aria-hidden="true" />
           Add node
         </Link>

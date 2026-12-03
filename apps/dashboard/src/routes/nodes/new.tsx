@@ -1,44 +1,44 @@
 import { useQueryClient } from '@tanstack/react-query'
-import {
-  Link,
-  createFileRoute,
-  useCanGoBack,
-  useNavigate,
-  useRouter,
-  type ErrorComponentProps,
-} from '@tanstack/react-router'
-import { useRef, useState, type FormEvent, type RefObject } from 'react'
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
+import { InfoIcon, NetworkIcon } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   getGetSSHKeySuspenseQueryOptions,
+  getListClustersQueryKey,
   getListClustersSuspenseQueryOptions,
   getListNodesQueryKey,
   useCreateNode,
   useListClustersSuspense,
   type Cluster,
+  type NewNode,
 } from '@/api/api.gen'
+import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { FieldErrorText, FormErrors } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
 import { NodeFields } from '@/components/node-fields'
+import { Mono, ReviewSection } from '@/components/review-section'
 import { SSHKeySection } from '@/components/ssh-key-section'
+import { Step, Stepper } from '@/components/stepper'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { useServerErrors } from '@/hooks/use-server-errors'
+import { useSteps } from '@/hooks/use-steps'
+import { cniLabels, nextWorkerName, nodeSummary, runtimeLabels } from '@/lib/clusters'
 import { nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 
-// A dialog over the nodes list; as a route, Back closes it and a reload keeps it open
 export const Route = createFileRoute('/nodes/new')({
+  staticData: { title: 'Add node' },
   head: () => ({ meta: [{ title: 'Add node | Velrod' }] }),
   // The key is created once when the API first starts, so it never goes stale
   loader: ({ context }) =>
@@ -46,226 +46,277 @@ export const Route = createFileRoute('/nodes/new')({
       context.queryClient.query({ ...getGetSSHKeySuspenseQueryOptions(), staleTime: 'static' }),
       context.queryClient.query({ ...getListClustersSuspenseQueryOptions(), staleTime: 'static' }),
     ]),
-  errorComponent: NewNodeError,
-  component: NewNodeDialog,
+  errorComponent: ({ error }) => (
+    <LoadError title="Couldn't load the clusters or Velrod's SSH key." error={error} />
+  ),
+  component: NewNodePage,
 })
 
-const description =
-  'The node joins the cluster you choose as a worker. Velrod reaches it over SSH; nothing connects to it yet.'
+const steps = [
+  { id: 'cluster', title: 'Cluster' },
+  { id: 'node', title: 'Node' },
+  { id: 'review', title: 'Review' },
+] as const
 
-// Open while the route is; closing plays the exit animation, then leaves. Leaving steps back to the list, so Back
-// there doesn't reopen the dialog; opened by a fresh load, the dialog replaces itself with the list instead.
-function useRouteDialog() {
-  const router = useRouter()
-  const navigate = useNavigate()
-  const canGoBack = useCanGoBack()
-  const [open, setOpen] = useState(true)
-  // Set before closing after a successful add, so the list can confirm it
-  const added = useRef<string>(undefined)
-  const [opener] = useState(() => document.activeElement)
+const nodeStep = 1
+const reviewStep = steps.length - 1
 
-  const leave = () => {
-    const name = added.current
-    if (name !== undefined) void navigate({ to: '/nodes', search: { added: name }, replace: true, resetScroll: false })
-    else if (canGoBack) router.history.back()
-    else void navigate({ to: '/nodes', replace: true, resetScroll: false })
-  }
-
-  return {
-    rootProps: {
-      open,
-      onOpenChange: setOpen,
-      onOpenChangeComplete: (isOpen: boolean) => {
-        if (!isOpen) leave()
-      },
-      // A stray click outside must not throw away what was typed; Esc, Cancel and Close still close it
-      disablePointerDismissal: true,
-    },
-    contentProps: {
-      // Back to what opened the dialog; if that is gone (the first node replaces the empty state) or the dialog
-      // opened with the page, to the page title, so focus doesn't fall to the top of the document
-      finalFocus: () =>
-        opener instanceof HTMLElement && opener !== document.body && opener.isConnected
-          ? opener
-          : document.getElementById(MAIN_CONTENT_ID),
-    },
-    closeAfterAdding: (name?: string) => {
-      added.current = name
-      setOpen(false)
-    },
-  }
-}
-
-// The dialog over the list, laid out so the fields scroll between a fixed header and an always visible footer
-const contentClass = 'max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto overscroll-contain p-0 sm:max-w-xl'
-
-function NewNodeDialog() {
-  const { rootProps, contentProps, closeAfterAdding } = useRouteDialog()
-  const { data: clusters } = useListClustersSuspense({ query: { select: (res) => res.data.items } })
-  const clusterRef = useRef<HTMLSelectElement>(null)
-
-  // A node always joins an existing cluster, so without one there is nothing to fill in yet
-  if (clusters.length === 0) {
-    return (
-      <Dialog {...rootProps}>
-        <DialogContent {...contentProps} className="sm:max-w-md">
-          <DialogHeader className="pe-8">
-            <DialogTitle>Add node</DialogTitle>
-            <DialogDescription>
-              Nodes join an existing cluster as workers, and there are no clusters yet. Create one first; you
-              can add its workers there too.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
-            <Link to="/clusters/new" className={buttonVariants()}>
-              Create cluster
-            </Link>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    )
-  }
-
-  return (
-    <Dialog {...rootProps}>
-      <DialogContent {...contentProps} initialFocus={clusterRef} className={contentClass}>
-        <DialogHeader className="px-5 pt-5 pe-12">
-          <DialogTitle>Add node</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
-        </DialogHeader>
-        <AddNodeForm clusters={clusters} clusterRef={clusterRef} onAdded={closeAfterAdding} />
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function NewNodeError({ error }: ErrorComponentProps) {
-  const { rootProps, contentProps } = useRouteDialog()
-  return (
-    <Dialog {...rootProps}>
-      <DialogContent {...contentProps} className="sm:max-w-xl">
-        <DialogHeader className="pe-8">
-          <DialogTitle>Add node</DialogTitle>
-        </DialogHeader>
-        <LoadError title="Couldn't load the clusters or Velrod's SSH key." error={error} />
-      </DialogContent>
-    </Dialog>
-  )
-}
+// Up to this many clusters show as cards, so each one's details are visible; past it a select takes less room
+const maxClusterCards = 5
 
 // Each message from the API continues its field's name
 const labels: Record<string, string> = { clusterId: 'Cluster', ...nodeFieldLabels() }
 
-// Its own component so its effects run once the dialog's portal has mounted the form
-function AddNodeForm({
-  clusters,
-  clusterRef,
-  onAdded,
-}: {
-  clusters: Cluster[]
-  clusterRef: RefObject<HTMLSelectElement | null>
-  onAdded: (name?: string) => void
-}) {
+const clusterMessage = 'Choose the cluster the node joins.'
+
+// The request the steps' values make, by control name
+function toNewNode(values: Map<string, string>): NewNode {
+  const text = (name: string) => values.get(name) ?? ''
+  return {
+    clusterId: text('clusterId'),
+    name: text('name'),
+    address: text('address'),
+    sshPort: Number(text('sshPort')),
+    sshUser: text('sshUser'),
+    // Left out when empty, not sent as an empty string
+    internalIp: text('internalIp').trim() || undefined,
+  }
+}
+
+function NewNodePage() {
+  const { data: clusters } = useListClustersSuspense({ query: { select: (res) => res.data.items } })
+  // A node always joins an existing cluster, so without one there is nothing to fill in yet
+  return clusters.length === 0 ? <NoClusters /> : <AddNodeForm clusters={clusters} />
+}
+
+function NoClusters() {
+  return (
+    <Empty className="border border-dashed">
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <NetworkIcon aria-hidden="true" />
+        </EmptyMedia>
+        <EmptyTitle>
+          <h2>No clusters yet</h2>
+        </EmptyTitle>
+        <EmptyDescription>
+          Nodes join an existing cluster as workers, and there are no clusters yet. Create one, or connect one you
+          already run, from the Clusters page.
+        </EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent>
+        <Link to="/clusters" className={buttonVariants()}>
+          Go to clusters
+        </Link>
+      </EmptyContent>
+    </Empty>
+  )
+}
+
+function AddNodeForm({ clusters }: { clusters: Cluster[] }) {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const createNode = useCreateNode()
-  const formRef = useRef<HTMLFormElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
   const announcerRef = useRef<HTMLDivElement>(null)
-  useFieldValidity(formRef, announcerRef)
+  useFieldValidity(rootRef, announcerRef)
   const serverErrors = useServerErrors(labels)
   const [formErrors, setFormErrors] = useState<string[]>([])
+  const { snapshot, values, show, openFirstInvalid, step, stepOf, stepperProps } = useSteps(steps)
+  // What the steps held when the current one opened, so the node step and the review show the cluster chosen
+  const draft = snapshot ? toNewNode(snapshot) : undefined
+  const cluster = clusters.find((c) => c.id === draft?.clusterId)
+  useClusterDefaults(cluster)
 
-  const onSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const add = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    const form = e.currentTarget
-    const values = new FormData(form)
     setFormErrors([])
+    if (openFirstInvalid(reviewStep)) return
 
     createNode.mutate(
-      {
-        data: {
-          clusterId: String(values.get('clusterId')),
-          name: String(values.get('name')),
-          address: String(values.get('address')),
-          sshPort: Number(values.get('sshPort')),
-          sshUser: String(values.get('sshUser')),
-        },
-      },
+      { data: toNewNode(values()) },
       {
         onSuccess: async (res) => {
-          await queryClient.invalidateQueries({ queryKey: getListNodesQueryKey() })
-          onAdded(res.status === 201 ? res.data.name : undefined)
+          // Both lists are off screen, and the cluster's node count changed, so refetch them now
+          await Promise.all(
+            [getListNodesQueryKey(), getListClustersQueryKey()].map((queryKey) =>
+              queryClient.invalidateQueries({ queryKey, refetchType: 'all' }),
+            ),
+          )
+          const added = res.status === 201 ? res.data.name : undefined
+          await navigate({ to: '/nodes', search: { added } })
+          // The submit button is gone, so start the new page from its title
+          document.getElementById(MAIN_CONTENT_ID)?.focus()
         },
-        onError: (err) => setFormErrors(serverErrors.show(form, err)),
+        onError: (err) => {
+          if (!rootRef.current) return
+          // Each rejected field opens on its own step
+          const reveal = (control: HTMLElement) => {
+            const index = stepOf(control)
+            if (index !== -1) show(index, false)
+          }
+          setFormErrors(serverErrors.show(rootRef.current, err, reveal))
+        },
       },
     )
   }
 
+  const stepProps = (index: number) => ({
+    ...step(index),
+    cancelTo: '/nodes' as const,
+  })
+  // With one cluster there is nothing to choose
+  const onlyCluster = clusters.length === 1 ? clusters[0].id : undefined
+
   return (
-    <>
-      <form ref={formRef} method="post" onSubmit={onSubmit} className="flex flex-col gap-6 pt-5">
-        <div className="flex flex-col gap-6 px-5">
-          <SSHKeySection />
-          <p className="text-sm text-muted-foreground">All fields are required.</p>
-          <FieldGroup>
-            <ClusterField
-              ref={clusterRef}
-              clusters={clusters}
-              serverError={serverErrors.errors.clusterId}
-              onEdit={serverErrors.clear}
-            />
-            <NodeFields
-              idPrefix="node"
-              nameHint="Its Kubernetes node name: lowercase letters, digits and hyphens, like worker-1."
-              errors={serverErrors.errors}
-              onEdit={serverErrors.clear}
-            />
-          </FieldGroup>
+    <div ref={rootRef} className="mx-auto flex w-full max-w-2xl flex-col gap-6">
+      <Stepper {...stepperProps} />
 
-          <FormErrors title="Couldn't add the node." errors={formErrors} />
-        </div>
+      <Step {...stepProps(0)}>
+        {/* Read once, before anything is filled in */}
+        <JoinNotice />
+        {clusters.length > maxClusterCards ? (
+          <ClusterSelect
+            clusters={clusters}
+            defaultValue={onlyCluster}
+            serverError={serverErrors.errors.clusterId}
+            onEdit={serverErrors.clear}
+          />
+        ) : (
+          <ChoiceGroup
+            id="node-clusterId"
+            name="clusterId"
+            legend={labels.clusterId}
+            hint="The node joins it as a worker, with its Kubernetes version and container runtime."
+            choices={clusters.map(clusterChoice)}
+            defaultValue={onlyCluster}
+            required
+            constraintMessage={clusterMessage}
+            className="sm:grid-cols-2"
+          />
+        )}
+      </Step>
 
-        {/* Opaque and sticky, so it stays in view while the fields scroll under it */}
-        <DialogFooter className="sticky bottom-0 m-0 bg-popover px-5 py-3">
-          <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
-          {/* Disabled only while a valid submission is in flight, to prevent double posts */}
+      <Step {...stepProps(nodeStep)}>
+        {cluster ? (
+          <p className="text-sm text-muted-foreground">
+            It runs Kubernetes {cluster.kubernetesVersion} with {runtimeLabels[cluster.containerRuntime]}, like the
+            rest of {cluster.name}, and joins it with kubeadm join.
+          </p>
+        ) : null}
+        <SSHKeySection />
+        <NodeFields
+          idPrefix="node"
+          nameHint="Its Kubernetes node name: lowercase letters, digits and hyphens, like worker-1."
+          internalIp
+          internalIpHint="The IP address the cluster's other nodes reach it on. Leave it empty to use the address of its default route."
+          errors={serverErrors.errors}
+          onEdit={serverErrors.clear}
+        />
+      </Step>
+
+      <Step
+        {...stepProps(reviewStep)}
+        onSubmit={add}
+        submit={
+          // Disabled only while a valid submission is in flight, to prevent double posts
           <Button type="submit" disabled={createNode.isPending}>
             {createNode.isPending ? 'Adding node…' : 'Add node'}
           </Button>
-        </DialogFooter>
-      </form>
+        }
+      >
+        {draft && cluster ? <Review draft={draft} cluster={cluster} onEdit={show} /> : null}
+        <FormErrors title="Couldn't add the node." errors={formErrors} />
+        <p className="text-sm text-muted-foreground">
+          For now, Velrod only saves the node: it doesn't connect to it yet.
+        </p>
+      </Step>
 
-      {/* Inside the dialog, since the page behind it is inert. Announces errors that appear when the user leaves a field */}
+      {/* Announces errors that appear when the user leaves a field */}
       <div ref={announcerRef} aria-live="polite" className="sr-only" />
-    </>
+    </div>
+  )
+}
+
+// "Kubernetes 1.37 with containerd and Flannel. 1 control plane, 2 workers."
+const clusterChoice = (cluster: Cluster): Choice<string> => ({
+  value: cluster.id,
+  label: cluster.name,
+  description: `Kubernetes ${cluster.kubernetesVersion} with ${runtimeLabels[cluster.containerRuntime]} and ${cniLabels[cluster.cni]}. ${nodeSummary(cluster.nodes)}.`,
+})
+
+type NodeDefaults = { name: string; sshPort: string }
+
+// The next free worker-N name in the cluster, and the SSH port of its newest node
+function nodeDefaults(cluster: Cluster): NodeDefaults {
+  const workers = cluster.nodes.filter((node) => node.role === 'worker').length
+  return {
+    name: nextWorkerName(
+      cluster.nodes.map((node) => node.name),
+      workers,
+    ),
+    sshPort: String(cluster.nodes.at(-1)?.sshPort ?? 22),
+  }
+}
+
+// Fills in the chosen cluster's defaults, replacing only values that still hold the previous ones
+function useClusterDefaults(cluster: Cluster | undefined) {
+  const applied = useRef<NodeDefaults>({ name: '', sshPort: '22' })
+  useEffect(() => {
+    if (!cluster) return
+    const next = nodeDefaults(cluster)
+    for (const key of ['name', 'sshPort'] as const) {
+      const input = document.getElementById(`node-${key}`)
+      if (input instanceof HTMLInputElement && input.value === applied.current[key]) input.value = next[key]
+    }
+    applied.current = next
+  }, [cluster])
+}
+
+function JoinNotice() {
+  return (
+    <section aria-labelledby="join-heading" className="flex items-start gap-3 rounded-lg border bg-muted/40 p-4 text-sm">
+      <InfoIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      <div className="flex flex-col gap-1">
+        <h3 id="join-heading" className="font-medium">
+          Velrod joins nodes with kubeadm, on apt-based Linux{' '}
+          <span className="font-normal text-muted-foreground">(more distributions will be supported)</span>
+        </h3>
+        <p className="text-muted-foreground">
+          The node needs a distribution that installs packages with apt, such as Debian or Ubuntu, and must reach
+          the cluster's other nodes over the network. Velrod logs in over SSH, prepares the system, installs the
+          cluster's container runtime and Kubernetes packages, then runs kubeadm join.
+        </p>
+      </div>
+    </section>
   )
 }
 
 // A native select, so it takes part in the form's own validation like the inputs do
-function ClusterField({
-  ref,
+function ClusterSelect({
   clusters,
+  defaultValue,
   serverError,
   onEdit,
 }: {
-  ref: RefObject<HTMLSelectElement | null>
   clusters: Cluster[]
+  defaultValue?: string
   serverError?: string
   onEdit: (name: string) => void
 }) {
   const id = 'node-clusterId'
-  const message = serverError ?? 'Choose the cluster the node joins.'
+  const message = serverError ?? clusterMessage
   return (
     <Field>
       <FieldLabel htmlFor={id}>{labels.clusterId}</FieldLabel>
-      <FieldDescription id={`${id}-hint`}>The cluster the node joins as a worker.</FieldDescription>
+      <FieldDescription id={`${id}-hint`}>
+        The node joins it as a worker, with its Kubernetes version and container runtime.
+      </FieldDescription>
       <NativeSelect
-        ref={ref}
         id={id}
         name="clusterId"
         required
-        // With one cluster there is nothing to choose
-        defaultValue={clusters.length === 1 ? clusters[0].id : ''}
+        defaultValue={defaultValue ?? ''}
         aria-describedby={`${id}-hint`}
         data-error={`${id}-error`}
         className="peer w-full [&>select]:h-9 pointer-coarse:[&>select]:h-12"
@@ -286,5 +337,43 @@ function ClusterField({
         {message}
       </FieldErrorText>
     </Field>
+  )
+}
+
+function Review({ draft, cluster, onEdit }: { draft: NewNode; cluster: Cluster; onEdit: (step: number) => void }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <ReviewSection
+        title="Cluster"
+        onEdit={() => onEdit(0)}
+        rows={[
+          { term: 'Name', value: cluster.name },
+          { term: 'Kubernetes version', value: cluster.kubernetesVersion },
+          { term: 'Container runtime', value: runtimeLabels[cluster.containerRuntime] },
+          { term: 'Pod network add-on', value: cniLabels[cluster.cni] },
+        ]}
+      />
+      <ReviewSection
+        title="Node"
+        onEdit={() => onEdit(nodeStep)}
+        rows={[
+          { term: labels.name, value: draft.name },
+          { term: 'Role', value: 'Worker' },
+          { term: labels.address, value: <Mono>{draft.address}</Mono> },
+          {
+            term: 'SSH',
+            value: (
+              <>
+                <Mono>{draft.sshUser}</Mono> on port {draft.sshPort}
+              </>
+            ),
+          },
+          {
+            term: labels.internalIp,
+            value: draft.internalIp ? <Mono>{draft.internalIp}</Mono> : 'The address of its default route',
+          },
+        ]}
+      />
+    </div>
   )
 }

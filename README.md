@@ -14,7 +14,7 @@
 
 - **Guided cluster creation**: Five steps for the cluster, its network, the control plane and the workers, with a review before anything is saved. Choose Kubernetes 1.37, 1.36 or 1.35, containerd or CRI-O, and Flannel or Cilium.
 - **Checks before anything runs**: Velrod catches Pod and Service networks that overlap or are too small, nodes inside them, repeated names and servers that belong to another cluster, and shows each problem on the field it belongs to.
-- **Nodes across clusters**: See every node with its cluster and role, and add workers to an existing cluster.
+- **Nodes across clusters**: See every node with its cluster and role, and add a worker to an existing cluster in three steps, with a review before it's saved.
 - **Its own SSH key**: Velrod creates an Ed25519 key on first start and stores it encrypted. The dashboard shows the one command that authorizes it on a server, for root or a user with passwordless sudo.
 - **API**: Everything the dashboard does goes through a REST API described by an OpenAPI contract.
 
@@ -39,7 +39,8 @@
 
 <div align="center">
   <h3> Add Node </h3>
-  <img src="./.github/images/add-node.png" alt="Adding a worker to a cluster, with the command that authorizes Velrod's SSH key" width="100%"/>
+  <img src="./.github/images/add-node-cluster.png" alt="The first step of adding a node: choosing the cluster it joins, each shown with its version, runtime, CNI and nodes" width="100%"/>
+  <img src="./.github/images/add-node.png" alt="The node step, with the command that authorizes Velrod's SSH key and the node's name, address and SSH settings" width="100%"/>
 </div>
 
 ## License

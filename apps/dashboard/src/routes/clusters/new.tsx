@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { CheckIcon, InfoIcon, PlusIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
-import { Fragment, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
+import { useRef, useState, type FormEvent, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import {
   ContainerRuntime,
@@ -17,15 +17,17 @@ import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { FormErrors, TextField } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
 import { NodeFields } from '@/components/node-fields'
+import { Mono, ReviewSection } from '@/components/review-section'
 import { SSHKeySection } from '@/components/ssh-key-section'
-import { Button, buttonVariants } from '@/components/ui/button'
-import { FieldGroup } from '@/components/ui/field'
+import { Step, Stepper } from '@/components/stepper'
+import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { useServerErrors } from '@/hooks/use-server-errors'
+import { useSteps } from '@/hooks/use-steps'
+import { cniLabels, nextWorkerName, runtimeLabels } from '@/lib/clusters'
 import { identifierInput, nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
-import { cn } from '@/lib/utils'
 
 export const Route = createFileRoute('/clusters/new')({
   staticData: { title: 'Create cluster' },
@@ -103,12 +105,36 @@ const cniChoices: Choice<Cni>[] = [
 const octet = '(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
 const cidrPattern = `(${octet}\\.){3}${octet}/(3[0-2]|[12]?[0-9])`
 
-
-const runtimeLabels = Object.fromEntries(runtimeChoices.map((c) => [c.value, c.label])) as Record<
-  ContainerRuntime,
-  string
->
-const cniLabels = Object.fromEntries(cniChoices.map((c) => [c.value, c.label])) as Record<Cni, string>
+// The request the steps' values make, by control name
+function toNewCluster(values: Map<string, string>): NewCluster {
+  const text = (name: string) => values.get(name) ?? ''
+  // Every node has a name field, and the control plane comes first
+  const workerCount = [...values.keys()].filter((key) => /^nodes\[\d+\]\.name$/.test(key)).length - 1
+  // Optional fields left empty are left out, not sent as empty strings
+  const optional = (name: string) => text(name).trim() || undefined
+  const node = (prefix: string) => ({
+    name: text(`${prefix}name`),
+    address: text(`${prefix}address`),
+    sshPort: Number(text(`${prefix}sshPort`)),
+    sshUser: text(`${prefix}sshUser`),
+    internalIp: optional(`${prefix}internalIp`),
+  })
+  return {
+    name: text('name'),
+    kubernetesVersion: text('kubernetesVersion') as KubernetesVersion,
+    containerRuntime: text('containerRuntime') as ContainerRuntime,
+    cni: text('cni') as Cni,
+    podNetworkCidr: text('podNetworkCidr'),
+    serviceCidr: text('serviceCidr'),
+    dnsDomain: text('dnsDomain'),
+    controlPlaneEndpoint: optional('controlPlaneEndpoint'),
+    scheduleOnControlPlane: values.has('scheduleOnControlPlane'),
+    nodes: [
+      { role: 'control-plane', ...node(controlPlane) },
+      ...Array.from({ length: Math.max(workerCount, 0) }, (_, i) => ({ role: 'worker' as const, ...node(workerPrefix(i)) })),
+    ],
+  }
+}
 
 function NewClusterPage() {
   const queryClient = useQueryClient()
@@ -117,8 +143,6 @@ function NewClusterPage() {
   const rootRef = useRef<HTMLDivElement>(null)
   const announcerRef = useRef<HTMLDivElement>(null)
   const addWorkerRef = useRef<HTMLButtonElement>(null)
-  const forms = useRef<(HTMLFormElement | null)[]>([])
-  const headings = useRef<(HTMLHeadingElement | null)[]>([])
   const nextWorkerKey = useRef(0)
   const [workers, setWorkers] = useState<Worker[]>([])
   useFieldValidity(rootRef, announcerRef)
@@ -127,55 +151,9 @@ function NewClusterPage() {
     ...Object.assign({}, ...workers.map((_, i) => nodeFieldLabels(workerPrefix(i)))),
   })
   const [formErrors, setFormErrors] = useState<string[]>([])
-  const [current, setCurrent] = useState(0)
-  // The furthest step reached, so the progress list can go back to any step up to it
-  const [reached, setReached] = useState(0)
-  const [draft, setDraft] = useState<NewCluster>()
-
-  // Every step's values; hidden steps stay mounted, so nothing typed is lost
-  const formValues = () => {
-    const values = new Map<string, string>()
-    for (const form of forms.current) {
-      if (form) for (const [key, value] of new FormData(form)) values.set(key, String(value))
-    }
-    return values
-  }
-
-  const collect = (): NewCluster => {
-    const values = formValues()
-    const text = (name: string) => values.get(name) ?? ''
-    // Optional fields left empty are left out, not sent as empty strings
-    const optional = (name: string) => text(name).trim() || undefined
-    return {
-      name: text('name'),
-      kubernetesVersion: text('kubernetesVersion') as KubernetesVersion,
-      containerRuntime: text('containerRuntime') as ContainerRuntime,
-      cni: text('cni') as Cni,
-      podNetworkCidr: text('podNetworkCidr'),
-      serviceCidr: text('serviceCidr'),
-      dnsDomain: text('dnsDomain'),
-      controlPlaneEndpoint: optional('controlPlaneEndpoint'),
-      scheduleOnControlPlane: values.has('scheduleOnControlPlane'),
-      nodes: [
-        {
-          role: 'control-plane',
-          name: text(`${controlPlane}name`),
-          address: text(`${controlPlane}address`),
-          sshPort: Number(text(`${controlPlane}sshPort`)),
-          sshUser: text(`${controlPlane}sshUser`),
-          internalIp: optional(`${controlPlane}internalIp`),
-        },
-        ...workers.map((_, i) => ({
-          role: 'worker' as const,
-          name: text(`${workerPrefix(i)}name`),
-          address: text(`${workerPrefix(i)}address`),
-          sshPort: Number(text(`${workerPrefix(i)}sshPort`)),
-          sshUser: text(`${workerPrefix(i)}sshUser`),
-          internalIp: optional(`${workerPrefix(i)}internalIp`),
-        })),
-      ],
-    }
-  }
+  const { snapshot, values, show, openFirstInvalid, step, form, stepOf, stepperProps } = useSteps(steps)
+  // What the steps held when the current one opened: the workers step and the review show earlier choices
+  const draft = snapshot ? toNewCluster(snapshot) : undefined
 
   // One polite announcement, a moment after focus has moved, so the two don't talk over each other
   const announce = (message: string) => {
@@ -190,15 +168,13 @@ function NewClusterPage() {
   // A new worker takes the next free worker-N name and the SSH port of the node before it. Its SSH user starts
   // empty: each server can have its own.
   const addWorker = () => {
-    const values = formValues()
+    const entered = values()
     const previous = workers.length > 0 ? workerPrefix(workers.length - 1) : controlPlane
-    const names = new Set([...values].filter(([key]) => key.endsWith('].name')).map(([, value]) => value))
-    let n = workers.length + 1
-    while (names.has(`worker-${n}`)) n++
+    const names = [...entered].filter(([key]) => key.endsWith('].name')).map(([, value]) => value)
     const key = nextWorkerKey.current++
     const defaults = {
-      name: `worker-${n}`,
-      sshPort: values.get(`${previous}sshPort`) || '22',
+      name: nextWorkerName(names, workers.length),
+      sshPort: entered.get(`${previous}sshPort`) || '22',
     }
     flushSync(() => setWorkers((list) => [...list, { key, defaults }]))
     // Its name is already filled in, so start at its address
@@ -210,7 +186,7 @@ function NewClusterPage() {
     const name = (document.getElementById(`worker-${removed.key}-name`) as HTMLInputElement | null)?.value
     // The workers after it move up an index, so server errors named by index no longer line up
     serverErrors.reset()
-    forms.current[workersStep]?.querySelectorAll('input').forEach((input) => input.setCustomValidity(''))
+    form(workersStep)?.querySelectorAll('input').forEach((input) => input.setCustomValidity(''))
     flushSync(() => setWorkers((list) => list.filter((w) => w.key !== removed.key)))
     // Focus stays where the worker was: on the one that took its place, the one before it, or the add button
     const neighbor = workers[index + 1] ?? workers[index - 1]
@@ -219,45 +195,13 @@ function NewClusterPage() {
     announce(`Removed ${name || `worker ${index + 1}`}.`)
   }
 
-  // Its heading takes focus, unless the step opens to show an error, which focuses the field instead
-  const show = (index: number, focusHeading = true) => {
-    flushSync(() => {
-      setCurrent(index)
-      setReached((r) => Math.max(r, index))
-      // The workers step and the review show what earlier steps chose
-      setDraft(collect())
-    })
-    if (focusHeading) headings.current[index]?.focus()
-  }
-
-  // Opens the first step before target that isn't valid, with its errors; false when there is none
-  const openFirstInvalid = (target: number) => {
-    const invalid = forms.current.slice(0, target).findIndex((form) => form && !form.checkValidity())
-    if (invalid === -1) return false
-    show(invalid, false)
-    // A blocked submit shows every error in the step and focuses the first
-    forms.current[invalid]?.requestSubmit()
-    return true
-  }
-
-  // Back is always open; moving forward needs every step before the target to be valid
-  const goTo = (target: number) => {
-    if (target > current && openFirstInvalid(target)) return
-    show(target)
-  }
-
-  const next = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    goTo(current + 1)
-  }
-
   const create = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     setFormErrors([])
     if (openFirstInvalid(reviewStep)) return
 
     createCluster.mutate(
-      { data: collect() },
+      { data: toNewCluster(values()) },
       {
         onSuccess: async (res) => {
           // Both lists are off screen, so refetch them now rather than show stale ones first
@@ -275,8 +219,8 @@ function NewClusterPage() {
           if (!rootRef.current) return
           // Each rejected field opens on its own step
           const reveal = (control: HTMLElement) => {
-            const step = forms.current.findIndex((form) => form?.contains(control))
-            if (step !== -1) show(step, false)
+            const index = stepOf(control)
+            if (index !== -1) show(index, false)
           }
           setFormErrors(serverErrors.show(rootRef.current, err, reveal))
         },
@@ -284,25 +228,17 @@ function NewClusterPage() {
     )
   }
 
-  const back = () => show(current - 1)
-  const step = (index: number) => ({
-    index,
-    current,
-    formRef: (el: HTMLFormElement | null) => {
-      forms.current[index] = el
-    },
-    headingRef: (el: HTMLHeadingElement | null) => {
-      headings.current[index] = el
-    },
-    onSubmit: index === reviewStep ? create : next,
+  const stepProps = (index: number) => ({
+    ...step(index),
+    cancelTo: '/clusters' as const,
   })
   const errorProps = { errors: serverErrors.errors, onEdit: serverErrors.clear }
 
   return (
     <div ref={rootRef} className="mx-auto flex w-full max-w-2xl flex-col gap-6">
-      <Stepper current={current} reached={reached} onSelect={goTo} />
+      <Stepper {...stepperProps} />
 
-      <Step {...step(0)}>
+      <Step {...stepProps(0)}>
         {/* Read once, before anything is filled in */}
         <KubeadmNotice />
         <TextField
@@ -336,10 +272,9 @@ function NewClusterPage() {
           defaultValue={ContainerRuntime.containerd}
           className="sm:grid-cols-2"
         />
-        <StepActions index={0} onBack={back} />
       </Step>
 
-      <Step {...step(1)}>
+      <Step {...stepProps(1)}>
         <ChoiceGroup
           id="cluster-cni"
           name="cni"
@@ -351,10 +286,9 @@ function NewClusterPage() {
           className="sm:grid-cols-2"
         />
         <NetworkFields {...errorProps} />
-        <StepActions index={1} onBack={back} />
       </Step>
 
-      <Step {...step(2)}>
+      <Step {...stepProps(controlPlaneStep)}>
         <SSHKeySection />
         <NodeFields
           idPrefix="control-plane"
@@ -370,10 +304,9 @@ function NewClusterPage() {
           label="Run workloads on the control plane"
           hint="kubeadm keeps regular Pods off control plane nodes. Allow them for a single-node cluster, or to use the control plane's spare capacity."
         />
-        <StepActions index={2} onBack={back} />
       </Step>
 
-      <Step {...step(workersStep)}>
+      <Step {...stepProps(workersStep)}>
         <WorkersStep
           workers={workers}
           draft={draft}
@@ -387,21 +320,23 @@ function NewClusterPage() {
           }}
           {...errorProps}
         />
-        <StepActions index={workersStep} onBack={back} />
       </Step>
 
-      <Step {...step(reviewStep)}>
+      <Step
+        {...stepProps(reviewStep)}
+        onSubmit={create}
+        submit={
+          // Disabled only while a valid submission is in flight, to prevent double posts
+          <Button type="submit" disabled={createCluster.isPending}>
+            {createCluster.isPending ? 'Creating cluster…' : 'Create cluster'}
+          </Button>
+        }
+      >
         {draft ? <Review draft={draft} onEdit={show} /> : null}
         <FormErrors title="Couldn't create the cluster." errors={formErrors} />
         <p className="text-sm text-muted-foreground">
           For now, Velrod only saves the cluster: it doesn't connect to its nodes yet.
         </p>
-        <StepActions index={reviewStep} onBack={back}>
-          {/* Disabled only while a valid submission is in flight, to prevent double posts */}
-          <Button type="submit" disabled={createCluster.isPending}>
-            {createCluster.isPending ? 'Creating cluster…' : 'Create cluster'}
-          </Button>
-        </StepActions>
       </Step>
 
       {/* Announces errors that appear when the user leaves a field */}
@@ -418,10 +353,10 @@ function KubeadmNotice() {
     >
       <InfoIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <div className="flex flex-col gap-1">
-        <h2 id="kubeadm-heading" className="font-medium">
+        <h3 id="kubeadm-heading" className="font-medium">
           Velrod sets up clusters with kubeadm, on apt-based Linux{' '}
           <span className="font-normal text-muted-foreground">(more distributions will be supported)</span>
-        </h2>
+        </h3>
         <p className="text-muted-foreground">
           Every node needs a distribution that installs packages with apt, such as Debian or Ubuntu, and must reach
           the other nodes over the network. The control plane needs at least 2 CPUs and 2 GB of RAM. Velrod logs in
@@ -430,127 +365,6 @@ function KubeadmNotice() {
         </p>
       </div>
     </section>
-  )
-}
-
-// Steps up to the furthest one reached are buttons; the rest can't be skipped to
-function Stepper({
-  current,
-  reached,
-  onSelect,
-}: {
-  current: number
-  reached: number
-  onSelect: (index: number) => void
-}) {
-  return (
-    <nav aria-label="Progress">
-      <ol className="flex items-center gap-3">
-        {steps.map((step, i) => {
-          const isCurrent = i === current
-          const done = i < reached && !isCurrent
-          const marker = (
-            <>
-              <span
-                className={cn(
-                  'flex size-6 shrink-0 items-center justify-center rounded-full border text-xs tabular-nums',
-                  isCurrent
-                    ? 'border-foreground bg-foreground text-background'
-                    : done
-                      ? 'border-foreground/40'
-                      : 'text-muted-foreground',
-                )}
-              >
-                {done ? <CheckIcon aria-hidden="true" className="size-3.5" /> : i + 1}
-              </span>
-              {/* On phones only the current step's name shows; the others stay readable */}
-              <span
-                className={cn(
-                  'text-sm whitespace-nowrap',
-                  isCurrent ? 'font-medium' : 'text-muted-foreground max-sm:sr-only',
-                )}
-              >
-                {step.title}
-                {done ? <span className="sr-only"> (completed)</span> : null}
-              </span>
-            </>
-          )
-          return (
-            <li
-              key={step.id}
-              aria-current={isCurrent ? 'step' : undefined}
-              className="flex min-w-0 items-center gap-3 not-last:flex-1"
-            >
-              {i <= reached && !isCurrent ? (
-                <button
-                  type="button"
-                  onClick={() => onSelect(i)}
-                  className="flex items-center gap-2 rounded-md outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50 hover:[&>span:last-child]:text-foreground"
-                >
-                  {marker}
-                </button>
-              ) : (
-                <span className="flex items-center gap-2">{marker}</span>
-              )}
-              {i < steps.length - 1 ? <span aria-hidden="true" className="h-px min-w-3 flex-1 bg-border" /> : null}
-            </li>
-          )
-        })}
-      </ol>
-    </nav>
-  )
-}
-
-// One step: its own form, so Next validates only its fields. Hidden while inactive, which keeps it out of the tab
-// order and the accessibility tree but keeps what was typed.
-function Step({
-  index,
-  current,
-  formRef,
-  headingRef,
-  onSubmit,
-  children,
-}: {
-  index: number
-  current: number
-  formRef: (el: HTMLFormElement | null) => void
-  headingRef: (el: HTMLHeadingElement | null) => void
-  onSubmit: (e: FormEvent<HTMLFormElement>) => void
-  children: ReactNode
-}) {
-  const { id, title } = steps[index]
-  return (
-    <form
-      ref={formRef}
-      method="post"
-      hidden={index !== current}
-      aria-labelledby={`step-${id}-heading`}
-      onSubmit={onSubmit}
-      className="flex flex-col gap-5"
-    >
-      {/* Shown in the progress list; here for screen readers, to name the form and take focus as the step opens */}
-      <h2 ref={headingRef} id={`step-${id}-heading`} tabIndex={-1} className="sr-only">
-        {title}
-      </h2>
-      <FieldGroup className="gap-5">{children}</FieldGroup>
-    </form>
-  )
-}
-
-function StepActions({ index, onBack, children }: { index: number; onBack: () => void; children?: ReactNode }) {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-5">
-      {index === 0 ? (
-        <Link to="/clusters" className={buttonVariants({ variant: 'outline' })}>
-          Cancel
-        </Link>
-      ) : (
-        <Button type="button" variant="outline" onClick={onBack}>
-          Back
-        </Button>
-      )}
-      {children ?? <Button type="submit">Next: {steps[index + 1].title}</Button>}
-    </div>
   )
 }
 
@@ -735,10 +549,6 @@ function WorkerCard({
   )
 }
 
-const Mono = ({ children }: { children: ReactNode }) => (
-  <span className="font-mono text-[0.8125rem] wrap-anywhere">{children}</span>
-)
-
 function Review({ draft, onEdit }: { draft: NewCluster; onEdit: (step: number) => void }) {
   const [node, ...workers] = draft.nodes
   return (
@@ -816,42 +626,6 @@ function Review({ draft, onEdit }: { draft: NewCluster; onEdit: (step: number) =
         }
       />
     </div>
-  )
-}
-
-function ReviewSection({
-  title,
-  rows,
-  empty,
-  onEdit,
-}: {
-  title: string
-  rows: { term: string; value: ReactNode }[]
-  // Shown instead of the list when there are no rows
-  empty?: ReactNode
-  onEdit: () => void
-}) {
-  return (
-    <section aria-label={title} className="rounded-lg border">
-      <div className="flex items-center justify-between gap-2 border-b py-1.5 ps-4 pe-2">
-        <h3 className="text-sm font-medium">{title}</h3>
-        <Button type="button" variant="ghost" size="sm" onClick={onEdit}>
-          Edit<span className="sr-only"> {title.toLowerCase()} settings</span>
-        </Button>
-      </div>
-      {rows.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">{empty}</p>
-      ) : (
-        <dl className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)] gap-x-4 gap-y-2 px-4 py-3 text-sm">
-          {rows.map(({ term, value }) => (
-            <Fragment key={term}>
-              <dt className="text-muted-foreground">{term}</dt>
-              <dd>{value}</dd>
-            </Fragment>
-          ))}
-        </dl>
-      )}
-    </section>
   )
 }
 

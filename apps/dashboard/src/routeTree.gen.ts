@@ -10,20 +10,15 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as NodesRouteRouteImport } from './routes/nodes/route'
 import { Route as ClustersIndexRouteImport } from './routes/clusters/index'
 import { Route as ClustersConnectRouteImport } from './routes/clusters/connect'
 import { Route as ClustersNewRouteImport } from './routes/clusters/new'
+import { Route as NodesIndexRouteImport } from './routes/nodes/index'
 import { Route as NodesNewRouteImport } from './routes/nodes/new'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const NodesRouteRoute = NodesRouteRouteImport.update({
-  id: '/nodes',
-  path: '/nodes',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ClustersIndexRoute = ClustersIndexRouteImport.update({
@@ -41,70 +36,76 @@ const ClustersNewRoute = ClustersNewRouteImport.update({
   path: '/clusters/new',
   getParentRoute: () => rootRouteImport,
 } as any)
+const NodesIndexRoute = NodesIndexRouteImport.update({
+  id: '/nodes/',
+  path: '/nodes/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const NodesNewRoute = NodesNewRouteImport.update({
-  id: '/new',
-  path: '/new',
-  getParentRoute: () => NodesRouteRoute,
+  id: '/nodes/new',
+  path: '/nodes/new',
+  getParentRoute: () => rootRouteImport,
 } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/nodes': typeof NodesRouteRouteWithChildren
   '/clusters/connect': typeof ClustersConnectRoute
   '/clusters/new': typeof ClustersNewRoute
   '/nodes/new': typeof NodesNewRoute
   '/clusters/': typeof ClustersIndexRoute
+  '/nodes/': typeof NodesIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/nodes': typeof NodesRouteRouteWithChildren
   '/clusters/connect': typeof ClustersConnectRoute
   '/clusters/new': typeof ClustersNewRoute
   '/nodes/new': typeof NodesNewRoute
   '/clusters': typeof ClustersIndexRoute
+  '/nodes': typeof NodesIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/nodes': typeof NodesRouteRouteWithChildren
   '/clusters/connect': typeof ClustersConnectRoute
   '/clusters/new': typeof ClustersNewRoute
   '/nodes/new': typeof NodesNewRoute
   '/clusters/': typeof ClustersIndexRoute
+  '/nodes/': typeof NodesIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
-    | '/nodes'
     | '/clusters/connect'
     | '/clusters/new'
     | '/nodes/new'
     | '/clusters/'
+    | '/nodes/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
-    | '/nodes'
     | '/clusters/connect'
     | '/clusters/new'
     | '/nodes/new'
     | '/clusters'
+    | '/nodes'
   id:
     | '__root__'
     | '/'
-    | '/nodes'
     | '/clusters/connect'
     | '/clusters/new'
     | '/nodes/new'
     | '/clusters/'
+    | '/nodes/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  NodesRouteRoute: typeof NodesRouteRouteWithChildren
   ClustersConnectRoute: typeof ClustersConnectRoute
   ClustersNewRoute: typeof ClustersNewRoute
+  NodesNewRoute: typeof NodesNewRoute
   ClustersIndexRoute: typeof ClustersIndexRoute
+  NodesIndexRoute: typeof NodesIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -114,13 +115,6 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/nodes': {
-      id: '/nodes'
-      path: '/nodes'
-      fullPath: '/nodes'
-      preLoaderRoute: typeof NodesRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/clusters/': {
@@ -144,34 +138,30 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ClustersNewRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/nodes/': {
+      id: '/nodes/'
+      path: '/nodes'
+      fullPath: '/nodes/'
+      preLoaderRoute: typeof NodesIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/nodes/new': {
       id: '/nodes/new'
-      path: '/new'
+      path: '/nodes/new'
       fullPath: '/nodes/new'
       preLoaderRoute: typeof NodesNewRouteImport
-      parentRoute: typeof NodesRouteRoute
+      parentRoute: typeof rootRouteImport
     }
   }
 }
 
-interface NodesRouteRouteChildren {
-  NodesNewRoute: typeof NodesNewRoute
-}
-
-const NodesRouteRouteChildren: NodesRouteRouteChildren = {
-  NodesNewRoute: NodesNewRoute,
-}
-
-const NodesRouteRouteWithChildren = NodesRouteRoute._addFileChildren(
-  NodesRouteRouteChildren,
-)
-
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  NodesRouteRoute: NodesRouteRouteWithChildren,
   ClustersConnectRoute: ClustersConnectRoute,
   ClustersNewRoute: ClustersNewRoute,
+  NodesNewRoute: NodesNewRoute,
   ClustersIndexRoute: ClustersIndexRoute,
+  NodesIndexRoute: NodesIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

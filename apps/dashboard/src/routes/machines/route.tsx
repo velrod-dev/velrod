@@ -1,9 +1,9 @@
-import { useQueryErrorResetBoundary } from '@tanstack/react-query'
-import { Link, createFileRoute, useRouter, type ErrorComponentProps } from '@tanstack/react-router'
-import { PlusIcon, RotateCwIcon, ServerIcon } from 'lucide-react'
-import { useEffect, useRef } from 'react'
-import { getListMachinesSuspenseQueryOptions, useListMachinesSuspense } from '@/api/api.gen'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Link, Outlet, createFileRoute } from '@tanstack/react-router'
+import { PlusIcon, ServerIcon } from 'lucide-react'
+import { useEffect, useRef, type RefObject } from 'react'
+import { getListMachinesSuspenseQueryOptions, useListMachinesSuspense, type Machine } from '@/api/api.gen'
+import { LoadError } from '@/components/load-error'
+import { buttonVariants } from '@/components/ui/button'
 import {
   Empty,
   EmptyContent,
@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/empty'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
-export const Route = createFileRoute('/machines/')({
+export const Route = createFileRoute('/machines')({
   staticData: { title: 'Machines' },
   head: () => ({ meta: [{ title: 'Machines | Velrod' }] }),
   // Set after adding a machine, to confirm it on the list
@@ -23,7 +23,7 @@ export const Route = createFileRoute('/machines/')({
   }),
   loader: ({ context }) =>
     context.queryClient.query({ ...getListMachinesSuspenseQueryOptions(), staleTime: 'static' }),
-  errorComponent: MachinesError,
+  errorComponent: ({ error }) => <LoadError title="Couldn't load the machines." error={error} />,
   component: MachinesPage,
 })
 
@@ -47,35 +47,52 @@ function MachinesPage() {
     if (statusRef.current) statusRef.current.textContent = added ? `Added ${added}.` : ''
   }, [added])
 
-  if (machines.length === 0) {
-    return (
-      <Empty className="border border-dashed">
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <ServerIcon aria-hidden="true" />
-          </EmptyMedia>
-          <EmptyTitle>
-            <h2>No machines yet</h2>
-          </EmptyTitle>
-          <EmptyDescription>
-            Add the machines Velrod will turn into cluster nodes. Velrod reaches them over SSH.
-          </EmptyDescription>
-        </EmptyHeader>
-        <EmptyContent>
-          <Link to="/machines/new" className={buttonVariants()}>
-            Add machine
-          </Link>
-        </EmptyContent>
-      </Empty>
-    )
-  }
+  // The add machine dialog renders in the Outlet. It sits outside both branches, so the first machine
+  // switching the empty state to the table doesn't remount (and reopen) the dialog.
+  return (
+    <>
+      {machines.length === 0 ? <EmptyMachines /> : <MachineList machines={machines} statusRef={statusRef} />}
+      <Outlet />
+    </>
+  )
+}
 
+function EmptyMachines() {
+  return (
+    <Empty className="border border-dashed">
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <ServerIcon aria-hidden="true" />
+        </EmptyMedia>
+        <EmptyTitle>
+          <h2>No machines yet</h2>
+        </EmptyTitle>
+        <EmptyDescription>
+          Add the machines Velrod will turn into cluster nodes. Velrod reaches them over SSH.
+        </EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent>
+        <Link to="/machines/new" resetScroll={false} className={buttonVariants()}>
+          Add machine
+        </Link>
+      </EmptyContent>
+    </Empty>
+  )
+}
+
+function MachineList({
+  machines,
+  statusRef,
+}: {
+  machines: Machine[]
+  statusRef: RefObject<HTMLParagraphElement | null>
+}) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-4">
         {/* Kept in the page so it can announce; visually hidden while empty so it takes no space */}
         <p ref={statusRef} role="status" className="text-sm empty:sr-only" />
-        <Link to="/machines/new" className={buttonVariants({ className: 'ms-auto' })}>
+        <Link to="/machines/new" resetScroll={false} className={buttonVariants({ className: 'ms-auto' })}>
           <PlusIcon aria-hidden="true" />
           Add machine
         </Link>
@@ -127,30 +144,6 @@ function MachinesPage() {
           </table>
         </div>
       </div>
-    </div>
-  )
-}
-
-function MachinesError({ error }: ErrorComponentProps) {
-  const router = useRouter()
-  const queryErrorResetBoundary = useQueryErrorResetBoundary()
-
-  // Let the failed query run again when the route retries
-  useEffect(() => {
-    queryErrorResetBoundary.reset()
-  }, [queryErrorResetBoundary])
-
-  return (
-    <div role="alert" className="flex max-w-2xl flex-col items-start gap-3 rounded-lg border border-destructive/40 p-4">
-      <p className="font-medium">Couldn't load the machines.</p>
-      <p className="text-sm text-muted-foreground">Check that the Velrod API is running, then try again.</p>
-      <p className="text-sm text-muted-foreground">
-        Details: {error instanceof Error ? error.message : String(error)}
-      </p>
-      <Button variant="outline" onClick={() => router.invalidate()}>
-        <RotateCwIcon aria-hidden="true" />
-        Try again
-      </Button>
     </div>
   )
 }

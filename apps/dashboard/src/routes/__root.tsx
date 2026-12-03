@@ -15,13 +15,11 @@ import { ColorSchemeToggle } from '@/components/color-scheme-toggle'
 import { buttonVariants } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 
 interface RouterContext {
   queryClient: QueryClient
 }
-
-// The skip link moves focus to the page's h1, so it must be programmatically focusable
-const MAIN_CONTENT_ID = 'main-content'
 
 // The sidebar saves its open state in this cookie; read it back so the choice survives reloads
 const sidebarDefaultOpen = !document.cookie.split('; ').includes('sidebar_state=false')
@@ -73,6 +71,7 @@ function RootLayout() {
               <div className="flex h-11 shrink-0 items-center gap-2 border-b px-4">
                 {/* On phones the sidebar is a drawer, so its toggle lives here */}
                 <SidebarTrigger className="-ms-1.5 md:hidden" />
+                {/* Focusable from script: the skip link and closing dialogs move focus here */}
                 <h1 id={MAIN_CONTENT_ID} tabIndex={-1} className="truncate text-[0.9375rem] font-medium">
                   {title}
                 </h1>

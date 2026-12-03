@@ -10,14 +10,19 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as MachinesRouteRouteImport } from './routes/machines/route'
 import { Route as ClustersIndexRouteImport } from './routes/clusters/index'
 import { Route as ClustersNewRouteImport } from './routes/clusters/new'
-import { Route as MachinesIndexRouteImport } from './routes/machines/index'
 import { Route as MachinesNewRouteImport } from './routes/machines/new'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MachinesRouteRoute = MachinesRouteRouteImport.update({
+  id: '/machines',
+  path: '/machines',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ClustersIndexRoute = ClustersIndexRouteImport.update({
@@ -30,60 +35,54 @@ const ClustersNewRoute = ClustersNewRouteImport.update({
   path: '/clusters/new',
   getParentRoute: () => rootRouteImport,
 } as any)
-const MachinesIndexRoute = MachinesIndexRouteImport.update({
-  id: '/machines/',
-  path: '/machines/',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const MachinesNewRoute = MachinesNewRouteImport.update({
-  id: '/machines/new',
-  path: '/machines/new',
-  getParentRoute: () => rootRouteImport,
+  id: '/new',
+  path: '/new',
+  getParentRoute: () => MachinesRouteRoute,
 } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/machines': typeof MachinesRouteRouteWithChildren
   '/clusters/new': typeof ClustersNewRoute
   '/machines/new': typeof MachinesNewRoute
   '/clusters/': typeof ClustersIndexRoute
-  '/machines/': typeof MachinesIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/machines': typeof MachinesRouteRouteWithChildren
   '/clusters/new': typeof ClustersNewRoute
   '/machines/new': typeof MachinesNewRoute
   '/clusters': typeof ClustersIndexRoute
-  '/machines': typeof MachinesIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/machines': typeof MachinesRouteRouteWithChildren
   '/clusters/new': typeof ClustersNewRoute
   '/machines/new': typeof MachinesNewRoute
   '/clusters/': typeof ClustersIndexRoute
-  '/machines/': typeof MachinesIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/clusters/new' | '/machines/new' | '/clusters/' | '/machines/'
+    '/' | '/machines' | '/clusters/new' | '/machines/new' | '/clusters/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/clusters/new' | '/machines/new' | '/clusters' | '/machines'
+  to: '/' | '/machines' | '/clusters/new' | '/machines/new' | '/clusters'
   id:
     | '__root__'
     | '/'
+    | '/machines'
     | '/clusters/new'
     | '/machines/new'
     | '/clusters/'
-    | '/machines/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  MachinesRouteRoute: typeof MachinesRouteRouteWithChildren
   ClustersNewRoute: typeof ClustersNewRoute
-  MachinesNewRoute: typeof MachinesNewRoute
   ClustersIndexRoute: typeof ClustersIndexRoute
-  MachinesIndexRoute: typeof MachinesIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -93,6 +92,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/machines': {
+      id: '/machines'
+      path: '/machines'
+      fullPath: '/machines'
+      preLoaderRoute: typeof MachinesRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/clusters/': {
@@ -109,29 +115,33 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ClustersNewRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/machines/': {
-      id: '/machines/'
-      path: '/machines'
-      fullPath: '/machines/'
-      preLoaderRoute: typeof MachinesIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/machines/new': {
       id: '/machines/new'
-      path: '/machines/new'
+      path: '/new'
       fullPath: '/machines/new'
       preLoaderRoute: typeof MachinesNewRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof MachinesRouteRoute
     }
   }
 }
 
+interface MachinesRouteRouteChildren {
+  MachinesNewRoute: typeof MachinesNewRoute
+}
+
+const MachinesRouteRouteChildren: MachinesRouteRouteChildren = {
+  MachinesNewRoute: MachinesNewRoute,
+}
+
+const MachinesRouteRouteWithChildren = MachinesRouteRoute._addFileChildren(
+  MachinesRouteRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  MachinesRouteRoute: MachinesRouteRouteWithChildren,
   ClustersNewRoute: ClustersNewRoute,
-  MachinesNewRoute: MachinesNewRoute,
   ClustersIndexRoute: ClustersIndexRoute,
-  MachinesIndexRoute: MachinesIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

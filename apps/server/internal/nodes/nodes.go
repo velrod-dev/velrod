@@ -1,4 +1,5 @@
-// Package nodes keeps track of the nodes Velrod reaches over SSH.
+// Package nodes keeps track of the nodes Velrod reaches over SSH. Every node belongs to one
+// cluster, as a control plane or a worker.
 package nodes
 
 import (
@@ -8,101 +9,96 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/darseen/velrod/apps/server/internal/validation"
 )
 
-// Node is a node Velrod knows how to reach.
+// Role is a node's part in its cluster.
+type Role string
+
+const (
+	// RoleControlPlane runs the Kubernetes control plane; kubeadm calls it this (formerly "master").
+	RoleControlPlane Role = "control-plane"
+	// RoleWorker runs the cluster's workloads.
+	RoleWorker Role = "worker"
+)
+
+// Node is a node of a cluster that Velrod knows how to reach.
 type Node struct {
-	ID        uuid.UUID
-	Name      string
-	Address   string
-	SSHPort   int
-	SSHUser   string
-	CreatedAt time.Time
+	ID          uuid.UUID
+	ClusterID   uuid.UUID
+	ClusterName string
+	Role        Role
+	Name        string
+	Address     string
+	SSHPort     int
+	SSHUser     string
+	// InternalIP is the IP the node uses inside the cluster. When it is zero, kubeadm uses the IP
+	// of the node's default route.
+	InternalIP netip.Addr
+	CreatedAt  time.Time
 }
 
 // New is a node as submitted, before it is checked and stored.
 type New struct {
-	Name    string
-	Address string
-	SSHPort int
-	SSHUser string
+	ClusterID uuid.UUID
+	Role      Role
+	Name      string
+	Address   string
+	SSHPort   int
+	SSHUser   string
+	// InternalIP is optional; empty means the node's default-route IP
+	InternalIP string
 }
 
-// FieldError says which submitted field is invalid and why. Field uses the API's field names.
-type FieldError struct {
-	Field   string
-	Message string
-}
+var userRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
-// ValidationError lists every invalid field of a submitted node.
-type ValidationError struct {
-	Fields []FieldError
-}
-
-func (e *ValidationError) Error() string {
-	parts := make([]string, len(e.Fields))
-	for i, f := range e.Fields {
-		parts[i] = f.Field + " " + f.Message
-	}
-	return "invalid node: " + strings.Join(parts, "; ")
-}
-
-var (
-	// A DNS label (RFC 1123): node names and each part of a host name follow it
-	labelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	userRe  = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
-)
-
-// normalize trims every field and writes the address in one canonical form, so the same
-// node can't be stored twice under different spellings. It reports every invalid field.
-func (n New) normalize() (New, error) {
+// Normalize trims every field and writes the addresses in one canonical form, so the same node
+// can't be stored twice under different spellings. It reports every invalid field in a
+// *validation.Error. The cluster it names is checked when the node is stored.
+func (n New) Normalize() (New, error) {
 	n.Name = strings.TrimSpace(n.Name)
 	n.Address = strings.TrimSpace(n.Address)
 	n.SSHUser = strings.TrimSpace(n.SSHUser)
+	n.InternalIP = strings.TrimSpace(n.InternalIP)
 
-	var fields []FieldError
-	if !labelRe.MatchString(n.Name) {
-		fields = append(fields, FieldError{"name", "must be 1 to 63 lowercase letters, digits or hyphens, starting and ending with a letter or digit"})
+	var errs validation.Errors
+	if n.Role != RoleControlPlane && n.Role != RoleWorker {
+		errs.Add("role", "must be control-plane or worker")
 	}
-	if addr, ok := canonicalAddress(n.Address); ok {
+	if !validation.IsDNSLabel(n.Name) {
+		errs.Add("name", "must be 1 to 63 lowercase letters, digits or hyphens, starting and ending with a letter or digit")
+	}
+	if addr, ok := validation.CanonicalHost(n.Address); ok {
 		n.Address = addr
 	} else {
-		fields = append(fields, FieldError{"address", "must be a host name or an IP address, without a port or scheme"})
+		errs.Add("address", "must be a host name or an IP address, without a port or scheme")
 	}
 	if n.SSHPort < 1 || n.SSHPort > 65535 {
-		fields = append(fields, FieldError{"sshPort", "must be between 1 and 65535"})
+		errs.Add("sshPort", "must be between 1 and 65535")
 	}
 	if !userRe.MatchString(n.SSHUser) {
-		fields = append(fields, FieldError{"sshUser", "must be a Linux user name: lowercase letters, digits, underscores or hyphens, up to 32 characters"})
+		errs.Add("sshUser", "must be a Linux user name: lowercase letters, digits, underscores or hyphens, up to 32 characters")
 	}
-	if fields != nil {
-		return New{}, &ValidationError{Fields: fields}
+	if n.InternalIP != "" {
+		// Cluster networks are IPv4 for now, so the node's cluster IP must be too
+		if ip, err := netip.ParseAddr(n.InternalIP); err == nil && ip.Unmap().Is4() {
+			n.InternalIP = ip.Unmap().String()
+		} else {
+			errs.Add("internalIp", "must be an IPv4 address")
+		}
+	}
+	if err := errs.Err(); err != nil {
+		return New{}, err
 	}
 	return n, nil
 }
 
-// canonicalAddress accepts an IP address or an RFC 1123 host name and returns its standard form.
-func canonicalAddress(s string) (string, bool) {
-	if ip, err := netip.ParseAddr(s); err == nil {
-		// A zone (fe80::1%eth0) only means something on one host, so it can't identify a node
-		if ip.Zone() != "" {
-			return "", false
-		}
-		return ip.Unmap().String(), true
+// internalIP returns the parsed internal IP of a normalized node, or the zero Addr, which pgx
+// stores as NULL.
+func (n New) internalIP() netip.Addr {
+	if n.InternalIP == "" {
+		return netip.Addr{}
 	}
-
-	host := strings.TrimSuffix(strings.ToLower(s), ".")
-	if host == "" || len(host) > 253 {
-		return "", false
-	}
-	for label := range strings.SplitSeq(host, ".") {
-		if !labelRe.MatchString(label) {
-			return "", false
-		}
-	}
-	// An all-numeric last label would be a malformed IPv4 address, not a host name
-	if last := host[strings.LastIndex(host, ".")+1:]; strings.Trim(last, "0123456789") == "" {
-		return "", false
-	}
-	return host, true
+	return netip.MustParseAddr(n.InternalIP)
 }

@@ -1,7 +1,7 @@
 import { Link, Outlet, createFileRoute } from '@tanstack/react-router'
 import { PlusIcon, ServerIcon } from 'lucide-react'
 import { useEffect, useRef, type RefObject } from 'react'
-import { getListNodesSuspenseQueryOptions, useListNodesSuspense, type Node } from '@/api/api.gen'
+import { getListNodesSuspenseQueryOptions, useListNodesSuspense, type Node, type NodeRole } from '@/api/api.gen'
 import { LoadError } from '@/components/load-error'
 import { buttonVariants } from '@/components/ui/button'
 import {
@@ -26,6 +26,8 @@ export const Route = createFileRoute('/nodes')({
   errorComponent: ({ error }) => <LoadError title="Couldn't load the nodes." error={error} />,
   component: NodesPage,
 })
+
+const roleLabels: Record<NodeRole, string> = { 'control-plane': 'Control plane', worker: 'Worker' }
 
 const addedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -68,7 +70,8 @@ function EmptyNodes() {
           <h2>No nodes yet</h2>
         </EmptyTitle>
         <EmptyDescription>
-          Add the servers Velrod will turn into cluster nodes. Velrod reaches them over SSH.
+          Nodes belong to clusters: a cluster's control plane and workers are added when you create it,
+          and more workers can join it here. Velrod reaches every node over SSH.
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
@@ -114,6 +117,8 @@ function NodeList({
             <TableHeader className="sticky top-0 z-10 @max-xl:hidden">
               <TableRow>
                 <TableHead scope="col" className="px-4">Name</TableHead>
+                <TableHead scope="col">Cluster</TableHead>
+                <TableHead scope="col">Role</TableHead>
                 <TableHead scope="col">Address</TableHead>
                 <TableHead scope="col">SSH port</TableHead>
                 <TableHead scope="col">SSH user</TableHead>
@@ -126,6 +131,12 @@ function NodeList({
                   <TableHead scope="row" className="px-4 @max-xl:block @max-xl:h-auto @max-xl:px-0 @max-xl:pb-1">
                     {node.name}
                   </TableHead>
+                  <TableCell data-label="Cluster" className={stackedCell}>
+                    {node.clusterName}
+                  </TableCell>
+                  <TableCell data-label="Role" className={stackedCell}>
+                    {roleLabels[node.role]}
+                  </TableCell>
                   <TableCell data-label="Address" className={stackedCell}>
                     <span className="font-mono">{node.address}</span>
                   </TableCell>

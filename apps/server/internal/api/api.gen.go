@@ -16,15 +16,188 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for CNI.
+const (
+	Cilium  CNI = "cilium"
+	Flannel CNI = "flannel"
+)
+
+// Valid indicates whether the value is a known member of the CNI enum.
+func (e CNI) Valid() bool {
+	switch e {
+	case Cilium:
+		return true
+	case Flannel:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ContainerRuntime.
+const (
+	Containerd ContainerRuntime = "containerd"
+	CriO       ContainerRuntime = "cri-o"
+)
+
+// Valid indicates whether the value is a known member of the ContainerRuntime enum.
+func (e ContainerRuntime) Valid() bool {
+	switch e {
+	case Containerd:
+		return true
+	case CriO:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KubernetesVersion.
+const (
+	N135 KubernetesVersion = "1.35"
+	N136 KubernetesVersion = "1.36"
+	N137 KubernetesVersion = "1.37"
+)
+
+// Valid indicates whether the value is a known member of the KubernetesVersion enum.
+func (e KubernetesVersion) Valid() bool {
+	switch e {
+	case N135:
+		return true
+	case N136:
+		return true
+	case N137:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NodeRole.
+const (
+	ControlPlane NodeRole = "control-plane"
+	Worker       NodeRole = "worker"
+)
+
+// Valid indicates whether the value is a known member of the NodeRole enum.
+func (e NodeRole) Valid() bool {
+	switch e {
+	case ControlPlane:
+		return true
+	case Worker:
+		return true
+	default:
+		return false
+	}
+}
+
+// CNI The Pod network add-on the cluster runs.
+type CNI string
+
+// Cluster defines model for Cluster.
+type Cluster struct {
+	// Cni The Pod network add-on the cluster runs.
+	Cni CNI `json:"cni"`
+
+	// ContainerRuntime The container runtime every node of the cluster runs.
+	ContainerRuntime     ContainerRuntime   `json:"containerRuntime"`
+	ControlPlaneEndpoint *string            `json:"controlPlaneEndpoint,omitempty"`
+	CreatedAt            time.Time          `json:"createdAt"`
+	DNSDomain            string             `json:"dnsDomain"`
+	ID                   openapi_types.UUID `json:"id"`
+
+	// KubernetesVersion A Kubernetes minor version: one of the three the Kubernetes project maintains. Each node gets the latest patch release of it from pkgs.k8s.io.
+	KubernetesVersion KubernetesVersion `json:"kubernetesVersion"`
+	Name              string            `json:"name"`
+
+	// Nodes Control planes first, then workers, each in the order they were added.
+	Nodes                  []Node `json:"nodes"`
+	PodNetworkCidr         string `json:"podNetworkCidr"`
+	ScheduleOnControlPlane bool   `json:"scheduleOnControlPlane"`
+	ServiceCidr            string `json:"serviceCidr"`
+}
+
+// ClusterList defines model for ClusterList.
+type ClusterList struct {
+	Items []Cluster `json:"items"`
+}
+
+// ContainerRuntime The container runtime every node of the cluster runs.
+type ContainerRuntime string
+
 // FieldError defines model for FieldError.
 type FieldError struct {
-	// Field The request body field, as named in this contract.
+	// Field The request body field, as named in this contract. Fields inside arrays carry their path, such as nodes[1].address.
 	//
-	// Examples: sshPort
+	// Examples: sshPort, nodes[1].address
 	Field string `json:"field"`
 
 	// Message Examples: must be between 1 and 65535
 	Message string `json:"message"`
+}
+
+// InternalIP The IP the node uses inside the cluster: the kubelet's --node-ip, and for a control plane the API server's advertise address. Without it, kubeadm uses the IP of the node's default route.
+type InternalIP = string
+
+// KubernetesVersion A Kubernetes minor version: one of the three the Kubernetes project maintains. Each node gets the latest patch release of it from pkgs.k8s.io.
+type KubernetesVersion string
+
+// NewCluster defines model for NewCluster.
+type NewCluster struct {
+	// Cni The Pod network add-on the cluster runs.
+	Cni              CNI               `json:"cni"`
+	ContainerRuntime *ContainerRuntime `json:"containerRuntime,omitempty"`
+
+	// ControlPlaneEndpoint A DNS name or IP address, with an optional port, that all control planes share (kubeadm's --control-plane-endpoint). A cluster created without one can't be made highly available later.
+	//
+	// Examples: k8s.example.com:6443
+	ControlPlaneEndpoint *string `json:"controlPlaneEndpoint,omitempty"`
+
+	// DNSDomain The DNS domain of Services (kubeadm's --service-dns-domain).
+	DNSDomain         *string            `json:"dnsDomain,omitempty"`
+	KubernetesVersion *KubernetesVersion `json:"kubernetesVersion,omitempty"`
+
+	// Name A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit.
+	//
+	// Examples: production
+	Name string `json:"name"`
+
+	// Nodes Exactly one control plane node, and any number of workers.
+	Nodes []NewClusterNode `json:"nodes"`
+
+	// PodNetworkCidr The IPv4 network Pods get their IPs from (kubeadm's --pod-network-cidr). Each node gets a /24 of it, and it must not overlap the Service network or any node's network.
+	PodNetworkCidr *string `json:"podNetworkCidr,omitempty"`
+
+	// ScheduleOnControlPlane Whether workloads may run on control plane nodes, which kubeadm taints by default.
+	ScheduleOnControlPlane *bool `json:"scheduleOnControlPlane,omitempty"`
+
+	// ServiceCidr The IPv4 network Services get their virtual IPs from (kubeadm's --service-cidr).
+	ServiceCidr *string `json:"serviceCidr,omitempty"`
+}
+
+// NewClusterNode defines model for NewClusterNode.
+type NewClusterNode struct {
+	// Address The host name or IP address Velrod connects to over SSH.
+	//
+	// Examples: 203.0.113.10
+	Address NodeAddress `json:"address"`
+
+	// InternalIP The IP the node uses inside the cluster: the kubelet's --node-ip, and for a control plane the API server's advertise address. Without it, kubeadm uses the IP of the node's default route.
+	InternalIP *InternalIP `json:"internalIp,omitempty"`
+
+	// Name A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit. Unique within the cluster.
+	//
+	// Examples: control-plane-1
+	Name NodeName `json:"name"`
+
+	// Role A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
+	Role    NodeRole `json:"role"`
+	SSHPort *SSHPort `json:"sshPort,omitempty"`
+
+	// SSHUser The Linux user Velrod logs in as. It must be root or have passwordless sudo.
+	//
+	// Examples: root
+	SSHUser SSHUser `json:"sshUser"`
 }
 
 // NewNode defines model for NewNode.
@@ -32,34 +205,59 @@ type NewNode struct {
 	// Address The host name or IP address Velrod connects to over SSH.
 	//
 	// Examples: 203.0.113.10
-	Address string `json:"address"`
+	Address NodeAddress `json:"address"`
 
-	// Name A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit.
+	// ClusterID The cluster the worker joins.
+	ClusterID openapi_types.UUID `json:"clusterId"`
+
+	// InternalIP The IP the node uses inside the cluster: the kubelet's --node-ip, and for a control plane the API server's advertise address. Without it, kubeadm uses the IP of the node's default route.
+	InternalIP *InternalIP `json:"internalIp,omitempty"`
+
+	// Name A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit. Unique within the cluster.
 	//
 	// Examples: control-plane-1
-	Name    string `json:"name"`
-	SSHPort *int   `json:"sshPort,omitempty"`
+	Name    NodeName `json:"name"`
+	SSHPort *SSHPort `json:"sshPort,omitempty"`
 
 	// SSHUser The Linux user Velrod logs in as. It must be root or have passwordless sudo.
 	//
 	// Examples: root
-	SSHUser string `json:"sshUser"`
+	SSHUser SSHUser `json:"sshUser"`
 }
 
 // Node defines model for Node.
 type Node struct {
-	Address   string             `json:"address"`
-	CreatedAt time.Time          `json:"createdAt"`
-	ID        openapi_types.UUID `json:"id"`
-	Name      string             `json:"name"`
-	SSHPort   int                `json:"sshPort"`
-	SSHUser   string             `json:"sshUser"`
+	Address     string             `json:"address"`
+	ClusterID   openapi_types.UUID `json:"clusterId"`
+	ClusterName string             `json:"clusterName"`
+	CreatedAt   time.Time          `json:"createdAt"`
+	ID          openapi_types.UUID `json:"id"`
+	InternalIP  *string            `json:"internalIp,omitempty"`
+	Name        string             `json:"name"`
+
+	// Role A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
+	Role    NodeRole `json:"role"`
+	SSHPort int      `json:"sshPort"`
+	SSHUser string   `json:"sshUser"`
 }
+
+// NodeAddress The host name or IP address Velrod connects to over SSH.
+//
+// Examples: 203.0.113.10
+type NodeAddress = string
 
 // NodeList defines model for NodeList.
 type NodeList struct {
 	Items []Node `json:"items"`
 }
+
+// NodeName A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit. Unique within the cluster.
+//
+// Examples: control-plane-1
+type NodeName = string
+
+// NodeRole A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
+type NodeRole string
 
 // Problem An error, as RFC 9457 problem details.
 type Problem struct {
@@ -91,21 +289,38 @@ type SSHKey struct {
 	PublicKey string `json:"publicKey"`
 }
 
+// SSHPort defines model for SSHPort.
+type SSHPort = int
+
+// SSHUser The Linux user Velrod logs in as. It must be root or have passwordless sudo.
+//
+// Examples: root
+type SSHUser = string
+
 // BadRequest An error, as RFC 9457 problem details.
 type BadRequest = Problem
 
 // Conflict An error, as RFC 9457 problem details.
 type Conflict = Problem
 
+// CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
+type CreateClusterJSONRequestBody = NewCluster
+
 // CreateNodeJSONRequestBody defines body for CreateNode for application/json ContentType.
 type CreateNodeJSONRequestBody = NewNode
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// ListClusters List clusters
+	// (GET /api/v1/clusters)
+	ListClusters(w http.ResponseWriter, r *http.Request)
+	// CreateCluster Create a cluster
+	// (POST /api/v1/clusters)
+	CreateCluster(w http.ResponseWriter, r *http.Request)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request)
-	// CreateNode Add a node
+	// CreateNode Add a worker to a cluster
 	// (POST /api/v1/nodes)
 	CreateNode(w http.ResponseWriter, r *http.Request)
 	// GetSSHKey Get Velrod's public SSH key
@@ -127,6 +342,34 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// ListClusters operation middleware
+func (siw *ServerInterfaceWrapper) ListClusters(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListClusters(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateCluster operation middleware
+func (siw *ServerInterfaceWrapper) CreateCluster(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateCluster(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // ListNodes operation middleware
 func (siw *ServerInterfaceWrapper) ListNodes(w http.ResponseWriter, r *http.Request) {
@@ -320,6 +563,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/healthz", wrapper.GetLiveness)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/readyz", wrapper.GetReadiness)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters", wrapper.ListClusters)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters", wrapper.CreateCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes", wrapper.ListNodes)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes", wrapper.CreateNode)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/ssh-key", wrapper.GetSSHKey)
@@ -330,6 +575,81 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 type BadRequestApplicationProblemPlusJSONResponse Problem
 
 type ConflictApplicationProblemPlusJSONResponse Problem
+
+type ListClustersRequestObject struct {
+}
+
+type ListClustersResponseObject interface {
+	VisitListClustersResponse(w http.ResponseWriter) error
+}
+
+type ListClusters200JSONResponse ClusterList
+
+func (response ListClusters200JSONResponse) VisitListClustersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateClusterRequestObject struct {
+	Body *CreateClusterJSONRequestBody
+}
+
+type CreateClusterResponseObject interface {
+	VisitCreateClusterResponse(w http.ResponseWriter) error
+}
+
+type CreateCluster201JSONResponse Cluster
+
+func (response CreateCluster201JSONResponse) VisitCreateClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateCluster400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CreateCluster400ApplicationProblemPlusJSONResponse) VisitCreateClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateCluster409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CreateCluster409ApplicationProblemPlusJSONResponse) VisitCreateClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
 
 type ListNodesRequestObject struct {
 }
@@ -476,10 +796,16 @@ func (response GetReadiness503TextResponse) VisitGetReadinessResponse(w http.Res
 
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
+	// ListClusters List clusters
+	// (GET /api/v1/clusters)
+	ListClusters(ctx context.Context, request ListClustersRequestObject) (ListClustersResponseObject, error)
+	// CreateCluster Create a cluster
+	// (POST /api/v1/clusters)
+	CreateCluster(ctx context.Context, request CreateClusterRequestObject) (CreateClusterResponseObject, error)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
-	// CreateNode Add a node
+	// CreateNode Add a worker to a cluster
 	// (POST /api/v1/nodes)
 	CreateNode(ctx context.Context, request CreateNodeRequestObject) (CreateNodeResponseObject, error)
 	// GetSSHKey Get Velrod's public SSH key
@@ -533,6 +859,61 @@ type strictHandler struct {
 	ssi         StrictServerInterface
 	middlewares []StrictMiddlewareFunc
 	options     StrictHTTPServerOptions
+}
+
+// ListClusters operation middleware
+func (sh *strictHandler) ListClusters(w http.ResponseWriter, r *http.Request) {
+	var request ListClustersRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListClusters(ctx, request.(ListClustersRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListClusters")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListClustersResponseObject); ok {
+		if err := validResponse.VisitListClustersResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateCluster operation middleware
+func (sh *strictHandler) CreateCluster(w http.ResponseWriter, r *http.Request) {
+	var request CreateClusterRequestObject
+
+	var body CreateClusterJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateCluster(ctx, request.(CreateClusterRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateCluster")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateClusterResponseObject); ok {
+		if err := validResponse.VisitCreateClusterResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
 }
 
 // ListNodes operation middleware

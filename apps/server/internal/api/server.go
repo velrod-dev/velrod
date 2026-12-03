@@ -5,13 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"time"
 
+	"github.com/darseen/velrod/apps/server/internal/clusters"
 	"github.com/darseen/velrod/apps/server/internal/nodes"
 	"github.com/darseen/velrod/apps/server/internal/sshkeys"
+	"github.com/darseen/velrod/apps/server/internal/validation"
 )
 
 const (
@@ -24,9 +27,15 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
+// ClusterStore stores clusters with their nodes.
+type ClusterStore interface {
+	Create(ctx context.Context, n clusters.New) (clusters.Cluster, error)
+	List(ctx context.Context) ([]clusters.Cluster, error)
+}
+
 // NodeStore stores the nodes Velrod reaches over SSH.
 type NodeStore interface {
-	Create(ctx context.Context, n nodes.New) (nodes.Node, error)
+	AddWorker(ctx context.Context, n nodes.New) (nodes.Node, error)
 	List(ctx context.Context) ([]nodes.Node, error)
 }
 
@@ -37,9 +46,10 @@ type SSHKeyStore interface {
 
 // server implements the operations of the OpenAPI contract.
 type server struct {
-	db      Pinger
-	nodes   NodeStore
-	sshKeys SSHKeyStore
+	db       Pinger
+	clusters ClusterStore
+	nodes    NodeStore
+	sshKeys  SSHKeyStore
 }
 
 var _ StrictServerInterface = (*server)(nil)
@@ -60,37 +70,124 @@ func (s *server) GetReadiness(ctx context.Context, _ GetReadinessRequestObject) 
 	return GetReadiness200TextResponse("ok"), nil
 }
 
-// ListNodes returns every node, oldest first.
+// Defaults the contract (packages/api/openapi.yaml) gives optional fields
+const (
+	defaultKubernetesVersion = N137
+	defaultContainerRuntime  = Containerd
+	defaultPodNetworkCIDR    = "10.244.0.0/16"
+	defaultServiceCIDR       = "10.96.0.0/12"
+	defaultDNSDomain         = "cluster.local"
+	defaultSSHPort           = 22
+)
+
+// valueOr returns *p, or def when the client left the field out.
+func valueOr[T any](p *T, def T) T {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
+// ListClusters returns every cluster with its nodes, oldest first.
+func (s *server) ListClusters(ctx context.Context, _ ListClustersRequestObject) (ListClustersResponseObject, error) {
+	list, err := s.clusters.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]Cluster, len(list))
+	for i, c := range list {
+		items[i] = toAPICluster(c)
+	}
+	return ListClusters200JSONResponse{Items: items}, nil
+}
+
+// CreateCluster validates and stores a new cluster with all its nodes.
+func (s *server) CreateCluster(ctx context.Context, req CreateClusterRequestObject) (CreateClusterResponseObject, error) {
+	b := req.Body
+	n := clusters.New{
+		Name:                   b.Name,
+		KubernetesVersion:      string(valueOr(b.KubernetesVersion, defaultKubernetesVersion)),
+		ContainerRuntime:       clusters.Runtime(valueOr(b.ContainerRuntime, defaultContainerRuntime)),
+		CNI:                    clusters.CNI(b.Cni),
+		PodNetworkCIDR:         valueOr(b.PodNetworkCidr, defaultPodNetworkCIDR),
+		ServiceCIDR:            valueOr(b.ServiceCidr, defaultServiceCIDR),
+		DNSDomain:              valueOr(b.DNSDomain, defaultDNSDomain),
+		ControlPlaneEndpoint:   valueOr(b.ControlPlaneEndpoint, ""),
+		ScheduleOnControlPlane: valueOr(b.ScheduleOnControlPlane, false),
+	}
+	for _, node := range b.Nodes {
+		n.Nodes = append(n.Nodes, nodes.New{
+			Role:       nodes.Role(node.Role),
+			Name:       node.Name,
+			Address:    node.Address,
+			SSHPort:    valueOr(node.SSHPort, defaultSSHPort),
+			SSHUser:    node.SSHUser,
+			InternalIP: valueOr(node.InternalIP, ""),
+		})
+	}
+
+	c, err := s.clusters.Create(ctx, n)
+	if p, ok := invalidProblem("Invalid cluster", err); ok {
+		return CreateCluster400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	if conflict, ok := clusterConflict(err); ok {
+		p := problem(http.StatusConflict, "Cluster clashes with existing data", err.Error())
+		p.Errors = &[]FieldError{conflict}
+		return CreateCluster409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return CreateCluster201JSONResponse(toAPICluster(c)), nil
+}
+
+// clusterConflict names the field that clashes with an existing cluster or node.
+func clusterConflict(err error) (FieldError, bool) {
+	if errors.Is(err, clusters.ErrNameTaken) {
+		return FieldError{Field: "name", Message: "is already used by another cluster"}, true
+	}
+	if nodeErr, ok := errors.AsType[*clusters.NodeError](err); ok && errors.Is(nodeErr, nodes.ErrAddressTaken) {
+		field := fmt.Sprintf("nodes[%d].address", nodeErr.Index)
+		return FieldError{Field: field, Message: "is already used by another node on the same SSH port"}, true
+	}
+	return FieldError{}, false
+}
+
+// ListNodes returns every node, grouped by cluster.
 func (s *server) ListNodes(ctx context.Context, _ ListNodesRequestObject) (ListNodesResponseObject, error) {
 	list, err := s.nodes.List(ctx)
 	if err != nil {
 		return nil, err
 	}
 	items := make([]Node, len(list))
-	for i, m := range list {
-		items[i] = toAPINode(m)
+	for i, n := range list {
+		items[i] = toAPINode(n)
 	}
 	return ListNodes200JSONResponse{Items: items}, nil
 }
 
-// CreateNode validates and stores a new node.
+// CreateNode validates and records a new worker in an existing cluster.
 func (s *server) CreateNode(ctx context.Context, req CreateNodeRequestObject) (CreateNodeResponseObject, error) {
-	n := nodes.New{Name: req.Body.Name, Address: req.Body.Address, SSHPort: 22, SSHUser: req.Body.SSHUser}
-	if req.Body.SSHPort != nil {
-		n.SSHPort = *req.Body.SSHPort
+	b := req.Body
+	n := nodes.New{
+		ClusterID:  b.ClusterID,
+		Name:       b.Name,
+		Address:    b.Address,
+		SSHPort:    valueOr(b.SSHPort, defaultSSHPort),
+		SSHUser:    b.SSHUser,
+		InternalIP: valueOr(b.InternalIP, ""),
 	}
 
-	m, err := s.nodes.Create(ctx, n)
-	if invalid, ok := errors.AsType[*nodes.ValidationError](err); ok {
-		fields := make([]FieldError, len(invalid.Fields))
-		for i, f := range invalid.Fields {
-			fields[i] = FieldError{Field: f.Field, Message: f.Message}
-		}
-		p := problem(http.StatusBadRequest, "Invalid node", "Some fields are invalid.")
-		p.Errors = &fields
+	created, err := s.nodes.AddWorker(ctx, n)
+	if errors.Is(err, nodes.ErrClusterNotFound) {
+		p := problem(http.StatusBadRequest, "Invalid node", "The cluster doesn't exist.")
+		p.Errors = &[]FieldError{{Field: "clusterId", Message: "doesn't match any cluster"}}
 		return CreateNode400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
 	}
-	if conflict, ok := conflictField(err); ok {
+	if p, ok := invalidProblem("Invalid node", err); ok {
+		return CreateNode400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	if conflict, ok := nodeConflict(err); ok {
 		p := problem(http.StatusConflict, "Node already exists", err.Error())
 		p.Errors = &[]FieldError{conflict}
 		return CreateNode409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
@@ -98,15 +195,30 @@ func (s *server) CreateNode(ctx context.Context, req CreateNodeRequestObject) (C
 	if err != nil {
 		return nil, err
 	}
-	return CreateNode201JSONResponse(toAPINode(m)), nil
+	return CreateNode201JSONResponse(toAPINode(created)), nil
 }
 
-// conflictField names the field that clashes with an existing node, so a form can mark it.
+// invalidProblem turns a *validation.Error into a 400 problem listing every invalid field.
+func invalidProblem(title string, err error) (Problem, bool) {
+	invalid, ok := errors.AsType[*validation.Error](err)
+	if !ok {
+		return Problem{}, false
+	}
+	fields := make([]FieldError, len(invalid.Fields))
+	for i, f := range invalid.Fields {
+		fields[i] = FieldError{Field: f.Field, Message: f.Message}
+	}
+	p := problem(http.StatusBadRequest, title, "Some fields are invalid.")
+	p.Errors = &fields
+	return p, true
+}
+
+// nodeConflict names the field that clashes with an existing node, so a form can mark it.
 // Like validation messages, the message reads as a continuation of the field's name.
-func conflictField(err error) (FieldError, bool) {
+func nodeConflict(err error) (FieldError, bool) {
 	switch {
 	case errors.Is(err, nodes.ErrNameTaken):
-		return FieldError{Field: "name", Message: "is already used by another node"}, true
+		return FieldError{Field: "name", Message: "is already used by another node in this cluster"}, true
 	case errors.Is(err, nodes.ErrAddressTaken):
 		return FieldError{Field: "address", Message: "is already used by another node on the same SSH port"}, true
 	}
@@ -123,16 +235,47 @@ func (s *server) GetSSHKey(ctx context.Context, _ GetSSHKeyRequestObject) (GetSS
 	return GetSSHKey200JSONResponse{PublicKey: k.PublicKey, Fingerprint: k.Fingerprint, CreatedAt: k.CreatedAt.UTC()}, nil
 }
 
-func toAPINode(m nodes.Node) Node {
-	return Node{
-		ID:      m.ID,
-		Name:    m.Name,
-		Address: m.Address,
-		SSHPort: m.SSHPort,
-		SSHUser: m.SSHUser,
-		// pgx returns times in the server's local zone; the API always speaks UTC
-		CreatedAt: m.CreatedAt.UTC(),
+func toAPICluster(c clusters.Cluster) Cluster {
+	out := Cluster{
+		ID:                     c.ID,
+		Name:                   c.Name,
+		KubernetesVersion:      KubernetesVersion(c.KubernetesVersion),
+		ContainerRuntime:       ContainerRuntime(c.ContainerRuntime),
+		Cni:                    CNI(c.CNI),
+		PodNetworkCidr:         c.PodNetworkCIDR.String(),
+		ServiceCidr:            c.ServiceCIDR.String(),
+		DNSDomain:              c.DNSDomain,
+		ScheduleOnControlPlane: c.ScheduleOnControlPlane,
+		CreatedAt:              c.CreatedAt.UTC(),
+		Nodes:                  make([]Node, len(c.Nodes)),
 	}
+	if c.ControlPlaneEndpoint != "" {
+		out.ControlPlaneEndpoint = &c.ControlPlaneEndpoint
+	}
+	for i, n := range c.Nodes {
+		out.Nodes[i] = toAPINode(n)
+	}
+	return out
+}
+
+func toAPINode(n nodes.Node) Node {
+	out := Node{
+		ID:          n.ID,
+		ClusterID:   n.ClusterID,
+		ClusterName: n.ClusterName,
+		Role:        NodeRole(n.Role),
+		Name:        n.Name,
+		Address:     n.Address,
+		SSHPort:     n.SSHPort,
+		SSHUser:     n.SSHUser,
+		// pgx returns times in the server's local zone; the API always speaks UTC
+		CreatedAt: n.CreatedAt.UTC(),
+	}
+	if n.InternalIP.IsValid() {
+		ip := n.InternalIP.String()
+		out.InternalIP = &ip
+	}
+	return out
 }
 
 func problem(status int, title, detail string) Problem {
@@ -146,8 +289,8 @@ func writeProblem(w http.ResponseWriter, p Problem) {
 }
 
 // NewHandler returns the HTTP handler with every operation of the contract registered.
-func NewHandler(db Pinger, nodes NodeStore, sshKeys SSHKeyStore) http.Handler {
-	return newHandler(&server{db: db, nodes: nodes, sshKeys: sshKeys})
+func NewHandler(db Pinger, clusters ClusterStore, nodes NodeStore, sshKeys SSHKeyStore) http.Handler {
+	return newHandler(&server{db: db, clusters: clusters, nodes: nodes, sshKeys: sshKeys})
 }
 
 func newHandler(impl StrictServerInterface) http.Handler {
@@ -166,12 +309,12 @@ func newHandler(impl StrictServerInterface) http.Handler {
 }
 
 // Serve listens on addr and serves the API until ctx is cancelled, then shuts down gracefully.
-func Serve(ctx context.Context, addr string, db Pinger, nodes NodeStore, sshKeys SSHKeyStore) error {
+func Serve(ctx context.Context, addr string, db Pinger, clusters ClusterStore, nodes NodeStore, sshKeys SSHKeyStore) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	return serve(ctx, ln, NewHandler(db, nodes, sshKeys))
+	return serve(ctx, ln, NewHandler(db, clusters, nodes, sshKeys))
 }
 
 func serve(ctx context.Context, ln net.Listener, handler http.Handler) error {

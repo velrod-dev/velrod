@@ -1,0 +1,133 @@
+package clusters
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/darseen/velrod/apps/server/internal/nodes"
+)
+
+// ErrNameTaken means another cluster already has the submitted name.
+var ErrNameTaken = errors.New("a cluster with this name already exists")
+
+// NodeError says which submitted node clashed with an existing one. Err is nodes.ErrAddressTaken.
+type NodeError struct {
+	Index int
+	Err   error
+}
+
+func (e *NodeError) Error() string { return fmt.Sprintf("nodes[%d]: %v", e.Index, e.Err) }
+func (e *NodeError) Unwrap() error { return e.Err }
+
+// Store keeps clusters, with their nodes, in Postgres.
+type Store struct {
+	pool  *pgxpool.Pool
+	nodes *nodes.Store
+}
+
+// NewStore returns a Store backed by pool.
+func NewStore(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool, nodes: nodes.NewStore(pool)}
+}
+
+const clusterColumns = `id, name, kubernetes_version, container_runtime, cni, pod_network_cidr, service_cidr,
+	dns_domain, coalesce(control_plane_endpoint, ''), schedule_on_control_plane, created_at`
+
+func scanCluster(row pgx.CollectableRow) (Cluster, error) {
+	var c Cluster
+	err := row.Scan(&c.ID, &c.Name, &c.KubernetesVersion, &c.ContainerRuntime, &c.CNI, &c.PodNetworkCIDR,
+		&c.ServiceCIDR, &c.DNSDomain, &c.ControlPlaneEndpoint, &c.ScheduleOnControlPlane, &c.CreatedAt)
+	return c, err
+}
+
+// Create validates n and stores the cluster with all its nodes, or nothing. Invalid input returns a
+// *validation.Error; a clash returns ErrNameTaken, or a *NodeError naming the node whose address
+// and SSH port another cluster's node already uses.
+func (s *Store) Create(ctx context.Context, n New) (Cluster, error) {
+	v, err := n.normalize()
+	if err != nil {
+		return Cluster{}, err
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Cluster{}, err
+	}
+	// A no-op once committed
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, _ := tx.Query(ctx,
+		`INSERT INTO clusters (name, kubernetes_version, container_runtime, cni, pod_network_cidr, service_cidr,
+			dns_domain, control_plane_endpoint, schedule_on_control_plane)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9)
+		 RETURNING `+clusterColumns,
+		v.Name, v.KubernetesVersion, v.ContainerRuntime, v.CNI, v.podNetwork, v.services,
+		v.DNSDomain, v.ControlPlaneEndpoint, v.ScheduleOnControlPlane)
+	c, err := pgx.CollectExactlyOneRow(rows, scanCluster)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "clusters_name_key" {
+		return Cluster{}, ErrNameTaken
+	}
+	if err != nil {
+		return Cluster{}, err
+	}
+
+	for i, node := range v.Nodes {
+		node.ClusterID = c.ID
+		created, err := nodes.Insert(ctx, tx, node)
+		if errors.Is(err, nodes.ErrAddressTaken) {
+			return Cluster{}, &NodeError{Index: i, Err: err}
+		}
+		if err != nil {
+			return Cluster{}, err
+		}
+		c.Nodes = append(c.Nodes, created)
+	}
+	// Control planes come first, as everywhere else clusters are listed
+	sortNodes(c.Nodes)
+
+	// The database checks at commit that the cluster has a control plane
+	if err := tx.Commit(ctx); err != nil {
+		return Cluster{}, err
+	}
+	return c, nil
+}
+
+// List returns every cluster with its nodes, oldest first.
+func (s *Store) List(ctx context.Context) ([]Cluster, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT `+clusterColumns+` FROM clusters ORDER BY created_at, id`)
+	list, err := pgx.CollectRows(rows, scanCluster)
+	if err != nil {
+		return nil, err
+	}
+	all, err := s.nodes.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	byCluster := make(map[uuid.UUID][]nodes.Node, len(list))
+	for _, n := range all {
+		byCluster[n.ClusterID] = append(byCluster[n.ClusterID], n)
+	}
+	for i := range list {
+		list[i].Nodes = byCluster[list[i].ID]
+	}
+	return list, nil
+}
+
+func sortNodes(list []nodes.Node) {
+	controlPlanesFirst := func(n nodes.Node) int {
+		if n.Role == nodes.RoleControlPlane {
+			return 0
+		}
+		return 1
+	}
+	// Stable, so nodes of the same role keep the order they were added in
+	slices.SortStableFunc(list, func(a, b nodes.Node) int { return controlPlanesFirst(a) - controlPlanesFirst(b) })
+}

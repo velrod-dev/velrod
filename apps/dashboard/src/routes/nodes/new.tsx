@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import {
+  Link,
   createFileRoute,
   useCanGoBack,
   useNavigate,
@@ -11,14 +12,17 @@ import { useRef, useState, type ComponentProps, type FormEvent, type RefObject }
 import { flushSync } from 'react-dom'
 import {
   getGetSSHKeySuspenseQueryOptions,
+  getListClustersSuspenseQueryOptions,
   getListNodesQueryKey,
   useCreateNode,
   useGetSSHKeySuspense,
+  useListClustersSuspense,
+  type Cluster,
 } from '@/api/api.gen'
 import { ApiError } from '@/api/fetch'
 import { CopyButton } from '@/components/copy-button'
 import { LoadError } from '@/components/load-error'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   Dialog,
   DialogClose,
@@ -30,6 +34,7 @@ import {
 } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 
@@ -38,13 +43,16 @@ export const Route = createFileRoute('/nodes/new')({
   head: () => ({ meta: [{ title: 'Add node | Velrod' }] }),
   // The key is created once when the API first starts, so it never goes stale
   loader: ({ context }) =>
-    context.queryClient.query({ ...getGetSSHKeySuspenseQueryOptions(), staleTime: 'static' }),
+    Promise.all([
+      context.queryClient.query({ ...getGetSSHKeySuspenseQueryOptions(), staleTime: 'static' }),
+      context.queryClient.query({ ...getListClustersSuspenseQueryOptions(), staleTime: 'static' }),
+    ]),
   errorComponent: NewNodeError,
   component: NewNodeDialog,
 })
 
 const description =
-  'Velrod reaches the node over SSH. Nothing connects to it yet: checking the connection comes when you use it in a cluster.'
+  'The node joins the cluster you choose as a worker. Velrod reaches it over SSH; nothing connects to it yet.'
 
 // Open while the route is; closing plays the exit animation, then leaves. Leaving steps back to the list, so Back
 // there doesn't reopen the dialog; opened by a fresh load, the dialog replaces itself with the list instead.
@@ -94,16 +102,40 @@ const contentClass = 'max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto overscroll
 
 function NewNodeDialog() {
   const { rootProps, contentProps, closeAfterAdding } = useRouteDialog()
-  const nameRef = useRef<HTMLInputElement>(null)
+  const { data: clusters } = useListClustersSuspense({ query: { select: (res) => res.data.items } })
+  const clusterRef = useRef<HTMLSelectElement>(null)
+
+  // A node always joins an existing cluster, so without one there is nothing to fill in yet
+  if (clusters.length === 0) {
+    return (
+      <Dialog {...rootProps}>
+        <DialogContent {...contentProps} className="sm:max-w-md">
+          <DialogHeader className="pe-8">
+            <DialogTitle>Add node</DialogTitle>
+            <DialogDescription>
+              Nodes join an existing cluster as workers, and there are no clusters yet. Create one first; you
+              can add its workers there too.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
+            <Link to="/clusters/new" className={buttonVariants()}>
+              Create cluster
+            </Link>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    )
+  }
 
   return (
     <Dialog {...rootProps}>
-      <DialogContent {...contentProps} initialFocus={nameRef} className={contentClass}>
+      <DialogContent {...contentProps} initialFocus={clusterRef} className={contentClass}>
         <DialogHeader className="px-5 pt-5 pe-12">
           <DialogTitle>Add node</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <AddNodeForm nameRef={nameRef} onAdded={closeAfterAdding} />
+        <AddNodeForm clusters={clusters} clusterRef={clusterRef} onAdded={closeAfterAdding} />
       </DialogContent>
     </Dialog>
   )
@@ -117,15 +149,16 @@ function NewNodeError({ error }: ErrorComponentProps) {
         <DialogHeader className="pe-8">
           <DialogTitle>Add node</DialogTitle>
         </DialogHeader>
-        <LoadError title="Couldn't load Velrod's SSH key." error={error} />
+        <LoadError title="Couldn't load the clusters or Velrod's SSH key." error={error} />
       </DialogContent>
     </Dialog>
   )
 }
 
-type FieldName = 'name' | 'address' | 'sshPort' | 'sshUser'
+type FieldName = 'clusterId' | 'name' | 'address' | 'sshPort' | 'sshUser'
 
 const labels: Record<FieldName, string> = {
+  clusterId: 'Cluster',
   name: 'Name',
   address: 'Address',
   sshPort: 'SSH port',
@@ -144,10 +177,12 @@ const identifierInput = {
 
 // Its own component so its effects run once the dialog's portal has mounted the form
 function AddNodeForm({
-  nameRef,
+  clusters,
+  clusterRef,
   onAdded,
 }: {
-  nameRef: RefObject<HTMLInputElement | null>
+  clusters: Cluster[]
+  clusterRef: RefObject<HTMLSelectElement | null>
   onAdded: (name?: string) => void
 }) {
   const queryClient = useQueryClient()
@@ -176,6 +211,7 @@ function AddNodeForm({
     createNode.mutate(
       {
         data: {
+          clusterId: String(values.get('clusterId')),
           name: String(values.get('name')),
           address: String(values.get('address')),
           sshPort: Number(values.get('sshPort')),
@@ -202,7 +238,7 @@ function AddNodeForm({
           flushSync(() => setServerErrors(messages))
           for (const [field, message] of Object.entries(messages)) {
             const input = form.elements.namedItem(field)
-            if (input instanceof HTMLInputElement) input.setCustomValidity(message)
+            if (input instanceof HTMLInputElement || input instanceof HTMLSelectElement) input.setCustomValidity(message)
           }
           // Shows the errors like any other invalid input and moves focus to the first one
           form.reportValidity()
@@ -218,8 +254,13 @@ function AddNodeForm({
           <SSHKeySection />
           <p className="text-sm text-muted-foreground">All fields are required.</p>
           <FieldGroup>
+            <ClusterField
+              ref={clusterRef}
+              clusters={clusters}
+              serverError={serverErrors.clusterId}
+              onEdit={clearServerError}
+            />
             <FormField
-              ref={nameRef}
               name="name"
               hint="Lowercase letters, digits and hyphens, like control-plane-1."
               constraintMessage="Use 1 to 63 lowercase letters, digits or hyphens, starting and ending with a letter or digit."
@@ -339,6 +380,55 @@ function CodeBlock({ text, copyLabel }: { text: string; copyLabel: string }) {
       </pre>
       <CopyButton text={text}>{copyLabel}</CopyButton>
     </div>
+  )
+}
+
+// A native select, so it takes part in the form's own validation like the inputs do
+function ClusterField({
+  ref,
+  clusters,
+  serverError,
+  onEdit,
+}: {
+  ref: RefObject<HTMLSelectElement | null>
+  clusters: Cluster[]
+  serverError?: string
+  onEdit: (field: FieldName) => void
+}) {
+  const id = 'node-clusterId'
+  const message = serverError ?? 'Choose the cluster the node joins.'
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{labels.clusterId}</FieldLabel>
+      <FieldDescription id={`${id}-hint`}>The cluster the node joins as a worker.</FieldDescription>
+      <NativeSelect
+        ref={ref}
+        id={id}
+        name="clusterId"
+        required
+        // With one cluster there is nothing to choose
+        defaultValue={clusters.length === 1 ? clusters[0].id : ''}
+        aria-describedby={`${id}-hint`}
+        data-error={`${id}-error`}
+        className="peer w-full [&>select]:h-9 pointer-coarse:[&>select]:h-12"
+        onInput={() => onEdit('clusterId')}
+        onInvalid={(e) => {
+          if (!e.currentTarget.validity.customError) e.currentTarget.setCustomValidity(message)
+        }}
+      >
+        <NativeSelectOption value="">Choose a cluster</NativeSelectOption>
+        {clusters.map((c) => (
+          <NativeSelectOption key={c.id} value={c.id}>
+            {c.name}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+      {/* The select sits in a wrapper, so the wrapper is the peer that reveals this */}
+      <p id={`${id}-error`} className="hidden items-start gap-1.5 text-sm text-destructive peer-has-[select:user-invalid]:flex">
+        <CircleAlertIcon role="img" aria-label="Error" className="mt-0.5 size-4 shrink-0" />
+        <span>{message}</span>
+      </p>
+    </Field>
   )
 }
 

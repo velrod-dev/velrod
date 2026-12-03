@@ -12,6 +12,8 @@ info:
 tags:
   - name: health
     description: Probes for process managers, container runtimes and load balancers.
+  - name: clusters
+    description: Kubernetes clusters Velrod creates with kubeadm, and the nodes they are made of.
   - name: nodes
     description: The servers Velrod reaches over SSH and turns into Kubernetes nodes.
   - name: ssh-key
@@ -59,12 +61,52 @@ paths:
                 type: string
                 examples: [database unavailable]
 
+  /api/v1/clusters:
+    get:
+      operationId: listClusters
+      tags: [clusters]
+      summary: List clusters
+      description: Every cluster with its nodes, oldest first.
+      responses:
+        '200':
+          description: The clusters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterList'
+    post:
+      operationId: createCluster
+      tags: [clusters]
+      summary: Create a cluster
+      description: >-
+        Records a cluster and all its nodes in one step, or none of it. A cluster has exactly one
+        control plane node for now, and any number of workers. Nothing connects to the nodes yet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewCluster'
+      responses:
+        '201':
+          description: The cluster was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cluster'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /api/v1/nodes:
     get:
       operationId: listNodes
       tags: [nodes]
       summary: List nodes
-      description: Every node Velrod knows about, oldest first.
+      description: >-
+        Every node, grouped by cluster with the oldest cluster first, and control planes before
+        workers.
       responses:
         '200':
           description: The nodes.
@@ -75,9 +117,9 @@ paths:
     post:
       operationId: createNode
       tags: [nodes]
-      summary: Add a node
+      summary: Add a worker to a cluster
       description: >-
-        Records a node for Velrod to reach over SSH. Nothing connects to it yet. Host names
+        Records a worker node in an existing cluster. Nothing connects to it yet. Host names
         are stored in lowercase and IP addresses in their standard form, so the same node
         can't be added twice under different spellings.
       requestBody:
@@ -88,7 +130,7 @@ paths:
               $ref: '#/components/schemas/NewNode'
       responses:
         '201':
-          description: The node was added.
+          description: The worker was added.
           content:
             application/json:
               schema:
@@ -117,44 +159,102 @@ paths:
 
 components:
   schemas:
+    NodeRole:
+      type: string
+      description: >-
+        A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and
+        the scheduler the control plane (formerly "master").
+      enum: [control-plane, worker]
+
     NewNode:
       type: object
       additionalProperties: false
-      required: [name, address, sshUser]
+      required: [clusterId, name, address, sshUser]
       properties:
+        clusterId:
+          type: string
+          format: uuid
+          description: The cluster the worker joins.
         name:
-          type: string
-          description: >-
-            A short label: lowercase letters, digits and hyphens, starting and ending with a
-            letter or digit.
-          minLength: 1
-          maxLength: 63
-          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
-          examples: [control-plane-1]
+          $ref: '#/components/schemas/NodeName'
         address:
-          type: string
-          description: The host name or IP address Velrod connects to over SSH.
-          minLength: 1
-          maxLength: 253
-          examples: [203.0.113.10]
+          $ref: '#/components/schemas/NodeAddress'
         sshPort:
-          type: integer
-          minimum: 1
-          maximum: 65535
-          default: 22
+          $ref: '#/components/schemas/SSHPort'
         sshUser:
-          type: string
-          description: The Linux user Velrod logs in as. It must be root or have passwordless sudo.
-          pattern: '^[a-z_][a-z0-9_-]{0,31}$'
-          examples: [root]
+          $ref: '#/components/schemas/SSHUser'
+        internalIp:
+          $ref: '#/components/schemas/InternalIP'
+
+    NodeName:
+      type: string
+      description: >-
+        A short label: lowercase letters, digits and hyphens, starting and ending with a
+        letter or digit. Unique within the cluster.
+      minLength: 1
+      maxLength: 63
+      pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      examples: [control-plane-1]
+
+    NodeAddress:
+      type: string
+      description: The host name or IP address Velrod connects to over SSH.
+      minLength: 1
+      maxLength: 253
+      examples: [203.0.113.10]
+
+    SSHPort:
+      type: integer
+      minimum: 1
+      maximum: 65535
+      default: 22
+
+    SSHUser:
+      type: string
+      description: The Linux user Velrod logs in as. It must be root or have passwordless sudo.
+      pattern: '^[a-z_][a-z0-9_-]{0,31}$'
+      examples: [root]
+
+    InternalIP:
+      type: string
+      format: ipv4
+      description: >-
+        The IP the node uses inside the cluster: the kubelet's --node-ip, and for a control plane
+        the API server's advertise address. Without it, kubeadm uses the IP of the node's
+        default route.
+
+    NewClusterNode:
+      type: object
+      additionalProperties: false
+      required: [role, name, address, sshUser]
+      properties:
+        role:
+          $ref: '#/components/schemas/NodeRole'
+        name:
+          $ref: '#/components/schemas/NodeName'
+        address:
+          $ref: '#/components/schemas/NodeAddress'
+        sshPort:
+          $ref: '#/components/schemas/SSHPort'
+        sshUser:
+          $ref: '#/components/schemas/SSHUser'
+        internalIp:
+          $ref: '#/components/schemas/InternalIP'
 
     Node:
       type: object
-      required: [id, name, address, sshPort, sshUser, createdAt]
+      required: [id, clusterId, clusterName, role, name, address, sshPort, sshUser, createdAt]
       properties:
         id:
           type: string
           format: uuid
+        clusterId:
+          type: string
+          format: uuid
+        clusterName:
+          type: string
+        role:
+          $ref: '#/components/schemas/NodeRole'
         name:
           type: string
         address:
@@ -163,6 +263,9 @@ components:
           type: integer
         sshUser:
           type: string
+        internalIp:
+          type: string
+          format: ipv4
         createdAt:
           type: string
           format: date-time
@@ -175,6 +278,131 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Node'
+
+    KubernetesVersion:
+      type: string
+      description: >-
+        A Kubernetes minor version: one of the three the Kubernetes project maintains. Each node
+        gets the latest patch release of it from pkgs.k8s.io.
+      enum: ['1.37', '1.36', '1.35']
+
+    ContainerRuntime:
+      type: string
+      description: The container runtime every node of the cluster runs.
+      enum: [containerd, cri-o]
+
+    CNI:
+      type: string
+      description: The Pod network add-on the cluster runs.
+      enum: [flannel, cilium]
+
+    NewCluster:
+      type: object
+      additionalProperties: false
+      required: [name, cni, nodes]
+      properties:
+        name:
+          type: string
+          description: >-
+            A short label: lowercase letters, digits and hyphens, starting and ending with a
+            letter or digit.
+          minLength: 1
+          maxLength: 63
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+          examples: [production]
+        kubernetesVersion:
+          allOf: [$ref: '#/components/schemas/KubernetesVersion']
+          default: '1.37'
+        containerRuntime:
+          allOf: [$ref: '#/components/schemas/ContainerRuntime']
+          default: containerd
+        cni:
+          $ref: '#/components/schemas/CNI'
+        podNetworkCidr:
+          type: string
+          description: >-
+            The IPv4 network Pods get their IPs from (kubeadm's --pod-network-cidr). Each node gets a
+            /24 of it, and it must not overlap the Service network or any node's network.
+          default: 10.244.0.0/16
+        serviceCidr:
+          type: string
+          description: The IPv4 network Services get their virtual IPs from (kubeadm's --service-cidr).
+          default: 10.96.0.0/12
+        dnsDomain:
+          type: string
+          description: The DNS domain of Services (kubeadm's --service-dns-domain).
+          default: cluster.local
+        controlPlaneEndpoint:
+          type: string
+          description: >-
+            A DNS name or IP address, with an optional port, that all control planes share
+            (kubeadm's --control-plane-endpoint). A cluster created without one can't be made
+            highly available later.
+          examples: ['k8s.example.com:6443']
+        scheduleOnControlPlane:
+          type: boolean
+          description: Whether workloads may run on control plane nodes, which kubeadm taints by default.
+          default: false
+        nodes:
+          type: array
+          description: Exactly one control plane node, and any number of workers.
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/NewClusterNode'
+
+    Cluster:
+      type: object
+      required:
+        - id
+        - name
+        - kubernetesVersion
+        - containerRuntime
+        - cni
+        - podNetworkCidr
+        - serviceCidr
+        - dnsDomain
+        - scheduleOnControlPlane
+        - createdAt
+        - nodes
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        kubernetesVersion:
+          $ref: '#/components/schemas/KubernetesVersion'
+        containerRuntime:
+          $ref: '#/components/schemas/ContainerRuntime'
+        cni:
+          $ref: '#/components/schemas/CNI'
+        podNetworkCidr:
+          type: string
+        serviceCidr:
+          type: string
+        dnsDomain:
+          type: string
+        controlPlaneEndpoint:
+          type: string
+        scheduleOnControlPlane:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        nodes:
+          type: array
+          description: Control planes first, then workers, each in the order they were added.
+          items:
+            $ref: '#/components/schemas/Node'
+
+    ClusterList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Cluster'
 
     SSHKey:
       type: object
@@ -220,8 +448,10 @@ components:
       properties:
         field:
           type: string
-          description: The request body field, as named in this contract.
-          examples: [sshPort]
+          description: >-
+            The request body field, as named in this contract. Fields inside arrays carry their
+            path, such as nodes[1].address.
+          examples: [sshPort, 'nodes[1].address']
         message:
           type: string
           examples: [must be between 1 and 65535]

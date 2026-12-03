@@ -30,7 +30,120 @@ import type {
 
 import { apiFetch } from './fetch';
 import type { ErrorType } from './fetch';
+/**
+ * A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
+ */
+export type NodeRole = typeof NodeRole[keyof typeof NodeRole];
+
+
+export const NodeRole = {
+  'control-plane': 'control-plane',
+  worker: 'worker',
+} as const;
+
+/**
+ * A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit. Unique within the cluster.
+ * @minLength 1
+ * @maxLength 63
+ * @pattern ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+ */
+export type NodeName = string;
+
+/**
+ * The host name or IP address Velrod connects to over SSH.
+ * @minLength 1
+ * @maxLength 253
+ */
+export type NodeAddress = string;
+
+/**
+ * @minimum 1
+ * @maximum 65535
+ */
+export type SSHPort = number;
+
+/**
+ * The Linux user Velrod logs in as. It must be root or have passwordless sudo.
+ * @pattern ^[a-z_][a-z0-9_-]{0,31}$
+ */
+export type SSHUser = string;
+
+/**
+ * The IP the node uses inside the cluster: the kubelet's --node-ip, and for a control plane the API server's advertise address. Without it, kubeadm uses the IP of the node's default route.
+ */
+export type InternalIP = string;
+
 export interface NewNode {
+  /** The cluster the worker joins. */
+  clusterId: string;
+  name: NodeName;
+  address: NodeAddress;
+  sshPort?: SSHPort;
+  sshUser: SSHUser;
+  internalIp?: InternalIP;
+}
+
+export interface NewClusterNode {
+  role: NodeRole;
+  name: NodeName;
+  address: NodeAddress;
+  sshPort?: SSHPort;
+  sshUser: SSHUser;
+  internalIp?: InternalIP;
+}
+
+export interface Node {
+  id: string;
+  clusterId: string;
+  clusterName: string;
+  role: NodeRole;
+  name: string;
+  address: string;
+  sshPort: number;
+  sshUser: string;
+  internalIp?: string;
+  createdAt: string;
+}
+
+export interface NodeList {
+  items: Node[];
+}
+
+/**
+ * A Kubernetes minor version: one of the three the Kubernetes project maintains. Each node gets the latest patch release of it from pkgs.k8s.io.
+ */
+export type KubernetesVersion = typeof KubernetesVersion[keyof typeof KubernetesVersion];
+
+
+export const KubernetesVersion = {
+  '137': '1.37',
+  '136': '1.36',
+  '135': '1.35',
+} as const;
+
+/**
+ * The container runtime every node of the cluster runs.
+ */
+export type ContainerRuntime = typeof ContainerRuntime[keyof typeof ContainerRuntime];
+
+
+export const ContainerRuntime = {
+  containerd: 'containerd',
+  'cri-o': 'cri-o',
+} as const;
+
+/**
+ * The Pod network add-on the cluster runs.
+ */
+export type Cni = typeof Cni[keyof typeof Cni];
+
+
+export const Cni = {
+  flannel: 'flannel',
+  cilium: 'cilium',
+} as const;
+
+export interface NewCluster {
   /**
      * A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit.
      * @minLength 1
@@ -38,35 +151,44 @@ export interface NewNode {
      * @pattern ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
      */
   name: string;
+  kubernetesVersion?: KubernetesVersion;
+  containerRuntime?: ContainerRuntime;
+  cni: Cni;
+  /** The IPv4 network Pods get their IPs from (kubeadm's --pod-network-cidr). Each node gets a /24 of it, and it must not overlap the Service network or any node's network. */
+  podNetworkCidr?: string;
+  /** The IPv4 network Services get their virtual IPs from (kubeadm's --service-cidr). */
+  serviceCidr?: string;
+  /** The DNS domain of Services (kubeadm's --service-dns-domain). */
+  dnsDomain?: string;
+  /** A DNS name or IP address, with an optional port, that all control planes share (kubeadm's --control-plane-endpoint). A cluster created without one can't be made highly available later. */
+  controlPlaneEndpoint?: string;
+  /** Whether workloads may run on control plane nodes, which kubeadm taints by default. */
+  scheduleOnControlPlane?: boolean;
   /**
-     * The host name or IP address Velrod connects to over SSH.
-     * @minLength 1
-     * @maxLength 253
+     * Exactly one control plane node, and any number of workers.
+     * @minItems 1
      */
-  address: string;
-  /**
-     * @minimum 1
-     * @maximum 65535
-     */
-  sshPort?: number;
-  /**
-     * The Linux user Velrod logs in as. It must be root or have passwordless sudo.
-     * @pattern ^[a-z_][a-z0-9_-]{0,31}$
-     */
-  sshUser: string;
+  nodes: NewClusterNode[];
 }
 
-export interface Node {
+export interface Cluster {
   id: string;
   name: string;
-  address: string;
-  sshPort: number;
-  sshUser: string;
+  kubernetesVersion: KubernetesVersion;
+  containerRuntime: ContainerRuntime;
+  cni: Cni;
+  podNetworkCidr: string;
+  serviceCidr: string;
+  dnsDomain: string;
+  controlPlaneEndpoint?: string;
+  scheduleOnControlPlane: boolean;
   createdAt: string;
+  /** Control planes first, then workers, each in the order they were added. */
+  nodes: Node[];
 }
 
-export interface NodeList {
-  items: Node[];
+export interface ClusterList {
+  items: Cluster[];
 }
 
 export interface SSHKey {
@@ -78,7 +200,7 @@ export interface SSHKey {
 }
 
 export interface FieldError {
-  /** The request body field, as named in this contract. */
+  /** The request body field, as named in this contract. Fields inside arrays carry their path, such as nodes[1].address. */
   field: string;
   message: string;
 }
@@ -539,6 +661,299 @@ export function useGetReadinessSuspense<TData = Awaited<ReturnType<typeof getRea
 
 
 
+export type listClustersResponse200 = {
+  data: ClusterList
+  status: 200
+}
+
+export type listClustersResponseSuccess = (listClustersResponse200) & {
+  headers: Headers;
+};
+;
+
+export type listClustersResponse = (listClustersResponseSuccess)
+
+export const getListClustersUrl = () => {
+
+
+
+
+  return `/api/v1/clusters`
+}
+
+/**
+ * Every cluster with its nodes, oldest first.
+ * @summary List clusters
+ */
+export const listClusters = async ( options?: Parameters<typeof apiFetch>[1]): Promise<listClustersResponse> => {
+
+  return apiFetch<listClustersResponse>(getListClustersUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListClustersQueryKey = () => {
+    return [
+    `/api/v1/clusters`
+    ] as const;
+    }
+
+
+export const getListClustersQueryOptions = <TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListClustersQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listClusters>>> = ({ signal }) => listClusters({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListClustersQueryResult = NonNullable<Awaited<ReturnType<typeof listClusters>>>
+export type ListClustersQueryError = ErrorType<unknown>
+
+
+/**
+ * Every cluster with its nodes, oldest first.
+ * @summary List clusters
+ */
+export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listClusters>>,
+          TError,
+          Awaited<ReturnType<typeof listClusters>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every cluster with its nodes, oldest first.
+ * @summary List clusters
+ */
+export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listClusters>>,
+          TError,
+          Awaited<ReturnType<typeof listClusters>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every cluster with its nodes, oldest first.
+ * @summary List clusters
+ */
+export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every cluster with its nodes, oldest first.
+ * @summary List clusters
+ */
+export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListClustersQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListClustersSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListClustersQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listClusters>>> = ({ signal }) => listClusters({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListClustersSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listClusters>>>
+export type ListClustersSuspenseQueryError = ErrorType<unknown>
+
+
+/**
+ * Every cluster with its nodes, oldest first.
+ * @summary List clusters
+ */
+export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every cluster with its nodes, oldest first.
+ * @summary List clusters
+ */
+export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every cluster with its nodes, oldest first.
+ * @summary List clusters
+ */
+export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every cluster with its nodes, oldest first.
+ * @summary List clusters
+ */
+export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListClustersSuspenseQueryOptions(options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type createClusterResponse201 = {
+  data: Cluster
+  status: 201
+}
+
+export type createClusterResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type createClusterResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type createClusterResponseSuccess = (createClusterResponse201) & {
+  headers: Headers;
+};
+export type createClusterResponseError = (createClusterResponse400 | createClusterResponse409) & {
+  headers: Headers;
+};
+
+export type createClusterResponse = (createClusterResponseSuccess | createClusterResponseError)
+
+export const getCreateClusterUrl = () => {
+
+
+
+
+  return `/api/v1/clusters`
+}
+
+/**
+ * Records a cluster and all its nodes in one step, or none of it. A cluster has exactly one control plane node for now, and any number of workers. Nothing connects to the nodes yet.
+ * @summary Create a cluster
+ */
+export const createCluster = async (newCluster: NewCluster, options?: Parameters<typeof apiFetch>[1]): Promise<createClusterResponse> => {
+
+  return apiFetch<createClusterResponse>(getCreateClusterUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(newCluster)
+  }
+);}
+
+
+
+
+
+export const getCreateClusterMutationKey = () => ['createCluster'] as const;
+
+export const getCreateClusterMutationOptions = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCluster>>, TError,CreateClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createCluster>>, TError,CreateClusterMutationVariables, TContext> => {
+
+const mutationKey = getCreateClusterMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createCluster>>, CreateClusterMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  createCluster(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateClusterMutationResult = NonNullable<Awaited<ReturnType<typeof createCluster>>>
+    export type CreateClusterMutationBody = NewCluster
+    export type CreateClusterMutationError = ErrorType<BadRequestResponse | ConflictResponse>
+    export type CreateClusterMutationVariables = {data: NewCluster}
+
+    /**
+ * Records a cluster and all its nodes in one step, or none of it. A cluster has exactly one control plane node for now, and any number of workers. Nothing connects to the nodes yet.
+ * @summary Create a cluster
+ */
+export const useCreateCluster = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCluster>>, TError,CreateClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createCluster>>,
+        TError,
+        CreateClusterMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateClusterMutationOptions(options), queryClient);
+    }
+
 export type listNodesResponse200 = {
   data: NodeList
   status: 200
@@ -560,7 +975,7 @@ export const getListNodesUrl = () => {
 }
 
 /**
- * Every node Velrod knows about, oldest first.
+ * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export const listNodes = async ( options?: Parameters<typeof apiFetch>[1]): Promise<listNodesResponse> => {
@@ -608,7 +1023,7 @@ export type ListNodesQueryError = ErrorType<unknown>
 
 
 /**
- * Every node Velrod knows about, oldest first.
+ * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
@@ -622,7 +1037,7 @@ export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TErr
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every node Velrod knows about, oldest first.
+ * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
@@ -636,7 +1051,7 @@ export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TErr
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every node Velrod knows about, oldest first.
+ * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
@@ -644,7 +1059,7 @@ export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TErr
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every node Velrod knows about, oldest first.
+ * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
@@ -687,7 +1102,7 @@ export type ListNodesSuspenseQueryError = ErrorType<unknown>
 
 
 /**
- * Every node Velrod knows about, oldest first.
+ * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
@@ -695,7 +1110,7 @@ export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every node Velrod knows about, oldest first.
+ * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
@@ -703,7 +1118,7 @@ export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every node Velrod knows about, oldest first.
+ * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
@@ -711,7 +1126,7 @@ export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every node Velrod knows about, oldest first.
+ * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
@@ -765,8 +1180,8 @@ export const getCreateNodeUrl = () => {
 }
 
 /**
- * Records a node for Velrod to reach over SSH. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings.
- * @summary Add a node
+ * Records a worker node in an existing cluster. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings.
+ * @summary Add a worker to a cluster
  */
 export const createNode = async (newNode: NewNode, options?: Parameters<typeof apiFetch>[1]): Promise<createNodeResponse> => {
 
@@ -818,8 +1233,8 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type CreateNodeMutationVariables = {data: NewNode}
 
     /**
- * Records a node for Velrod to reach over SSH. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings.
- * @summary Add a node
+ * Records a worker node in an existing cluster. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings.
+ * @summary Add a worker to a cluster
  */
 export const useCreateNode = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createNode>>, TError,CreateNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}

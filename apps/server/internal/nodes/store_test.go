@@ -2,40 +2,96 @@ package nodes
 
 import (
 	"errors"
+	"net/netip"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
+	"github.com/darseen/velrod/apps/server/internal/validation"
 )
 
-// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
-func TestStoreCreateAndList(t *testing.T) {
-	store := NewStore(databasetest.NewMigrated(t))
+// newCluster stores a cluster with its control plane node, in one transaction as the database requires.
+func newCluster(t *testing.T, pool *pgxpool.Pool, name string) uuid.UUID {
+	t.Helper()
 	ctx := t.Context()
-
-	first, err := store.Create(ctx, New{Name: "cp-1", Address: "Node1.Example.com", SSHPort: 22, SSHUser: "root"})
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Address != "node1.example.com" || first.ID.Version() != 7 || first.CreatedAt.IsZero() {
-		t.Fatalf("stored %+v, want a normalized address, a UUIDv7 and a creation time", first)
-	}
-	if _, err := store.Create(ctx, New{Name: "worker-1", Address: "10.0.0.2", SSHPort: 2222, SSHUser: "admin"}); err != nil {
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var id uuid.UUID
+	err = tx.QueryRow(ctx,
+		`INSERT INTO clusters (name, kubernetes_version, container_runtime, cni, pod_network_cidr, service_cidr, dns_domain)
+		 VALUES ($1, '1.37', 'containerd', 'flannel', '10.244.0.0/16', '10.96.0.0/12', 'cluster.local') RETURNING id`, name).Scan(&id)
+	if err != nil {
 		t.Fatal(err)
+	}
+	cp := New{ClusterID: id, Role: RoleControlPlane, Name: "cp", Address: name + "-cp.example.com", SSHPort: 22, SSHUser: "root"}
+	if _, err := Insert(ctx, tx, cp); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStoreAddWorkerAndList(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	ctx := t.Context()
+	prod := newCluster(t, pool, "prod")
+	staging := newCluster(t, pool, "staging")
+
+	first, err := store.AddWorker(ctx, New{ClusterID: prod, Name: "worker-1", Address: "Node1.Example.com", SSHPort: 22,
+		SSHUser: "root", InternalIP: "192.168.1.11"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Address != "node1.example.com" || first.ID.Version() != 7 || first.CreatedAt.IsZero() ||
+		first.Role != RoleWorker || first.ClusterName != "prod" || first.InternalIP != netip.MustParseAddr("192.168.1.11") {
+		t.Fatalf("stored %+v, want a normalized worker of prod with its internal IP", first)
+	}
+	// AddWorker always adds a worker, whatever role the caller asked for
+	if w, err := store.AddWorker(ctx, New{ClusterID: staging, Role: RoleControlPlane, Name: "worker-1", Address: "10.0.0.2",
+		SSHPort: 2222, SSHUser: "admin"}); err != nil || w.Role != RoleWorker {
+		t.Fatalf("AddWorker = %+v, %v; want a worker", w, err)
 	}
 
 	list, err := store.List(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || list[0].ID != first.ID || list[1].Name != "worker-1" || list[1].SSHPort != 2222 {
-		t.Fatalf("list = %+v, want cp-1 then worker-1", list)
+	var got []string
+	for _, n := range list {
+		got = append(got, n.ClusterName+"/"+n.Name+"/"+string(n.Role))
+	}
+	want := []string{"prod/cp/control-plane", "prod/worker-1/worker", "staging/cp/control-plane", "staging/worker-1/worker"}
+	if len(got) != len(want) {
+		t.Fatalf("list = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("list = %v, want %v", got, want)
+		}
+	}
+	if list[3].SSHPort != 2222 || list[3].InternalIP.IsValid() {
+		t.Fatalf("staging worker = %+v, want port 2222 and no internal IP", list[3])
 	}
 }
 
 func TestStoreRejectsDuplicates(t *testing.T) {
-	store := NewStore(databasetest.NewMigrated(t))
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
 	ctx := t.Context()
-	if _, err := store.Create(ctx, New{Name: "cp-1", Address: "node1.example.com", SSHPort: 22, SSHUser: "root"}); err != nil {
+	prod := newCluster(t, pool, "prod")
+	staging := newCluster(t, pool, "staging")
+	if _, err := store.AddWorker(ctx, New{ClusterID: prod, Name: "worker-1", Address: "node1.example.com", SSHPort: 22, SSHUser: "root"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -44,28 +100,65 @@ func TestStoreRejectsDuplicates(t *testing.T) {
 		n    New
 		want error
 	}{
-		{"same name", New{Name: "cp-1", Address: "10.0.0.9", SSHPort: 22, SSHUser: "root"}, ErrNameTaken},
-		// A different spelling of the same host must still count as the same node
-		{"same address and port", New{Name: "cp-2", Address: "NODE1.example.com.", SSHPort: 22, SSHUser: "root"}, ErrAddressTaken},
+		{"same name in the same cluster", New{ClusterID: prod, Name: "worker-1", Address: "10.0.0.9", SSHPort: 22, SSHUser: "root"}, ErrNameTaken},
+		// A server can't be in two clusters, and a different spelling of its host is still the same server
+		{"same address and port in another cluster", New{ClusterID: staging, Name: "worker-2", Address: "NODE1.example.com.", SSHPort: 22, SSHUser: "root"}, ErrAddressTaken},
+		{"unknown cluster", New{ClusterID: uuid.New(), Name: "worker-3", Address: "10.0.0.3", SSHPort: 22, SSHUser: "root"}, ErrClusterNotFound},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := store.Create(ctx, tt.n); !errors.Is(err, tt.want) {
+			if _, err := store.AddWorker(ctx, tt.n); !errors.Is(err, tt.want) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
 			}
 		})
 	}
 
-	// The same host on another port is a different SSH endpoint
-	if _, err := store.Create(ctx, New{Name: "cp-2", Address: "node1.example.com", SSHPort: 2222, SSHUser: "root"}); err != nil {
-		t.Fatalf("same host on another port: %v", err)
+	// Names are unique per cluster, and the same host on another port is a different SSH endpoint
+	if _, err := store.AddWorker(ctx, New{ClusterID: staging, Name: "worker-1", Address: "node1.example.com", SSHPort: 2222, SSHUser: "root"}); err != nil {
+		t.Fatalf("same name in another cluster, same host on another port: %v", err)
 	}
 }
 
 func TestStoreValidatesBeforeTouchingTheDatabase(t *testing.T) {
-	// A nil pool would panic if Create reached the database
-	_, err := NewStore(nil).Create(t.Context(), New{Name: "cp-1", Address: "bad address", SSHPort: 22, SSHUser: "root"})
-	if _, ok := errors.AsType[*ValidationError](err); !ok {
-		t.Fatalf("err = %v, want a *ValidationError", err)
+	// A nil pool would panic if AddWorker reached the database
+	_, err := NewStore(nil).AddWorker(t.Context(), New{Name: "worker-1", Address: "bad address", SSHPort: 22, SSHUser: "root"})
+	if _, ok := errors.AsType[*validation.Error](err); !ok {
+		t.Fatalf("err = %v, want a *validation.Error", err)
 	}
+}
+
+func TestDatabaseKeepsAControlPlaneInEveryCluster(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	prod := newCluster(t, pool, "prod")
+	wantViolation := func(t *testing.T, err error) {
+		t.Helper()
+		pgErr, ok := errors.AsType[*pgconn.PgError](err)
+		if !ok || pgErr.ConstraintName != "clusters_control_plane_check" {
+			t.Fatalf("err = %v, want a clusters_control_plane_check violation", err)
+		}
+	}
+
+	t.Run("a cluster without nodes", func(t *testing.T) {
+		_, err := pool.Exec(ctx, `INSERT INTO clusters (name, kubernetes_version, container_runtime, cni, pod_network_cidr,
+			service_cidr, dns_domain) VALUES ('empty', '1.37', 'containerd', 'flannel', '10.244.0.0/16', '10.96.0.0/12', 'cluster.local')`)
+		wantViolation(t, err)
+	})
+	t.Run("removing the only control plane", func(t *testing.T) {
+		_, err := pool.Exec(ctx, `DELETE FROM nodes WHERE cluster_id = $1 AND role = 'control-plane'`, prod)
+		wantViolation(t, err)
+	})
+	t.Run("demoting the only control plane", func(t *testing.T) {
+		_, err := pool.Exec(ctx, `UPDATE nodes SET role = 'worker' WHERE cluster_id = $1`, prod)
+		wantViolation(t, err)
+	})
+	t.Run("deleting the cluster takes its nodes", func(t *testing.T) {
+		if _, err := pool.Exec(ctx, `DELETE FROM clusters WHERE id = $1`, prod); err != nil {
+			t.Fatal(err)
+		}
+		var left int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM nodes WHERE cluster_id = $1`, prod).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("%d nodes left (err %v), want 0", left, err)
+		}
+	})
 }

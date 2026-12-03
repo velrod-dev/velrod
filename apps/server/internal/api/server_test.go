@@ -8,35 +8,66 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/darseen/velrod/apps/server/internal/clusters"
 	"github.com/darseen/velrod/apps/server/internal/nodes"
 	"github.com/darseen/velrod/apps/server/internal/sshkeys"
+	"github.com/darseen/velrod/apps/server/internal/validation"
 )
 
 type fakePinger struct{ err error }
 
 func (f fakePinger) Ping(context.Context) error { return f.err }
 
-type fakeStore struct {
+type fakeNodes struct {
 	created   nodes.New
 	createErr error
 	list      []nodes.Node
 }
 
-func (f *fakeStore) Create(_ context.Context, n nodes.New) (nodes.Node, error) {
+func (f *fakeNodes) AddWorker(_ context.Context, n nodes.New) (nodes.Node, error) {
 	f.created = n
 	if f.createErr != nil {
 		return nodes.Node{}, f.createErr
 	}
-	return nodes.Node{ID: uuid.New(), Name: n.Name, Address: n.Address, SSHPort: n.SSHPort, SSHUser: n.SSHUser, CreatedAt: time.Now()}, nil
+	return nodes.Node{ID: uuid.New(), ClusterID: n.ClusterID, ClusterName: "prod", Role: nodes.RoleWorker, Name: n.Name,
+		Address: n.Address, SSHPort: n.SSHPort, SSHUser: n.SSHUser, CreatedAt: time.Now()}, nil
 }
 
-func (f *fakeStore) List(context.Context) ([]nodes.Node, error) { return f.list, nil }
+func (f *fakeNodes) List(context.Context) ([]nodes.Node, error) { return f.list, nil }
+
+type fakeClusters struct {
+	created   clusters.New
+	createErr error
+	list      []clusters.Cluster
+}
+
+func (f *fakeClusters) Create(_ context.Context, n clusters.New) (clusters.Cluster, error) {
+	f.created = n
+	if f.createErr != nil {
+		return clusters.Cluster{}, f.createErr
+	}
+	return clusters.Cluster{ID: uuid.New(), Name: n.Name, KubernetesVersion: n.KubernetesVersion, CreatedAt: time.Now()}, nil
+}
+
+func (f *fakeClusters) List(context.Context) ([]clusters.Cluster, error) { return f.list, nil }
+
+// handler builds the API over fakes; nil stores become empty ones
+func handler(db Pinger, cs *fakeClusters, ns *fakeNodes, keys SSHKeyStore) http.Handler {
+	if cs == nil {
+		cs = &fakeClusters{}
+	}
+	if ns == nil {
+		ns = &fakeNodes{}
+	}
+	return NewHandler(db, cs, ns, keys)
+}
 
 type fakeKeys struct {
 	key sshkeys.Key
@@ -70,7 +101,7 @@ func decodeProblem(t *testing.T, rec *httptest.ResponseRecorder) Problem {
 
 func TestHealthz(t *testing.T) {
 	// Liveness must not depend on the database
-	rec := do(t, NewHandler(fakePinger{err: errors.New("down")}, &fakeStore{}, fakeKeys{}), http.MethodGet, "/healthz", "")
+	rec := do(t, handler(fakePinger{err: errors.New("down")}, nil, nil, fakeKeys{}), http.MethodGet, "/healthz", "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -81,7 +112,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestHealthzRejectsOtherMethods(t *testing.T) {
-	rec := do(t, NewHandler(fakePinger{}, &fakeStore{}, fakeKeys{}), http.MethodPost, "/healthz", "")
+	rec := do(t, handler(fakePinger{}, nil, nil, fakeKeys{}), http.MethodPost, "/healthz", "")
 
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
@@ -100,7 +131,7 @@ func TestReadyz(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := do(t, NewHandler(fakePinger{err: tt.pingErr}, &fakeStore{}, fakeKeys{}), http.MethodGet, "/readyz", "")
+			rec := do(t, handler(fakePinger{err: tt.pingErr}, nil, nil, fakeKeys{}), http.MethodGet, "/readyz", "")
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
 			}
@@ -135,11 +166,14 @@ func TestHandlerErrorsDoNotReachClients(t *testing.T) {
 func TestListNodes(t *testing.T) {
 	// A server in UTC+3 must still answer in UTC
 	created := time.Date(2026, 12, 2, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
-	store := &fakeStore{list: []nodes.Node{
-		{ID: uuid.New(), Name: "cp-1", Address: "10.0.0.1", SSHPort: 22, SSHUser: "root", CreatedAt: created},
-		{ID: uuid.New(), Name: "worker-1", Address: "10.0.0.2", SSHPort: 2222, SSHUser: "admin", CreatedAt: created},
+	cluster := uuid.New()
+	store := &fakeNodes{list: []nodes.Node{
+		{ID: uuid.New(), ClusterID: cluster, ClusterName: "prod", Role: nodes.RoleControlPlane, Name: "cp-1", Address: "10.0.0.1",
+			SSHPort: 22, SSHUser: "root", InternalIP: netip.MustParseAddr("192.168.1.10"), CreatedAt: created},
+		{ID: uuid.New(), ClusterID: cluster, ClusterName: "prod", Role: nodes.RoleWorker, Name: "worker-1", Address: "10.0.0.2",
+			SSHPort: 2222, SSHUser: "admin", CreatedAt: created},
 	}}
-	rec := do(t, NewHandler(fakePinger{}, store, fakeKeys{}), http.MethodGet, "/api/v1/nodes", "")
+	rec := do(t, handler(fakePinger{}, nil, store, fakeKeys{}), http.MethodGet, "/api/v1/nodes", "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -153,10 +187,17 @@ func TestListNodes(t *testing.T) {
 	if len(got.Items) != 2 || got.Items[0]["name"] != "cp-1" || got.Items[1]["sshPort"] != float64(2222) {
 		t.Fatalf("items = %v", got.Items)
 	}
-	for _, key := range []string{"id", "name", "address", "sshPort", "sshUser", "createdAt"} {
+	for _, key := range []string{"id", "clusterId", "clusterName", "role", "name", "address", "sshPort", "sshUser", "internalIp", "createdAt"} {
 		if _, ok := got.Items[0][key]; !ok {
 			t.Errorf("node is missing %q: %v", key, got.Items[0])
 		}
+	}
+	if got.Items[0]["role"] != "control-plane" || got.Items[0]["internalIp"] != "192.168.1.10" {
+		t.Errorf("node = %v, want role control-plane and internalIp 192.168.1.10", got.Items[0])
+	}
+	// An unset internal IP is left out rather than sent as an empty string
+	if _, ok := got.Items[1]["internalIp"]; ok {
+		t.Errorf("worker has internalIp %v, want it absent", got.Items[1]["internalIp"])
 	}
 	if got.Items[0]["createdAt"] != "2026-12-02T07:00:00Z" {
 		t.Errorf("createdAt = %v, want 2026-12-02T07:00:00Z", got.Items[0]["createdAt"])
@@ -164,7 +205,7 @@ func TestListNodes(t *testing.T) {
 }
 
 func TestListNodesEmptyIsAnArray(t *testing.T) {
-	rec := do(t, NewHandler(fakePinger{}, &fakeStore{}, fakeKeys{}), http.MethodGet, "/api/v1/nodes", "")
+	rec := do(t, handler(fakePinger{}, nil, nil, fakeKeys{}), http.MethodGet, "/api/v1/nodes", "")
 
 	if body := strings.TrimSpace(rec.Body.String()); body != `{"items":[]}` {
 		t.Fatalf("body = %s, want {\"items\":[]}", body)
@@ -172,21 +213,22 @@ func TestListNodesEmptyIsAnArray(t *testing.T) {
 }
 
 func TestCreateNodeDefaultsThePort(t *testing.T) {
-	store := &fakeStore{}
-	rec := do(t, NewHandler(fakePinger{}, store, fakeKeys{}), http.MethodPost, "/api/v1/nodes",
-		`{"name":"cp-1","address":"10.0.0.1","sshUser":"root"}`)
+	store := &fakeNodes{}
+	cluster := uuid.New()
+	rec := do(t, handler(fakePinger{}, nil, store, fakeKeys{}), http.MethodPost, "/api/v1/nodes",
+		`{"clusterId":"`+cluster.String()+`","name":"worker-1","address":"10.0.0.1","sshUser":"root"}`)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusCreated, rec.Body.String())
 	}
-	if store.created.SSHPort != 22 {
-		t.Fatalf("SSH port = %d, want the default 22", store.created.SSHPort)
+	if store.created.SSHPort != 22 || store.created.ClusterID != cluster {
+		t.Fatalf("stored %+v, want the default port 22 in cluster %s", store.created, cluster)
 	}
 	var m Node
 	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Name != "cp-1" || m.SSHPort != 22 {
+	if m.Name != "worker-1" || m.SSHPort != 22 || m.Role != Worker {
 		t.Fatalf("node = %+v", m)
 	}
 }
@@ -202,15 +244,23 @@ func TestCreateNodeErrors(t *testing.T) {
 	}{
 		{
 			name:       "invalid fields",
-			body:       `{"name":"CP","address":"x","sshUser":"root"}`,
-			storeErr:   &nodes.ValidationError{Fields: []nodes.FieldError{{Field: "name", Message: "bad"}, {Field: "sshPort", Message: "bad"}}},
+			body:       `{"clusterId":"` + uuid.NewString() + `","name":"CP","address":"x","sshUser":"root"}`,
+			storeErr:   &validation.Error{Fields: []validation.FieldError{{Field: "name", Message: "bad"}, {Field: "sshPort", Message: "bad"}}},
 			wantStatus: http.StatusBadRequest,
 			wantTitle:  "Invalid node",
 			wantFields: []string{"name", "sshPort"},
 		},
 		{
+			name:       "unknown cluster",
+			body:       `{"clusterId":"` + uuid.NewString() + `","name":"worker-1","address":"10.0.0.1","sshUser":"root"}`,
+			storeErr:   nodes.ErrClusterNotFound,
+			wantStatus: http.StatusBadRequest,
+			wantTitle:  "Invalid node",
+			wantFields: []string{"clusterId"},
+		},
+		{
 			name:       "name taken",
-			body:       `{"name":"cp-1","address":"10.0.0.1","sshUser":"root"}`,
+			body:       `{"clusterId":"` + uuid.NewString() + `","name":"worker-1","address":"10.0.0.1","sshUser":"root"}`,
 			storeErr:   nodes.ErrNameTaken,
 			wantStatus: http.StatusConflict,
 			wantTitle:  "Node already exists",
@@ -218,7 +268,7 @@ func TestCreateNodeErrors(t *testing.T) {
 		},
 		{
 			name:       "address taken",
-			body:       `{"name":"cp-2","address":"10.0.0.1","sshUser":"root"}`,
+			body:       `{"clusterId":"` + uuid.NewString() + `","name":"worker-2","address":"10.0.0.1","sshUser":"root"}`,
 			storeErr:   nodes.ErrAddressTaken,
 			wantStatus: http.StatusConflict,
 			wantTitle:  "Node already exists",
@@ -233,7 +283,7 @@ func TestCreateNodeErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := do(t, NewHandler(fakePinger{}, &fakeStore{createErr: tt.storeErr}, fakeKeys{}), http.MethodPost, "/api/v1/nodes", tt.body)
+			rec := do(t, handler(fakePinger{}, nil, &fakeNodes{createErr: tt.storeErr}, fakeKeys{}), http.MethodPost, "/api/v1/nodes", tt.body)
 
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tt.wantStatus, rec.Body.String())
@@ -255,6 +305,111 @@ func TestCreateNodeErrors(t *testing.T) {
 	}
 }
 
+// fieldNames returns the fields a problem lists, in order.
+func fieldNames(p Problem) []string {
+	var fields []string
+	if p.Errors != nil {
+		for _, f := range *p.Errors {
+			fields = append(fields, f.Field)
+		}
+	}
+	return fields
+}
+
+func TestCreateClusterAppliesTheContractDefaults(t *testing.T) {
+	store := &fakeClusters{}
+	rec := do(t, handler(fakePinger{}, store, nil, fakeKeys{}), http.MethodPost, "/api/v1/clusters", `{
+		"name": "prod", "cni": "cilium",
+		"nodes": [
+			{"role": "control-plane", "name": "cp-1", "address": "10.0.0.1", "sshUser": "root"},
+			{"role": "worker", "name": "worker-1", "address": "10.0.0.2", "sshPort": 2222, "sshUser": "admin", "internalIp": "192.168.1.11"}
+		]}`)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+	got := store.created
+	if got.KubernetesVersion != "1.37" || got.ContainerRuntime != clusters.RuntimeContainerd || got.CNI != clusters.CNICilium ||
+		got.PodNetworkCIDR != "10.244.0.0/16" || got.ServiceCIDR != "10.96.0.0/12" || got.DNSDomain != "cluster.local" ||
+		got.ControlPlaneEndpoint != "" || got.ScheduleOnControlPlane {
+		t.Fatalf("stored %+v, want the contract's defaults", got)
+	}
+	if len(got.Nodes) != 2 || got.Nodes[0].Role != nodes.RoleControlPlane || got.Nodes[0].SSHPort != 22 ||
+		got.Nodes[1].SSHPort != 2222 || got.Nodes[1].InternalIP != "192.168.1.11" {
+		t.Fatalf("nodes = %+v", got.Nodes)
+	}
+}
+
+func TestCreateClusterErrors(t *testing.T) {
+	body := `{"name":"prod","cni":"flannel","nodes":[
+		{"role":"control-plane","name":"cp-1","address":"10.0.0.1","sshUser":"root"},
+		{"role":"worker","name":"worker-1","address":"10.0.0.2","sshUser":"root"}]}`
+	tests := []struct {
+		name       string
+		body       string
+		storeErr   error
+		wantStatus int
+		wantFields []string
+	}{
+		{
+			name: "invalid fields",
+			body: body,
+			storeErr: &validation.Error{Fields: []validation.FieldError{
+				{Field: "podNetworkCidr", Message: "bad"}, {Field: "nodes[1].address", Message: "bad"}}},
+			wantStatus: http.StatusBadRequest,
+			wantFields: []string{"podNetworkCidr", "nodes[1].address"},
+		},
+		{"name taken", body, clusters.ErrNameTaken, http.StatusConflict, []string{"name"}},
+		{"node address taken", body, &clusters.NodeError{Index: 1, Err: nodes.ErrAddressTaken}, http.StatusConflict, []string{"nodes[1].address"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := do(t, handler(fakePinger{}, &fakeClusters{createErr: tt.storeErr}, nil, fakeKeys{}), http.MethodPost, "/api/v1/clusters", tt.body)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			if got := fieldNames(decodeProblem(t, rec)); strings.Join(got, ",") != strings.Join(tt.wantFields, ",") {
+				t.Fatalf("field errors = %v, want %v", got, tt.wantFields)
+			}
+		})
+	}
+}
+
+func TestListClusters(t *testing.T) {
+	created := time.Date(2026, 12, 3, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
+	id := uuid.New()
+	store := &fakeClusters{list: []clusters.Cluster{{
+		ID: id, Name: "prod", KubernetesVersion: "1.37", ContainerRuntime: clusters.RuntimeContainerd, CNI: clusters.CNIFlannel,
+		PodNetworkCIDR: netip.MustParsePrefix("10.244.0.0/16"), ServiceCIDR: netip.MustParsePrefix("10.96.0.0/12"),
+		DNSDomain: "cluster.local", CreatedAt: created,
+		Nodes: []nodes.Node{{ID: uuid.New(), ClusterID: id, ClusterName: "prod", Role: nodes.RoleControlPlane, Name: "cp-1",
+			Address: "10.0.0.1", SSHPort: 22, SSHUser: "root", CreatedAt: created}},
+	}}}
+	rec := do(t, handler(fakePinger{}, store, nil, fakeKeys{}), http.MethodGet, "/api/v1/clusters", "")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	var got struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	c := got.Items[0]
+	if c["podNetworkCidr"] != "10.244.0.0/16" || c["createdAt"] != "2026-12-03T07:00:00Z" || c["cni"] != "flannel" {
+		t.Fatalf("cluster = %v", c)
+	}
+	// An unset endpoint is left out rather than sent as an empty string
+	if _, ok := c["controlPlaneEndpoint"]; ok {
+		t.Errorf("controlPlaneEndpoint = %v, want it absent", c["controlPlaneEndpoint"])
+	}
+	if nodes, ok := c["nodes"].([]any); !ok || len(nodes) != 1 {
+		t.Fatalf("nodes = %v, want one", c["nodes"])
+	}
+}
+
 func TestGetSSHKey(t *testing.T) {
 	// A server in UTC+3 must still answer in UTC
 	created := time.Date(2026, 12, 3, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
@@ -264,7 +419,7 @@ func TestGetSSHKey(t *testing.T) {
 		Fingerprint: "SHA256:Dv8zkQzYvPvEAqAlRo21cTAB9gDw/EiZzMY3Rx53qx4",
 		CreatedAt:   created,
 	}}
-	rec := do(t, NewHandler(fakePinger{}, &fakeStore{}, keys), http.MethodGet, "/api/v1/ssh-key", "")
+	rec := do(t, handler(fakePinger{}, nil, nil, keys), http.MethodGet, "/api/v1/ssh-key", "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusOK, rec.Body.String())
@@ -289,7 +444,7 @@ func TestGetSSHKey(t *testing.T) {
 }
 
 func TestGetSSHKeyFailureIsAGenericError(t *testing.T) {
-	rec := do(t, NewHandler(fakePinger{}, &fakeStore{}, fakeKeys{err: sshkeys.ErrNoKey}), http.MethodGet, "/api/v1/ssh-key", "")
+	rec := do(t, handler(fakePinger{}, nil, nil, fakeKeys{err: sshkeys.ErrNoKey}), http.MethodGet, "/api/v1/ssh-key", "")
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
@@ -306,7 +461,7 @@ func TestServeShutsDownWhenContextIsCancelled(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, ln, NewHandler(fakePinger{}, &fakeStore{}, fakeKeys{})) }()
+	go func() { done <- serve(ctx, ln, handler(fakePinger{}, nil, nil, fakeKeys{})) }()
 
 	resp, err := http.Get("http://" + ln.Addr().String() + "/healthz")
 	if err != nil {

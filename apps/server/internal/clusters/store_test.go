@@ -1,0 +1,107 @@
+package clusters
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
+	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/darseen/velrod/apps/server/internal/validation"
+)
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStoreCreateAndList(t *testing.T) {
+	store := NewStore(databasetest.NewMigrated(t))
+	ctx := t.Context()
+
+	n := validNew()
+	n.ControlPlaneEndpoint = "k8s.example.com:6443"
+	// Submitted worker first: the stored cluster still lists its control plane first
+	n.Nodes = []nodes.New{
+		{Role: nodes.RoleWorker, Name: "worker-1", Address: "10.0.0.2", SSHPort: 22, SSHUser: "root"},
+		{Role: nodes.RoleControlPlane, Name: "cp-1", Address: "10.0.0.1", SSHPort: 22, SSHUser: "root", InternalIP: "192.168.1.10"},
+		{Role: nodes.RoleWorker, Name: "worker-2", Address: "10.0.0.3", SSHPort: 2222, SSHUser: "admin"},
+	}
+	created, err := store.Create(ctx, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.ID.Version() != 7 || created.PodNetworkCIDR.String() != "10.244.0.0/16" || created.ControlPlaneEndpoint != "k8s.example.com:6443" {
+		t.Fatalf("created %+v", created)
+	}
+	var names []string
+	for _, node := range created.Nodes {
+		if node.ClusterID != created.ID || node.ClusterName != "prod" {
+			t.Fatalf("node %+v doesn't point at its cluster", node)
+		}
+		names = append(names, node.Name)
+	}
+	if got := names; len(got) != 3 || got[0] != "cp-1" || got[1] != "worker-1" || got[2] != "worker-2" {
+		t.Fatalf("nodes = %v, want cp-1, worker-1, worker-2", got)
+	}
+
+	// A cluster without workers is fine
+	solo := validNew()
+	solo.Name = "solo"
+	solo.Nodes = []nodes.New{{Role: nodes.RoleControlPlane, Name: "cp-1", Address: "10.1.0.1", SSHPort: 22, SSHUser: "root"}}
+	if _, err := store.Create(ctx, solo); err != nil {
+		t.Fatalf("cluster with only a control plane: %v", err)
+	}
+
+	list, err := store.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].ID != created.ID || len(list[0].Nodes) != 3 || list[0].Nodes[0].Name != "cp-1" ||
+		list[0].Nodes[0].InternalIP.String() != "192.168.1.10" || list[1].Name != "solo" || len(list[1].Nodes) != 1 {
+		t.Fatalf("list = %+v", list)
+	}
+}
+
+func TestStoreCreateIsAllOrNothing(t *testing.T) {
+	store := NewStore(databasetest.NewMigrated(t))
+	ctx := t.Context()
+	if _, err := store.Create(ctx, validNew()); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("name taken", func(t *testing.T) {
+		n := validNew()
+		n.Nodes[0].Address, n.Nodes[1].Address = "10.1.0.1", "10.1.0.2"
+		if _, err := store.Create(ctx, n); !errors.Is(err, ErrNameTaken) {
+			t.Fatalf("err = %v, want ErrNameTaken", err)
+		}
+	})
+
+	t.Run("a node already in another cluster", func(t *testing.T) {
+		n := validNew()
+		n.Name = "staging"
+		n.Nodes[0].Address = "10.1.0.1"
+		// prod's worker
+		n.Nodes[1].Address = "10.0.0.2"
+		_, err := store.Create(ctx, n)
+		nodeErr, ok := errors.AsType[*NodeError](err)
+		if !ok || nodeErr.Index != 1 || !errors.Is(err, nodes.ErrAddressTaken) {
+			t.Fatalf("err = %v, want a NodeError for nodes[1] wrapping ErrAddressTaken", err)
+		}
+	})
+
+	// Neither failure may leave a cluster or its control plane behind
+	list, err := store.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Name != "prod" || len(list[0].Nodes) != 2 {
+		t.Fatalf("list = %+v, want only prod and its two nodes", list)
+	}
+}
+
+func TestStoreValidatesBeforeTouchingTheDatabase(t *testing.T) {
+	// A nil pool would panic if Create reached the database
+	n := validNew()
+	n.CNI = "calico"
+	_, err := NewStore(nil).Create(t.Context(), n)
+	if _, ok := errors.AsType[*validation.Error](err); !ok {
+		t.Fatalf("err = %v, want a *validation.Error", err)
+	}
+}

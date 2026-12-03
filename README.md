@@ -1,0 +1,47 @@
+# Velrod | Self-Hosted Kubernetes Platform
+
+<div align="center">
+
+<img src="./.github/images/velrod.svg" alt="logo" width="200"/>
+
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=for-the-badge)](https://www.apache.org/licenses/LICENSE-2.0)
+
+</div>
+
+**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: it saves clusters and their nodes today, and setting them up on your servers comes next.
+
+## Features
+
+- **Guided cluster creation**: Five steps for the cluster, its network, the control plane and the workers, with a review before anything is saved. Choose Kubernetes 1.37, 1.36 or 1.35, containerd or CRI-O, and Flannel or Cilium.
+- **Checks before anything runs**: Velrod catches Pod and Service networks that overlap or are too small, nodes inside them, repeated names and servers that belong to another cluster, and shows each problem on the field it belongs to.
+- **Nodes across clusters**: See every node with its cluster and role, and add workers to an existing cluster.
+- **Its own SSH key**: Velrod creates an Ed25519 key on first start and stores it encrypted. The dashboard shows the one command that authorizes it on a server, for root or a user with passwordless sudo.
+- **API**: Everything the dashboard does goes through a REST API described by an OpenAPI contract.
+
+## Screenshots
+
+<div align="center">
+  <h3> Clusters </h3>
+  <img src="./.github/images/clusters.png" alt="Three clusters with their Kubernetes version, container runtime, CNI and nodes" width="100%"/>
+</div>
+
+<div align="center">
+  <h3> Create Cluster </h3>
+  <img src="./.github/images/create-cluster.png" alt="The first step of creating a cluster: its name, Kubernetes version and container runtime" width="100%"/>
+  <img src="./.github/images/create-cluster-workers.png" alt="The workers step, with Velrod's SSH key and two workers" width="100%"/>
+  <img src="./.github/images/create-cluster-review.png" alt="The review step, summing up the cluster, network, control plane and workers" width="100%"/>
+</div>
+
+<div align="center">
+  <h3> Nodes </h3>
+  <img src="./.github/images/nodes.png" alt="Nodes from three clusters with their role, address and SSH settings" width="100%"/>
+</div>
+
+<div align="center">
+  <h3> Add Node </h3>
+  <img src="./.github/images/add-node.png" alt="Adding a worker to a cluster, with the command that authorizes Velrod's SSH key" width="100%"/>
+</div>
+
+## License
+
+Velrod is released under the [Apache License 2.0](./LICENSE). Contributions are welcome: fork the repository and open a pull request.

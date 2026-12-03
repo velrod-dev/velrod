@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="4 4 40 40">
+  <style>
+    .block { fill: #171717 }
+    .rod { stroke: #d40530 }
+    /* Follows the browser's theme, which colors the tab strip the icon sits on */
+    @media (prefers-color-scheme: dark) {
+      .block { fill: #fafafa }
+      .rod { stroke: #ed4952 }
+    }
+  </style>
+  <path class="block" d="M36.756 4.173A9 9 0 0 0 35 4H13A9 9 0 0 0 4 13V35A9 9 0 0 0 13 44H35A9 9 0 0 0 44 35V13A9 9 0 0 0 43.827 11.244L15.536 39.536A5 5 0 0 1 8.464 39.536A5 5 0 0 1 8.464 32.464Z"/>
+  <path class="rod" d="M12 36 L22 26" fill="none" stroke-width="6" stroke-linecap="round"/>
+</svg>

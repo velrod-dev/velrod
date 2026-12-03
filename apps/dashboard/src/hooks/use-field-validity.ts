@@ -33,15 +33,17 @@ function linkError(el: Field, shown: boolean) {
  * screen reader reports an error only once it is shown, and announces errors that appear when
  * the user leaves a field through the polite live region. Fields name their error element's id
  * in data-error. Editing a field also clears any server-side error set with setCustomValidity.
+ * The root is a form, or an element holding several, like the steps of a multi-step form.
  */
 export function useFieldValidity(
-  formRef: RefObject<HTMLFormElement | null>,
+  rootRef: RefObject<HTMLElement | null>,
   announcerRef: RefObject<HTMLElement | null>,
 ) {
   useEffect(() => {
-    const form = formRef.current
+    const root = rootRef.current
     const announcer = announcerRef.current
-    if (!form || !announcer) return
+    if (!root || !announcer) return
+    const fields = () => root.querySelectorAll<Field>('input, select, textarea')
 
     let timer: ReturnType<typeof setTimeout> | undefined
     let announcedField: Field | undefined
@@ -83,41 +85,55 @@ export function useFieldValidity(
     }
 
     // Firefox and Safari report an empty required field as invalid from the start otherwise
-    for (const el of form.elements) if (isField(el)) sync(el)
+    for (const el of fields()) sync(el)
+
+    // A radio is valid or not with its whole group, so a change to one updates them all
+    const group = (el: Field): Field[] =>
+      el instanceof HTMLInputElement && el.type === 'radio' && el.form && el.name
+        ? [...el.form.querySelectorAll<HTMLInputElement>(`input[type=radio][name="${CSS.escape(el.name)}"]`)]
+        : [el]
 
     const onBlur = (e: Event) => isField(e.target) && sync(e.target, true)
-    const onChange = (e: Event) => isField(e.target) && sync(e.target, true)
+    const onChange = (e: Event) => {
+      if (!isField(e.target)) return
+      for (const el of group(e.target)) sync(el, el === e.target)
+    }
     const onInput = (e: Event) => {
       if (!isField(e.target)) return
-      // A server-side error no longer applies once the value changes
-      e.target.setCustomValidity('')
-      sync(e.target)
+      // A server-side or custom message no longer applies once the value changes
+      for (const el of group(e.target)) {
+        el.setCustomValidity('')
+        sync(el)
+      }
     }
     // A failed submit focuses the first invalid field, which reads its error, so don't announce
     const onInvalid = (e: Event) => {
       if (!isField(e.target)) return
+      // Open a closed disclosure around it, or the browser can't focus it or show its error
+      const details = e.target.closest('details')
+      if (details) details.open = true
       announced.add(e.target)
       sync(e.target)
     }
     // Reset clears :user-invalid only after the event, so sync each field afterwards
     const onReset = () => {
       setTimeout(() => {
-        for (const el of form.elements) if (isField(el)) sync(el)
+        for (const el of fields()) sync(el)
       })
     }
 
-    form.addEventListener('blur', onBlur, true)
-    form.addEventListener('change', onChange, true)
-    form.addEventListener('input', onInput)
-    form.addEventListener('invalid', onInvalid, true)
-    form.addEventListener('reset', onReset, true)
+    root.addEventListener('blur', onBlur, true)
+    root.addEventListener('change', onChange, true)
+    root.addEventListener('input', onInput)
+    root.addEventListener('invalid', onInvalid, true)
+    root.addEventListener('reset', onReset, true)
     return () => {
       clearTimeout(timer)
-      form.removeEventListener('blur', onBlur, true)
-      form.removeEventListener('change', onChange, true)
-      form.removeEventListener('input', onInput)
-      form.removeEventListener('invalid', onInvalid, true)
-      form.removeEventListener('reset', onReset, true)
+      root.removeEventListener('blur', onBlur, true)
+      root.removeEventListener('change', onChange, true)
+      root.removeEventListener('input', onInput)
+      root.removeEventListener('invalid', onInvalid, true)
+      root.removeEventListener('reset', onReset, true)
     }
-  }, [formRef, announcerRef])
+  }, [rootRef, announcerRef])
 }

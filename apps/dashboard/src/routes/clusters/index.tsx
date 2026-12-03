@@ -1,5 +1,6 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { NetworkIcon, PlugIcon, PlusIcon } from 'lucide-react'
+import { useEffect, useRef } from 'react'
 import {
   getListClustersSuspenseQueryOptions,
   useListClustersSuspense,
@@ -31,6 +32,10 @@ import { cn } from '@/lib/utils'
 export const Route = createFileRoute('/clusters/')({
   staticData: { title: 'Clusters' },
   head: () => ({ meta: [{ title: 'Clusters | Velrod' }] }),
+  // Set after creating a cluster, to confirm it on the list
+  validateSearch: (search: Record<string, unknown>): { created?: string } => ({
+    created: typeof search.created === 'string' ? search.created : undefined,
+  }),
   loader: ({ context }) =>
     context.queryClient.query({ ...getListClustersSuspenseQueryOptions(), staleTime: 'static' }),
   errorComponent: ({ error }) => <LoadError title="Couldn't load the clusters." error={error} />,
@@ -46,6 +51,17 @@ const createdFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', 
 function ClustersPage() {
   const { data: clusters } = useListClustersSuspense({ query: { select: (res) => res.data.items } })
   return clusters.length === 0 ? <EmptyClusters /> : <ClusterList clusters={clusters} />
+}
+
+// A live region that appears with text already in it isn't announced reliably, so it fills in after mounting
+function CreatedStatus() {
+  const { created } = Route.useSearch()
+  const ref = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (ref.current) ref.current.textContent = created ? `Created ${created}.` : ''
+  }, [created])
+  // Visually hidden while empty so it takes no space
+  return <p ref={ref} role="status" className="text-sm empty:sr-only" />
 }
 
 // Secondary first, so the primary action sits at the end of the row, as in dialogs
@@ -101,7 +117,10 @@ function nodeSummary(nodes: Cluster['nodes']) {
 function ClusterList({ clusters }: { clusters: Cluster[] }) {
   return (
     <div className="flex flex-col gap-4">
-      <ClusterActions className="justify-end" />
+      <div className="flex flex-wrap items-center gap-4">
+        <CreatedStatus />
+        <ClusterActions className="ms-auto" />
+      </div>
 
       <DataTable caption="Clusters">
         <DataTableHeader>

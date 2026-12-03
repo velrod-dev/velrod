@@ -199,6 +199,85 @@ export interface SSHKey {
   createdAt: string;
 }
 
+/**
+ * Where a run is. A failed run couldn't check the nodes at all, as when Velrod's SSH key can't be read; problems found on the nodes are results of a done run instead.
+ */
+export type PrecheckRunStatus = typeof PrecheckRunStatus[keyof typeof PrecheckRunStatus];
+
+
+export const PrecheckRunStatus = {
+  queued: 'queued',
+  running: 'running',
+  done: 'done',
+  failed: 'failed',
+} as const;
+
+/**
+ * How a check came out. A warning lets setup go ahead but needs attention, or says what setup will change; a failure must be fixed first.
+ */
+export type PrecheckStatus = typeof PrecheckStatus[keyof typeof PrecheckStatus];
+
+
+export const PrecheckStatus = {
+  passed: 'passed',
+  warning: 'warning',
+  failed: 'failed',
+} as const;
+
+export interface PrecheckResult {
+  /** Identifies the check. */
+  check: string;
+  title: string;
+  status: PrecheckStatus;
+  /** What was found and, unless the check passed, what to do about it. */
+  message: string;
+}
+
+export interface PrecheckNodeResults {
+  nodeId: string;
+  /** In the order the checks ran. They stop after the SSH login or root access check when either fails, since the others need both. */
+  results: PrecheckResult[];
+}
+
+export interface PrecheckRun {
+  id: string;
+  clusterId: string;
+  status: PrecheckRunStatus;
+  /** Why a failed run couldn't check the nodes. */
+  error?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  /** Each node's results once the run is done, control planes first. */
+  nodes: PrecheckNodeResults[];
+}
+
+/**
+ * How a log line reads; for a check's result, how the check came out.
+ */
+export type LogLevel = typeof LogLevel[keyof typeof LogLevel];
+
+
+export const LogLevel = {
+  info: 'info',
+  success: 'success',
+  warning: 'warning',
+  error: 'error',
+} as const;
+
+/**
+ * One line of a run's log, as streamPrecheckLogs sends it.
+ */
+export interface PrecheckLogLine {
+  /** Increases with every line. */
+  id: number;
+  /** The node the line is about; missing for lines about the whole run. */
+  nodeId?: string;
+  time: string;
+  level: LogLevel;
+  message: string;
+}
+
 export interface FieldError {
   /** The request body field, as named in this contract. Fields inside arrays carry their path, such as nodes[1].address. */
   field: string;
@@ -218,6 +297,11 @@ export interface Problem {
   /** The fields that failed validation, when the problem is invalid input. */
   errors?: FieldError[];
 }
+
+/**
+ * It doesn't exist.
+ */
+export type NotFoundResponse = Problem;
 
 /**
  * The request is malformed or has invalid fields.
@@ -887,7 +971,7 @@ export const getCreateClusterUrl = () => {
 }
 
 /**
- * Records a cluster and all its nodes in one step, or none of it. A cluster has exactly one control plane node for now, and any number of workers. Nothing connects to the nodes yet.
+ * Records a cluster and all its nodes in one step, or none of it. A cluster has exactly one control plane node for now, and any number of workers. Velrod then starts checking the nodes over SSH, without changing anything on them.
  * @summary Create a cluster
  */
 export const createCluster = async (newCluster: NewCluster, options?: Parameters<typeof apiFetch>[1]): Promise<createClusterResponse> => {
@@ -940,7 +1024,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type CreateClusterMutationVariables = {data: NewCluster}
 
     /**
- * Records a cluster and all its nodes in one step, or none of it. A cluster has exactly one control plane node for now, and any number of workers. Nothing connects to the nodes yet.
+ * Records a cluster and all its nodes in one step, or none of it. A cluster has exactly one control plane node for now, and any number of workers. Velrod then starts checking the nodes over SSH, without changing anything on them.
  * @summary Create a cluster
  */
 export const useCreateCluster = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
@@ -1246,6 +1330,769 @@ export const useCreateNode = <TError = ErrorType<BadRequestResponse | ConflictRe
       > => {
       return useMutation(getCreateNodeMutationOptions(options), queryClient);
     }
+
+export type getClusterResponse200 = {
+  data: Cluster
+  status: 200
+}
+
+export type getClusterResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getClusterResponseSuccess = (getClusterResponse200) & {
+  headers: Headers;
+};
+export type getClusterResponseError = (getClusterResponse404) & {
+  headers: Headers;
+};
+
+export type getClusterResponse = (getClusterResponseSuccess | getClusterResponseError)
+
+export const getGetClusterUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}`
+}
+
+/**
+ * The cluster with its nodes, control planes first.
+ * @summary Get a cluster
+ */
+export const getCluster = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getClusterResponse> => {
+
+  return apiFetch<getClusterResponse>(getGetClusterUrl(clusterId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetClusterQueryKey = (clusterId: string,) => {
+    return [
+    `/api/v1/clusters/${clusterId}`
+    ] as const;
+    }
+
+
+export const getGetClusterQueryOptions = <TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetClusterQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getCluster>>> = ({ signal }) => getCluster(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetClusterQueryResult = NonNullable<Awaited<ReturnType<typeof getCluster>>>
+export type GetClusterQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The cluster with its nodes, control planes first.
+ * @summary Get a cluster
+ */
+export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCluster>>,
+          TError,
+          Awaited<ReturnType<typeof getCluster>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The cluster with its nodes, control planes first.
+ * @summary Get a cluster
+ */
+export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCluster>>,
+          TError,
+          Awaited<ReturnType<typeof getCluster>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The cluster with its nodes, control planes first.
+ * @summary Get a cluster
+ */
+export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The cluster with its nodes, control planes first.
+ * @summary Get a cluster
+ */
+export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetClusterQueryOptions(clusterId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetClusterSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetClusterQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getCluster>>> = ({ signal }) => getCluster(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetClusterSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getCluster>>>
+export type GetClusterSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The cluster with its nodes, control planes first.
+ * @summary Get a cluster
+ */
+export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The cluster with its nodes, control planes first.
+ * @summary Get a cluster
+ */
+export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The cluster with its nodes, control planes first.
+ * @summary Get a cluster
+ */
+export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The cluster with its nodes, control planes first.
+ * @summary Get a cluster
+ */
+export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetClusterSuspenseQueryOptions(clusterId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type startPrecheckResponse202 = {
+  data: PrecheckRun
+  status: 202
+}
+
+export type startPrecheckResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startPrecheckResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startPrecheckResponseSuccess = (startPrecheckResponse202) & {
+  headers: Headers;
+};
+export type startPrecheckResponseError = (startPrecheckResponse404 | startPrecheckResponse409) & {
+  headers: Headers;
+};
+
+export type startPrecheckResponse = (startPrecheckResponseSuccess | startPrecheckResponseError)
+
+export const getStartPrecheckUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/prechecks`
+}
+
+/**
+ * Queues a run of the checks on every node of the cluster. The worker logs in to each node over SSH and checks it; follow its log with streamPrecheckLogs.
+ * @summary Check the cluster's nodes
+ */
+export const startPrecheck = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startPrecheckResponse> => {
+
+  return apiFetch<startPrecheckResponse>(getStartPrecheckUrl(clusterId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getStartPrecheckMutationKey = () => ['startPrecheck'] as const;
+
+export const getStartPrecheckMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startPrecheck>>, TError,StartPrecheckMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startPrecheck>>, TError,StartPrecheckMutationVariables, TContext> => {
+
+const mutationKey = getStartPrecheckMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startPrecheck>>, StartPrecheckMutationVariables> = (props) => {
+          const {clusterId} = props ?? {};
+
+          return  startPrecheck(clusterId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartPrecheckMutationResult = NonNullable<Awaited<ReturnType<typeof startPrecheck>>>
+
+    export type StartPrecheckMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartPrecheckMutationVariables = {clusterId: string}
+
+    /**
+ * Queues a run of the checks on every node of the cluster. The worker logs in to each node over SSH and checks it; follow its log with streamPrecheckLogs.
+ * @summary Check the cluster's nodes
+ */
+export const useStartPrecheck = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startPrecheck>>, TError,StartPrecheckMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startPrecheck>>,
+        TError,
+        StartPrecheckMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartPrecheckMutationOptions(options), queryClient);
+    }
+
+export type getLatestPrecheckResponse200 = {
+  data: PrecheckRun
+  status: 200
+}
+
+export type getLatestPrecheckResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getLatestPrecheckResponseSuccess = (getLatestPrecheckResponse200) & {
+  headers: Headers;
+};
+export type getLatestPrecheckResponseError = (getLatestPrecheckResponse404) & {
+  headers: Headers;
+};
+
+export type getLatestPrecheckResponse = (getLatestPrecheckResponseSuccess | getLatestPrecheckResponseError)
+
+export const getGetLatestPrecheckUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/prechecks/latest`
+}
+
+/**
+ * The most recent run, with each node's results once it's done.
+ * @summary Get the latest check of the cluster's nodes
+ */
+export const getLatestPrecheck = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getLatestPrecheckResponse> => {
+
+  return apiFetch<getLatestPrecheckResponse>(getGetLatestPrecheckUrl(clusterId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetLatestPrecheckQueryKey = (clusterId: string,) => {
+    return [
+    `/api/v1/clusters/${clusterId}/prechecks/latest`
+    ] as const;
+    }
+
+
+export const getGetLatestPrecheckQueryOptions = <TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestPrecheckQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestPrecheck>>> = ({ signal }) => getLatestPrecheck(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetLatestPrecheckQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestPrecheck>>>
+export type GetLatestPrecheckQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent run, with each node's results once it's done.
+ * @summary Get the latest check of the cluster's nodes
+ */
+export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestPrecheck>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestPrecheck>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent run, with each node's results once it's done.
+ * @summary Get the latest check of the cluster's nodes
+ */
+export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestPrecheck>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestPrecheck>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent run, with each node's results once it's done.
+ * @summary Get the latest check of the cluster's nodes
+ */
+export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent run, with each node's results once it's done.
+ * @summary Get the latest check of the cluster's nodes
+ */
+export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestPrecheckQueryOptions(clusterId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetLatestPrecheckSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestPrecheckQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestPrecheck>>> = ({ signal }) => getLatestPrecheck(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetLatestPrecheckSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestPrecheck>>>
+export type GetLatestPrecheckSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent run, with each node's results once it's done.
+ * @summary Get the latest check of the cluster's nodes
+ */
+export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent run, with each node's results once it's done.
+ * @summary Get the latest check of the cluster's nodes
+ */
+export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent run, with each node's results once it's done.
+ * @summary Get the latest check of the cluster's nodes
+ */
+export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent run, with each node's results once it's done.
+ * @summary Get the latest check of the cluster's nodes
+ */
+export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestPrecheckSuspenseQueryOptions(clusterId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type streamPrecheckLogsResponse200 = {
+  data: string
+  status: 200
+}
+
+export type streamPrecheckLogsResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type streamPrecheckLogsResponseSuccess = (streamPrecheckLogsResponse200) & {
+  headers: Headers;
+};
+export type streamPrecheckLogsResponseError = (streamPrecheckLogsResponse404) & {
+  headers: Headers;
+};
+
+export type streamPrecheckLogsResponse = (streamPrecheckLogsResponseSuccess | streamPrecheckLogsResponseError)
+
+export const getStreamPrecheckLogsUrl = (runId: string,) => {
+
+
+
+
+  return `/api/v1/prechecks/${runId}/logs`
+}
+
+/**
+ * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
+ *
+ * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
+ *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
+ *   EventSource then, or it reconnects.
+ *
+ * - Comments keep an idle connection open.
+ * @summary Follow a run's log live
+ */
+export const streamPrecheckLogs = async (runId: string, options?: Parameters<typeof apiFetch>[1]): Promise<streamPrecheckLogsResponse> => {
+
+  return apiFetch<streamPrecheckLogsResponse>(getStreamPrecheckLogsUrl(runId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getStreamPrecheckLogsQueryKey = (runId: string,) => {
+    return [
+    `/api/v1/prechecks/${runId}/logs`
+    ] as const;
+    }
+
+
+export const getStreamPrecheckLogsQueryOptions = <TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getStreamPrecheckLogsQueryKey(runId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof streamPrecheckLogs>>> = ({ signal }) => streamPrecheckLogs(runId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: runId !== null && runId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type StreamPrecheckLogsQueryResult = NonNullable<Awaited<ReturnType<typeof streamPrecheckLogs>>>
+export type StreamPrecheckLogsQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
+ *
+ * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
+ *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
+ *   EventSource then, or it reconnects.
+ *
+ * - Comments keep an idle connection open.
+ * @summary Follow a run's log live
+ */
+export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof streamPrecheckLogs>>,
+          TError,
+          Awaited<ReturnType<typeof streamPrecheckLogs>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
+ *
+ * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
+ *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
+ *   EventSource then, or it reconnects.
+ *
+ * - Comments keep an idle connection open.
+ * @summary Follow a run's log live
+ */
+export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof streamPrecheckLogs>>,
+          TError,
+          Awaited<ReturnType<typeof streamPrecheckLogs>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
+ *
+ * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
+ *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
+ *   EventSource then, or it reconnects.
+ *
+ * - Comments keep an idle connection open.
+ * @summary Follow a run's log live
+ */
+export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
+ *
+ * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
+ *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
+ *   EventSource then, or it reconnects.
+ *
+ * - Comments keep an idle connection open.
+ * @summary Follow a run's log live
+ */
+export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getStreamPrecheckLogsQueryOptions(runId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getStreamPrecheckLogsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getStreamPrecheckLogsQueryKey(runId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof streamPrecheckLogs>>> = ({ signal }) => streamPrecheckLogs(runId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type StreamPrecheckLogsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof streamPrecheckLogs>>>
+export type StreamPrecheckLogsSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
+ *
+ * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
+ *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
+ *   EventSource then, or it reconnects.
+ *
+ * - Comments keep an idle connection open.
+ * @summary Follow a run's log live
+ */
+export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
+ *
+ * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
+ *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
+ *   EventSource then, or it reconnects.
+ *
+ * - Comments keep an idle connection open.
+ * @summary Follow a run's log live
+ */
+export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
+ *
+ * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
+ *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
+ *   EventSource then, or it reconnects.
+ *
+ * - Comments keep an idle connection open.
+ * @summary Follow a run's log live
+ */
+export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
+ *
+ * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
+ *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
+ *   EventSource then, or it reconnects.
+ *
+ * - Comments keep an idle connection open.
+ * @summary Follow a run's log live
+ */
+export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getStreamPrecheckLogsSuspenseQueryOptions(runId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 
 export type getSSHKeyResponse200 = {
   data: SSHKey

@@ -74,7 +74,7 @@ func TestCheckNodesOnRealServers(t *testing.T) {
 	}
 
 	var all []NodeResults
-	for i, report := range CheckNodes(t.Context(), signer, c, nil) {
+	for i, report := range CheckNodes(t.Context(), signer, c, nil, nil) {
 		all = append(all, NodeResults{NodeID: report.NodeID, Results: report.Results})
 		if report.HostKey == nil {
 			t.Errorf("%s: no host key recorded", c.Nodes[i].Name)

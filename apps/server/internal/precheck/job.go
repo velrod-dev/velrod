@@ -42,7 +42,7 @@ type Worker struct {
 	clusters ClusterGetter
 	keys     SignerSource
 	// check is CheckNodes, unless a test replaces it
-	check func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey) []NodeReport
+	check func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, log Logger) []NodeReport
 }
 
 // NewWorker returns a Worker that stores results in store.
@@ -69,27 +69,62 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 	if err != nil {
 		return w.retryOrFail(ctx, job, err)
 	}
+	log := w.store.logger(ctx, job.Args.RunID)
+	if job.Attempt > 1 {
+		log(uuid.Nil, LevelInfo, fmt.Sprintf("Trying again: attempt %d of %d.", job.Attempt, job.MaxAttempts))
+	}
 	signer, err := w.keys.Signer(ctx)
 	if err != nil {
 		// Trying again won't help: the key is missing, or the encryption key doesn't open it
-		return w.giveUp(ctx, job, fmt.Sprintf("Velrod couldn't read its SSH key: %v.", err))
+		message := fmt.Sprintf("Velrod couldn't read its SSH key: %v.", err)
+		log(uuid.Nil, LevelError, message)
+		return w.giveUp(ctx, job, message)
 	}
 	known, err := nodes.HostKeys(ctx, w.store.pool, c.ID)
 	if err != nil {
 		return w.retryOrFail(ctx, job, err)
 	}
 
-	reports := w.check(ctx, signer, c, known)
+	log(uuid.Nil, LevelInfo, fmt.Sprintf("Checking %s.", nodeNames(c.Nodes)))
+	reports := w.check(ctx, signer, c, known, log)
 	// Stopped part way, as when the worker shuts down: results from then would be misleading, so try later
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	passed, warnings, failed := tally(reports)
+	// Before the run is marked done, which tells readers of the log that it's complete
+	log(uuid.Nil, summaryLevel(warnings, failed), fmt.Sprintf("Finished: %d passed, %s and %d failed.", passed, plural(warnings, "warning", "warnings"), failed))
 	if err := w.store.finish(ctx, job, reports); err != nil {
 		return w.retryOrFail(ctx, job, err)
 	}
-	passed, warnings, failed := tally(reports)
 	slog.Info("checked nodes", "cluster", c.Name, "run", job.Args.RunID, "passed", passed, "warnings", warnings, "failed", failed)
 	return nil
+}
+
+// nodeNames names the nodes, like "control-plane-1 and worker-1".
+func nodeNames(list []nodes.Node) string {
+	names := make([]string, len(list))
+	for i, n := range list {
+		names[i] = n.Name
+	}
+	return joinAnd(names)
+}
+
+func summaryLevel(warnings, failed int) Level {
+	switch {
+	case failed > 0:
+		return LevelError
+	case warnings > 0:
+		return LevelWarning
+	}
+	return LevelSuccess
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, one)
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }
 
 // retryOrFail lets River retry after err, or marks the run failed on its last attempt.
@@ -97,7 +132,9 @@ func (w *Worker) retryOrFail(ctx context.Context, job *river.Job[Args], err erro
 	if job.Attempt < job.MaxAttempts {
 		return err
 	}
-	return w.giveUp(ctx, job, fmt.Sprintf("Velrod couldn't finish the checks: %v.", err))
+	message := fmt.Sprintf("Velrod couldn't finish the checks: %v.", err)
+	w.store.logger(ctx, job.Args.RunID)(uuid.Nil, LevelError, message)
+	return w.giveUp(ctx, job, message)
 }
 
 // giveUp marks the run failed with message and stops River from trying again.

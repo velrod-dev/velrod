@@ -11,8 +11,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/darseen/velrod/apps/server/internal/clusters"
 	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/darseen/velrod/apps/server/internal/precheck"
 	"github.com/darseen/velrod/apps/server/internal/sshkeys"
 	"github.com/darseen/velrod/apps/server/internal/validation"
 )
@@ -30,6 +33,7 @@ type Pinger interface {
 // ClusterStore stores clusters with their nodes.
 type ClusterStore interface {
 	Create(ctx context.Context, n clusters.New) (clusters.Cluster, error)
+	Get(ctx context.Context, id uuid.UUID) (clusters.Cluster, error)
 	List(ctx context.Context) ([]clusters.Cluster, error)
 }
 
@@ -44,12 +48,26 @@ type SSHKeyStore interface {
 	Get(ctx context.Context) (sshkeys.Key, error)
 }
 
+// PrecheckStore queues runs of the checks on a cluster's nodes, and reads their results and logs.
+type PrecheckStore interface {
+	Start(ctx context.Context, clusterID uuid.UUID) (precheck.Run, error)
+	Latest(ctx context.Context, clusterID uuid.UUID) (precheck.Run, error)
+	Status(ctx context.Context, runID uuid.UUID) (precheck.RunStatus, error)
+	Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]precheck.LogLine, error)
+}
+
+// Stores are what the API reads and writes.
+type Stores struct {
+	DB        Pinger
+	Clusters  ClusterStore
+	Nodes     NodeStore
+	SSHKeys   SSHKeyStore
+	Prechecks PrecheckStore
+}
+
 // server implements the operations of the OpenAPI contract.
 type server struct {
-	db       Pinger
-	clusters ClusterStore
-	nodes    NodeStore
-	sshKeys  SSHKeyStore
+	Stores
 }
 
 var _ StrictServerInterface = (*server)(nil)
@@ -63,7 +81,7 @@ func (s *server) GetLiveness(context.Context, GetLivenessRequestObject) (GetLive
 func (s *server) GetReadiness(ctx context.Context, _ GetReadinessRequestObject) (GetReadinessResponseObject, error) {
 	ctx, cancel := context.WithTimeout(ctx, readinessTimeout)
 	defer cancel()
-	if err := s.db.Ping(ctx); err != nil {
+	if err := s.DB.Ping(ctx); err != nil {
 		slog.Warn("readiness check failed", "err", err)
 		return GetReadiness503TextResponse("database unavailable"), nil
 	}
@@ -90,7 +108,7 @@ func valueOr[T any](p *T, def T) T {
 
 // ListClusters returns every cluster with its nodes, oldest first.
 func (s *server) ListClusters(ctx context.Context, _ ListClustersRequestObject) (ListClustersResponseObject, error) {
-	list, err := s.clusters.List(ctx)
+	list, err := s.Clusters.List(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +144,7 @@ func (s *server) CreateCluster(ctx context.Context, req CreateClusterRequestObje
 		})
 	}
 
-	c, err := s.clusters.Create(ctx, n)
+	c, err := s.Clusters.Create(ctx, n)
 	if p, ok := invalidProblem("Invalid cluster", err); ok {
 		return CreateCluster400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
 	}
@@ -138,7 +156,27 @@ func (s *server) CreateCluster(ctx context.Context, req CreateClusterRequestObje
 	if err != nil {
 		return nil, err
 	}
+	// The cluster exists either way; without a run, people can start one themselves
+	if _, err := s.Prechecks.Start(ctx, c.ID); err != nil {
+		slog.Error("couldn't start checking a new cluster's nodes", "cluster", c.ID, "err", err)
+	}
 	return CreateCluster201JSONResponse(toAPICluster(c)), nil
+}
+
+// GetCluster returns one cluster with its nodes.
+func (s *server) GetCluster(ctx context.Context, req GetClusterRequestObject) (GetClusterResponseObject, error) {
+	c, err := s.Clusters.Get(ctx, req.ClusterID)
+	if errors.Is(err, clusters.ErrNotFound) {
+		return GetCluster404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return GetCluster200JSONResponse(toAPICluster(c)), nil
+}
+
+func clusterNotFound() NotFoundApplicationProblemPlusJSONResponse {
+	return NotFoundApplicationProblemPlusJSONResponse(problem(http.StatusNotFound, "Cluster not found", "No cluster has this ID."))
 }
 
 // clusterConflict names the field that clashes with an existing cluster or node.
@@ -155,7 +193,7 @@ func clusterConflict(err error) (FieldError, bool) {
 
 // ListNodes returns every node, grouped by cluster.
 func (s *server) ListNodes(ctx context.Context, _ ListNodesRequestObject) (ListNodesResponseObject, error) {
-	list, err := s.nodes.List(ctx)
+	list, err := s.Nodes.List(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +216,7 @@ func (s *server) CreateNode(ctx context.Context, req CreateNodeRequestObject) (C
 		InternalIP: valueOr(b.InternalIP, ""),
 	}
 
-	created, err := s.nodes.AddWorker(ctx, n)
+	created, err := s.Nodes.AddWorker(ctx, n)
 	if errors.Is(err, nodes.ErrClusterNotFound) {
 		p := problem(http.StatusBadRequest, "Invalid node", "The cluster doesn't exist.")
 		p.Errors = &[]FieldError{{Field: "clusterId", Message: "doesn't match any cluster"}}
@@ -228,7 +266,7 @@ func nodeConflict(err error) (FieldError, bool) {
 // GetSSHKey returns the public half of Velrod's SSH key, for users to add to their nodes.
 func (s *server) GetSSHKey(ctx context.Context, _ GetSSHKeyRequestObject) (GetSSHKeyResponseObject, error) {
 	// The api creates the key before it starts serving, so a missing key is a server error
-	k, err := s.sshKeys.Get(ctx)
+	k, err := s.SSHKeys.Get(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -289,8 +327,8 @@ func writeProblem(w http.ResponseWriter, p Problem) {
 }
 
 // NewHandler returns the HTTP handler with every operation of the contract registered.
-func NewHandler(db Pinger, clusters ClusterStore, nodes NodeStore, sshKeys SSHKeyStore) http.Handler {
-	return newHandler(&server{db: db, clusters: clusters, nodes: nodes, sshKeys: sshKeys})
+func NewHandler(stores Stores) http.Handler {
+	return newHandler(&server{stores})
 }
 
 func newHandler(impl StrictServerInterface) http.Handler {
@@ -309,20 +347,25 @@ func newHandler(impl StrictServerInterface) http.Handler {
 }
 
 // Serve listens on addr and serves the API until ctx is cancelled, then shuts down gracefully.
-func Serve(ctx context.Context, addr string, db Pinger, clusters ClusterStore, nodes NodeStore, sshKeys SSHKeyStore) error {
+func Serve(ctx context.Context, addr string, stores Stores) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	return serve(ctx, ln, NewHandler(db, clusters, nodes, sshKeys))
+	return serve(ctx, ln, NewHandler(stores))
 }
 
 func serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
+	// Requests' contexts end when shutdown starts, so live log streams stop instead of holding it up
+	base, endRequests := context.WithCancel(context.WithoutCancel(ctx))
+	defer endRequests()
 	srv := &http.Server{
 		Handler: handler,
 		// No WriteTimeout: live log streams (SSE) keep responses open for a long time
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return base },
 	}
+	srv.RegisterOnShutdown(endRequests)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()

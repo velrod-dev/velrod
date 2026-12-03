@@ -1,0 +1,364 @@
+package api
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/darseen/velrod/apps/server/internal/clusters"
+	"github.com/darseen/velrod/apps/server/internal/precheck"
+)
+
+// fakePrechecks keeps runs in memory. Its run's status and log can change while a stream reads them.
+type fakePrechecks struct {
+	mu       sync.Mutex
+	started  []uuid.UUID
+	startErr error
+	latest   *precheck.Run
+	status   precheck.RunStatus
+	lines    []precheck.LogLine
+	// polled is told about every status read, so a test can change things between them
+	polled chan struct{}
+}
+
+func (f *fakePrechecks) Start(_ context.Context, clusterID uuid.UUID) (precheck.Run, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.started = append(f.started, clusterID)
+	if f.startErr != nil {
+		return precheck.Run{}, f.startErr
+	}
+	return precheck.Run{ID: uuid.New(), ClusterID: clusterID, Status: precheck.RunQueued, CreatedAt: time.Now()}, nil
+}
+
+func (f *fakePrechecks) Latest(_ context.Context, clusterID uuid.UUID) (precheck.Run, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.latest == nil || f.latest.ClusterID != clusterID {
+		return precheck.Run{}, precheck.ErrNoRun
+	}
+	return *f.latest, nil
+}
+
+func (f *fakePrechecks) Status(context.Context, uuid.UUID) (precheck.RunStatus, error) {
+	f.mu.Lock()
+	status := f.status
+	f.mu.Unlock()
+	if status == "" {
+		return "", precheck.ErrRunNotFound
+	}
+	if f.polled != nil {
+		select {
+		case f.polled <- struct{}{}:
+		default:
+		}
+	}
+	return status, nil
+}
+
+func (f *fakePrechecks) Logs(_ context.Context, _ uuid.UUID, after int64, limit int) ([]precheck.LogLine, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []precheck.LogLine
+	for _, l := range f.lines {
+		if l.ID > after && len(out) < limit {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakePrechecks) set(status precheck.RunStatus, lines ...precheck.LogLine) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status = status
+	f.lines = append(f.lines, lines...)
+}
+
+func logLine(id int64, node uuid.UUID, level precheck.Level, message string) precheck.LogLine {
+	return precheck.LogLine{ID: id, NodeID: node, Time: time.Date(2026, 12, 4, 1, 2, 3, 0, time.UTC), Level: level, Message: message}
+}
+
+func TestCreateClusterStartsPrecheck(t *testing.T) {
+	body := `{"name": "prod", "cni": "flannel", "nodes": [{"role": "control-plane", "name": "cp", "address": "10.0.0.1", "sshUser": "root"}]}`
+	for _, startErr := range []error{nil, errors.New("database down")} {
+		prechecks := &fakePrechecks{startErr: startErr}
+		rec := do(t, handler(Stores{Prechecks: prechecks}), http.MethodPost, "/api/v1/clusters", body)
+		// The cluster exists whether or not its first run could be queued
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("start error %v: status = %d, want 201", startErr, rec.Code)
+		}
+		var c Cluster
+		if err := json.Unmarshal(rec.Body.Bytes(), &c); err != nil {
+			t.Fatal(err)
+		}
+		if len(prechecks.started) != 1 || prechecks.started[0] != c.ID {
+			t.Errorf("started runs for %v, want one for the new cluster %s", prechecks.started, c.ID)
+		}
+	}
+}
+
+func TestGetCluster(t *testing.T) {
+	id := uuid.New()
+	store := &fakeClusters{list: []clusters.Cluster{{ID: id, Name: "prod", KubernetesVersion: "1.37", CreatedAt: time.Now()}}}
+	h := handler(Stores{Clusters: store})
+
+	rec := do(t, h, http.MethodGet, "/api/v1/clusters/"+id.String(), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var c Cluster
+	if err := json.Unmarshal(rec.Body.Bytes(), &c); err != nil || c.ID != id || c.Name != "prod" {
+		t.Errorf("cluster = %+v, %v", c, err)
+	}
+
+	rec = do(t, h, http.MethodGet, "/api/v1/clusters/"+uuid.NewString(), "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Cluster not found" {
+		t.Errorf("unknown cluster: %d %+v", rec.Code, p)
+	}
+	if rec := do(t, h, http.MethodGet, "/api/v1/clusters/not-a-uuid", ""); rec.Code != http.StatusBadRequest {
+		t.Errorf("malformed ID: status = %d, want 400", rec.Code)
+	}
+}
+
+func TestStartPrecheck(t *testing.T) {
+	clusterID := uuid.New()
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantTitle  string
+	}{
+		{name: "queued", wantStatus: http.StatusAccepted},
+		{name: "unknown cluster", err: precheck.ErrClusterNotFound, wantStatus: http.StatusNotFound, wantTitle: "Cluster not found"},
+		{name: "already running", err: precheck.ErrRunning, wantStatus: http.StatusConflict, wantTitle: "Already checking"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := do(t, handler(Stores{Prechecks: &fakePrechecks{startErr: tt.err}}), http.MethodPost, "/api/v1/clusters/"+clusterID.String()+"/prechecks", "")
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
+			}
+			if tt.wantTitle != "" {
+				if p := decodeProblem(t, rec); p.Title != tt.wantTitle {
+					t.Errorf("title = %q, want %q", p.Title, tt.wantTitle)
+				}
+				return
+			}
+			var run PrecheckRun
+			if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil {
+				t.Fatal(err)
+			}
+			if run.ClusterID != clusterID || run.Status != PrecheckRunStatusQueued || run.StartedAt != nil || len(run.Nodes) != 0 {
+				t.Errorf("run = %+v", run)
+			}
+		})
+	}
+}
+
+func TestGetLatestPrecheck(t *testing.T) {
+	clusterID, nodeID := uuid.New(), uuid.New()
+	started := time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC)
+	run := precheck.Run{
+		ID: uuid.New(), ClusterID: clusterID, Status: precheck.RunDone,
+		CreatedAt: started, StartedAt: started, FinishedAt: started.Add(time.Second),
+		Nodes: []precheck.NodeResults{{NodeID: nodeID, Results: []precheck.Result{
+			{Check: "memory", Title: "Memory", Status: precheck.Warning, Message: "968 MB."},
+		}}},
+	}
+	store := &fakeClusters{list: []clusters.Cluster{{ID: clusterID}, {ID: uuid.New()}}}
+	h := handler(Stores{Clusters: store, Prechecks: &fakePrechecks{latest: &run}})
+
+	rec := do(t, h, http.MethodGet, "/api/v1/clusters/"+clusterID.String()+"/prechecks/latest", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var got PrecheckRun
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != PrecheckRunStatusDone || got.Error != nil || got.FinishedAt == nil || !got.FinishedAt.Equal(started.Add(time.Second)) ||
+		len(got.Nodes) != 1 || got.Nodes[0].NodeID != nodeID || got.Nodes[0].Results[0] != (PrecheckResult{Check: "memory", Title: "Memory", Status: PrecheckStatusWarning, Message: "968 MB."}) {
+		t.Errorf("run = %+v", got)
+	}
+
+	// A cluster that was never checked, and one that doesn't exist, are told apart
+	rec = do(t, h, http.MethodGet, "/api/v1/clusters/"+store.list[1].ID.String()+"/prechecks/latest", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Not checked yet" {
+		t.Errorf("unchecked cluster: %d %+v", rec.Code, p)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v1/clusters/"+uuid.NewString()+"/prechecks/latest", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Cluster not found" {
+		t.Errorf("unknown cluster: %d %+v", rec.Code, p)
+	}
+}
+
+// event is one Server-Sent Event as read off the wire.
+type event struct {
+	id, name, data string
+}
+
+// readEvents reads events from a stream until it ends.
+func readEvents(t *testing.T, body io.Reader) []event {
+	t.Helper()
+	var events []event
+	var cur event
+	sc := bufio.NewScanner(body)
+	for sc.Scan() {
+		line := sc.Text()
+		switch {
+		case line == "":
+			if cur != (event{}) {
+				events = append(events, cur)
+			}
+			cur = event{}
+		case strings.HasPrefix(line, "id: "):
+			cur.id = strings.TrimPrefix(line, "id: ")
+		case strings.HasPrefix(line, "event: "):
+			cur.name = strings.TrimPrefix(line, "event: ")
+		case strings.HasPrefix(line, "data: "):
+			cur.data = strings.TrimPrefix(line, "data: ")
+		}
+	}
+	return events
+}
+
+func TestStreamPrecheckLogs(t *testing.T) {
+	nodeID := uuid.New()
+	store := &fakePrechecks{polled: make(chan struct{}, 1)}
+	store.set(precheck.RunRunning,
+		logLine(1, uuid.Nil, precheck.LevelInfo, "Checking cp."),
+		logLine(2, nodeID, precheck.LevelSuccess, "SSH login: Logged in as ops."),
+	)
+	srv := httptest.NewServer(handler(Stores{Prechecks: store}))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/v1/prechecks/" + uuid.NewString() + "/logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("status %d, headers %v", resp.StatusCode, resp.Header)
+	}
+
+	// Lines written while the client follows arrive too, then the final status ends the stream
+	go func() {
+		<-store.polled
+		<-store.polled
+		store.set(precheck.RunRunning, logLine(3, nodeID, precheck.LevelWarning, "Memory: 968 MB."))
+		<-store.polled
+		store.set(precheck.RunDone, logLine(4, uuid.Nil, precheck.LevelWarning, "Finished: 1 passed, 1 warning and 0 failed."))
+	}()
+	events := readEvents(t, resp.Body)
+
+	var got []string
+	for _, e := range events {
+		got = append(got, e.id+" "+e.name+" "+e.data)
+	}
+	node := nodeID.String()
+	want := []string{
+		`1 log {"id":1,"level":"info","message":"Checking cp.","time":"2026-12-04T01:02:03Z"}`,
+		`2 log {"id":2,"level":"success","message":"SSH login: Logged in as ops.","nodeId":"` + node + `","time":"2026-12-04T01:02:03Z"}`,
+		` status {"status":"running"}`,
+		`3 log {"id":3,"level":"warning","message":"Memory: 968 MB.","nodeId":"` + node + `","time":"2026-12-04T01:02:03Z"}`,
+		`4 log {"id":4,"level":"warning","message":"Finished: 1 passed, 1 warning and 0 failed.","time":"2026-12-04T01:02:03Z"}`,
+		` status {"status":"done"}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("events =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestStreamPrecheckLogsResumes(t *testing.T) {
+	store := &fakePrechecks{}
+	store.set(precheck.RunDone,
+		logLine(1, uuid.Nil, precheck.LevelInfo, "one"),
+		logLine(2, uuid.Nil, precheck.LevelInfo, "two"),
+		logLine(3, uuid.Nil, precheck.LevelInfo, "three"),
+	)
+	srv := httptest.NewServer(handler(Stores{Prechecks: store}))
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/prechecks/"+uuid.NewString()+"/logs", nil)
+	// What an EventSource sends when it reconnects
+	req.Header.Set("Last-Event-ID", "2")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	events := readEvents(t, resp.Body)
+	if len(events) != 2 || events[0].id != "3" || events[1].data != `{"status":"done"}` {
+		t.Errorf("events = %+v, want line 3 and the final status", events)
+	}
+}
+
+func TestStreamPrecheckLogsUnknownRun(t *testing.T) {
+	rec := do(t, handler(Stores{Prechecks: &fakePrechecks{}}), http.MethodGet, "/api/v1/prechecks/"+uuid.NewString()+"/logs", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Run not found" {
+		t.Errorf("unknown run: %d %+v", rec.Code, p)
+	}
+}
+
+// A stream ends when its client goes away, and when the server shuts down, rather than polling forever.
+func TestStreamPrecheckLogsEnds(t *testing.T) {
+	for _, how := range []string{"client leaves", "server shuts down"} {
+		t.Run(how, func(t *testing.T) {
+			store := &fakePrechecks{polled: make(chan struct{}, 1)}
+			store.set(precheck.RunRunning)
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, shutdown := context.WithCancel(t.Context())
+			served := make(chan error, 1)
+			go func() { served <- serve(ctx, ln, handler(Stores{Prechecks: store})) }()
+
+			reqCtx, leave := context.WithCancel(t.Context())
+			defer leave()
+			req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://"+ln.Addr().String()+"/api/v1/prechecks/"+uuid.NewString()+"/logs", nil)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			<-store.polled
+
+			if how == "client leaves" {
+				leave()
+				// The stream stops polling within an interval or so; give it a few
+				deadline := time.After(5 * time.Second)
+				for stopped := false; !stopped; {
+					select {
+					case <-store.polled:
+					case <-time.After(3 * logPollInterval):
+						stopped = true
+					case <-deadline:
+						t.Fatal("the stream kept polling after its client left")
+					}
+				}
+			}
+			shutdown()
+			select {
+			case err := <-served:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("the server didn't stop: the stream kept it open")
+			}
+		})
+	}
+}

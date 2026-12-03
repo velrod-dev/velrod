@@ -18,6 +18,10 @@ tags:
     description: The servers Velrod reaches over SSH and turns into Kubernetes nodes.
   - name: ssh-key
     description: The SSH key pair Velrod logs in to nodes with.
+  - name: prechecks
+    description: >-
+      Checks Velrod runs on a cluster's nodes over SSH before setting them up, for everything
+      that would make setup fail. They only read; they change nothing on the nodes.
 
 paths:
   /healthz:
@@ -80,7 +84,8 @@ paths:
       summary: Create a cluster
       description: >-
         Records a cluster and all its nodes in one step, or none of it. A cluster has exactly one
-        control plane node for now, and any number of workers. Nothing connects to the nodes yet.
+        control plane node for now, and any number of workers. Velrod then starts checking the
+        nodes over SSH, without changing anything on them.
       requestBody:
         required: true
         content:
@@ -139,6 +144,106 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /api/v1/clusters/{clusterId}:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: getCluster
+      tags: [clusters]
+      summary: Get a cluster
+      description: The cluster with its nodes, control planes first.
+      responses:
+        '200':
+          description: The cluster.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cluster'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/clusters/{clusterId}/prechecks:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    post:
+      operationId: startPrecheck
+      tags: [prechecks]
+      summary: Check the cluster's nodes
+      description: >-
+        Queues a run of the checks on every node of the cluster. The worker logs in to each node
+        over SSH and checks it; follow its log with streamPrecheckLogs.
+      responses:
+        '202':
+          description: The run is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrecheckRun'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/clusters/{clusterId}/prechecks/latest:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: getLatestPrecheck
+      tags: [prechecks]
+      summary: Get the latest check of the cluster's nodes
+      description: The most recent run, with each node's results once it's done.
+      responses:
+        '200':
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrecheckRun'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/prechecks/{runId}/logs:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: streamPrecheckLogs
+      tags: [prechecks]
+      summary: Follow a run's log live
+      description: >-
+        A Server-Sent Events stream of the run's log, for an EventSource. It sends every line
+        so far, then each new one as the worker writes it, and ends when the run does.
+
+
+        - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+
+        - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
+          and then whenever it changes. After `done` or `failed` the stream ends, so close the
+          EventSource then, or it reconnects.
+
+        - Comments keep an idle connection open.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          description: >-
+            The id of the last line received. An EventSource sends it when it reconnects, and the
+            stream resumes after that line.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The stream of events.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/ssh-key:
     get:
@@ -423,6 +528,110 @@ components:
           type: string
           format: date-time
 
+    PrecheckRunStatus:
+      type: string
+      description: >-
+        Where a run is. A failed run couldn't check the nodes at all, as when Velrod's SSH key
+        can't be read; problems found on the nodes are results of a done run instead.
+      enum: [queued, running, done, failed]
+
+    PrecheckStatus:
+      type: string
+      description: >-
+        How a check came out. A warning lets setup go ahead but needs attention, or says what
+        setup will change; a failure must be fixed first.
+      enum: [passed, warning, failed]
+
+    PrecheckResult:
+      type: object
+      required: [check, title, status, message]
+      properties:
+        check:
+          type: string
+          description: Identifies the check.
+          examples: [memory]
+        title:
+          type: string
+          examples: [Memory]
+        status:
+          $ref: '#/components/schemas/PrecheckStatus'
+        message:
+          type: string
+          description: What was found and, unless the check passed, what to do about it.
+          examples: [1.9 GB.]
+
+    PrecheckNodeResults:
+      type: object
+      required: [nodeId, results]
+      properties:
+        nodeId:
+          type: string
+          format: uuid
+        results:
+          type: array
+          description: >-
+            In the order the checks ran. They stop after the SSH login or root access check when
+            either fails, since the others need both.
+          items:
+            $ref: '#/components/schemas/PrecheckResult'
+
+    PrecheckRun:
+      type: object
+      required: [id, clusterId, status, createdAt, nodes]
+      properties:
+        id:
+          type: string
+          format: uuid
+        clusterId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/PrecheckRunStatus'
+        error:
+          type: string
+          description: Why a failed run couldn't check the nodes.
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        nodes:
+          type: array
+          description: Each node's results once the run is done, control planes first.
+          items:
+            $ref: '#/components/schemas/PrecheckNodeResults'
+
+    LogLevel:
+      type: string
+      description: How a log line reads; for a check's result, how the check came out.
+      enum: [info, success, warning, error]
+
+    PrecheckLogLine:
+      type: object
+      description: One line of a run's log, as streamPrecheckLogs sends it.
+      required: [id, time, level, message]
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Increases with every line.
+        nodeId:
+          type: string
+          format: uuid
+          description: The node the line is about; missing for lines about the whole run.
+        time:
+          type: string
+          format: date-time
+        level:
+          $ref: '#/components/schemas/LogLevel'
+        message:
+          type: string
+          examples: ['Memory: 1.9 GB.']
+
     Problem:
       type: object
       description: An error, as RFC 9457 problem details.
@@ -457,7 +666,22 @@ components:
           type: string
           examples: [must be between 1 and 65535]
 
+  parameters:
+    ClusterID:
+      name: clusterId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
   responses:
+    NotFound:
+      description: It doesn't exist.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     BadRequest:
       description: The request is malformed or has invalid fields.
       content:

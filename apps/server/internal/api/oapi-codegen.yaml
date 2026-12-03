@@ -8,3 +8,5 @@ output: api.gen.go
 output-options:
   # Idiomatic Go names: ID, SSHPort, HTTP rather than Id, SshPort, Http
   name-normalizer: ToCamelCaseWithInitialisms
+  # Keeps schemas no operation references, like the log line a Server-Sent Events stream carries
+  skip-prune: true

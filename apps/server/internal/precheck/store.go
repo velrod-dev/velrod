@@ -3,6 +3,8 @@ package precheck
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,6 +54,8 @@ var (
 	ErrClusterNotFound = errors.New("the cluster doesn't exist")
 	// ErrNoRun means the cluster's nodes haven't been checked yet.
 	ErrNoRun = errors.New("the cluster's nodes haven't been checked yet")
+	// ErrRunNotFound means no run has the ID.
+	ErrRunNotFound = errors.New("the run doesn't exist")
 	// errRunGone means the run was deleted, with its cluster, before the worker got to it
 	errRunGone = errors.New("the run no longer exists")
 )
@@ -139,6 +143,56 @@ func (s *Store) Latest(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 		return nil
 	})
 	return run, err
+}
+
+// Status returns where the run is, or ErrRunNotFound.
+func (s *Store) Status(ctx context.Context, runID uuid.UUID) (RunStatus, error) {
+	var status RunStatus
+	err := s.pool.QueryRow(ctx, `SELECT status FROM precheck_runs WHERE id = $1`, runID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrRunNotFound
+	}
+	return status, err
+}
+
+// LogLine is one line of a run's log.
+type LogLine struct {
+	ID int64
+	// NodeID is uuid.Nil for lines about the whole run
+	NodeID  uuid.UUID
+	Time    time.Time
+	Level   Level
+	Message string
+}
+
+// Logs returns up to limit lines of the run's log, oldest first, starting after the line with ID after.
+func (s *Store) Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]LogLine, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT id, coalesce(node_id, '00000000-0000-0000-0000-000000000000'), created_at, level, message
+		FROM precheck_logs WHERE run_id = $1 AND id > $2 ORDER BY id LIMIT $3`, runID, after, limit)
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (LogLine, error) {
+		var l LogLine
+		err := row.Scan(&l.ID, &l.NodeID, &l.Time, &l.Level, &l.Message)
+		return l, err
+	})
+}
+
+// logger returns a Logger that appends to the run's log. It writes one line at a time, so each line
+// commits before the next gets its ID, and a reader following the IDs can't skip one. A line that
+// can't be written is dropped, since the results still record what was found.
+func (s *Store) logger(ctx context.Context, runID uuid.UUID) Logger {
+	var mu sync.Mutex
+	return func(nodeID uuid.UUID, level Level, message string) {
+		mu.Lock()
+		defer mu.Unlock()
+		var node *uuid.UUID
+		if nodeID != uuid.Nil {
+			node = &nodeID
+		}
+		if _, err := s.pool.Exec(ctx, `INSERT INTO precheck_logs (run_id, node_id, level, message) VALUES ($1, $2, $3, $4)`,
+			runID, node, level, message); err != nil {
+			slog.Warn("couldn't write a pre-check log line", "run", runID, "err", err)
+		}
+	}
 }
 
 // begin marks the run as running and returns its cluster, or errRunGone.

@@ -56,17 +56,35 @@ func (f *fakeClusters) Create(_ context.Context, n clusters.New) (clusters.Clust
 	return clusters.Cluster{ID: uuid.New(), Name: n.Name, KubernetesVersion: n.KubernetesVersion, CreatedAt: time.Now()}, nil
 }
 
+func (f *fakeClusters) Get(_ context.Context, id uuid.UUID) (clusters.Cluster, error) {
+	for _, c := range f.list {
+		if c.ID == id {
+			return c, nil
+		}
+	}
+	return clusters.Cluster{}, clusters.ErrNotFound
+}
+
 func (f *fakeClusters) List(context.Context) ([]clusters.Cluster, error) { return f.list, nil }
 
-// handler builds the API over fakes; nil stores become empty ones
-func handler(db Pinger, cs *fakeClusters, ns *fakeNodes, keys SSHKeyStore) http.Handler {
-	if cs == nil {
-		cs = &fakeClusters{}
+// handler builds the API over fakes; stores left out become empty ones
+func handler(s Stores) http.Handler {
+	if s.DB == nil {
+		s.DB = fakePinger{}
 	}
-	if ns == nil {
-		ns = &fakeNodes{}
+	if s.Clusters == nil {
+		s.Clusters = &fakeClusters{}
 	}
-	return NewHandler(db, cs, ns, keys)
+	if s.Nodes == nil {
+		s.Nodes = &fakeNodes{}
+	}
+	if s.SSHKeys == nil {
+		s.SSHKeys = fakeKeys{}
+	}
+	if s.Prechecks == nil {
+		s.Prechecks = &fakePrechecks{}
+	}
+	return NewHandler(s)
 }
 
 type fakeKeys struct {
@@ -101,7 +119,7 @@ func decodeProblem(t *testing.T, rec *httptest.ResponseRecorder) Problem {
 
 func TestHealthz(t *testing.T) {
 	// Liveness must not depend on the database
-	rec := do(t, handler(fakePinger{err: errors.New("down")}, nil, nil, fakeKeys{}), http.MethodGet, "/healthz", "")
+	rec := do(t, handler(Stores{DB: fakePinger{err: errors.New("down")}}), http.MethodGet, "/healthz", "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -112,7 +130,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestHealthzRejectsOtherMethods(t *testing.T) {
-	rec := do(t, handler(fakePinger{}, nil, nil, fakeKeys{}), http.MethodPost, "/healthz", "")
+	rec := do(t, handler(Stores{}), http.MethodPost, "/healthz", "")
 
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
@@ -131,7 +149,7 @@ func TestReadyz(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := do(t, handler(fakePinger{err: tt.pingErr}, nil, nil, fakeKeys{}), http.MethodGet, "/readyz", "")
+			rec := do(t, handler(Stores{DB: fakePinger{err: tt.pingErr}}), http.MethodGet, "/readyz", "")
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
 			}
@@ -173,7 +191,7 @@ func TestListNodes(t *testing.T) {
 		{ID: uuid.New(), ClusterID: cluster, ClusterName: "prod", Role: nodes.RoleWorker, Name: "worker-1", Address: "10.0.0.2",
 			SSHPort: 2222, SSHUser: "admin", CreatedAt: created},
 	}}
-	rec := do(t, handler(fakePinger{}, nil, store, fakeKeys{}), http.MethodGet, "/api/v1/nodes", "")
+	rec := do(t, handler(Stores{Nodes: store}), http.MethodGet, "/api/v1/nodes", "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -205,7 +223,7 @@ func TestListNodes(t *testing.T) {
 }
 
 func TestListNodesEmptyIsAnArray(t *testing.T) {
-	rec := do(t, handler(fakePinger{}, nil, nil, fakeKeys{}), http.MethodGet, "/api/v1/nodes", "")
+	rec := do(t, handler(Stores{}), http.MethodGet, "/api/v1/nodes", "")
 
 	if body := strings.TrimSpace(rec.Body.String()); body != `{"items":[]}` {
 		t.Fatalf("body = %s, want {\"items\":[]}", body)
@@ -215,7 +233,7 @@ func TestListNodesEmptyIsAnArray(t *testing.T) {
 func TestCreateNodeDefaultsThePort(t *testing.T) {
 	store := &fakeNodes{}
 	cluster := uuid.New()
-	rec := do(t, handler(fakePinger{}, nil, store, fakeKeys{}), http.MethodPost, "/api/v1/nodes",
+	rec := do(t, handler(Stores{Nodes: store}), http.MethodPost, "/api/v1/nodes",
 		`{"clusterId":"`+cluster.String()+`","name":"worker-1","address":"10.0.0.1","sshUser":"root"}`)
 
 	if rec.Code != http.StatusCreated {
@@ -283,7 +301,7 @@ func TestCreateNodeErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := do(t, handler(fakePinger{}, nil, &fakeNodes{createErr: tt.storeErr}, fakeKeys{}), http.MethodPost, "/api/v1/nodes", tt.body)
+			rec := do(t, handler(Stores{Nodes: &fakeNodes{createErr: tt.storeErr}}), http.MethodPost, "/api/v1/nodes", tt.body)
 
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tt.wantStatus, rec.Body.String())
@@ -318,7 +336,7 @@ func fieldNames(p Problem) []string {
 
 func TestCreateClusterAppliesTheContractDefaults(t *testing.T) {
 	store := &fakeClusters{}
-	rec := do(t, handler(fakePinger{}, store, nil, fakeKeys{}), http.MethodPost, "/api/v1/clusters", `{
+	rec := do(t, handler(Stores{Clusters: store}), http.MethodPost, "/api/v1/clusters", `{
 		"name": "prod", "cni": "cilium",
 		"nodes": [
 			{"role": "control-plane", "name": "cp-1", "address": "10.0.0.1", "sshUser": "root"},
@@ -364,7 +382,7 @@ func TestCreateClusterErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := do(t, handler(fakePinger{}, &fakeClusters{createErr: tt.storeErr}, nil, fakeKeys{}), http.MethodPost, "/api/v1/clusters", tt.body)
+			rec := do(t, handler(Stores{Clusters: &fakeClusters{createErr: tt.storeErr}}), http.MethodPost, "/api/v1/clusters", tt.body)
 
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tt.wantStatus, rec.Body.String())
@@ -386,7 +404,7 @@ func TestListClusters(t *testing.T) {
 		Nodes: []nodes.Node{{ID: uuid.New(), ClusterID: id, ClusterName: "prod", Role: nodes.RoleControlPlane, Name: "cp-1",
 			Address: "10.0.0.1", SSHPort: 22, SSHUser: "root", CreatedAt: created}},
 	}}}
-	rec := do(t, handler(fakePinger{}, store, nil, fakeKeys{}), http.MethodGet, "/api/v1/clusters", "")
+	rec := do(t, handler(Stores{Clusters: store}), http.MethodGet, "/api/v1/clusters", "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -419,7 +437,7 @@ func TestGetSSHKey(t *testing.T) {
 		Fingerprint: "SHA256:Dv8zkQzYvPvEAqAlRo21cTAB9gDw/EiZzMY3Rx53qx4",
 		CreatedAt:   created,
 	}}
-	rec := do(t, handler(fakePinger{}, nil, nil, keys), http.MethodGet, "/api/v1/ssh-key", "")
+	rec := do(t, handler(Stores{SSHKeys: keys}), http.MethodGet, "/api/v1/ssh-key", "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusOK, rec.Body.String())
@@ -444,7 +462,7 @@ func TestGetSSHKey(t *testing.T) {
 }
 
 func TestGetSSHKeyFailureIsAGenericError(t *testing.T) {
-	rec := do(t, handler(fakePinger{}, nil, nil, fakeKeys{err: sshkeys.ErrNoKey}), http.MethodGet, "/api/v1/ssh-key", "")
+	rec := do(t, handler(Stores{SSHKeys: fakeKeys{err: sshkeys.ErrNoKey}}), http.MethodGet, "/api/v1/ssh-key", "")
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
@@ -461,7 +479,7 @@ func TestServeShutsDownWhenContextIsCancelled(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, ln, handler(fakePinger{}, nil, nil, fakeKeys{})) }()
+	go func() { done <- serve(ctx, ln, handler(Stores{})) }()
 
 	resp, err := http.Get("http://" + ln.Addr().String() + "/healthz")
 	if err != nil {

@@ -38,44 +38,72 @@ type NodeReport struct {
 	Results []Result
 }
 
-// CheckNodes checks every node of c in parallel, logging in with signer. known holds the host keys
-// recorded for nodes Velrod logged in to before, by node ID.
-func CheckNodes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey) []NodeReport {
+// Level is how a log line reads: progress, or how a check came out.
+type Level string
+
+const (
+	LevelInfo    Level = "info"
+	LevelSuccess Level = "success"
+	LevelWarning Level = "warning"
+	LevelError   Level = "error"
+)
+
+var statusLevels = map[Status]Level{Passed: LevelSuccess, Warning: LevelWarning, Failed: LevelError}
+
+// Logger records what the checks do as they go, for people to follow live. nodeID is uuid.Nil for
+// lines about the whole run. It's called from one goroutine per node at once.
+type Logger func(nodeID uuid.UUID, level Level, message string)
+
+// add appends results to the report and logs each one.
+func (r *NodeReport) add(log Logger, results ...Result) {
+	for _, res := range results {
+		r.Results = append(r.Results, res)
+		log(r.NodeID, statusLevels[res.Status], res.Title+": "+res.Message)
+	}
+}
+
+// CheckNodes checks every node of c in parallel, logging in with signer, and tells log what it does.
+// known holds the host keys recorded for nodes Velrod logged in to before, by node ID.
+func CheckNodes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, log Logger) []NodeReport {
+	if log == nil {
+		log = func(uuid.UUID, Level, string) {}
+	}
 	reports := make([]NodeReport, len(c.Nodes))
 	probed := make([]*facts, len(c.Nodes))
 	var wg sync.WaitGroup
 	for i, n := range c.Nodes {
 		wg.Go(func() {
-			reports[i], probed[i] = checkNode(ctx, signer, c, n, known[n.ID])
+			reports[i], probed[i] = checkNode(ctx, signer, c, n, known[n.ID], log)
 		})
 	}
 	wg.Wait()
 	for i := range reports {
 		if probed[i] != nil {
-			reports[i].Results = append(reports[i].Results, checkIdentity(c.Nodes, probed, i))
+			reports[i].add(log, checkIdentity(c.Nodes, probed, i))
 		}
 	}
 	return reports
 }
 
-func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nodes.Node, known ssh.PublicKey) (NodeReport, *facts) {
+func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nodes.Node, known ssh.PublicKey, log Logger) (NodeReport, *facts) {
 	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
 	defer cancel()
 	report := NodeReport{NodeID: n.ID}
 	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
 
+	log(n.ID, LevelInfo, fmt.Sprintf("Connecting to %s on port %d as %s.", target.Address, target.Port, target.User))
 	client, err := remote.Dial(ctx, target, signer, known)
 	if err != nil {
-		report.Results = append(report.Results, loginFailed(target, err))
+		report.add(log, loginFailed(target, err))
 		return report, nil
 	}
 	defer client.Close()
 	report.HostKey = client.HostKey
-	report.Results = append(report.Results, result("login", "SSH login", Passed,
+	report.add(log, result("login", "SSH login", Passed,
 		"Logged in as %s. The server's host key is %s.", target.User, ssh.FingerprintSHA256(client.HostKey)))
 
 	root, sudo := checkSudo(ctx, client, target.User)
-	report.Results = append(report.Results, sudo)
+	report.add(log, sudo)
 	if sudo.Status == Failed {
 		return report, nil
 	}
@@ -87,19 +115,20 @@ func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nod
 	if !root {
 		cmd = "sudo -n " + cmd
 	}
+	log(n.ID, LevelInfo, "Reading the server's details.")
 	started := time.Now()
 	out, err := client.Run(ctx, cmd, strings.NewReader(probeScript))
 	if err == nil && out.ExitCode != 0 {
 		err = fmt.Errorf("the script exited with status %d: %s", out.ExitCode, strings.TrimSpace(string(out.Stderr)))
 	}
 	if err != nil {
-		report.Results = append(report.Results, result("probe", "Server details", Failed, "Couldn't read the server's details: %v.", err))
+		report.add(log, result("probe", "Server details", Failed, "Couldn't read the server's details: %v.", err))
 		return report, nil
 	}
 	f := parseFacts(out.Stdout)
 	// The script reads the clock first, so the time it took to run barely counts
 	offset := time.Unix(f.now, 0).Sub(started.Truncate(time.Second))
-	report.Results = append(report.Results, evaluate(c, n, f, offset)...)
+	report.add(log, evaluate(c, n, f, offset)...)
 	return report, &f
 }
 

@@ -8,7 +8,9 @@ import (
 	"github.com/darseen/velrod/apps/server/internal/api"
 	"github.com/darseen/velrod/apps/server/internal/clusters"
 	"github.com/darseen/velrod/apps/server/internal/database"
+	"github.com/darseen/velrod/apps/server/internal/jobs"
 	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/darseen/velrod/apps/server/internal/precheck"
 	"github.com/darseen/velrod/apps/server/internal/secrets"
 	"github.com/darseen/velrod/apps/server/internal/sshkeys"
 )
@@ -48,7 +50,18 @@ func newAPICmd() *cobra.Command {
 				slog.Info("ssh key ready", "fingerprint", key.Fingerprint)
 			}
 
-			return api.Serve(cmd.Context(), addr, pool, clusters.NewStore(pool), nodes.NewStore(pool), keys)
+			// Insert-only: the API queues jobs, and the worker runs them
+			jobClient, err := jobs.NewClient(pool, nil)
+			if err != nil {
+				return err
+			}
+			return api.Serve(cmd.Context(), addr, api.Stores{
+				DB:        pool,
+				Clusters:  clusters.NewStore(pool),
+				Nodes:     nodes.NewStore(pool),
+				SSHKeys:   keys,
+				Prechecks: precheck.NewStore(pool, jobClient),
+			})
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "address to listen on")

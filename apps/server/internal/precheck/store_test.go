@@ -156,13 +156,15 @@ func TestWorkerStoresResultsAndHostKeys(t *testing.T) {
 	var seen []map[uuid.UUID]ssh.PublicKey
 	presented := firstKey
 	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
-	w.check = func(_ context.Context, s ssh.Signer, got clusters.Cluster, known map[uuid.UUID]ssh.PublicKey) []NodeReport {
+	w.check = func(_ context.Context, s ssh.Signer, got clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, log Logger) []NodeReport {
 		mu.Lock()
 		defer mu.Unlock()
 		seen = append(seen, known)
 		if s != signer || got.ID != c.ID || len(got.Nodes) != 2 {
 			t.Errorf("check got signer %v and cluster %+v", s, got)
 		}
+		log(cp.ID, LevelInfo, "Connecting.")
+		log(worker.ID, LevelError, "SSH login: refused")
 		return []NodeReport{
 			// Reported worker first: the stored results still list the control plane first
 			{NodeID: worker.ID, Results: []Result{{"login", "SSH login", Failed, "refused"}}},
@@ -203,6 +205,44 @@ func TestWorkerStoresResultsAndHostKeys(t *testing.T) {
 		t.Errorf("result = %+v", r)
 	}
 
+	// The worker's own lines frame the checks' lines; the summary comes before the run is done
+	lines, err := store.Logs(ctx, run.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for i, l := range lines {
+		if i > 0 && (l.ID <= lines[i-1].ID || l.Time.Before(lines[i-1].Time)) {
+			t.Errorf("line %d isn't after the one before it", i)
+		}
+		node := "run"
+		switch l.NodeID {
+		case cp.ID:
+			node = "cp"
+		case worker.ID:
+			node = "worker"
+		}
+		got = append(got, node+" "+string(l.Level)+" "+l.Message)
+	}
+	want := []string{
+		"run info Checking cp-1 and worker-1.",
+		"cp info Connecting.",
+		"worker error SSH login: refused",
+		"run error Finished: 1 passed, 1 warning and 2 failed.",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("log =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if after, err := store.Logs(ctx, run.ID, lines[1].ID, 1); err != nil || len(after) != 1 || after[0].ID != lines[2].ID {
+		t.Errorf("Logs after the second line, one at most = %+v, %v; want the third line", after, err)
+	}
+	if status, err := store.Status(ctx, run.ID); err != nil || status != RunDone {
+		t.Errorf("Status = %s, %v; want done", status, err)
+	}
+	if _, err := store.Status(ctx, uuid.New()); !errors.Is(err, ErrRunNotFound) {
+		t.Errorf("Status of an unknown run: err = %v, want ErrRunNotFound", err)
+	}
+
 	// A second run gets the recorded key, and a different one presented then doesn't replace it
 	mu.Lock()
 	presented = secondKey
@@ -240,7 +280,7 @@ func TestWorkerFailsRunWithoutSSHKey(t *testing.T) {
 	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) {
 		return nil, errors.New("wrong encryption key")
 	}))
-	w.check = func(context.Context, ssh.Signer, clusters.Cluster, map[uuid.UUID]ssh.PublicKey) []NodeReport {
+	w.check = func(context.Context, ssh.Signer, clusters.Cluster, map[uuid.UUID]ssh.PublicKey, Logger) []NodeReport {
 		t.Error("the nodes were checked without an SSH key")
 		return nil
 	}
@@ -259,6 +299,9 @@ func TestWorkerFailsRunWithoutSSHKey(t *testing.T) {
 	}
 	if latest.Status != RunFailed || latest.Error != "Velrod couldn't read its SSH key: wrong encryption key." || latest.FinishedAt.IsZero() {
 		t.Errorf("Latest = %+v, want a failed run saying why", latest)
+	}
+	if lines, err := store.Logs(ctx, latest.ID, 0, 10); err != nil || len(lines) != 1 || lines[0].Level != LevelError || lines[0].Message != latest.Error {
+		t.Errorf("log = %+v, %v; want one error line saying why", lines, err)
 	}
 	if _, err := store.Start(ctx, c.ID); err != nil {
 		t.Errorf("Start after a failed run: %v", err)
@@ -287,7 +330,7 @@ func TestWorkerSkipsDeletedCluster(t *testing.T) {
 	}
 
 	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return newSigner(t), nil }))
-	w.check = func(context.Context, ssh.Signer, clusters.Cluster, map[uuid.UUID]ssh.PublicKey) []NodeReport {
+	w.check = func(context.Context, ssh.Signer, clusters.Cluster, map[uuid.UUID]ssh.PublicKey, Logger) []NodeReport {
 		t.Error("a deleted cluster was checked")
 		return nil
 	}

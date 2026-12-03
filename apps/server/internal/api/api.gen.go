@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -73,6 +74,30 @@ func (e KubernetesVersion) Valid() bool {
 	}
 }
 
+// Defines values for LogLevel.
+const (
+	LogLevelError   LogLevel = "error"
+	LogLevelInfo    LogLevel = "info"
+	LogLevelSuccess LogLevel = "success"
+	LogLevelWarning LogLevel = "warning"
+)
+
+// Valid indicates whether the value is a known member of the LogLevel enum.
+func (e LogLevel) Valid() bool {
+	switch e {
+	case LogLevelError:
+		return true
+	case LogLevelInfo:
+		return true
+	case LogLevelSuccess:
+		return true
+	case LogLevelWarning:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NodeRole.
 const (
 	ControlPlane NodeRole = "control-plane"
@@ -85,6 +110,51 @@ func (e NodeRole) Valid() bool {
 	case ControlPlane:
 		return true
 	case Worker:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PrecheckRunStatus.
+const (
+	PrecheckRunStatusDone    PrecheckRunStatus = "done"
+	PrecheckRunStatusFailed  PrecheckRunStatus = "failed"
+	PrecheckRunStatusQueued  PrecheckRunStatus = "queued"
+	PrecheckRunStatusRunning PrecheckRunStatus = "running"
+)
+
+// Valid indicates whether the value is a known member of the PrecheckRunStatus enum.
+func (e PrecheckRunStatus) Valid() bool {
+	switch e {
+	case PrecheckRunStatusDone:
+		return true
+	case PrecheckRunStatusFailed:
+		return true
+	case PrecheckRunStatusQueued:
+		return true
+	case PrecheckRunStatusRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PrecheckStatus.
+const (
+	PrecheckStatusFailed  PrecheckStatus = "failed"
+	PrecheckStatusPassed  PrecheckStatus = "passed"
+	PrecheckStatusWarning PrecheckStatus = "warning"
+)
+
+// Valid indicates whether the value is a known member of the PrecheckStatus enum.
+func (e PrecheckStatus) Valid() bool {
+	switch e {
+	case PrecheckStatusFailed:
+		return true
+	case PrecheckStatusPassed:
+		return true
+	case PrecheckStatusWarning:
 		return true
 	default:
 		return false
@@ -141,6 +211,9 @@ type InternalIP = string
 
 // KubernetesVersion A Kubernetes minor version: one of the three the Kubernetes project maintains. Each node gets the latest patch release of it from pkgs.k8s.io.
 type KubernetesVersion string
+
+// LogLevel How a log line reads; for a check's result, how the check came out.
+type LogLevel string
 
 // NewCluster defines model for NewCluster.
 type NewCluster struct {
@@ -259,6 +332,73 @@ type NodeName = string
 // NodeRole A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
 type NodeRole string
 
+// PrecheckLogLine One line of a run's log, as streamPrecheckLogs sends it.
+type PrecheckLogLine struct {
+	// ID Increases with every line.
+	ID int64 `json:"id"`
+
+	// Level How a log line reads; for a check's result, how the check came out.
+	Level LogLevel `json:"level"`
+
+	// Message Examples: Memory: 1.9 GB.
+	Message string `json:"message"`
+
+	// NodeID The node the line is about; missing for lines about the whole run.
+	NodeID *openapi_types.UUID `json:"nodeId,omitempty"`
+	Time   time.Time           `json:"time"`
+}
+
+// PrecheckNodeResults defines model for PrecheckNodeResults.
+type PrecheckNodeResults struct {
+	NodeID openapi_types.UUID `json:"nodeId"`
+
+	// Results In the order the checks ran. They stop after the SSH login or root access check when either fails, since the others need both.
+	Results []PrecheckResult `json:"results"`
+}
+
+// PrecheckResult defines model for PrecheckResult.
+type PrecheckResult struct {
+	// Check Identifies the check.
+	//
+	// Examples: memory
+	Check string `json:"check"`
+
+	// Message What was found and, unless the check passed, what to do about it.
+	//
+	// Examples: 1.9 GB.
+	Message string `json:"message"`
+
+	// Status How a check came out. A warning lets setup go ahead but needs attention, or says what setup will change; a failure must be fixed first.
+	Status PrecheckStatus `json:"status"`
+
+	// Title Examples: Memory
+	Title string `json:"title"`
+}
+
+// PrecheckRun defines model for PrecheckRun.
+type PrecheckRun struct {
+	ClusterID openapi_types.UUID `json:"clusterId"`
+	CreatedAt time.Time          `json:"createdAt"`
+
+	// Error Why a failed run couldn't check the nodes.
+	Error      *string            `json:"error,omitempty"`
+	FinishedAt *time.Time         `json:"finishedAt,omitempty"`
+	ID         openapi_types.UUID `json:"id"`
+
+	// Nodes Each node's results once the run is done, control planes first.
+	Nodes     []PrecheckNodeResults `json:"nodes"`
+	StartedAt *time.Time            `json:"startedAt,omitempty"`
+
+	// Status Where a run is. A failed run couldn't check the nodes at all, as when Velrod's SSH key can't be read; problems found on the nodes are results of a done run instead.
+	Status PrecheckRunStatus `json:"status"`
+}
+
+// PrecheckRunStatus Where a run is. A failed run couldn't check the nodes at all, as when Velrod's SSH key can't be read; problems found on the nodes are results of a done run instead.
+type PrecheckRunStatus string
+
+// PrecheckStatus How a check came out. A warning lets setup go ahead but needs attention, or says what setup will change; a failure must be fixed first.
+type PrecheckStatus string
+
 // Problem An error, as RFC 9457 problem details.
 type Problem struct {
 	// Detail What went wrong in this particular request.
@@ -297,11 +437,23 @@ type SSHPort = int
 // Examples: root
 type SSHUser = string
 
+// ClusterID defines model for ClusterID.
+type ClusterID = openapi_types.UUID
+
 // BadRequest An error, as RFC 9457 problem details.
 type BadRequest = Problem
 
 // Conflict An error, as RFC 9457 problem details.
 type Conflict = Problem
+
+// NotFound An error, as RFC 9457 problem details.
+type NotFound = Problem
+
+// StreamPrecheckLogsParams defines parameters for StreamPrecheckLogs.
+type StreamPrecheckLogsParams struct {
+	// LastEventID The id of the last line received. An EventSource sends it when it reconnects, and the stream resumes after that line.
+	LastEventID *string `json:"Last-Event-ID,omitempty"`
+}
 
 // CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
 type CreateClusterJSONRequestBody = NewCluster
@@ -317,12 +469,24 @@ type ServerInterface interface {
 	// CreateCluster Create a cluster
 	// (POST /api/v1/clusters)
 	CreateCluster(w http.ResponseWriter, r *http.Request)
+	// GetCluster Get a cluster
+	// (GET /api/v1/clusters/{clusterId})
+	GetCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// StartPrecheck Check the cluster's nodes
+	// (POST /api/v1/clusters/{clusterId}/prechecks)
+	StartPrecheck(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// GetLatestPrecheck Get the latest check of the cluster's nodes
+	// (GET /api/v1/clusters/{clusterId}/prechecks/latest)
+	GetLatestPrecheck(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request)
 	// CreateNode Add a worker to a cluster
 	// (POST /api/v1/nodes)
 	CreateNode(w http.ResponseWriter, r *http.Request)
+	// StreamPrecheckLogs Follow a run's log live
+	// (GET /api/v1/prechecks/{runId}/logs)
+	StreamPrecheckLogs(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID, params StreamPrecheckLogsParams)
 	// GetSSHKey Get Velrod's public SSH key
 	// (GET /api/v1/ssh-key)
 	GetSSHKey(w http.ResponseWriter, r *http.Request)
@@ -371,6 +535,84 @@ func (siw *ServerInterfaceWrapper) CreateCluster(w http.ResponseWriter, r *http.
 	handler.ServeHTTP(w, r)
 }
 
+// GetCluster operation middleware
+func (siw *ServerInterfaceWrapper) GetCluster(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "clusterId" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "clusterId", r.PathValue("clusterId"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "clusterId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetCluster(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartPrecheck operation middleware
+func (siw *ServerInterfaceWrapper) StartPrecheck(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "clusterId" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "clusterId", r.PathValue("clusterId"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "clusterId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartPrecheck(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetLatestPrecheck operation middleware
+func (siw *ServerInterfaceWrapper) GetLatestPrecheck(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "clusterId" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "clusterId", r.PathValue("clusterId"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "clusterId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetLatestPrecheck(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListNodes operation middleware
 func (siw *ServerInterfaceWrapper) ListNodes(w http.ResponseWriter, r *http.Request) {
 
@@ -390,6 +632,56 @@ func (siw *ServerInterfaceWrapper) CreateNode(w http.ResponseWriter, r *http.Req
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateNode(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StreamPrecheckLogs operation middleware
+func (siw *ServerInterfaceWrapper) StreamPrecheckLogs(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "runId" -------------
+	var runID openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "runId", r.PathValue("runId"), &runID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "runId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StreamPrecheckLogsParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Last-Event-ID" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Last-Event-ID")]; found {
+		var LastEventID string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Last-Event-ID", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Last-Event-ID", valueList[0], &LastEventID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Last-Event-ID", Err: err})
+			return
+		}
+
+		params.LastEventID = &LastEventID
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StreamPrecheckLogs(w, r, runID, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -567,6 +859,10 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters", wrapper.CreateCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes", wrapper.ListNodes)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes", wrapper.CreateNode)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}", wrapper.GetCluster)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/prechecks", wrapper.StartPrecheck)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/prechecks/latest", wrapper.GetLatestPrecheck)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/prechecks/{runId}/logs", wrapper.StreamPrecheckLogs)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/ssh-key", wrapper.GetSSHKey)
 
 	return m
@@ -575,6 +871,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 type BadRequestApplicationProblemPlusJSONResponse Problem
 
 type ConflictApplicationProblemPlusJSONResponse Problem
+
+type NotFoundApplicationProblemPlusJSONResponse Problem
 
 type ListClustersRequestObject struct {
 }
@@ -651,6 +949,136 @@ func (response CreateCluster409ApplicationProblemPlusJSONResponse) VisitCreateCl
 	return err
 }
 
+type GetClusterRequestObject struct {
+	ClusterID ClusterID `json:"clusterId"`
+}
+
+type GetClusterResponseObject interface {
+	VisitGetClusterResponse(w http.ResponseWriter) error
+}
+
+type GetCluster200JSONResponse Cluster
+
+func (response GetCluster200JSONResponse) VisitGetClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCluster404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetCluster404ApplicationProblemPlusJSONResponse) VisitGetClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartPrecheckRequestObject struct {
+	ClusterID ClusterID `json:"clusterId"`
+}
+
+type StartPrecheckResponseObject interface {
+	VisitStartPrecheckResponse(w http.ResponseWriter) error
+}
+
+type StartPrecheck202JSONResponse PrecheckRun
+
+func (response StartPrecheck202JSONResponse) VisitStartPrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartPrecheck404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response StartPrecheck404ApplicationProblemPlusJSONResponse) VisitStartPrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartPrecheck409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response StartPrecheck409ApplicationProblemPlusJSONResponse) VisitStartPrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLatestPrecheckRequestObject struct {
+	ClusterID ClusterID `json:"clusterId"`
+}
+
+type GetLatestPrecheckResponseObject interface {
+	VisitGetLatestPrecheckResponse(w http.ResponseWriter) error
+}
+
+type GetLatestPrecheck200JSONResponse PrecheckRun
+
+func (response GetLatestPrecheck200JSONResponse) VisitGetLatestPrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLatestPrecheck404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetLatestPrecheck404ApplicationProblemPlusJSONResponse) VisitGetLatestPrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListNodesRequestObject struct {
 }
 
@@ -722,6 +1150,74 @@ func (response CreateNode409ApplicationProblemPlusJSONResponse) VisitCreateNodeR
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StreamPrecheckLogsRequestObject struct {
+	RunID  openapi_types.UUID `json:"runId"`
+	Params StreamPrecheckLogsParams
+}
+
+type StreamPrecheckLogsResponseObject interface {
+	VisitStreamPrecheckLogsResponse(w http.ResponseWriter) error
+}
+
+type StreamPrecheckLogs200TextEventStreamResponse struct {
+	Body          io.Reader
+	ContentLength int64
+}
+
+func (response StreamPrecheckLogs200TextEventStreamResponse) VisitStreamPrecheckLogsResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		// If w doesn't support flushing, fall back to io.Copy.
+		_, err := io.Copy(w, response.Body)
+		return err
+	}
+	// text/event-stream messages are typically small; use a
+	// modest buffer and flush after each chunk so clients see
+	// events immediately instead of waiting on OS buffering.
+	buf := make([]byte, 4096)
+	for {
+		n, err := response.Body.Read(buf)
+		if n > 0 {
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return writeErr
+			}
+			flusher.Flush()
+		}
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+type StreamPrecheckLogs404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response StreamPrecheckLogs404ApplicationProblemPlusJSONResponse) VisitStreamPrecheckLogsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -802,12 +1298,24 @@ type StrictServerInterface interface {
 	// CreateCluster Create a cluster
 	// (POST /api/v1/clusters)
 	CreateCluster(ctx context.Context, request CreateClusterRequestObject) (CreateClusterResponseObject, error)
+	// GetCluster Get a cluster
+	// (GET /api/v1/clusters/{clusterId})
+	GetCluster(ctx context.Context, request GetClusterRequestObject) (GetClusterResponseObject, error)
+	// StartPrecheck Check the cluster's nodes
+	// (POST /api/v1/clusters/{clusterId}/prechecks)
+	StartPrecheck(ctx context.Context, request StartPrecheckRequestObject) (StartPrecheckResponseObject, error)
+	// GetLatestPrecheck Get the latest check of the cluster's nodes
+	// (GET /api/v1/clusters/{clusterId}/prechecks/latest)
+	GetLatestPrecheck(ctx context.Context, request GetLatestPrecheckRequestObject) (GetLatestPrecheckResponseObject, error)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
 	// CreateNode Add a worker to a cluster
 	// (POST /api/v1/nodes)
 	CreateNode(ctx context.Context, request CreateNodeRequestObject) (CreateNodeResponseObject, error)
+	// StreamPrecheckLogs Follow a run's log live
+	// (GET /api/v1/prechecks/{runId}/logs)
+	StreamPrecheckLogs(ctx context.Context, request StreamPrecheckLogsRequestObject) (StreamPrecheckLogsResponseObject, error)
 	// GetSSHKey Get Velrod's public SSH key
 	// (GET /api/v1/ssh-key)
 	GetSSHKey(ctx context.Context, request GetSSHKeyRequestObject) (GetSSHKeyResponseObject, error)
@@ -916,6 +1424,84 @@ func (sh *strictHandler) CreateCluster(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// GetCluster operation middleware
+func (sh *strictHandler) GetCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request GetClusterRequestObject
+
+	request.ClusterID = clusterID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetCluster(ctx, request.(GetClusterRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetCluster")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetClusterResponseObject); ok {
+		if err := validResponse.VisitGetClusterResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartPrecheck operation middleware
+func (sh *strictHandler) StartPrecheck(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request StartPrecheckRequestObject
+
+	request.ClusterID = clusterID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.StartPrecheck(ctx, request.(StartPrecheckRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartPrecheck")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StartPrecheckResponseObject); ok {
+		if err := validResponse.VisitStartPrecheckResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetLatestPrecheck operation middleware
+func (sh *strictHandler) GetLatestPrecheck(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request GetLatestPrecheckRequestObject
+
+	request.ClusterID = clusterID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetLatestPrecheck(ctx, request.(GetLatestPrecheckRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetLatestPrecheck")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetLatestPrecheckResponseObject); ok {
+		if err := validResponse.VisitGetLatestPrecheckResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListNodes operation middleware
 func (sh *strictHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
 	var request ListNodesRequestObject
@@ -964,6 +1550,33 @@ func (sh *strictHandler) CreateNode(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CreateNodeResponseObject); ok {
 		if err := validResponse.VisitCreateNodeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StreamPrecheckLogs operation middleware
+func (sh *strictHandler) StreamPrecheckLogs(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID, params StreamPrecheckLogsParams) {
+	var request StreamPrecheckLogsRequestObject
+
+	request.RunID = runID
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.StreamPrecheckLogs(ctx, request.(StreamPrecheckLogsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StreamPrecheckLogs")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StreamPrecheckLogsResponseObject); ok {
+		if err := validResponse.VisitStreamPrecheckLogsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

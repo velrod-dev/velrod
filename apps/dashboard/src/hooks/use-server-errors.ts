@@ -65,5 +65,8 @@ export function useServerErrors(labels: Record<string, string>) {
     return unplaced
   }
 
-  return { errors, clear, show }
+  // Drops every message, like when removing a list item shifts the fields the errors were named after
+  const reset = () => setErrors({})
+
+  return { errors, clear, reset, show }
 }

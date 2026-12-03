@@ -21,7 +21,7 @@ type TextFieldProps = {
   id: string
   name: string
   label: string
-  hint: ReactNode
+  hint?: ReactNode
   // Shown when the browser's own constraints fail
   constraintMessage: string
   // Set when the server rejected the submitted value
@@ -50,13 +50,13 @@ export function TextField({
         {optional ? <span className="font-normal text-muted-foreground">(optional)</span> : null}
       </FieldLabel>
       {/* Hints sit above the input so autofill popups and on-screen keyboards don't cover them */}
-      <FieldDescription id={`${id}-hint`}>{hint}</FieldDescription>
+      {hint ? <FieldDescription id={`${id}-hint`}>{hint}</FieldDescription> : null}
       <Input
         {...inputProps}
         id={id}
         name={name}
         required={!optional}
-        aria-describedby={`${id}-hint`}
+        aria-describedby={hint ? `${id}-hint` : undefined}
         data-error={`${id}-error`}
         className="peer h-9 pointer-coarse:h-12"
         onInput={() => onEdit?.(name)}

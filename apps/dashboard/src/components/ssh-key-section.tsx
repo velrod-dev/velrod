@@ -1,3 +1,4 @@
+import { useId, type ReactNode } from 'react'
 import { useGetSSHKeySuspense } from '@/api/api.gen'
 import { CopyButton } from '@/components/copy-button'
 
@@ -8,19 +9,23 @@ const authorizeCommand = (publicKey: string) =>
   `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo ${shellQuote(publicKey)} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`
 
 // What a node needs before Velrod can log in: its public key in the SSH user's authorized_keys
-export function SSHKeySection() {
+export function SSHKeySection({
+  instructions = 'Velrod logs in with its own key. On the node, run this as the SSH user you enter below:',
+}: {
+  instructions?: ReactNode
+}) {
   const { data: key } = useGetSSHKeySuspense({ query: { select: (res) => res.data } })
   const command = authorizeCommand(key.publicKey)
+  // A page can show it more than once, like on two steps of a form
+  const headingId = useId()
 
   return (
-    <section aria-labelledby="ssh-key-heading" className="flex flex-col gap-3 rounded-lg border p-4">
+    <section aria-labelledby={headingId} className="flex flex-col gap-3 rounded-lg border p-4">
       <div className="flex flex-col gap-1">
-        <h3 id="ssh-key-heading" className="text-sm font-medium">
+        <h3 id={headingId} className="text-sm font-medium">
           Authorize Velrod's SSH key
         </h3>
-        <p className="text-sm text-muted-foreground">
-          Velrod logs in with its own key. On the node, run this as the SSH user you enter below:
-        </p>
+        <p className="text-sm text-muted-foreground">{instructions}</p>
       </div>
       <CodeBlock text={command} copyLabel="Copy command" />
       {/* The command is what most people need, so the raw key waits behind a disclosure */}

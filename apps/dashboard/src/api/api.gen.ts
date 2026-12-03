@@ -69,6 +69,14 @@ export interface MachineList {
   items: Machine[];
 }
 
+export interface SSHKey {
+  /** One line for an authorized_keys file. */
+  publicKey: string;
+  /** The SHA256 fingerprint, as `ssh-keygen -l` prints it, for checking that a machine has the right key. */
+  fingerprint: string;
+  createdAt: string;
+}
+
 export interface FieldError {
   /** The request body field, as named in this contract. */
   field: string;
@@ -823,3 +831,190 @@ export const useCreateMachine = <TError = ErrorType<BadRequestResponse | Conflic
       > => {
       return useMutation(getCreateMachineMutationOptions(options), queryClient);
     }
+
+export type getSSHKeyResponse200 = {
+  data: SSHKey
+  status: 200
+}
+
+export type getSSHKeyResponseSuccess = (getSSHKeyResponse200) & {
+  headers: Headers;
+};
+;
+
+export type getSSHKeyResponse = (getSSHKeyResponseSuccess)
+
+export const getGetSSHKeyUrl = () => {
+
+
+
+
+  return `/api/v1/ssh-key`
+}
+
+/**
+ * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * @summary Get Velrod's public SSH key
+ */
+export const getSSHKey = async ( options?: Parameters<typeof apiFetch>[1]): Promise<getSSHKeyResponse> => {
+
+  return apiFetch<getSSHKeyResponse>(getGetSSHKeyUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetSSHKeyQueryKey = () => {
+    return [
+    `/api/v1/ssh-key`
+    ] as const;
+    }
+
+
+export const getGetSSHKeyQueryOptions = <TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetSSHKeyQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getSSHKey>>> = ({ signal }) => getSSHKey({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetSSHKeyQueryResult = NonNullable<Awaited<ReturnType<typeof getSSHKey>>>
+export type GetSSHKeyQueryError = ErrorType<unknown>
+
+
+/**
+ * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * @summary Get Velrod's public SSH key
+ */
+export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getSSHKey>>,
+          TError,
+          Awaited<ReturnType<typeof getSSHKey>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * @summary Get Velrod's public SSH key
+ */
+export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getSSHKey>>,
+          TError,
+          Awaited<ReturnType<typeof getSSHKey>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * @summary Get Velrod's public SSH key
+ */
+export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * @summary Get Velrod's public SSH key
+ */
+export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetSSHKeyQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetSSHKeySuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetSSHKeyQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getSSHKey>>> = ({ signal }) => getSSHKey({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetSSHKeySuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getSSHKey>>>
+export type GetSSHKeySuspenseQueryError = ErrorType<unknown>
+
+
+/**
+ * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * @summary Get Velrod's public SSH key
+ */
+export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * @summary Get Velrod's public SSH key
+ */
+export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * @summary Get Velrod's public SSH key
+ */
+export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The public half of the key pair Velrod logs in to machines with. Add it to the `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
+ * @summary Get Velrod's public SSH key
+ */
+export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetSSHKeySuspenseQueryOptions(options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}

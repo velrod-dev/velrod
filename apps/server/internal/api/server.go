@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/darseen/velrod/apps/server/internal/machines"
+	"github.com/darseen/velrod/apps/server/internal/sshkeys"
 )
 
 const (
@@ -29,10 +30,16 @@ type MachineStore interface {
 	List(ctx context.Context) ([]machines.Machine, error)
 }
 
+// SSHKeyStore reads Velrod's own SSH key.
+type SSHKeyStore interface {
+	Get(ctx context.Context) (sshkeys.Key, error)
+}
+
 // server implements the operations of the OpenAPI contract.
 type server struct {
 	db       Pinger
 	machines MachineStore
+	sshKeys  SSHKeyStore
 }
 
 var _ StrictServerInterface = (*server)(nil)
@@ -106,6 +113,16 @@ func conflictField(err error) (FieldError, bool) {
 	return FieldError{}, false
 }
 
+// GetSSHKey returns the public half of Velrod's SSH key, for users to add to their machines.
+func (s *server) GetSSHKey(ctx context.Context, _ GetSSHKeyRequestObject) (GetSSHKeyResponseObject, error) {
+	// The api creates the key before it starts serving, so a missing key is a server error
+	k, err := s.sshKeys.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return GetSSHKey200JSONResponse{PublicKey: k.PublicKey, Fingerprint: k.Fingerprint, CreatedAt: k.CreatedAt.UTC()}, nil
+}
+
 func toAPIMachine(m machines.Machine) Machine {
 	return Machine{
 		ID:      m.ID,
@@ -129,8 +146,8 @@ func writeProblem(w http.ResponseWriter, p Problem) {
 }
 
 // NewHandler returns the HTTP handler with every operation of the contract registered.
-func NewHandler(db Pinger, machines MachineStore) http.Handler {
-	return newHandler(&server{db: db, machines: machines})
+func NewHandler(db Pinger, machines MachineStore, sshKeys SSHKeyStore) http.Handler {
+	return newHandler(&server{db: db, machines: machines, sshKeys: sshKeys})
 }
 
 func newHandler(impl StrictServerInterface) http.Handler {
@@ -149,12 +166,12 @@ func newHandler(impl StrictServerInterface) http.Handler {
 }
 
 // Serve listens on addr and serves the API until ctx is cancelled, then shuts down gracefully.
-func Serve(ctx context.Context, addr string, db Pinger, machines MachineStore) error {
+func Serve(ctx context.Context, addr string, db Pinger, machines MachineStore, sshKeys SSHKeyStore) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	return serve(ctx, ln, NewHandler(db, machines))
+	return serve(ctx, ln, NewHandler(db, machines, sshKeys))
 }
 
 func serve(ctx context.Context, ln net.Listener, handler http.Handler) error {

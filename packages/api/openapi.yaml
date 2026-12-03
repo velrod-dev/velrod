@@ -14,6 +14,8 @@ tags:
     description: Probes for process managers, container runtimes and load balancers.
   - name: machines
     description: Machines Velrod reaches over SSH, which become the nodes of its clusters.
+  - name: ssh-key
+    description: The SSH key pair Velrod logs in to machines with.
 
 paths:
   /healthz:
@@ -96,6 +98,23 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /api/v1/ssh-key:
+    get:
+      operationId: getSSHKey
+      tags: [ssh-key]
+      summary: Get Velrod's public SSH key
+      description: >-
+        The public half of the key pair Velrod logs in to machines with. Add it to the
+        `~/.ssh/authorized_keys` file of each machine's SSH user. Velrod creates the key the
+        first time the API starts, and its private half never leaves the server.
+      responses:
+        '200':
+          description: The public key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SSHKey'
+
 components:
   schemas:
     NewMachine:
@@ -156,6 +175,24 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Machine'
+
+    SSHKey:
+      type: object
+      required: [publicKey, fingerprint, createdAt]
+      properties:
+        publicKey:
+          type: string
+          description: One line for an authorized_keys file.
+          examples: [ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKBrp2yHUKy6Vn9eaWq4u9ttP2tv571MkuohmD/B7NFE velrod]
+        fingerprint:
+          type: string
+          description: >-
+            The SHA256 fingerprint, as `ssh-keygen -l` prints it, for checking that a machine
+            has the right key.
+          examples: ['SHA256:Dv8zkQzYvPvEAqAlRo21cTAB9gDw/EiZzMY3Rx53qx4']
+        createdAt:
+          type: string
+          format: date-time
 
     Problem:
       type: object

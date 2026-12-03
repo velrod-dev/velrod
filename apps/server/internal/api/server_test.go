@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/darseen/velrod/apps/server/internal/machines"
+	"github.com/darseen/velrod/apps/server/internal/sshkeys"
 )
 
 type fakePinger struct{ err error }
@@ -36,6 +37,13 @@ func (f *fakeStore) Create(_ context.Context, n machines.New) (machines.Machine,
 }
 
 func (f *fakeStore) List(context.Context) ([]machines.Machine, error) { return f.list, nil }
+
+type fakeKeys struct {
+	key sshkeys.Key
+	err error
+}
+
+func (f fakeKeys) Get(context.Context) (sshkeys.Key, error) { return f.key, f.err }
 
 func do(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -62,7 +70,7 @@ func decodeProblem(t *testing.T, rec *httptest.ResponseRecorder) Problem {
 
 func TestHealthz(t *testing.T) {
 	// Liveness must not depend on the database
-	rec := do(t, NewHandler(fakePinger{err: errors.New("down")}, &fakeStore{}), http.MethodGet, "/healthz", "")
+	rec := do(t, NewHandler(fakePinger{err: errors.New("down")}, &fakeStore{}, fakeKeys{}), http.MethodGet, "/healthz", "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -73,7 +81,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestHealthzRejectsOtherMethods(t *testing.T) {
-	rec := do(t, NewHandler(fakePinger{}, &fakeStore{}), http.MethodPost, "/healthz", "")
+	rec := do(t, NewHandler(fakePinger{}, &fakeStore{}, fakeKeys{}), http.MethodPost, "/healthz", "")
 
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
@@ -92,7 +100,7 @@ func TestReadyz(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := do(t, NewHandler(fakePinger{err: tt.pingErr}, &fakeStore{}), http.MethodGet, "/readyz", "")
+			rec := do(t, NewHandler(fakePinger{err: tt.pingErr}, &fakeStore{}, fakeKeys{}), http.MethodGet, "/readyz", "")
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
 			}
@@ -131,7 +139,7 @@ func TestListMachines(t *testing.T) {
 		{ID: uuid.New(), Name: "cp-1", Address: "10.0.0.1", SSHPort: 22, SSHUser: "root", CreatedAt: created},
 		{ID: uuid.New(), Name: "worker-1", Address: "10.0.0.2", SSHPort: 2222, SSHUser: "admin", CreatedAt: created},
 	}}
-	rec := do(t, NewHandler(fakePinger{}, store), http.MethodGet, "/api/v1/machines", "")
+	rec := do(t, NewHandler(fakePinger{}, store, fakeKeys{}), http.MethodGet, "/api/v1/machines", "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -156,7 +164,7 @@ func TestListMachines(t *testing.T) {
 }
 
 func TestListMachinesEmptyIsAnArray(t *testing.T) {
-	rec := do(t, NewHandler(fakePinger{}, &fakeStore{}), http.MethodGet, "/api/v1/machines", "")
+	rec := do(t, NewHandler(fakePinger{}, &fakeStore{}, fakeKeys{}), http.MethodGet, "/api/v1/machines", "")
 
 	if body := strings.TrimSpace(rec.Body.String()); body != `{"items":[]}` {
 		t.Fatalf("body = %s, want {\"items\":[]}", body)
@@ -165,7 +173,7 @@ func TestListMachinesEmptyIsAnArray(t *testing.T) {
 
 func TestCreateMachineDefaultsThePort(t *testing.T) {
 	store := &fakeStore{}
-	rec := do(t, NewHandler(fakePinger{}, store), http.MethodPost, "/api/v1/machines",
+	rec := do(t, NewHandler(fakePinger{}, store, fakeKeys{}), http.MethodPost, "/api/v1/machines",
 		`{"name":"cp-1","address":"10.0.0.1","sshUser":"root"}`)
 
 	if rec.Code != http.StatusCreated {
@@ -225,7 +233,7 @@ func TestCreateMachineErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := do(t, NewHandler(fakePinger{}, &fakeStore{createErr: tt.storeErr}), http.MethodPost, "/api/v1/machines", tt.body)
+			rec := do(t, NewHandler(fakePinger{}, &fakeStore{createErr: tt.storeErr}, fakeKeys{}), http.MethodPost, "/api/v1/machines", tt.body)
 
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tt.wantStatus, rec.Body.String())
@@ -247,6 +255,50 @@ func TestCreateMachineErrors(t *testing.T) {
 	}
 }
 
+func TestGetSSHKey(t *testing.T) {
+	// A server in UTC+3 must still answer in UTC
+	created := time.Date(2026, 12, 3, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
+	keys := fakeKeys{key: sshkeys.Key{
+		ID:          uuid.New(),
+		PublicKey:   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKBrp2yHUKy6Vn9eaWq4u9ttP2tv571MkuohmD/B7NFE velrod",
+		Fingerprint: "SHA256:Dv8zkQzYvPvEAqAlRo21cTAB9gDw/EiZzMY3Rx53qx4",
+		CreatedAt:   created,
+	}}
+	rec := do(t, NewHandler(fakePinger{}, &fakeStore{}, keys), http.MethodGet, "/api/v1/ssh-key", "")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"publicKey":   keys.key.PublicKey,
+		"fingerprint": keys.key.Fingerprint,
+		"createdAt":   "2026-12-03T07:00:00Z",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("body = %v, want exactly %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %v", k, got[k], v)
+		}
+	}
+}
+
+func TestGetSSHKeyFailureIsAGenericError(t *testing.T) {
+	rec := do(t, NewHandler(fakePinger{}, &fakeStore{}, fakeKeys{err: sshkeys.ErrNoKey}), http.MethodGet, "/api/v1/ssh-key", "")
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+	}
+	if p := decodeProblem(t, rec); p.Title != "Internal server error" {
+		t.Fatalf("problem = %+v, want the generic internal error", p)
+	}
+}
+
 func TestServeShutsDownWhenContextIsCancelled(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -254,7 +306,7 @@ func TestServeShutsDownWhenContextIsCancelled(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, ln, NewHandler(fakePinger{}, &fakeStore{})) }()
+	go func() { done <- serve(ctx, ln, NewHandler(fakePinger{}, &fakeStore{}, fakeKeys{})) }()
 
 	resp, err := http.Get("http://" + ln.Addr().String() + "/healthz")
 	if err != nil {

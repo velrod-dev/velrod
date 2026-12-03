@@ -76,6 +76,21 @@ type Problem struct {
 	Title string `json:"title"`
 }
 
+// SSHKey defines model for SSHKey.
+type SSHKey struct {
+	CreatedAt time.Time `json:"createdAt"`
+
+	// Fingerprint The SHA256 fingerprint, as `ssh-keygen -l` prints it, for checking that a machine has the right key.
+	//
+	// Examples: SHA256:Dv8zkQzYvPvEAqAlRo21cTAB9gDw/EiZzMY3Rx53qx4
+	Fingerprint string `json:"fingerprint"`
+
+	// PublicKey One line for an authorized_keys file.
+	//
+	// Examples: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKBrp2yHUKy6Vn9eaWq4u9ttP2tv571MkuohmD/B7NFE velrod
+	PublicKey string `json:"publicKey"`
+}
+
 // BadRequest An error, as RFC 9457 problem details.
 type BadRequest = Problem
 
@@ -93,6 +108,9 @@ type ServerInterface interface {
 	// CreateMachine Add a machine
 	// (POST /api/v1/machines)
 	CreateMachine(w http.ResponseWriter, r *http.Request)
+	// GetSSHKey Get Velrod's public SSH key
+	// (GET /api/v1/ssh-key)
+	GetSSHKey(w http.ResponseWriter, r *http.Request)
 	// GetLiveness Check that the process is up
 	// (GET /healthz)
 	GetLiveness(w http.ResponseWriter, r *http.Request)
@@ -129,6 +147,20 @@ func (siw *ServerInterfaceWrapper) CreateMachine(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateMachine(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSSHKey operation middleware
+func (siw *ServerInterfaceWrapper) GetSSHKey(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSSHKey(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -290,6 +322,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/readyz", wrapper.GetReadiness)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/machines", wrapper.ListMachines)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/machines", wrapper.CreateMachine)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/ssh-key", wrapper.GetSSHKey)
 
 	return m
 }
@@ -373,6 +406,27 @@ func (response CreateMachine409ApplicationProblemPlusJSONResponse) VisitCreateMa
 	return err
 }
 
+type GetSSHKeyRequestObject struct {
+}
+
+type GetSSHKeyResponseObject interface {
+	VisitGetSSHKeyResponse(w http.ResponseWriter) error
+}
+
+type GetSSHKey200JSONResponse SSHKey
+
+func (response GetSSHKey200JSONResponse) VisitGetSSHKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetLivenessRequestObject struct {
 }
 
@@ -428,6 +482,9 @@ type StrictServerInterface interface {
 	// CreateMachine Add a machine
 	// (POST /api/v1/machines)
 	CreateMachine(ctx context.Context, request CreateMachineRequestObject) (CreateMachineResponseObject, error)
+	// GetSSHKey Get Velrod's public SSH key
+	// (GET /api/v1/ssh-key)
+	GetSSHKey(ctx context.Context, request GetSSHKeyRequestObject) (GetSSHKeyResponseObject, error)
 	// GetLiveness Check that the process is up
 	// (GET /healthz)
 	GetLiveness(ctx context.Context, request GetLivenessRequestObject) (GetLivenessResponseObject, error)
@@ -526,6 +583,30 @@ func (sh *strictHandler) CreateMachine(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CreateMachineResponseObject); ok {
 		if err := validResponse.VisitCreateMachineResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSSHKey operation middleware
+func (sh *strictHandler) GetSSHKey(w http.ResponseWriter, r *http.Request) {
+	var request GetSSHKeyRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSSHKey(ctx, request.(GetSSHKeyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSSHKey")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSSHKeyResponseObject); ok {
+		if err := validResponse.VisitGetSSHKeyResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

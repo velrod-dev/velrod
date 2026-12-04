@@ -2,6 +2,7 @@ package precheck
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"sync"
@@ -129,17 +130,19 @@ func (s *Store) Latest(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 		return Run{}, err
 	}
 
-	rows, _ = s.pool.Query(ctx, `SELECT r.node_id, r.check_id, r.title, r.status, r.message
+	rows, _ = s.pool.Query(ctx, `SELECT r.node_id, r.check_id, r.title, r.status, r.message, r.fix
 		FROM precheck_results r JOIN nodes n ON n.id = r.node_id
 		WHERE r.run_id = $1 ORDER BY n.role = 'worker', n.created_at, n.id, r.position`, run.ID)
 	var nodeID uuid.UUID
 	var r Result
-	_, err = pgx.ForEachRow(rows, []any{&nodeID, &r.Check, &r.Title, &r.Status, &r.Message}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&nodeID, &r.Check, &r.Title, &r.Status, &r.Message, &r.Fix}, func() error {
 		if len(run.Nodes) == 0 || run.Nodes[len(run.Nodes)-1].NodeID != nodeID {
 			run.Nodes = append(run.Nodes, NodeResults{NodeID: nodeID})
 		}
 		last := &run.Nodes[len(run.Nodes)-1]
 		last.Results = append(last.Results, r)
+		// The next row scans into a fresh fix, rather than into the one this result keeps
+		r = Result{}
 		return nil
 	})
 	return run, err
@@ -218,12 +221,22 @@ func (s *Store) finish(ctx context.Context, job *river.Job[Args], reports []Node
 	var nodeIDs []uuid.UUID
 	var positions []int32
 	var checkIDs, titles, statuses, messages []string
+	var fixes []*string
 	for _, report := range reports {
 		for i, r := range report.Results {
 			nodeIDs = append(nodeIDs, report.NodeID)
 			positions = append(positions, int32(i))
 			checkIDs, titles = append(checkIDs, r.Check), append(titles, r.Title)
 			statuses, messages = append(statuses, string(r.Status)), append(messages, r.Message)
+			var fix *string
+			if r.Fix != nil {
+				b, err := json.Marshal(r.Fix)
+				if err != nil {
+					return err
+				}
+				fix = new(string(b))
+			}
+			fixes = append(fixes, fix)
 		}
 		if report.HostKey != nil {
 			if err := nodes.RecordHostKey(ctx, tx, report.NodeID, report.HostKey); err != nil {
@@ -232,12 +245,12 @@ func (s *Store) finish(ctx context.Context, job *river.Job[Args], reports []Node
 		}
 	}
 	// Joined with nodes, so a node deleted during the run is left out instead of failing the insert
-	if _, err := tx.Exec(ctx, `INSERT INTO precheck_results (run_id, node_id, position, check_id, title, status, message)
-		SELECT $1, r.node_id, r.position, r.check_id, r.title, r.status, r.message
-		FROM unnest($2::uuid[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[])
-			AS r (node_id, position, check_id, title, status, message)
+	if _, err := tx.Exec(ctx, `INSERT INTO precheck_results (run_id, node_id, position, check_id, title, status, message, fix)
+		SELECT $1, r.node_id, r.position, r.check_id, r.title, r.status, r.message, r.fix::jsonb
+		FROM unnest($2::uuid[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
+			AS r (node_id, position, check_id, title, status, message, fix)
 		JOIN nodes n ON n.id = r.node_id`,
-		job.Args.RunID, nodeIDs, positions, checkIDs, titles, statuses, messages); err != nil {
+		job.Args.RunID, nodeIDs, positions, checkIDs, titles, statuses, messages, fixes); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE precheck_runs SET status = 'done', finished_at = now() WHERE id = $1`, job.Args.RunID); err != nil {

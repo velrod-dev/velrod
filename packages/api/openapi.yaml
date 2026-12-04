@@ -559,6 +559,29 @@ components:
           type: string
           description: What was found and, unless the check passed, what to do about it.
           examples: [1.9 GB.]
+        fix:
+          $ref: '#/components/schemas/PrecheckFix'
+
+    PrecheckFix:
+      type: object
+      description: >-
+        What Velrod can run on the node, as root, to resolve a warning or failure, once a person
+        allows it. Results that are up to a person to fix have none.
+      required: [summary, commands, restart]
+      properties:
+        summary:
+          type: string
+          description: What the fix does, in a sentence.
+          examples: [Turns time sync on.]
+        commands:
+          type: array
+          description: Run in order, each as root, stopping at the first that fails.
+          items:
+            type: string
+          examples: [[timedatectl set-ntp true]]
+        restart:
+          type: boolean
+          description: Whether the server restarts after the commands, to finish the fix.
 
     PrecheckNodeResults:
       type: object

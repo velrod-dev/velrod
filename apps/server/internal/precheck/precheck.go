@@ -186,6 +186,8 @@ func checkIdentity(list []nodes.Node, probed []*facts, i int) Result {
 	const id, title = "identity", "Unique identity"
 	me := probed[i]
 	var shared, clones, sameMachineID, sameHostname []string
+	// Of two nodes that share one, the later gets the fix, so the control planes, which come first, keep theirs
+	var newMachineID, rename bool
 	for j, other := range probed {
 		if j == i || other == nil {
 			continue
@@ -210,9 +212,11 @@ func checkIdentity(list []nodes.Node, probed []*facts, i int) Result {
 		}
 		if me.machineID != "" && me.machineID == other.machineID {
 			sameMachineID = append(sameMachineID, name)
+			newMachineID = newMachineID || j < i
 		}
 		if me.hostname != "" && me.hostname == other.hostname {
 			sameHostname = append(sameHostname, name)
+			rename = rename || j < i
 		}
 	}
 
@@ -243,9 +247,36 @@ func checkIdentity(list []nodes.Node, probed []*facts, i int) Result {
 			"and tools that go by host name will mix the servers up.", me.hostname, joinAnd(sameHostname)))
 	}
 	if len(warnings) > 0 {
-		return result(id, title, Warning, "%s", strings.Join(warnings, " "))
+		return identityFix(result(id, title, Warning, "%s", strings.Join(warnings, " ")), list[i].Name, newMachineID, rename)
 	}
 	return result(id, title, Passed, "Its host name, MAC addresses, product UUID and machine ID differ from the other nodes'.")
+}
+
+// identityFix gives r the fix for a copied machine ID, a shared host name, or both. The new host name is the node's
+// name, a DNS label, so it's a valid one.
+func identityFix(r Result, name string, newMachineID, rename bool) Result {
+	var commands, does []string
+	if newMachineID {
+		commands = append(commands, "rm -f /etc/machine-id /run/machine-id /var/lib/dbus/machine-id", "systemd-machine-id-setup",
+			"ln -sf /etc/machine-id /var/lib/dbus/machine-id")
+		does = append(does, "gives this server a new machine ID")
+	}
+	if rename {
+		// Where /etc/hosts names the server on 127.0.1.1, as Debian's installer writes it, the name there changes too
+		commands = append(commands, "hostnamectl set-hostname "+shellQuote(name),
+			"sed -i -E "+shellQuote(`s/^(127\.0\.1\.1[[:space:]]+).*/\1`+name+"/")+" /etc/hosts")
+		does = append(does, "renames it "+name+", its node name")
+	}
+	if len(commands) == 0 {
+		return r
+	}
+	summary := strings.Join(does, " and ")
+	summary = strings.ToUpper(summary[:1]) + summary[1:]
+	if newMachineID {
+		// Services read the machine ID when they start, so they all pick up the new one
+		return r.withFix(summary+", then restarts it so every service uses the new ID.", true, commands...)
+	}
+	return r.withFix(summary+".", false, commands...)
 }
 
 // shellQuote single-quotes s for a POSIX shell.

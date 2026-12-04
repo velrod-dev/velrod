@@ -332,6 +332,22 @@ type NodeName = string
 // NodeRole A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
 type NodeRole string
 
+// PrecheckFix What Velrod can run on the node, as root, to resolve a warning or failure, once a person allows it. Results that are up to a person to fix have none.
+type PrecheckFix struct {
+	// Commands Run in order, each as root, stopping at the first that fails.
+	//
+	// Examples: ["timedatectl set-ntp true"]
+	Commands []string `json:"commands"`
+
+	// Restart Whether the server restarts after the commands, to finish the fix.
+	Restart bool `json:"restart"`
+
+	// Summary What the fix does, in a sentence.
+	//
+	// Examples: Turns time sync on.
+	Summary string `json:"summary"`
+}
+
 // PrecheckLogLine One line of a run's log, as streamPrecheckLogs sends it.
 type PrecheckLogLine struct {
 	// ID Increases with every line.
@@ -362,6 +378,9 @@ type PrecheckResult struct {
 	//
 	// Examples: memory
 	Check string `json:"check"`
+
+	// Fix What Velrod can run on the node, as root, to resolve a warning or failure, once a person allows it. Results that are up to a person to fix have none.
+	Fix *PrecheckFix `json:"fix,omitempty"`
 
 	// Message What was found and, unless the check passed, what to do about it.
 	//

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -63,6 +64,9 @@ func TestHealthyNodePassesEveryCheck(t *testing.T) {
 			}
 			if r.Title == "" || r.Message == "" {
 				t.Errorf("%s has no title or message", r.Check)
+			}
+			if r.Fix != nil {
+				t.Errorf("%s passed, but has a fix", r.Check)
 			}
 			ids = append(ids, r.Check)
 		}
@@ -204,7 +208,10 @@ func TestChecks(t *testing.T) {
 		}, Failed, "quay.io, for Cilium"},
 		{"clock ahead", "clock", func(_ *clusters.Cluster, _ *nodes.Node, _ *facts, offset *time.Duration) { *offset = 3 * time.Minute }, Warning, "3 minutes ahead of"},
 		{"clock behind", "clock", func(_ *clusters.Cluster, _ *nodes.Node, _ *facts, offset *time.Duration) { *offset = -45 * time.Second }, Warning, "45 seconds behind"},
-		{"no time sync", "clock", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.ntp = "no" }, Warning, "isn't synchronized"},
+		{"no time sync", "clock", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.ntp, f.ntpOn = "no", "no" }, Warning, "Time sync is off"},
+		{"time sync just turned off", "clock", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.ntpOn = "no" }, Warning, "Time sync is off"},
+		{"unknown time sync", "clock", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.ntp, f.ntpOn = "no", "" }, Warning, "isn't synchronized"},
+		{"time sync that can't sync", "clock", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.ntp = "no" }, Warning, "reach its time servers, on UDP port 123"},
 		{"ufw on a control plane", "firewall", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.firewalls = []string{"ufw"}
 		}, Warning, "ufw is active. Allow TCP 6443, TCP 10250 and UDP 8472"},
@@ -224,6 +231,59 @@ func TestChecks(t *testing.T) {
 			r := results[i]
 			if r.Status != tc.want || !strings.Contains(r.Message, tc.message) {
 				t.Errorf("%s: %s, %q; want %s, containing %q", tc.check, r.Status, r.Message, tc.want, tc.message)
+			}
+		})
+	}
+}
+
+func TestFixes(t *testing.T) {
+	cases := []struct {
+		name  string
+		check string
+		// change turns the healthy control plane into the case
+		change func(f *facts, offset *time.Duration)
+		// want is nil when the result is up to a person to fix
+		want *Fix
+	}{
+		{"interrupted install", "packages", func(f *facts, _ *time.Duration) { f.dpkgBroken = true }, &Fix{
+			Summary:  "Finishes the interrupted installation, keeping any config files changed on the server.",
+			Commands: []string{"DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold"},
+		}},
+		{"swap", "swap", func(f *facts, _ *time.Duration) { f.swapKB = 1 << 20 }, &Fix{
+			Summary: "Turns swap off now, and comments it out of /etc/fstab so it stays off after a restart, keeping a copy as /etc/fstab.velrod-bak.",
+			Commands: []string{"swapoff -a",
+				`sed -E -i.velrod-bak '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/# /' /etc/fstab`},
+		}},
+		{"time sync off, still synchronized", "clock", func(f *facts, _ *time.Duration) { f.ntpOn = "no" }, &Fix{
+			Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"},
+		}},
+		{"time sync off", "clock", func(f *facts, _ *time.Duration) { f.ntp, f.ntpOn = "no", "no" }, &Fix{
+			Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"},
+		}},
+		{"no time sync service", "clock", func(f *facts, _ *time.Duration) { f.ntp, f.ntpOn, f.canNTP = "no", "no", "no" }, &Fix{
+			Summary:  "Installs systemd-timesyncd and turns time sync on.",
+			Commands: []string{"apt-get update", "DEBIAN_FRONTEND=noninteractive apt-get install -y systemd-timesyncd", "timedatectl set-ntp true"},
+		}},
+		{"clock off with time sync off", "clock", func(f *facts, offset *time.Duration) { *offset, f.ntpOn = time.Hour, "no" }, &Fix{
+			Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"},
+		}},
+		// Time sync that's on can't be turned on: the server can't reach its time servers, or Velrod's clock is wrong
+		{"time sync on but unsynchronized", "clock", func(f *facts, _ *time.Duration) { f.ntp = "no" }, nil},
+		{"clock off with time sync on", "clock", func(_ *facts, offset *time.Duration) { *offset = time.Hour }, nil},
+		{"firewall", "firewall", func(f *facts, _ *time.Duration) { f.firewalls = []string{"ufw"} }, nil},
+		{"busy port", "ports", func(f *facts, _ *time.Duration) { f.tcp = append(f.tcp, listener{port: 6443}) }, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, offset := healthy(t), time.Second
+			tc.change(&f, &offset)
+			results := evaluate(testCluster(), controlPlane(), f, offset)
+			r := results[slices.IndexFunc(results, func(r Result) bool { return r.Check == tc.check })]
+			if r.Status == Passed {
+				t.Fatalf("%s passed: %q", tc.check, r.Message)
+			}
+			if !reflect.DeepEqual(r.Fix, tc.want) {
+				t.Errorf("fix = %+v, want %+v", r.Fix, tc.want)
 			}
 		})
 	}
@@ -278,6 +338,37 @@ func TestCheckIdentity(t *testing.T) {
 	a, b = base(1), base(2)
 	b.macs = a.macs
 	check([]*facts{a, b, nil, nil}, 0, Failed, "same MAC address 52:54:00:00:00:01 as b,", "give the virtual machine a new MAC address in the hypervisor.")
+
+	// Of two nodes with the same machine ID or host name, only the later gets the fix, named for itself
+	fix := func(probed []*facts, i int) *Fix {
+		t.Helper()
+		return checkIdentity(list, probed, i).Fix
+	}
+	newID := []string{"rm -f /etc/machine-id /run/machine-id /var/lib/dbus/machine-id", "systemd-machine-id-setup", "ln -sf /etc/machine-id /var/lib/dbus/machine-id"}
+	rename := []string{"hostnamectl set-hostname 'b'", `sed -i -E 's/^(127\.0\.1\.1[[:space:]]+).*/\1b/' /etc/hosts`}
+	a, b = base(1), base(2)
+	b.machineID = a.machineID
+	if got := fix([]*facts{a, b, nil, nil}, 0); got != nil {
+		t.Errorf("the earlier node has a fix: %+v", got)
+	}
+	if got, want := fix([]*facts{a, b, nil, nil}, 1), (&Fix{Summary: "Gives this server a new machine ID, then restarts it so every service uses the new ID.", Commands: newID, Restart: true}); !reflect.DeepEqual(got, want) {
+		t.Errorf("machine ID fix = %+v, want %+v", got, want)
+	}
+	b.machineID, b.hostname = base(2).machineID, a.hostname
+	if got, want := fix([]*facts{a, b, nil, nil}, 1), (&Fix{Summary: "Renames it b, its node name.", Commands: rename}); !reflect.DeepEqual(got, want) {
+		t.Errorf("host name fix = %+v, want %+v", got, want)
+	}
+	b.machineID = a.machineID
+	want := &Fix{Summary: "Gives this server a new machine ID and renames it b, its node name, then restarts it so every service uses the new ID.",
+		Commands: slices.Concat(newID, rename), Restart: true}
+	if got := fix([]*facts{a, b, nil, nil}, 1); !reflect.DeepEqual(got, want) {
+		t.Errorf("both fixes = %+v, want %+v", got, want)
+	}
+	// A clone with the same product UUID needs a new one first: regenerating the machine ID would copy it again
+	b.productUUID = a.productUUID
+	if got := fix([]*facts{a, b, nil, nil}, 1); got != nil {
+		t.Errorf("a clone has a fix: %+v", got)
+	}
 
 	// An empty product UUID, where the firmware has none, matches nothing
 	a, b = base(1), base(2)

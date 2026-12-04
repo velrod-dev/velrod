@@ -175,6 +175,7 @@ func TestGetLatestPrecheck(t *testing.T) {
 		CreatedAt: started, StartedAt: started, FinishedAt: started.Add(time.Second),
 		Nodes: []precheck.NodeResults{{NodeID: nodeID, Results: []precheck.Result{
 			{Check: "memory", Title: "Memory", Status: precheck.Warning, Message: "968 MB."},
+			{Check: "swap", Title: "Swap", Status: precheck.Warning, Message: "On.", Fix: &precheck.Fix{Summary: "Turns swap off.", Commands: []string{"swapoff -a"}}},
 		}}},
 	}
 	store := &fakeClusters{list: []clusters.Cluster{{ID: clusterID}, {ID: uuid.New()}}}
@@ -191,6 +192,16 @@ func TestGetLatestPrecheck(t *testing.T) {
 	if got.Status != PrecheckRunStatusDone || got.Error != nil || got.FinishedAt == nil || !got.FinishedAt.Equal(started.Add(time.Second)) ||
 		len(got.Nodes) != 1 || got.Nodes[0].NodeID != nodeID || got.Nodes[0].Results[0] != (PrecheckResult{Check: "memory", Title: "Memory", Status: PrecheckStatusWarning, Message: "968 MB."}) {
 		t.Errorf("run = %+v", got)
+	}
+	// A fix comes whole, restart included when it's false; a result without one has no fix at all
+	var raw struct {
+		Nodes []struct{ Results []map[string]json.RawMessage }
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if results := raw.Nodes[0].Results; results[0]["fix"] != nil || string(results[1]["fix"]) != `{"commands":["swapoff -a"],"restart":false,"summary":"Turns swap off."}` {
+		t.Errorf("fixes = %s and %s", results[0]["fix"], results[1]["fix"])
 	}
 
 	// A cluster that was never checked, and one that doesn't exist, are told apart

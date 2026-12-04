@@ -181,6 +181,9 @@ func toAPIRun(r precheck.Run) PrecheckRun {
 		results := make([]PrecheckResult, len(n.Results))
 		for j, res := range n.Results {
 			results[j] = PrecheckResult{Check: res.Check, Title: res.Title, Status: PrecheckStatus(res.Status), Message: res.Message}
+			if f := res.Fix; f != nil {
+				results[j].Fix = &PrecheckFix{Summary: f.Summary, Commands: f.Commands, Restart: f.Restart}
+			}
 		}
 		out.Nodes[i] = PrecheckNodeResults{NodeID: n.NodeID, Results: results}
 	}

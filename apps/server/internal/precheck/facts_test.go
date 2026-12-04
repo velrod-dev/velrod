@@ -36,7 +36,7 @@ func TestParseFacts(t *testing.T) {
 		{"default route", [2]any{f.defaultRoute, f.defaultSrc}, [2]any{true, netip.MustParseAddr("10.0.2.15")}},
 		{"modules", f.modules, map[string]bool{"br_netfilter": true, "overlay": true}},
 		{"kernel config source", f.kconfigSource, "/boot/config-6.12.118+deb13-cloud-amd64"},
-		{"ntp", f.ntp, "yes"},
+		{"ntp", [3]string{f.ntp, f.ntpOn, f.canNTP}, [3]string{"yes", "yes", "yes"}},
 		{"reach", f.reach, map[string]string{"pkgs.k8s.io": "ok"}},
 	}
 	for _, c := range checks {

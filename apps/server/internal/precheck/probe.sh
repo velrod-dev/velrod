@@ -76,6 +76,8 @@ done
 ufw status 2>/dev/null | grep -q '^Status: active' && say firewall ufw
 systemctl is-active --quiet firewalld 2>/dev/null && say firewall firewalld
 say ntp "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"
+say ntpon "$(timedatectl show -p NTP --value 2>/dev/null)"
+say canntp "$(timedatectl show -p CanNTP --value 2>/dev/null)"
 
 # In parallel, so one unreachable host doesn't hold up the rest
 for host in "$@"; do

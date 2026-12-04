@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -167,11 +168,12 @@ func TestWorkerStoresResultsAndHostKeys(t *testing.T) {
 		log(worker.ID, LevelError, "SSH login: refused")
 		return []NodeReport{
 			// Reported worker first: the stored results still list the control plane first
-			{NodeID: worker.ID, Results: []Result{{"login", "SSH login", Failed, "refused"}}},
+			{NodeID: worker.ID, Results: []Result{{Check: "login", Title: "SSH login", Status: Failed, Message: "refused"}}},
 			{NodeID: cp.ID, HostKey: presented, Results: []Result{
-				{"login", "SSH login", Passed, "Logged in."},
-				{"memory", "Memory", Warning, "Little."},
-				{"ports", "Ports", Failed, "Taken."},
+				{Check: "login", Title: "SSH login", Status: Passed, Message: "Logged in."},
+				result("swap", "Swap", Warning, "On.").withFix("Turns it off.", false, "swapoff -a"),
+				{Check: "ports", Title: "Ports", Status: Failed, Message: "Taken."},
+				result("identity", "Unique identity", Warning, "Cloned.").withFix("Renews it.", true, "systemd-machine-id-setup", "true"),
 			}},
 		}
 	}
@@ -198,11 +200,17 @@ func TestWorkerStoresResultsAndHostKeys(t *testing.T) {
 	for _, r := range latest.Nodes[0].Results {
 		checks = append(checks, string(r.Status)+" "+r.Check)
 	}
-	if strings.Join(checks, ", ") != "passed login, warning memory, failed ports" {
+	if strings.Join(checks, ", ") != "passed login, warning swap, failed ports, warning identity" {
 		t.Errorf("control plane results = %v, in the order they ran", checks)
 	}
-	if r := latest.Nodes[0].Results[2]; r.Title != "Ports" || r.Message != "Taken." {
-		t.Errorf("result = %+v", r)
+	results := latest.Nodes[0].Results
+	if r := results[2]; r.Title != "Ports" || r.Message != "Taken." || r.Fix != nil {
+		t.Errorf("result = %+v, want no fix", r)
+	}
+	// Each fix comes back as stored, its own and whole, between results without one
+	fixes := []*Fix{results[1].Fix, results[3].Fix}
+	if !reflect.DeepEqual(fixes, []*Fix{{Summary: "Turns it off.", Commands: []string{"swapoff -a"}}, {Summary: "Renews it.", Commands: []string{"systemd-machine-id-setup", "true"}, Restart: true}}) {
+		t.Errorf("fixes = %+v", fixes)
 	}
 
 	// The worker's own lines frame the checks' lines; the summary comes before the run is done
@@ -228,7 +236,7 @@ func TestWorkerStoresResultsAndHostKeys(t *testing.T) {
 		"run info Checking cp-1 and worker-1.",
 		"cp info Connecting.",
 		"worker error SSH login: refused",
-		"run error Finished: 1 passed, 1 warning and 2 failed.",
+		"run error Finished: 1 passed, 2 warnings and 2 failed.",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("log =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

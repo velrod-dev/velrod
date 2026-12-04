@@ -32,10 +32,29 @@ type Result struct {
 	Check, Title string
 	Status       Status
 	Message      string
+	// Fix is what Velrod can run to resolve a warning or failure; nil when it's up to a person
+	Fix *Fix
+}
+
+// Fix is what Velrod can run on a node, as root and only once a person allows it, to resolve a result.
+// It's kept with the result, so what runs is what the person saw.
+type Fix struct {
+	// Summary says what the fix does, in a sentence
+	Summary string `json:"summary"`
+	// Commands run in order, each as root, stopping at the first that fails
+	Commands []string `json:"commands"`
+	// Restart is whether the server restarts after the commands, to finish the fix
+	Restart bool `json:"restart"`
 }
 
 func result(check, title string, status Status, format string, args ...any) Result {
 	return Result{Check: check, Title: title, Status: status, Message: fmt.Sprintf(format, args...)}
+}
+
+// withFix returns r with the fix that resolves it.
+func (r Result) withFix(summary string, restart bool, commands ...string) Result {
+	r.Fix = &Fix{Summary: summary, Commands: commands, Restart: restart}
+	return r
 }
 
 // node is what the checks of one node look at.
@@ -116,7 +135,10 @@ func (n node) checkOS() Result {
 func (n node) checkPackages() Result {
 	const id, title = "packages", "Package manager"
 	if n.f.dpkgBroken {
-		return result(id, title, Failed, "A package installation on this server was interrupted. Finish it with dpkg --configure -a, then check again.")
+		// Without a terminal, dpkg can't ask about changed config files, so it keeps the server's own
+		return result(id, title, Failed, "A package installation on this server was interrupted. Finish it with dpkg --configure -a, then check again.").
+			withFix("Finishes the interrupted installation, keeping any config files changed on the server.", false,
+				"DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold")
 	}
 	return result(id, title, Passed, "Ready to install packages.")
 }
@@ -309,7 +331,11 @@ func (n node) checkDisk() Result {
 func (n node) checkSwap() Result {
 	const id, title = "swap", "Swap"
 	if n.f.swapKB > 0 {
-		return result(id, title, Warning, "Swap is on (%s). The kubelet won't start with swap by default, so setup turns it off and removes it from /etc/fstab.", formatKB(n.f.swapKB))
+		// Comments out each fstab entry whose type, the third field, is swap
+		return result(id, title, Warning, "Swap is on (%s). The kubelet won't start with swap by default, so setup turns it off and removes it from /etc/fstab.", formatKB(n.f.swapKB)).
+			withFix("Turns swap off now, and comments it out of /etc/fstab so it stays off after a restart, keeping a copy as /etc/fstab.velrod-bak.", false,
+				"swapoff -a",
+				`sed -E -i.velrod-bak '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/# /' /etc/fstab`)
 	}
 	return result(id, title, Passed, "Off.")
 }
@@ -570,18 +596,35 @@ const maxClockOffset = 30 * time.Second
 func (n node) checkClock() Result {
 	const id, title = "clock", "Clock"
 	offset := n.clockOffset
-	if offset.Abs() > maxClockOffset {
+	var r Result
+	switch {
+	case offset.Abs() > maxClockOffset:
 		direction := "ahead of"
 		if offset < 0 {
 			direction = "behind"
 		}
-		return result(id, title, Warning, "The clock is %s %s Velrod's. Nodes whose clocks disagree fail to verify each other's certificates, so turn on time sync, such as systemd-timesyncd.",
+		r = result(id, title, Warning, "The clock is %s %s Velrod's. Nodes whose clocks disagree fail to verify each other's certificates, so turn on time sync, such as systemd-timesyncd.",
 			formatDuration(offset.Abs()), direction)
+	// A clock just left without time sync still counts as synchronized until it drifts
+	case n.f.ntpOn == "no":
+		r = result(id, title, Warning, "Time sync is off, so the clock will drift from the other nodes'. Turn it on, with systemd-timesyncd for example.")
+	case n.f.ntp == "no" && n.f.ntpOn == "yes":
+		return result(id, title, Warning, "Time sync is on, but the clock hasn't synchronized with a time server, so it will drift from the other nodes'. "+
+			"Make sure the server can reach its time servers, on UDP port 123.")
+	case n.f.ntp == "no":
+		r = result(id, title, Warning, "The clock isn't synchronized with a time server, so it will drift from the other nodes'. Turn on time sync, such as systemd-timesyncd.")
+	default:
+		return result(id, title, Passed, "Within %s of Velrod's.", formatDuration(maxClockOffset))
 	}
-	if n.f.ntp == "no" {
-		return result(id, title, Warning, "The clock isn't synchronized with a time server, so it will drift from the other nodes'. Turn on time sync, such as systemd-timesyncd.")
+	// Only time sync that's off gets a fix: a synced clock far from Velrod's may be Velrod's that's wrong
+	switch {
+	case n.f.ntpOn != "no":
+		return r
+	case n.f.canNTP == "no":
+		return r.withFix("Installs systemd-timesyncd and turns time sync on.", false,
+			"apt-get update", "DEBIAN_FRONTEND=noninteractive apt-get install -y systemd-timesyncd", "timedatectl set-ntp true")
 	}
-	return result(id, title, Passed, "Within %s of Velrod's.", formatDuration(maxClockOffset))
+	return r.withFix("Turns time sync on.", false, "timedatectl set-ntp true")
 }
 
 func (n node) checkFirewall() Result {

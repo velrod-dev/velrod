@@ -39,8 +39,10 @@ type facts struct {
 	sockets       []string
 	dpkgBroken    bool
 	firewalls     []string
-	ntp           string
-	reach         map[string]string
+	// ntp says whether the clock is synchronized, ntpOn whether time sync is turned on, and canNTP
+	// whether a time sync service is installed to turn on; each is yes or no
+	ntp, ntpOn, canNTP string
+	reach              map[string]string
 }
 
 type disk struct {
@@ -173,6 +175,10 @@ func parseFacts(out []byte) facts {
 			f.firewalls = append(f.firewalls, value)
 		case "ntp":
 			f.ntp = value
+		case "ntpon":
+			f.ntpOn = value
+		case "canntp":
+			f.canNTP = value
 		case "reach":
 			if len(fields) == 2 {
 				f.reach[fields[0]] = fields[1]

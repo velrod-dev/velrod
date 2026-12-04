@@ -62,4 +62,6 @@ kconfig=CONFIG_EXT4_FS=y
 kconfig=CONFIG_PROC_FS=y
 kconfig=CONFIG_DEBUG_INFO_BTF=y
 ntp=yes
+ntpon=yes
+canntp=yes
 reach=pkgs.k8s.io ok

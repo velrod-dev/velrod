@@ -232,6 +232,12 @@ func TestChecks(t *testing.T) {
 		{"download blocked", "downloads", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.reach["registry.k8s.io"], f.reach["ghcr.io"] = "dns", "tcp"
 		}, Failed, "registry.k8s.io, for the Kubernetes images, doesn't resolve; ghcr.io, for Flannel, doesn't answer on port 443"},
+		{"slow lookups", "downloads", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.lookup["pkgs.k8s.io"], f.lookup["github.com"], f.lookup["ghcr.io"] = 5080*time.Millisecond, 1900*time.Millisecond, 10*time.Second
+		}, Warning, "but looking up pkgs.k8s.io and ghcr.io took up to 10 seconds"},
+		{"a slow lookup", "downloads", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.lookup["registry.k8s.io"] = 5080 * time.Millisecond
+		}, Warning, "but looking up registry.k8s.io took 5 seconds. That usually means"},
 		{"Cilium's registry", "downloads", func(c *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			c.CNI = clusters.CNICilium
 			delete(f.reach, "quay.io")

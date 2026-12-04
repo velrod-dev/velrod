@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // facts is what probe.sh found on a node.
@@ -48,6 +49,8 @@ type facts struct {
 	// whether a time sync service is installed to turn on; each is yes or no
 	ntp, ntpOn, canNTP string
 	reach              map[string]string
+	// lookup is how long each host took to look up
+	lookup map[string]time.Duration
 }
 
 type disk struct {
@@ -81,6 +84,7 @@ func parseFacts(out []byte) facts {
 		kconfig:     map[string]bool{},
 		packages:    map[string]string{},
 		reach:       map[string]string{},
+		lookup:      map[string]time.Duration{},
 	}
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
@@ -203,8 +207,11 @@ func parseFacts(out []byte) facts {
 		case "canntp":
 			f.canNTP = value
 		case "reach":
-			if len(fields) == 2 {
+			if len(fields) == 3 {
 				f.reach[fields[0]] = fields[1]
+				if ms, err := strconv.ParseInt(fields[2], 10, 64); err == nil {
+					f.lookup[fields[0]] = time.Duration(ms) * time.Millisecond
+				}
 			}
 		}
 	}

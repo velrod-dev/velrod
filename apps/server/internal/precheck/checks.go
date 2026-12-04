@@ -635,11 +635,18 @@ func downloads(c clusters.Cluster) []download {
 	return list
 }
 
+// A lookup this slow waited on a name server that didn't answer: the resolver gives each 5 seconds before asking again
+const slowLookup = 2 * time.Second
+
 func (n node) checkDownloads() Result {
 	const id, title = "downloads", "Internet access"
-	var problems, hosts []string
+	var problems, hosts, slow []string
+	var slowest time.Duration
 	for _, d := range downloads(n.cluster) {
 		hosts = append(hosts, d.host)
+		if took := n.f.lookup[d.host]; took >= slowLookup {
+			slow, slowest = append(slow, d.host), max(slowest, took)
+		}
 		switch n.f.reach[d.host] {
 		case "ok":
 		case "dns":
@@ -650,6 +657,15 @@ func (n node) checkDownloads() Result {
 	}
 	if len(problems) > 0 {
 		return result(id, title, Failed, "Setup can't download what it needs: %s. Check the server's DNS and outgoing firewall.", strings.Join(problems, "; "))
+	}
+	if len(slow) > 0 {
+		took := "took"
+		if len(slow) > 1 {
+			took = "took up to"
+		}
+		return result(id, title, Warning, "Reaches %s, but looking up %s %s %s. That usually means one of the server's name servers didn't answer "+
+			"and the lookup waited for it, as lookups during setup will too. Check the name servers in /etc/resolv.conf.",
+			joinAnd(hosts), joinAnd(slow), took, formatDuration(slowest))
 	}
 	return result(id, title, Passed, "Reaches %s.", joinAnd(hosts))
 }

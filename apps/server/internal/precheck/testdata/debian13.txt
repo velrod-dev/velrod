@@ -70,4 +70,4 @@ kconfig=CONFIG_DEBUG_INFO_BTF=y
 ntp=yes
 ntpon=yes
 canntp=yes
-reach=pkgs.k8s.io ok
+reach=pkgs.k8s.io ok 84

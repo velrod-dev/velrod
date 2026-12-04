@@ -93,16 +93,18 @@ say ntp "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"
 say ntpon "$(timedatectl show -p NTP --value 2>/dev/null)"
 say canntp "$(timedatectl show -p CanNTP --value 2>/dev/null)"
 
-# In parallel, so one unreachable host doesn't hold up the rest
+# In parallel, so one unreachable host doesn't hold up the rest. Each is looked up once, timed in milliseconds, and
+# connected to by address, so a slow lookup can't use up the connection's time limit
 for host in "$@"; do
   (
-    if ! getent ahostsv4 "$host" >/dev/null 2>&1; then
-      say reach "$host dns"
-    elif timeout 5 bash -c "exec 3<>/dev/tcp/$host/443" 2>/dev/null; then
-      say reach "$host ok"
-    else
-      say reach "$host tcp"
-    fi
+    start=${EPOCHREALTIME/./}
+    addrs=$(getent ahostsv4 "$host" 2>/dev/null | awk '$2 == "STREAM" { print $1 }')
+    took=$(((${EPOCHREALTIME/./} - start) / 1000))
+    [ -z "$addrs" ] && { say reach "$host dns $took"; exit; }
+    for addr in $(head -n 2 <<<"$addrs"); do
+      timeout 5 bash -c "exec 3<>/dev/tcp/$addr/443" 2>/dev/null && { say reach "$host ok $took"; exit; }
+    done
+    say reach "$host tcp $took"
   ) &
 done
 wait

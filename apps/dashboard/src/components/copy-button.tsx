@@ -33,8 +33,20 @@ async function writeToClipboard(text: string) {
   }
 }
 
-// The visible label is the button's accessible name, so it should say what gets copied
-export function CopyButton({ text, children, className }: { text: string; children: ReactNode; className?: string }) {
+// Says what gets copied: in its visible text, or with label for an icon-only button. text can be built on click.
+export function CopyButton({
+  text,
+  children,
+  label,
+  disabled,
+  className,
+}: {
+  text: string | (() => string)
+  children?: ReactNode
+  label?: string
+  disabled?: boolean
+  className?: string
+}) {
   const [outcome, setOutcome] = useState<Outcome>()
   const [message, setMessage] = useState('')
   const timer = useRef<number>(undefined)
@@ -67,7 +79,7 @@ export function CopyButton({ text, children, className }: { text: string; childr
   // Never disabled while showing feedback: copying again is harmless, and disabling would drop focus
   const copy = async () => {
     try {
-      await writeToClipboard(text)
+      await writeToClipboard(typeof text === 'function' ? text() : text)
       report(true)
     } catch {
       report(false)
@@ -81,7 +93,10 @@ export function CopyButton({ text, children, className }: { text: string; childr
       <Button
         type="button"
         variant="outline"
-        size="sm"
+        size={children ? 'sm' : 'icon'}
+        aria-label={children ? undefined : label}
+        title={children ? undefined : label}
+        disabled={disabled}
         onClick={copy}
         data-copied={outcome === 'copied' ? '' : undefined}
         data-failed={outcome === 'failed' ? '' : undefined}

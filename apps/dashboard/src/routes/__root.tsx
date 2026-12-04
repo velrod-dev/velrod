@@ -17,6 +17,7 @@ import { buttonVariants } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
+import { cn } from '@/lib/utils'
 
 interface RouterContext {
   queryClient: QueryClient
@@ -51,8 +52,16 @@ function usePageTitle() {
   })
 }
 
+// Only a page that loaded fills: its error and not-found screens keep the padded layout
+function useFillLayout() {
+  return useMatches({
+    select: (matches) => !!matches.at(-1)?.staticData.fill && matches.every((match) => match.status === 'success'),
+  })
+}
+
 function RootLayout() {
   const title = usePageTitle()
+  const fill = useFillLayout()
 
   return (
     <>
@@ -68,10 +77,12 @@ function RootLayout() {
         <SidebarProvider
           defaultOpen={sidebarDefaultOpen}
           style={{ '--sidebar-width': '13rem' } as CSSProperties}
+          // A filling page gets the viewport's height to share out, rather than growing the document
+          className={cn(fill && 'h-dvh')}
         >
           <AppSidebar />
-          <SidebarInset className="md:border md:shadow-none">
-            <main className="flex flex-1 flex-col">
+          <SidebarInset className={cn('md:border md:shadow-none', fill && 'overflow-clip')}>
+            <main className={cn('flex flex-1 flex-col', fill && 'min-h-0')}>
               <div className="flex h-11 shrink-0 items-center gap-2 border-b px-4">
                 {/* On phones the sidebar is a drawer, so its toggle lives here */}
                 <SidebarTrigger className="-ms-1.5 md:hidden" />
@@ -81,11 +92,17 @@ function RootLayout() {
                 </h1>
                 <ColorSchemeToggle className="ms-auto -me-1.5" />
               </div>
-              <div className="flex-1 px-4 py-5">
-                <div className="mx-auto w-full max-w-5xl">
+              {fill ? (
+                <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
                   <Outlet />
                 </div>
-              </div>
+              ) : (
+                <div className="flex-1 px-4 py-5">
+                  <div className="mx-auto w-full max-w-5xl">
+                    <Outlet />
+                  </div>
+                </div>
+              )}
             </main>
           </SidebarInset>
         </SidebarProvider>

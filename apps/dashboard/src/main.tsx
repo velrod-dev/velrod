@@ -24,6 +24,8 @@ declare module '@tanstack/react-router' {
   // Shown as the page's h1 in the panel header
   interface StaticDataRouteOption {
     title?: string
+    // The page fills the panel below the header, edge to edge, and scrolls its own parts
+    fill?: boolean
   }
 }
 

@@ -31,14 +31,19 @@ type facts struct {
 	defaultSrc   netip.Addr
 	tcp, udp     []listener
 
-	modules       map[string]bool
-	kconfigSource string
-	kconfig       map[string]bool
-	k8sFiles      []string
-	packages      map[string]string
-	sockets       []string
-	dpkgBroken    bool
-	firewalls     []string
+	// modules are available, loaded are loaded now, and bootModules load at boot or are built in
+	modules, loaded, bootModules map[string]bool
+	// fstabSwap is whether /etc/fstab turns swap on at boot
+	fstabSwap bool
+	// sysctl holds kernel parameters now, and sysctlBoot what systemd-sysctl sets them to at boot; empty if unknown
+	sysctl, sysctlBoot map[string]string
+	kconfigSource      string
+	kconfig            map[string]bool
+	k8sFiles           []string
+	packages           map[string]string
+	sockets            []string
+	dpkgBroken         bool
+	firewalls          []string
 	// ntp says whether the clock is synchronized, ntpOn whether time sync is turned on, and canNTP
 	// whether a time sync service is installed to turn on; each is yes or no
 	ntp, ntpOn, canNTP string
@@ -68,10 +73,14 @@ type listener struct {
 // parseFacts reads probe.sh's key=value lines; lines it doesn't know are skipped.
 func parseFacts(out []byte) facts {
 	f := facts{
-		modules:  map[string]bool{},
-		kconfig:  map[string]bool{},
-		packages: map[string]string{},
-		reach:    map[string]string{},
+		modules:     map[string]bool{},
+		loaded:      map[string]bool{},
+		bootModules: map[string]bool{},
+		sysctl:      map[string]string{},
+		sysctlBoot:  map[string]string{},
+		kconfig:     map[string]bool{},
+		packages:    map[string]string{},
+		reach:       map[string]string{},
 	}
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
@@ -153,6 +162,20 @@ func parseFacts(out []byte) facts {
 			}
 		case "module":
 			f.modules[value] = true
+		case "loaded":
+			f.loaded[value] = true
+		case "bootmodule":
+			f.bootModules[value] = true
+		case "fstabswap":
+			f.fstabSwap = true
+		case "sysctl", "sysctlboot":
+			// The value may be empty: a parameter that doesn't exist, or isn't set at boot
+			name, v, _ := strings.Cut(value, " ")
+			if key == "sysctl" {
+				f.sysctl[name] = v
+			} else {
+				f.sysctlBoot[name] = v
+			}
 		case "kconfig.source":
 			f.kconfigSource = value
 		case "kconfig":

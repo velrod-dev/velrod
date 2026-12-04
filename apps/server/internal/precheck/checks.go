@@ -74,7 +74,7 @@ func evaluate(c clusters.Cluster, nd nodes.Node, f facts, clockOffset time.Durat
 	return []Result{
 		n.checkMachine(), n.checkOS(), n.checkPackages(), n.checkArch(), n.checkKernel(),
 		n.checkKernelFeatures(), n.checkCgroups(), n.checkModules(), n.checkCPUs(), n.checkMemory(),
-		n.checkDisk(), n.checkSwap(), n.checkExistingKubernetes(), n.checkRuntime(), n.checkPorts(),
+		n.checkDisk(), n.checkSwap(), n.checkForwarding(), n.checkExistingKubernetes(), n.checkRuntime(), n.checkPorts(),
 		n.checkAddress(), n.checkNetworks(), n.checkDownloads(), n.checkClock(), n.checkFirewall(),
 	}
 }
@@ -265,16 +265,51 @@ func (n node) runtimeName() string {
 	return "containerd"
 }
 
+// Velrod's own files for what Flannel needs from the kernel, so it can tell what it wrote
+const (
+	brNetfilterModulesFile = "/etc/modules-load.d/velrod-br-netfilter.conf"
+	bridgeSysctlFile       = "/etc/sysctl.d/99-velrod-bridge.conf"
+)
+
+// bridgeParams are what br_netfilter adds: whether iptables sees traffic crossing a bridge, as between Pods on a node
+var bridgeParams = []string{"net.bridge.bridge-nf-call-iptables", "net.bridge.bridge-nf-call-ip6tables"}
+
 func (n node) checkModules() Result {
 	const id, title = "modules", "Kernel modules"
-	if n.cluster.CNI == clusters.CNIFlannel && !n.f.modules["br_netfilter"] {
+	flannel := n.cluster.CNI == clusters.CNIFlannel
+	if flannel && !n.f.modules["br_netfilter"] {
 		return result(id, title, Failed, "The br_netfilter module isn't available, and Flannel doesn't start without it. Install your distribution's standard kernel modules.")
+	}
+	if flannel {
+		// Flannel needs br_netfilter loaded for good, with iptables seeing bridged traffic, which the module's default is
+		var problems []string
+		switch {
+		case !n.f.loaded["br_netfilter"]:
+			problems = append(problems, "br_netfilter isn't loaded, and Flannel won't start without it.")
+		case !n.f.bootModules["br_netfilter"]:
+			problems = append(problems, "br_netfilter is loaded, but nothing loads it at boot, so Flannel would stop working after a restart.")
+		}
+		for _, p := range bridgeParams {
+			if n.f.sysctl[p] == "0" || n.f.sysctlBoot[p] == "0" {
+				problems = append(problems, fmt.Sprintf("%s is 0, so iptables doesn't see traffic between Pods on the same node, and Services don't work for it.", p))
+				break
+			}
+		}
+		if len(problems) > 0 {
+			r := result(id, title, Failed, "%s", strings.Join(problems, " "))
+			return r.withFix(fmt.Sprintf("Loads br_netfilter now and at every boot, and lets iptables see bridged traffic, in files of Velrod's: %s and %s.",
+				brNetfilterModulesFile, bridgeSysctlFile), false,
+				"modprobe br_netfilter",
+				`printf '%s\n' '# Written by Velrod: Flannel needs br_netfilter.' br_netfilter > `+brNetfilterModulesFile,
+				`printf '%s\n' '# Written by Velrod: iptables sees bridged traffic, which kube-proxy needs.' '`+bridgeParams[0]+` = 1' '`+bridgeParams[1]+` = 1' > `+bridgeSysctlFile,
+				"sysctl -p "+bridgeSysctlFile)
+		}
 	}
 	if !n.f.modules["overlay"] {
 		return result(id, title, Warning, "The overlay module isn't available, and %s stores container images with it. Install your distribution's standard kernel modules.", n.runtimeName())
 	}
-	if n.cluster.CNI == clusters.CNIFlannel {
-		return result(id, title, Passed, "br_netfilter and overlay are available.")
+	if flannel {
+		return result(id, title, Passed, "br_netfilter is loaded, now and at every boot, and overlay is available.")
 	}
 	return result(id, title, Passed, "overlay is available.")
 }
@@ -330,14 +365,43 @@ func (n node) checkDisk() Result {
 
 func (n node) checkSwap() Result {
 	const id, title = "swap", "Swap"
-	if n.f.swapKB > 0 {
-		// Comments out each fstab entry whose type, the third field, is swap
-		return result(id, title, Warning, "Swap is on (%s). The kubelet won't start with swap by default, so setup turns it off and removes it from /etc/fstab.", formatKB(n.f.swapKB)).
-			withFix("Turns swap off now, and comments it out of /etc/fstab so it stays off after a restart, keeping a copy as /etc/fstab.velrod-bak.", false,
-				"swapoff -a",
-				`sed -E -i.velrod-bak '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/# /' /etc/fstab`)
+	var r Result
+	switch {
+	case n.f.swapKB > 0:
+		r = result(id, title, Failed, "Swap is on (%s), and the kubelet won't start with swap on. Turn it off, and comment it out of /etc/fstab so it stays off after a restart.",
+			formatKB(n.f.swapKB))
+	case n.f.fstabSwap:
+		r = result(id, title, Failed, "Swap is off, but /etc/fstab turns it on again at the next restart, and the kubelet won't start with it. Comment it out of /etc/fstab.")
+	default:
+		return result(id, title, Passed, "Off, and /etc/fstab doesn't turn it on.")
 	}
-	return result(id, title, Passed, "Off.")
+	// Comments out each fstab entry whose type, the third field, is swap
+	return r.withFix("Turns swap off now, and comments it out of /etc/fstab so it stays off after a restart, keeping a copy as /etc/fstab.velrod-bak.", false,
+		"swapoff -a",
+		`sed -E -i.velrod-bak '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/# /' /etc/fstab`)
+}
+
+// Velrod's own file for IPv4 forwarding; 99, so it comes after the distribution's files
+const forwardingSysctlFile = "/etc/sysctl.d/99-velrod-ip-forward.conf"
+
+func (n node) checkForwarding() Result {
+	const id, title = "forwarding", "IPv4 forwarding"
+	var r Result
+	switch now, boot := n.f.sysctl["net.ipv4.ip_forward"], n.f.sysctlBoot["net.ipv4.ip_forward"]; {
+	case now == "":
+		return result(id, title, Warning, "Couldn't read whether IPv4 forwarding is on.")
+	case now != "1":
+		// kubeadm's preflight check FileContent--proc-sys-net-ipv4-ip_forward
+		r = result(id, title, Failed, "IPv4 forwarding is off. kubeadm won't set up a node without it, and Pods couldn't reach beyond their node.")
+	case boot != "1":
+		r = result(id, title, Failed, "IPv4 forwarding is on, but nothing turns it on at boot, so it would be off after a restart. "+
+			"Something turned it on since the server started, as Docker does.")
+	default:
+		return result(id, title, Passed, "On, now and at every boot.")
+	}
+	return r.withFix("Turns IPv4 forwarding on, now and at every boot, in a file of Velrod's: "+forwardingSysctlFile+".", false,
+		`printf '%s\n' '# Written by Velrod: Kubernetes needs IPv4 forwarding.' 'net.ipv4.ip_forward = 1' > `+forwardingSysctlFile,
+		"sysctl -p "+forwardingSysctlFile)
 }
 
 var minorVersion = regexp.MustCompile(`^(\d+\.\d+)`)

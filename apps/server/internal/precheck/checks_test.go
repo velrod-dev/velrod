@@ -37,6 +37,12 @@ func healthy(t *testing.T) facts {
 	t.Helper()
 	f := probeOutput(t)
 	f.addrs[1].dynamic = false
+	// Set up for Kubernetes: br_netfilter loaded for good, IPv4 forwarding on for good, bridged traffic through iptables
+	f.loaded["br_netfilter"], f.bootModules["br_netfilter"] = true, true
+	f.sysctl["net.ipv4.ip_forward"], f.sysctlBoot["net.ipv4.ip_forward"] = "1", "1"
+	for _, p := range bridgeParams {
+		f.sysctl[p] = "1"
+	}
 	for _, d := range slices.Concat(downloads(testCluster()), downloads(clusters.Cluster{ContainerRuntime: clusters.RuntimeCRIO, CNI: clusters.CNICilium})) {
 		f.reach[d.host] = "ok"
 	}
@@ -141,7 +147,31 @@ func TestChecks(t *testing.T) {
 		{"small disk", "disk", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.disk = disk{sizeKB: 8 << 20, availKB: 3 << 20, mount: "/var"}
 		}, Warning, "Only 3.0 GB is free on the disk holding /var"},
-		{"swap", "swap", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.swapKB = 2 << 20 }, Warning, "Swap is on (2.0 GB)"},
+		{"swap", "swap", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.swapKB = 2 << 20 }, Failed, "Swap is on (2.0 GB), and the kubelet won't start"},
+		{"swap at the next boot", "swap", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.fstabSwap = true }, Failed, "/etc/fstab turns it on again"},
+		{"forwarding off", "forwarding", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.sysctl["net.ipv4.ip_forward"] = "0"
+		}, Failed, "IPv4 forwarding is off. kubeadm won't"},
+		{"forwarding off after a restart", "forwarding", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.sysctlBoot["net.ipv4.ip_forward"] = ""
+		}, Failed, "nothing turns it on at boot"},
+		{"forwarding set off at boot", "forwarding", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.sysctlBoot["net.ipv4.ip_forward"] = "0"
+		}, Failed, "nothing turns it on at boot"},
+		{"forwarding unknown", "forwarding", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.sysctl["net.ipv4.ip_forward"] = ""
+		}, Warning, "Couldn't read"},
+		{"br_netfilter not loaded", "modules", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.loaded["br_netfilter"] = false }, Failed, "br_netfilter isn't loaded"},
+		{"br_netfilter not at boot", "modules", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.bootModules["br_netfilter"] = false
+		}, Failed, "nothing loads it at boot"},
+		{"bridged traffic hidden from iptables", "modules", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.sysctlBoot["net.bridge.bridge-nf-call-iptables"] = "0"
+		}, Failed, "net.bridge.bridge-nf-call-iptables is 0"},
+		// Cilium needs none of it
+		{"Cilium without br_netfilter", "modules", func(c *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			c.CNI, f.loaded["br_netfilter"], f.bootModules["br_netfilter"] = clusters.CNICilium, false, false
+		}, Passed, "overlay is available."},
 		{"Kubernetes set up before", "existing-kubernetes", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.k8sFiles = []string{"/etc/kubernetes/kubelet.conf", "/var/lib/etcd"}
 		}, Failed, "found /etc/kubernetes/kubelet.conf and 1 more"},
@@ -254,6 +284,30 @@ func TestFixes(t *testing.T) {
 			Commands: []string{"swapoff -a",
 				`sed -E -i.velrod-bak '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/# /' /etc/fstab`},
 		}},
+		{"swap only at the next boot", "swap", func(f *facts, _ *time.Duration) { f.fstabSwap = true }, &Fix{
+			Summary: "Turns swap off now, and comments it out of /etc/fstab so it stays off after a restart, keeping a copy as /etc/fstab.velrod-bak.",
+			Commands: []string{"swapoff -a",
+				`sed -E -i.velrod-bak '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/# /' /etc/fstab`},
+		}},
+		{"forwarding off", "forwarding", func(f *facts, _ *time.Duration) { f.sysctl["net.ipv4.ip_forward"] = "0" }, &Fix{
+			Summary: "Turns IPv4 forwarding on, now and at every boot, in a file of Velrod's: /etc/sysctl.d/99-velrod-ip-forward.conf.",
+			Commands: []string{
+				`printf '%s\n' '# Written by Velrod: Kubernetes needs IPv4 forwarding.' 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/99-velrod-ip-forward.conf`,
+				"sysctl -p /etc/sysctl.d/99-velrod-ip-forward.conf",
+			},
+		}},
+		{"br_netfilter not at boot", "modules", func(f *facts, _ *time.Duration) { f.bootModules["br_netfilter"] = false }, &Fix{
+			Summary: "Loads br_netfilter now and at every boot, and lets iptables see bridged traffic, in files of Velrod's: " +
+				"/etc/modules-load.d/velrod-br-netfilter.conf and /etc/sysctl.d/99-velrod-bridge.conf.",
+			Commands: []string{
+				"modprobe br_netfilter",
+				`printf '%s\n' '# Written by Velrod: Flannel needs br_netfilter.' br_netfilter > /etc/modules-load.d/velrod-br-netfilter.conf`,
+				`printf '%s\n' '# Written by Velrod: iptables sees bridged traffic, which kube-proxy needs.' 'net.bridge.bridge-nf-call-iptables = 1' 'net.bridge.bridge-nf-call-ip6tables = 1' > /etc/sysctl.d/99-velrod-bridge.conf`,
+				"sysctl -p /etc/sysctl.d/99-velrod-bridge.conf",
+			},
+		}},
+		// A module that isn't there can't be loaded: it's up to a person
+		{"br_netfilter missing", "modules", func(f *facts, _ *time.Duration) { f.modules["br_netfilter"] = false }, nil},
 		{"time sync off, still synchronized", "clock", func(f *facts, _ *time.Duration) { f.ntpOn = "no" }, &Fix{
 			Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"},
 		}},

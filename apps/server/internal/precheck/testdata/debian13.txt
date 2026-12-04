@@ -38,6 +38,12 @@ udp=0.0.0.0:5355 users:(("systemd-resolve",pid=370,fd=11))
 udp=[::]:5355 users:(("systemd-resolve",pid=370,fd=13))
 module=br_netfilter
 module=overlay
+sysctl=net.ipv4.ip_forward 0
+sysctlboot=net.ipv4.ip_forward 
+sysctl=net.bridge.bridge-nf-call-iptables 
+sysctlboot=net.bridge.bridge-nf-call-iptables 
+sysctl=net.bridge.bridge-nf-call-ip6tables 
+sysctlboot=net.bridge.bridge-nf-call-ip6tables 
 kconfig.source=/boot/config-6.12.118+deb13-cloud-amd64
 kconfig=CONFIG_BPF=y
 kconfig=CONFIG_BPF_SYSCALL=y

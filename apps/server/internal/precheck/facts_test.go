@@ -35,6 +35,13 @@ func TestParseFacts(t *testing.T) {
 		{"macs", f.macs, []nic{{"ens3", "52:54:00:12:34:56"}}},
 		{"default route", [2]any{f.defaultRoute, f.defaultSrc}, [2]any{true, netip.MustParseAddr("10.0.2.15")}},
 		{"modules", f.modules, map[string]bool{"br_netfilter": true, "overlay": true}},
+		{"loaded and at boot", [2]map[string]bool{f.loaded, f.bootModules}, [2]map[string]bool{{}, {}}},
+		{"swap in fstab", f.fstabSwap, false},
+		// A parameter that doesn't exist yet, or isn't set at boot, is empty
+		{"sysctl", [2]map[string]string{f.sysctl, f.sysctlBoot}, [2]map[string]string{
+			{"net.ipv4.ip_forward": "0", "net.bridge.bridge-nf-call-iptables": "", "net.bridge.bridge-nf-call-ip6tables": ""},
+			{"net.ipv4.ip_forward": "", "net.bridge.bridge-nf-call-iptables": "", "net.bridge.bridge-nf-call-ip6tables": ""},
+		}},
 		{"kernel config source", f.kconfigSource, "/boot/config-6.12.118+deb13-cloud-amd64"},
 		{"ntp", [3]string{f.ntp, f.ntpOn, f.canNTP}, [3]string{"yes", "yes", "yes"}},
 		{"reach", f.reach, map[string]string{"pkgs.k8s.io": "ok"}},

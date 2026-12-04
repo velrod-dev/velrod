@@ -14,8 +14,8 @@
 
 - **Guided cluster creation**: Five steps for the cluster, its network, the control plane and the workers, with a review before anything is saved. Choose Kubernetes 1.37, 1.36 or 1.35, containerd or CRI-O, and Flannel or Cilium.
 - **Checks before anything is saved**: Velrod catches Pod and Service networks that overlap or are too small, nodes inside them, repeated names and servers that belong to another cluster, and shows each problem on the field it belongs to.
-- **Node checks over SSH**: Creating a cluster starts checking every node for anything that would make setup fail: SSH access and sudo, the system and kernel, cgroups, CPUs, memory and disk, leftovers from an earlier install, conflicting packages, busy ports, overlapping networks, internet access, clocks and cloned servers. Results come in as they're found, in a live log you can filter, copy and download, and the checks change nothing on the nodes.
-- **Fixes for what the checks find**: Resolve issues lists every warning and failure by node. For the ones Velrod can fix, like swap that's on, time sync that's off, an interrupted package install, or a machine ID and host name copied from a cloned server, it shows the exact commands. Pick the fixes and confirm their commands, and Velrod runs them as root over SSH, restarts a node when a fix needs it, then checks every node again.
+- **Node checks over SSH**: Creating a cluster starts checking every node for anything that would make setup fail: SSH access and sudo, the system and kernel, cgroups, CPUs, memory and disk, swap, IPv4 forwarding and the kernel modules the network add-on needs, now and after a restart, leftovers from an earlier install, conflicting packages, busy ports, overlapping networks, internet access, clocks and cloned servers. Results come in as they're found, in a live log you can filter, copy and download, and the checks change nothing on the nodes.
+- **Fixes for what the checks find**: Resolve issues lists every warning and failure by node. For the ones Velrod can fix, like swap that's on, IPv4 forwarding that's off, br_netfilter that isn't loaded at boot, time sync that's off, an interrupted package install, or a machine ID and host name copied from a cloned server, it shows the exact commands. Pick the fixes and confirm their commands, and Velrod runs them as root over SSH, restarts a node when a fix needs it, then checks every node again.
 - **Nodes across clusters**: See every node with its cluster and role, and add a worker to an existing cluster in three steps, with a review before it's saved.
 - **Its own SSH key**: Velrod creates an Ed25519 key on first start and stores it encrypted. The dashboard shows the one command that authorizes it on a server, for root or a user with passwordless sudo.
 - **API**: Everything the dashboard does goes through a REST API described by an OpenAPI contract.
@@ -36,8 +36,8 @@
 
 <div align="center">
   <h3> Cluster </h3>
-  <img src="./.github/images/cluster-checks.png" alt="A cluster's node checks: the two nodes that need fixing, named in the status row beside the Resolve issues button, above a log of every result that fills the page" width="100%"/>
-  <img src="./.github/images/resolve-issues.png" alt="The Resolve issues dialog at a worker, with an interrupted package install, swap and time sync, each with a picked fix, what it does and its commands" width="100%"/>
+  <img src="./.github/images/cluster-checks.png" alt="A cluster's node checks: the three nodes that need fixing, named in the status row beside the Resolve issues button, above a log of every result that fills the page" width="100%"/>
+  <img src="./.github/images/resolve-issues.png" alt="The Resolve issues dialog at a worker, with an interrupted package install and br_netfilter not loaded, each with a picked fix, what it does and its commands" width="100%"/>
   <img src="./.github/images/resolve-issues-confirm.png" alt="The confirmation before the fixes run as root: each one's commands for the worker, in order, and the restart that follows them" width="100%"/>
 </div>
 

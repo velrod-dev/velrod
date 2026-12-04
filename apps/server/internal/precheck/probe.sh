@@ -31,6 +31,8 @@ say cgroupfs "$(stat -fc %T /sys/fs/cgroup 2>/dev/null)"
 say cpus "$(nproc)"
 say memkb "$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)"
 awk 'NR > 1 { print "swap=" $1 " " $3 }' /proc/swaps
+# Swap that /etc/fstab turns on at boot, on now or not: an entry whose type, the third field, is swap
+grep -Eqs '^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)' /etc/fstab && say fstabswap yes
 df -Pk /var/lib | awk 'NR == 2 { print "disk=" $2 " " $4 " " $6 }'
 
 say hostname "$(hostname)"
@@ -48,10 +50,22 @@ ss -Htlnp | awk '{ print "tcp=" $4 " " $6 }'
 ss -Hulnp | awk '{ print "udp=" $4 " " $6 }'
 
 modules=/lib/modules/$(uname -r)
+boot_modules=$(systemd-analyze cat-config modules-load.d 2>/dev/null)
 for m in br_netfilter overlay; do
   if [ -d "/sys/module/$m" ] || grep -qs "/$m\.ko" "$modules/modules.builtin" "$modules/modules.dep"; then
     say module "$m"
   fi
+  [ -d "/sys/module/$m" ] && say loaded "$m"
+  # Built in, or listed for systemd-modules-load, which loads modules at boot
+  if grep -qs "/$m\.ko" "$modules/modules.builtin" || grep -qx "[[:space:]]*$m[[:space:]]*" <<<"$boot_modules"; then
+    say bootmodule "$m"
+  fi
+done
+# Kernel parameters now, and at boot: the last value systemd-sysctl's files give, if any
+boot_sysctl=$(systemd-analyze cat-config sysctl.d 2>/dev/null)
+for p in net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables net.bridge.bridge-nf-call-ip6tables; do
+  say sysctl "$p $(cat "/proc/sys/${p//.//}" 2>/dev/null)"
+  say sysctlboot "$p $(sed -nE "s/^[[:space:]]*-?${p//./[./]}[[:space:]]*=[[:space:]]*([^[:space:]]*).*/\1/p" <<<"$boot_sysctl" | tail -n 1)"
 done
 if [ -r "/boot/config-$(uname -r)" ]; then
   say kconfig.source "/boot/config-$(uname -r)"

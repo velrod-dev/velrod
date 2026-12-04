@@ -303,9 +303,9 @@ export const LogLevel = {
 } as const;
 
 /**
- * One line of a run's log, as streamPrecheckLogs sends it.
+ * One line of a run's log, as streamPrecheckLogs and streamSetupLogs send it.
  */
-export interface PrecheckLogLine {
+export interface LogLine {
   /** Increases with every line. */
   id: number;
   /** The node the line is about; missing for lines about the whole run. */
@@ -313,6 +313,81 @@ export interface PrecheckLogLine {
   time: string;
   level: LogLevel;
   message: string;
+}
+
+/**
+ * Where a setup is. It fails when a stage fails on any node.
+ */
+export type SetupRunStatus = typeof SetupRunStatus[keyof typeof SetupRunStatus];
+
+
+export const SetupRunStatus = {
+  queued: 'queued',
+  running: 'running',
+  done: 'done',
+  failed: 'failed',
+} as const;
+
+export type SetupStageStatus = typeof SetupStageStatus[keyof typeof SetupStageStatus];
+
+
+export const SetupStageStatus = {
+  pending: 'pending',
+  running: 'running',
+  done: 'done',
+  failed: 'failed',
+} as const;
+
+/**
+ * A file created or replaced, a package installed, upgraded or removed, or a service turned on.
+ */
+export type SetupChangeKind = typeof SetupChangeKind[keyof typeof SetupChangeKind];
+
+
+export const SetupChangeKind = {
+  file: 'file',
+  package: 'package',
+  'package-removed': 'package-removed',
+  service: 'service',
+} as const;
+
+export interface SetupChange {
+  /** A file created or replaced, a package installed, upgraded or removed, or a service turned on. */
+  kind: SetupChangeKind;
+  /** What the change did, in a sentence. */
+  summary: string;
+}
+
+export interface SetupStage {
+  /** Identifies the stage. */
+  stage: string;
+  title: string;
+  status: SetupStageStatus;
+  /** Why the stage failed on the node. */
+  error?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  /** What the stage changed on the node, in order, including what it changed before it failed. */
+  changes: SetupChange[];
+}
+
+export interface SetupNode {
+  nodeId: string;
+  /** In the order the node goes through them. */
+  stages: SetupStage[];
+}
+
+export interface SetupRun {
+  id: string;
+  clusterId: string;
+  status: SetupRunStatus;
+  /** Why a failed setup failed. */
+  error?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  /** Each node's stages, control planes first. */
+  nodes: SetupNode[];
 }
 
 export interface FieldError {
@@ -2004,7 +2079,7 @@ export const getStreamPrecheckLogsUrl = (runId: string,) => {
 /**
  * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
  *
- * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `log` event carries a LogLine as JSON, with the line's id as the event id.
  * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
  *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
  *   EventSource then, or it reconnects.
@@ -2059,7 +2134,7 @@ export type StreamPrecheckLogsQueryError = ErrorType<NotFoundResponse>
 /**
  * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
  *
- * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `log` event carries a LogLine as JSON, with the line's id as the event id.
  * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
  *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
  *   EventSource then, or it reconnects.
@@ -2080,7 +2155,7 @@ export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPr
 /**
  * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
  *
- * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `log` event carries a LogLine as JSON, with the line's id as the event id.
  * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
  *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
  *   EventSource then, or it reconnects.
@@ -2101,7 +2176,7 @@ export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPr
 /**
  * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
  *
- * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `log` event carries a LogLine as JSON, with the line's id as the event id.
  * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
  *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
  *   EventSource then, or it reconnects.
@@ -2116,7 +2191,7 @@ export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPr
 /**
  * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
  *
- * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `log` event carries a LogLine as JSON, with the line's id as the event id.
  * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
  *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
  *   EventSource then, or it reconnects.
@@ -2166,7 +2241,7 @@ export type StreamPrecheckLogsSuspenseQueryError = ErrorType<NotFoundResponse>
 /**
  * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
  *
- * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `log` event carries a LogLine as JSON, with the line's id as the event id.
  * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
  *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
  *   EventSource then, or it reconnects.
@@ -2181,7 +2256,7 @@ export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof 
 /**
  * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
  *
- * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `log` event carries a LogLine as JSON, with the line's id as the event id.
  * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
  *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
  *   EventSource then, or it reconnects.
@@ -2196,7 +2271,7 @@ export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof 
 /**
  * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
  *
- * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `log` event carries a LogLine as JSON, with the line's id as the event id.
  * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
  *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
  *   EventSource then, or it reconnects.
@@ -2211,7 +2286,7 @@ export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof 
 /**
  * A Server-Sent Events stream of the run's log, for an EventSource. It sends every line so far, then each new one as the worker writes it, and ends when the run does.
  *
- * - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+ * - A `log` event carries a LogLine as JSON, with the line's id as the event id.
  * - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
  *   and then whenever it changes. After `done` or `failed` the stream ends, so close the
  *   EventSource then, or it reconnects.
@@ -2225,6 +2300,506 @@ export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof 
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getStreamPrecheckLogsSuspenseQueryOptions(runId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type startSetupResponse202 = {
+  data: SetupRun
+  status: 202
+}
+
+export type startSetupResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startSetupResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startSetupResponseSuccess = (startSetupResponse202) & {
+  headers: Headers;
+};
+export type startSetupResponseError = (startSetupResponse404 | startSetupResponse409) & {
+  headers: Headers;
+};
+
+export type startSetupResponse = (startSetupResponseSuccess | startSetupResponseError)
+
+export const getStartSetupUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/setups`
+}
+
+/**
+ * Queues a setup of every node of the cluster. It needs a clean check first: the latest check must be finished, cover every node, and have found no failures; warnings are fine. The worker logs in to each node over SSH and takes it through each stage; follow its log with streamSetupLogs.
+ * @summary Set the cluster's nodes up
+ */
+export const startSetup = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startSetupResponse> => {
+
+  return apiFetch<startSetupResponse>(getStartSetupUrl(clusterId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getStartSetupMutationKey = () => ['startSetup'] as const;
+
+export const getStartSetupMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSetup>>, TError,StartSetupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startSetup>>, TError,StartSetupMutationVariables, TContext> => {
+
+const mutationKey = getStartSetupMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startSetup>>, StartSetupMutationVariables> = (props) => {
+          const {clusterId} = props ?? {};
+
+          return  startSetup(clusterId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartSetupMutationResult = NonNullable<Awaited<ReturnType<typeof startSetup>>>
+
+    export type StartSetupMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartSetupMutationVariables = {clusterId: string}
+
+    /**
+ * Queues a setup of every node of the cluster. It needs a clean check first: the latest check must be finished, cover every node, and have found no failures; warnings are fine. The worker logs in to each node over SSH and takes it through each stage; follow its log with streamSetupLogs.
+ * @summary Set the cluster's nodes up
+ */
+export const useStartSetup = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSetup>>, TError,StartSetupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startSetup>>,
+        TError,
+        StartSetupMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartSetupMutationOptions(options), queryClient);
+    }
+
+export type getLatestSetupResponse200 = {
+  data: SetupRun
+  status: 200
+}
+
+export type getLatestSetupResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getLatestSetupResponseSuccess = (getLatestSetupResponse200) & {
+  headers: Headers;
+};
+export type getLatestSetupResponseError = (getLatestSetupResponse404) & {
+  headers: Headers;
+};
+
+export type getLatestSetupResponse = (getLatestSetupResponseSuccess | getLatestSetupResponseError)
+
+export const getGetLatestSetupUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/setups/latest`
+}
+
+/**
+ * The most recent setup, with each node's stages and what they changed.
+ * @summary Get the latest setup of the cluster's nodes
+ */
+export const getLatestSetup = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getLatestSetupResponse> => {
+
+  return apiFetch<getLatestSetupResponse>(getGetLatestSetupUrl(clusterId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetLatestSetupQueryKey = (clusterId: string,) => {
+    return [
+    `/api/v1/clusters/${clusterId}/setups/latest`
+    ] as const;
+    }
+
+
+export const getGetLatestSetupQueryOptions = <TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestSetupQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestSetup>>> = ({ signal }) => getLatestSetup(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetLatestSetupQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestSetup>>>
+export type GetLatestSetupQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent setup, with each node's stages and what they changed.
+ * @summary Get the latest setup of the cluster's nodes
+ */
+export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestSetup>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestSetup>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent setup, with each node's stages and what they changed.
+ * @summary Get the latest setup of the cluster's nodes
+ */
+export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestSetup>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestSetup>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent setup, with each node's stages and what they changed.
+ * @summary Get the latest setup of the cluster's nodes
+ */
+export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent setup, with each node's stages and what they changed.
+ * @summary Get the latest setup of the cluster's nodes
+ */
+export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestSetupQueryOptions(clusterId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetLatestSetupSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestSetupQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestSetup>>> = ({ signal }) => getLatestSetup(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetLatestSetupSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestSetup>>>
+export type GetLatestSetupSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent setup, with each node's stages and what they changed.
+ * @summary Get the latest setup of the cluster's nodes
+ */
+export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent setup, with each node's stages and what they changed.
+ * @summary Get the latest setup of the cluster's nodes
+ */
+export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent setup, with each node's stages and what they changed.
+ * @summary Get the latest setup of the cluster's nodes
+ */
+export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent setup, with each node's stages and what they changed.
+ * @summary Get the latest setup of the cluster's nodes
+ */
+export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestSetupSuspenseQueryOptions(clusterId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type streamSetupLogsResponse200 = {
+  data: string
+  status: 200
+}
+
+export type streamSetupLogsResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type streamSetupLogsResponseSuccess = (streamSetupLogsResponse200) & {
+  headers: Headers;
+};
+export type streamSetupLogsResponseError = (streamSetupLogsResponse404) & {
+  headers: Headers;
+};
+
+export type streamSetupLogsResponse = (streamSetupLogsResponseSuccess | streamSetupLogsResponseError)
+
+export const getStreamSetupLogsUrl = (runId: string,) => {
+
+
+
+
+  return `/api/v1/setups/${runId}/logs`
+}
+
+/**
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a setup's log live
+ */
+export const streamSetupLogs = async (runId: string, options?: Parameters<typeof apiFetch>[1]): Promise<streamSetupLogsResponse> => {
+
+  return apiFetch<streamSetupLogsResponse>(getStreamSetupLogsUrl(runId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getStreamSetupLogsQueryKey = (runId: string,) => {
+    return [
+    `/api/v1/setups/${runId}/logs`
+    ] as const;
+    }
+
+
+export const getStreamSetupLogsQueryOptions = <TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getStreamSetupLogsQueryKey(runId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof streamSetupLogs>>> = ({ signal }) => streamSetupLogs(runId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: runId !== null && runId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type StreamSetupLogsQueryResult = NonNullable<Awaited<ReturnType<typeof streamSetupLogs>>>
+export type StreamSetupLogsQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a setup's log live
+ */
+export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof streamSetupLogs>>,
+          TError,
+          Awaited<ReturnType<typeof streamSetupLogs>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a setup's log live
+ */
+export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof streamSetupLogs>>,
+          TError,
+          Awaited<ReturnType<typeof streamSetupLogs>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a setup's log live
+ */
+export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a setup's log live
+ */
+export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getStreamSetupLogsQueryOptions(runId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getStreamSetupLogsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getStreamSetupLogsQueryKey(runId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof streamSetupLogs>>> = ({ signal }) => streamSetupLogs(runId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type StreamSetupLogsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof streamSetupLogs>>>
+export type StreamSetupLogsSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a setup's log live
+ */
+export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a setup's log live
+ */
+export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a setup's log live
+ */
+export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a setup's log live
+ */
+export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getStreamSetupLogsSuspenseQueryOptions(runId,options)
 
   const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

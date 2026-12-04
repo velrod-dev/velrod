@@ -1,29 +1,34 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, notFound } from '@tanstack/react-router'
-import { ChevronRightIcon, CircleCheckIcon, CircleXIcon, ClockIcon, DownloadIcon, LoaderCircleIcon, SearchIcon, TriangleAlertIcon } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
+import { CircleCheckIcon, CircleXIcon, ClockIcon, DownloadIcon, LoaderCircleIcon, SearchIcon, TriangleAlertIcon } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   getGetClusterSuspenseQueryOptions,
+  getStreamPrecheckLogsUrl,
+  getStreamSetupLogsUrl,
   useStartPrecheck,
   type Cluster,
-  type PrecheckLogLine,
+  type LogLine,
   type PrecheckRun,
-  type PrecheckRunStatus,
+  type SetupRun,
 } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { CopyButton } from '@/components/copy-button'
+import { Fold } from '@/components/fold'
 import { FormErrors } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
 import { LogTable } from '@/components/log-table'
 import { PageBody } from '@/components/page-body'
 import { ResolveIssues } from '@/components/resolve-issues'
+import { SetupStatus } from '@/components/setup-status'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { useRunLog, type LogConnection } from '@/hooks/use-run-log'
+import { useRunLog, type LogConnection, type RunStatus } from '@/hooks/use-run-log'
 import { cniLabels, nodeSummary, plural, runtimeLabels } from '@/lib/clusters'
+import { duration, finishedFormat, nameList } from '@/lib/format'
 import { downloadText, formatOffset, logsAsText, matchesFilter, type LogRow } from '@/lib/logs'
 import { isFinished, issuesByNode, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
-import { cn } from '@/lib/utils'
+import { latestSetupQuery } from '@/lib/setups'
 
 export const Route = createFileRoute('/clusters/$clusterId')({
   staticData: { fill: true },
@@ -34,6 +39,7 @@ export const Route = createFileRoute('/clusters/$clusterId')({
         throw err
       }),
       queryClient.query(latestPrecheckQuery(clusterId)),
+      queryClient.query(latestSetupQuery(clusterId)),
     ])
     // The page's h1, which the root layout reads
     return { title: successData(res).name }
@@ -48,38 +54,30 @@ export const Route = createFileRoute('/clusters/$clusterId')({
   component: ClusterPage,
 })
 
+// Which run's status takes focus, when the person starts one and the button they used goes away
+type Started = 'checks' | 'setup'
+
 function ClusterPage() {
   const { clusterId } = Route.useParams()
   const { data: cluster } = useSuspenseQuery({ ...getGetClusterSuspenseQueryOptions(clusterId), select: successData })
   const { data: run } = useSuspenseQuery(latestPrecheckQuery(clusterId))
-  // Set when the person starts a run, so its status takes focus from the button that disappears
-  const [focusNewRun, setFocusNewRun] = useState(false)
-  // Kept here, so a folded status stays folded through the next run
-  const [statusOpen, setStatusOpen] = useState(true)
+  const { data: setup } = useSuspenseQuery(latestSetupQuery(clusterId))
+  const [started, setStarted] = useState<Started>()
 
-  // The log takes whatever height the settings and the status leave
+  // The log takes whatever height the settings and the rows above it leave
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <Settings cluster={cluster} />
-      <section aria-labelledby="checks-heading" className="flex min-h-0 flex-1 flex-col">
-        {/* A run's status row shows this name, so the heading is only for screen readers then */}
-        <h2 id="checks-heading" className={run ? 'sr-only' : 'px-4 pt-3 text-sm font-medium'}>
-          Node checks
-        </h2>
-        {run ? (
-          <RunView
-            key={run.id}
-            cluster={cluster}
-            run={run}
-            focusStatus={focusNewRun}
-            onStarted={() => setFocusNewRun(true)}
-            statusOpen={statusOpen}
-            onStatusOpenChange={setStatusOpen}
-          />
-        ) : (
-          <NotChecked cluster={cluster} onStarted={() => setFocusNewRun(true)} />
-        )}
-      </section>
+      {run ? (
+        <Runs key={cluster.id} cluster={cluster} run={run} setup={setup} started={started} onStarted={setStarted} />
+      ) : (
+        <section aria-labelledby="checks-heading">
+          <h2 id="checks-heading" className="px-4 pt-3 text-sm font-medium">
+            Node checks
+          </h2>
+          <NotChecked cluster={cluster} onStarted={() => setStarted('checks')} />
+        </section>
+      )}
     </div>
   )
 }
@@ -121,47 +119,6 @@ function Settings({ cluster }: { cluster: Cluster }) {
   )
 }
 
-// A row that folds open below its one-line summary: a label, then what it holds in brief
-function Fold({
-  label,
-  summary,
-  open,
-  onOpenChange,
-  summaryRef,
-  summaryClassName,
-  children,
-}: {
-  label: string
-  summary: ReactNode
-  // Left out, the row folds on its own and starts closed
-  open?: boolean
-  onOpenChange?: (open: boolean) => void
-  summaryRef?: Ref<HTMLElement>
-  summaryClassName?: string
-  children: ReactNode
-}) {
-  return (
-    <details open={open} onToggle={(e) => onOpenChange?.(e.currentTarget.open)} className="group">
-      <summary
-        ref={summaryRef}
-        className={cn(
-          'flex cursor-pointer list-none items-start gap-1.5 px-4 py-2 text-sm outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [&::-webkit-details-marker]:hidden',
-          summaryClassName,
-        )}
-      >
-        <ChevronRightIcon
-          aria-hidden="true"
-          className="mt-0.5 size-4 shrink-0 text-muted-foreground group-open:rotate-90 motion-safe:transition-[rotate]"
-        />
-        <span className="shrink-0 font-medium">{label}</span>
-        {summary}
-      </summary>
-      {/* Lined up with the label, past the chevron */}
-      <div className="pr-4 pb-3 pl-[2.375rem]">{children}</div>
-    </details>
-  )
-}
-
 const Mono = ({ children }: { children: ReactNode }) => (
   <span className="font-mono text-[0.8125rem] wrap-anywhere">{children}</span>
 )
@@ -186,6 +143,7 @@ function useCheckNodes(clusterId: string, onStarted: () => void) {
           if (err instanceof ApiError && err.status === 409) {
             onStarted()
             void queryClient.invalidateQueries({ queryKey })
+            void queryClient.invalidateQueries({ queryKey: latestSetupQuery(clusterId).queryKey })
             return
           }
           setError(err.message)
@@ -212,73 +170,113 @@ function NotChecked({ cluster, onStarted }: { cluster: Cluster; onStarted: () =>
   )
 }
 
-// The run as last fetched has the results, but the stream knows the status first
-function displayStatus(fetched: PrecheckRunStatus, streamed: PrecheckRunStatus | undefined): PrecheckRunStatus {
+// A run as last fetched has its results, but the stream knows its status first
+function displayStatus(fetched: RunStatus, streamed: RunStatus | undefined): RunStatus {
   if (isFinished(fetched) || !streamed) return fetched
   // Finished on the stream while its results load: still running, for a moment
   return isFinished(streamed) ? 'running' : streamed
 }
 
-function RunView({
+type LogView = 'checks' | 'setup'
+
+// The latest check and setup, each with its row, and the log of whichever the person follows
+function Runs({
   cluster,
   run,
-  focusStatus,
+  setup,
+  started,
   onStarted,
-  statusOpen,
-  onStatusOpenChange,
 }: {
   cluster: Cluster
   run: PrecheckRun
-  focusStatus: boolean
-  onStarted: () => void
-  statusOpen: boolean
-  onStatusOpenChange: (open: boolean) => void
+  setup: SetupRun | null
+  started: Started | undefined
+  onStarted: (started: Started) => void
 }) {
   const queryClient = useQueryClient()
-  const log = useRunLog(run.id, () => {
+  const checksLog = useRunLog(getStreamPrecheckLogsUrl(run.id), () => {
     void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
   })
-  const status = displayStatus(run.status, log.status)
+  const setupLog = useRunLog(setup ? getStreamSetupLogsUrl(setup.id) : null, () => {
+    void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
+  })
+  const status = displayStatus(run.status, checksLog.status)
+  const setupStatus = setup ? displayStatus(setup.status, setupLog.status) : undefined
+  const settingUp = setupStatus === 'queued' || setupStatus === 'running'
   const totals = tally(run.nodes.flatMap((n) => n.results))
+  const checked = new Set(run.nodes.map((n) => n.nodeId))
+  // What the server asks of a setup, so the button only shows when it would start one
+  const canSetUp = status === 'done' && totals.failed === 0 && cluster.nodes.every((n) => checked.has(n.id)) && !settingUp
+
+  // The latest run's log shows until the person picks the other; a new run shows its own
+  const latest: LogView = setup && Date.parse(setup.createdAt) > Date.parse(run.createdAt) ? 'setup' : 'checks'
+  const runs = `${run.id}/${setup?.id ?? ''}`
+  const [picked, setPicked] = useState<{ view: LogView; runs: string }>()
+  const view = setup && picked?.runs === runs ? picked.view : latest
+
+  // The latest step's row is open and the other folded, as is a setup not yet started; what the person opens or folds
+  // holds until the step changes
+  const [toggled, setToggled] = useState<{ step: LogView; checks?: boolean; setup?: boolean }>({ step: latest })
+  const mine = toggled.step === latest ? toggled : undefined
+  const checksOpen = mine?.checks ?? latest === 'checks'
+  const setupOpen = mine?.setup ?? (latest === 'setup' || !setup)
+  const toggle = (row: LogView) => (open: boolean) =>
+    setToggled((t) => ({ ...(t.step === latest ? t : undefined), step: latest, [row]: open }))
+  const following =
+    view === 'setup' && setup
+      ? { log: setupLog, status: setupStatus!, label: 'Setup log', what: 'setup', start: setup.startedAt ?? setup.createdAt, id: setup.id }
+      : { log: checksLog, status, label: 'Node checks log', what: 'checks', start: run.startedAt ?? run.createdAt, id: run.id }
 
   return (
     <>
       <RunStatus
+        key={run.id}
         cluster={cluster}
         run={run}
         status={status}
         totals={totals}
-        focus={focusStatus}
-        onStarted={onStarted}
-        open={statusOpen}
-        onOpenChange={onStatusOpenChange}
+        locked={settingUp}
+        focus={started === 'checks'}
+        onStarted={() => onStarted('checks')}
+        open={checksOpen}
+        onOpenChange={toggle('checks')}
       />
-      <Announcement cluster={cluster} run={run} status={status} totals={totals} />
-      <LogPanel cluster={cluster} run={run} lines={log.lines} connection={log.connection} status={status} />
+      {setup || canSetUp ? (
+        <SetupStatus
+          key={setup?.id ?? 'none'}
+          cluster={cluster}
+          run={setup}
+          status={setupStatus}
+          canSetUp={canSetUp}
+          focus={started === 'setup'}
+          onStarted={() => onStarted('setup')}
+          open={setupOpen}
+          onOpenChange={toggle('setup')}
+        />
+      ) : null}
+      <Announcement message={checksMessage(cluster, run, status, totals)} />
+      {setup && setupStatus ? <Announcement message={setupMessage(cluster, setup, setupStatus)} /> : null}
+      <LogPanel
+        cluster={cluster}
+        lines={following.log.lines}
+        connection={following.log.connection}
+        status={following.status}
+        start={following.start}
+        label={following.label}
+        what={following.what}
+        fileName={`${cluster.name}-${following.what === 'setup' ? 'setup' : 'node-checks'}-${following.id.slice(0, 8)}.log`}
+        view={setup ? { current: view, onChange: (v) => setPicked({ view: v, runs }) } : undefined}
+      />
     </>
   )
 }
-
-// "worker-1", "worker-1 and worker-2", or past three names "worker-1, worker-2, worker-3 and 4 more"
-function nameList(names: string[]) {
-  const shown = names.length > 3 ? [...names.slice(0, 3), `${names.length - 3} more`] : names
-  return new Intl.ListFormat('en-GB', { type: 'conjunction' }).format(shown)
-}
-
-function duration(from: string, to: string) {
-  const seconds = Math.round((Date.parse(to) - Date.parse(from)) / 1000)
-  if (seconds < 1) return 'less than a second'
-  if (seconds < 120) return plural(seconds, 'second', 'seconds')
-  return plural(Math.round(seconds / 60), 'minute', 'minutes')
-}
-
-const finishedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 function RunStatus({
   cluster,
   run,
   status,
   totals,
+  locked,
   focus,
   onStarted,
   open,
@@ -286,8 +284,10 @@ function RunStatus({
 }: {
   cluster: Cluster
   run: PrecheckRun
-  status: PrecheckRunStatus
+  status: RunStatus
   totals: Tally
+  // A setup runs, and the nodes aren't checked or fixed meanwhile
+  locked: boolean
   focus: boolean
   onStarted: () => void
   open: boolean
@@ -337,10 +337,12 @@ function RunStatus({
   }
 
   const issues = status === 'done' ? issuesByNode(cluster, run) : []
+  const actions = isFinished(status) && !locked
 
   // The buttons and any error stay outside the fold, so folding never hides them
   return (
     <div className="relative shrink-0 border-b">
+      <h2 className="sr-only">Node checks</h2>
       <Fold
         label="Node checks"
         summary={
@@ -353,7 +355,7 @@ function RunStatus({
         onOpenChange={onOpenChange}
         summaryRef={summaryRef}
         // Room for the buttons pinned beside it, from sm up
-        summaryClassName={isFinished(status) ? (issues.length > 0 ? 'sm:pr-64' : 'sm:pr-32') : undefined}
+        summaryClassName={actions ? (issues.length > 0 ? 'sm:pr-64' : 'sm:pr-32') : undefined}
       >
         <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
           <p>{text}</p>
@@ -361,12 +363,13 @@ function RunStatus({
             <p>
               {run.fixes.length > 0 ? `Ran ${plural(run.fixes.length, 'fix', 'fixes')}, then checked ` : 'Checked '}
               <time dateTime={run.finishedAt}>{finishedFormat.format(new Date(run.finishedAt))}</time>, in{' '}
-              {duration(run.startedAt, run.finishedAt)}. Velrod doesn't set clusters up yet; that comes next.
+              {duration(run.startedAt, run.finishedAt)}.
             </p>
           ) : null}
+          {locked ? <p>The nodes aren't checked or fixed while they're being set up.</p> : null}
         </div>
       </Fold>
-      {isFinished(status) ? (
+      {actions ? (
         // Pinned to the summary line, so the text below it can use the full width; on phones, in a row below it
         <div className="flex gap-2 px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">
           {issues.length > 0 ? <ResolveIssues clusterId={cluster.id} run={run} nodes={issues} onStarted={onStarted} /> : null}
@@ -384,27 +387,25 @@ function RunStatus({
   )
 }
 
-// Says what happened at each turn of the run, without reading out every line of the log
-function Announcement({
-  cluster,
-  run,
-  status,
-  totals,
-}: {
-  cluster: Cluster
-  run: PrecheckRun
-  status: PrecheckRunStatus
-  totals: Tally
-}) {
-  const ref = useRef<HTMLParagraphElement>(null)
-  let message: string
-  if (status === 'queued') message = "Waiting for Velrod's worker to start the checks."
-  else if (status === 'running' && run.fixes.length > 0)
-    message = `Running ${plural(run.fixes.length, 'fix', 'fixes')}, then checking ${plural(cluster.nodes.length, 'node', 'nodes')}.`
-  else if (status === 'running') message = `Checking ${plural(cluster.nodes.length, 'node', 'nodes')}.`
-  else if (status === 'failed') message = `The checks couldn't run. ${run.error ?? ''}`
-  else message = `Checks finished: ${totals.passed} passed, ${plural(totals.warnings, 'warning', 'warnings')} and ${totals.failed} failed.`
+function checksMessage(cluster: Cluster, run: PrecheckRun, status: RunStatus, totals: Tally) {
+  const nodes = plural(cluster.nodes.length, 'node', 'nodes')
+  if (status === 'queued') return "Waiting for Velrod's worker to start the checks."
+  if (status === 'running' && run.fixes.length > 0) return `Running ${plural(run.fixes.length, 'fix', 'fixes')}, then checking ${nodes}.`
+  if (status === 'running') return `Checking ${nodes}.`
+  if (status === 'failed') return `The checks couldn't run. ${run.error ?? ''}`
+  return `Checks finished: ${totals.passed} passed, ${plural(totals.warnings, 'warning', 'warnings')} and ${totals.failed} failed.`
+}
 
+function setupMessage(cluster: Cluster, setup: SetupRun, status: RunStatus) {
+  if (status === 'queued') return "Waiting for Velrod's worker to start the setup."
+  if (status === 'running') return `Setting up ${plural(cluster.nodes.length, 'node', 'nodes')}.`
+  if (status === 'failed') return `Setup failed. ${setup.error ?? ''}`
+  return "Setup finished: every node's container runtime is ready."
+}
+
+// Says what happened at each turn of a run, without reading out every line of the log
+function Announcement({ message }: { message: string }) {
+  const ref = useRef<HTMLParagraphElement>(null)
   // A live region that appears with text already in it isn't announced reliably, so it fills in after mounting
   useEffect(() => {
     if (ref.current) ref.current.textContent = message
@@ -412,19 +413,30 @@ function Announcement({
   return <p ref={ref} role="status" className="sr-only" />
 }
 
-// The run's log as a table, which can be filtered, then copied or downloaded as shown
+// A run's log as a table, which can be filtered, then copied or downloaded as shown. With a setup, it can show either
+// the setup's log or the checks'.
 function LogPanel({
   cluster,
-  run,
   lines,
   connection,
   status,
+  start,
+  label,
+  what,
+  fileName,
+  view,
 }: {
   cluster: Cluster
-  run: PrecheckRun
-  lines: PrecheckLogLine[]
+  lines: LogLine[]
   connection: LogConnection
-  status: PrecheckRunStatus
+  status: RunStatus
+  // Times count from here, the start of the run, as in a build log
+  start: string
+  label: string
+  // What runs, for the empty log: "checks" or "setup"
+  what: string
+  fileName: string
+  view?: { current: LogView; onChange: (view: LogView) => void }
 }) {
   const [query, setQuery] = useState('')
   const [wrap, setWrap] = useState(true)
@@ -437,23 +449,37 @@ function LogPanel({
     message: l.message,
   }))
   const shown = rows.filter((r) => matchesFilter(r, query))
-  // Times count from the start of the run, as in a build log
-  const start = run.startedAt ?? lines[0]?.time ?? run.createdAt
   const last = lines.at(-1)
   const longest = last ? formatOffset(last.time, start) : '00:00'
 
   let empty: ReactNode
   if (rows.length > 0) empty = <EmptyLog title="No matching lines" text="Clear the filter to see every line." />
-  else if (status === 'queued') empty = <EmptyLog title="Waiting for output" text="The log appears here as the checks run." />
+  else if (status === 'queued') empty = <EmptyLog title="Waiting for output" text={`The log appears here as the ${what} runs.`} />
   else empty = <EmptyLog title="No lines yet" text="Velrod is connecting to the log." />
 
   return (
     // Short screens scroll the page rather than squeeze the log below a usable height
     <section aria-labelledby="log-heading" className="flex min-h-72 flex-1 flex-col">
-      <h3 id="log-heading" className="sr-only">
+      <h2 id="log-heading" className="sr-only">
         Log
-      </h3>
+      </h2>
       <div className="flex shrink-0 items-center gap-2 border-b px-4 py-2">
+        {view ? (
+          // One pressed at a time: which run's log shows
+          <div role="group" aria-label="Which log" className="flex shrink-0 gap-0.5 rounded-lg border p-0.5">
+            {(['setup', 'checks'] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={view.current === v}
+                onClick={() => view.onChange(v)}
+                className="rounded-md px-2.5 py-1 text-sm text-muted-foreground outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted aria-pressed:font-medium aria-pressed:text-foreground"
+              >
+                {v === 'setup' ? 'Setup' : 'Checks'}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <div className="relative min-w-0 flex-1">
           <SearchIcon
             aria-hidden="true"
@@ -478,7 +504,7 @@ function LogPanel({
           aria-label="Download the log"
           title="Download the log"
           disabled={shown.length === 0}
-          onClick={() => downloadText(`${cluster.name}-node-checks-${run.id.slice(0, 8)}.log`, `${logsAsText(shown)}\n`)}
+          onClick={() => downloadText(fileName, `${logsAsText(shown)}\n`)}
         >
           <DownloadIcon aria-hidden="true" />
         </Button>
@@ -486,7 +512,7 @@ function LogPanel({
       <ConnectionNote connection={connection} />
       <LogTable
         rows={shown}
-        label="Node checks log"
+        label={label}
         formatTime={(time) => formatOffset(time, start)}
         timeChars={longest.length}
         sourceChars={Math.max(0, ...rows.map((r) => r.source?.length ?? 0))}
@@ -521,3 +547,4 @@ function ConnectionNote({ connection }: { connection: LogConnection }) {
   }
   return null
 }
+

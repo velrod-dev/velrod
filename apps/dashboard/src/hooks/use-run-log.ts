@@ -1,53 +1,63 @@
 import { useEffect, useEffectEvent, useState } from 'react'
-import { getStreamPrecheckLogsUrl, type PrecheckLogLine, type PrecheckRunStatus } from '@/api/api.gen'
+import type { LogLine } from '@/api/api.gen'
 
 export type LogConnection = 'connecting' | 'open' | 'reconnecting' | 'ended' | 'failed'
 
+// Where a run is; the checks and setup go through the same ones
+export type RunStatus = 'queued' | 'running' | 'done' | 'failed'
+
+type State = { url: string | null; lines: LogLine[]; status?: RunStatus; connection: LogConnection }
+
 /**
- * Follows a run's log as the API streams it: every line so far, then each new one, with the run's status. onEnd
- * runs once the run is done or failed, when the stream ends.
+ * Follows a run's log from its stream URL, as the API sends it: every line so far, then each new one, with the run's
+ * status. onEnd runs once the run is done or failed, when the stream ends. A null URL follows nothing; a new URL
+ * starts from nothing rather than showing the last run's lines.
  */
-export function useRunLog(runId: string, onEnd: () => void) {
-  const [lines, setLines] = useState<PrecheckLogLine[]>([])
-  const [status, setStatus] = useState<PrecheckRunStatus>()
-  const [connection, setConnection] = useState<LogConnection>('connecting')
+export function useRunLog(url: string | null, onEnd: () => void) {
+  const [state, setState] = useState<State>({ url, lines: [], connection: 'connecting' })
+  if (state.url !== url) setState({ url, lines: [], connection: 'connecting' })
   const ended = useEffectEvent(onEnd)
 
   useEffect(() => {
-    const source = new EventSource(getStreamPrecheckLogsUrl(runId))
-    let pending: PrecheckLogLine[] = []
+    if (!url) return
+    // Only this URL's state, in case a late event arrives after it changed
+    const update = (fn: (s: State) => State) => setState((s) => (s.url === url ? fn(s) : s))
+    const source = new EventSource(url)
+    let pending: LogLine[] = []
     let frame = 0
     const flush = () => {
       frame = 0
       const batch = pending
       pending = []
-      setLines((current) => current.concat(batch))
+      update((s) => ({ ...s, lines: s.lines.concat(batch) }))
     }
 
-    source.addEventListener('open', () => setConnection('open'))
+    source.addEventListener('open', () => update((s) => ({ ...s, connection: 'open' })))
     source.addEventListener('log', (e: MessageEvent<string>) => {
-      pending.push(JSON.parse(e.data) as PrecheckLogLine)
+      pending.push(JSON.parse(e.data) as LogLine)
       // A burst of lines renders once, in the next frame
       frame ||= requestAnimationFrame(flush)
     })
     source.addEventListener('status', (e: MessageEvent<string>) => {
-      const next = (JSON.parse(e.data) as { status: PrecheckRunStatus }).status
-      setStatus(next)
+      const next = (JSON.parse(e.data) as { status: RunStatus }).status
+      update((s) => ({ ...s, status: next }))
       if (next === 'done' || next === 'failed') {
         // Before the API ends the stream, so the browser doesn't reconnect
         source.close()
-        setConnection('ended')
+        update((s) => ({ ...s, connection: 'ended' }))
         ended()
       }
     })
     // After a dropped connection the browser retries by itself, resuming after the last line it got
-    source.addEventListener('error', () => setConnection(source.readyState === EventSource.CLOSED ? 'failed' : 'reconnecting'))
+    source.addEventListener('error', () =>
+      update((s) => ({ ...s, connection: source.readyState === EventSource.CLOSED ? 'failed' : 'reconnecting' })),
+    )
 
     return () => {
       source.close()
       cancelAnimationFrame(frame)
     }
-  }, [runId])
+  }, [url])
 
-  return { lines, status, connection }
+  return { lines: state.lines, status: state.status, connection: state.connection }
 }

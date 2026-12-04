@@ -45,6 +45,7 @@ func TestParseFacts(t *testing.T) {
 		}},
 		{"kernel config source", f.kconfigSource, "/boot/config-6.12.118+deb13-cloud-amd64"},
 		{"ntp", [3]string{f.ntp, f.ntpOn, f.canNTP}, [3]string{"yes", "yes", "yes"}},
+		{"host keys", len(f.hostKeys), 3},
 		{"reach", [2]any{f.reach, f.lookup}, [2]any{map[string]string{"pkgs.k8s.io": "ok"}, map[string]time.Duration{"pkgs.k8s.io": 84 * time.Millisecond}}},
 	}
 	for _, c := range checks {

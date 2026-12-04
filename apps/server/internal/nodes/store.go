@@ -117,6 +117,14 @@ func HostKeys(ctx context.Context, q Querier, clusterID uuid.UUID) (map[uuid.UUI
 	return keys, err
 }
 
+// ReplaceHostKey records a node's new SSH host key, one Velrod made it with the person's permission and read back
+// over a login it trusted.
+func ReplaceHostKey(ctx context.Context, q Querier, nodeID uuid.UUID, key ssh.PublicKey) error {
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+	_, err := q.Exec(ctx, `UPDATE nodes SET ssh_host_key = $1 WHERE id = $2`, line, nodeID)
+	return err
+}
+
 // RecordHostKey keeps the SSH host key a node presented at Velrod's first login. A key recorded
 // earlier stays, since only a person can tell whether a changed key is expected.
 func RecordHostKey(ctx context.Context, q Querier, nodeID uuid.UUID, key ssh.PublicKey) error {

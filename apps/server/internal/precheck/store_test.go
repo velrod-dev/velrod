@@ -1,9 +1,11 @@
 package precheck
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -398,7 +400,7 @@ func TestFixesRunFromTheLatestResults(t *testing.T) {
 	store := NewStore(pool, inserter)
 	c := createCluster(t, pool, "prod")
 	cp, worker := c.Nodes[0], c.Nodes[1]
-	signer, key := newSigner(t), newSigner(t).PublicKey()
+	signer, key, renewed := newSigner(t), newSigner(t).PublicKey(), newSigner(t).PublicKey()
 
 	clock := Fix{Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"}}
 	identity := Fix{Summary: "Renews it.", Commands: []string{"systemd-machine-id-setup"}, Restart: true}
@@ -406,11 +408,13 @@ func TestFixesRunFromTheLatestResults(t *testing.T) {
 	var mu sync.Mutex
 	var steps []string
 	var applied []RunFix
+	var checkedWith map[uuid.UUID]ssh.PublicKey
 	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
-	w.check = func(context.Context, ssh.Signer, clusters.Cluster, map[uuid.UUID]ssh.PublicKey, Logger) []NodeReport {
+	w.check = func(_ context.Context, _ ssh.Signer, _ clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, _ Logger) []NodeReport {
 		mu.Lock()
 		defer mu.Unlock()
 		steps = append(steps, "check")
+		checkedWith = maps.Clone(known)
 		return []NodeReport{
 			{NodeID: worker.ID, HostKey: key, Results: []Result{
 				result("identity", "Unique identity", Warning, "Cloned.").withFix(identity.Summary, true, identity.Commands...),
@@ -422,7 +426,7 @@ func TestFixesRunFromTheLatestResults(t *testing.T) {
 			}},
 		}
 	}
-	w.fix = func(_ context.Context, s ssh.Signer, _ clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix, _ Logger) {
+	w.fix = func(_ context.Context, s ssh.Signer, _ clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix, _ Logger) map[uuid.UUID]ssh.PublicKey {
 		mu.Lock()
 		defer mu.Unlock()
 		steps = append(steps, "fix")
@@ -430,6 +434,8 @@ func TestFixesRunFromTheLatestResults(t *testing.T) {
 		if s != signer || known[cp.ID] == nil || known[worker.ID] == nil {
 			t.Errorf("fix got signer %v and host keys %v", s, known)
 		}
+		// As when a fix makes the worker new SSH host keys
+		return map[uuid.UUID]ssh.PublicKey{worker.ID: renewed}
 	}
 	next := work(t, pool, w)
 
@@ -458,12 +464,18 @@ func TestFixesRunFromTheLatestResults(t *testing.T) {
 		t.Fatalf("fix run ended as %s", kind)
 	}
 
-	// It applied the fixes, then checked
+	// It applied the fixes, then checked, knowing the worker by its new host key, which it recorded
 	mu.Lock()
 	if !slices.Equal(steps, []string{"check", "fix", "check"}) || !reflect.DeepEqual(applied, want) {
 		t.Errorf("steps = %v, applied %+v", steps, applied)
 	}
+	if !sameKey(checkedWith[worker.ID], renewed) || !sameKey(checkedWith[cp.ID], key) {
+		t.Errorf("the check after the fixes knew the nodes by %v", checkedWith)
+	}
 	mu.Unlock()
+	if recorded, err := nodes.HostKeys(ctx, pool, c.ID); err != nil || !sameKey(recorded[worker.ID], renewed) || !sameKey(recorded[cp.ID], key) {
+		t.Errorf("recorded host keys = %v, %v; want the worker's new one", recorded, err)
+	}
 	latest, err := store.Latest(ctx, c.ID)
 	if err != nil || latest.ID != run.ID || latest.Status != RunDone || !reflect.DeepEqual(latest.Fixes, want) || len(latest.Nodes) != 2 {
 		t.Errorf("Latest = %+v, %v; want the fix run, done, with its fixes and results", latest, err)
@@ -489,4 +501,8 @@ func TestFixesRunFromTheLatestResults(t *testing.T) {
 	if _, err := store.StartFixes(ctx, uuid.New(), []FixPick{{worker.ID, "swap"}}); !errors.Is(err, ErrRunNotFound) {
 		t.Errorf("StartFixes from an unknown run: err = %v, want ErrRunNotFound", err)
 	}
+}
+
+func sameKey(a, b ssh.PublicKey) bool {
+	return a != nil && b != nil && bytes.Equal(a.Marshal(), b.Marshal())
 }

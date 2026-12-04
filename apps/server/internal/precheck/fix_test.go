@@ -2,6 +2,9 @@ package precheck
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"slices"
@@ -34,6 +37,10 @@ type fakeServer struct {
 	synced  []string
 	dialErr error
 	dials   int
+	// hostKey is the key the SSH server presents, if the test gives it one, and pubFiles what /etc/ssh's .pub files hold.
+	// ssh-keygen -A puts newFiles there, and reloading the SSH server has it present newKey.
+	hostKey, newKey    ssh.PublicKey
+	pubFiles, newFiles string
 }
 
 // wrapped is how the fixer runs cmd as root
@@ -45,13 +52,15 @@ func (s *fakeServer) wrapped(cmd string) string {
 	return "sudo -n " + wrapped
 }
 
-func (s *fakeServer) dial(context.Context, remote.Target, ssh.Signer, ssh.PublicKey) (session, error) {
+func (s *fakeServer) dial(_ context.Context, _ remote.Target, _ ssh.Signer, known ssh.PublicKey) (session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dials++
 	switch {
 	case s.dialErr != nil:
 		return nil, s.dialErr
+	case s.hostKey != nil && known != nil && !sameKey(s.hostKey, known):
+		return nil, &remote.HostKeyError{Want: known, Got: s.hostKey}
 	case s.stale > 0:
 		s.stale--
 		return &fakeSession{s, s.boot - 1}, nil
@@ -87,6 +96,8 @@ func (f *fakeSession) Run(_ context.Context, cmd string, _ io.Reader) (remote.Ou
 			s.synced = s.synced[1:]
 		}
 		return remote.Output{Stdout: []byte(answer + "\n")}, nil
+	case cmd == "cat /etc/ssh/ssh_host_*_key.pub":
+		return remote.Output{Stdout: []byte(s.pubFiles)}, nil
 	case cmd == s.wrapped("systemctl reboot"):
 		s.ran = append(s.ran, "systemctl reboot")
 		s.boot++
@@ -96,6 +107,13 @@ func (f *fakeSession) Run(_ context.Context, cmd string, _ io.Reader) (remote.Ou
 	for _, c := range s.commands() {
 		if cmd == s.wrapped(c) {
 			s.ran = append(s.ran, c)
+			switch {
+			case s.fail[c] != 0:
+			case c == "ssh-keygen -A":
+				s.pubFiles = s.newFiles
+			case c == "systemctl try-reload-or-restart ssh.service":
+				s.hostKey = s.newKey
+			}
 			return remote.Output{Stdout: []byte(s.output[c]), ExitCode: s.fail[c]}, nil
 		}
 	}
@@ -105,7 +123,8 @@ func (f *fakeSession) Run(_ context.Context, cmd string, _ io.Reader) (remote.Ou
 
 // commands are every command the test's fixes hold
 func (s *fakeServer) commands() []string {
-	return []string{"dpkg --configure -a", "swapoff -a", "sed -i x /etc/fstab", "timedatectl set-ntp true", "systemd-machine-id-setup", "hostnamectl set-hostname 'w'"}
+	return []string{"dpkg --configure -a", "swapoff -a", "sed -i x /etc/fstab", "timedatectl set-ntp true", "systemd-machine-id-setup", "hostnamectl set-hostname 'w'",
+		"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub", "ssh-keygen -A", "systemctl try-reload-or-restart ssh.service"}
 }
 
 type logged struct {
@@ -116,6 +135,13 @@ type logged struct {
 
 func runFixes(t *testing.T, s *fakeServer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix) []logged {
 	t.Helper()
+	log, _ := runFixesRenewing(t, s, c, known, fixes)
+	return log
+}
+
+// runFixesRenewing runs the fixes, and returns the new host keys they made too.
+func runFixesRenewing(t *testing.T, s *fakeServer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix) ([]logged, map[uuid.UUID]ssh.PublicKey) {
+	t.Helper()
 	var mu sync.Mutex
 	var log []logged
 	f := fixer{dial: s.dial, log: func(n uuid.UUID, l Level, m string) {
@@ -123,8 +149,8 @@ func runFixes(t *testing.T, s *fakeServer, c clusters.Cluster, known map[uuid.UU
 		defer mu.Unlock()
 		log = append(log, logged{n, l, m})
 	}, every: time.Millisecond}
-	f.apply(t.Context(), c, known, fixes)
-	return log
+	renewed := f.apply(t.Context(), c, known, fixes)
+	return log, renewed
 }
 
 func messages(log []logged) string {
@@ -220,6 +246,78 @@ func TestApplyFixes(t *testing.T) {
 		log := runFixes(t, s, c, known, []RunFix{gone})
 		if s.dials != 0 || len(log) != 1 || log[0].node != uuid.Nil || log[0].message != "Left out 1 fix for nodes removed from the cluster." {
 			t.Errorf("dials = %d, log:\n%s", s.dials, messages(log))
+		}
+	})
+}
+
+func TestApplyFixesRecordsNewHostKeys(t *testing.T) {
+	w := nodes.Node{ID: uuid.New(), Name: "w", Address: "10.0.0.2", SSHPort: 22, SSHUser: "ops"}
+	c := clusters.Cluster{Nodes: []nodes.Node{w}}
+	oldEd, newEd := newSigner(t).PublicKey(), newSigner(t).PublicKey()
+	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newECDSA, err := ssh.NewPublicKey(&ecdsaKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := map[uuid.UUID]ssh.PublicKey{w.ID: oldEd}
+	hostKeys := RunFix{w.ID, HostKeysCheck, "SSH host keys", Fix{Summary: "Makes new ones.",
+		Commands: []string{"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub", "ssh-keygen -A", "systemctl try-reload-or-restart ssh.service"}}}
+	identity := RunFix{w.ID, "identity", "Unique identity", Fix{Summary: "Renews it, then restarts.", Commands: []string{"systemd-machine-id-setup"}, Restart: true}}
+	// What a cloned server's .pub files hold before and after, an ECDSA key first and a type Velrod doesn't know among them
+	server := func() *fakeServer {
+		return &fakeServer{root: true, synced: []string{"yes"}, hostKey: oldEd, newKey: newEd,
+			pubFiles: authorizedKey(oldEd) + " root@template\n",
+			newFiles: authorizedKey(newECDSA) + " root@w\nmldsa44-ed25519 AAAAUNKNOWN root@w\n" + authorizedKey(newEd) + " root@w\n"}
+	}
+
+	t.Run("the new key of the type it knew, confirmed by a login, and used after a restart", func(t *testing.T) {
+		s := server()
+		log, renewed := runFixesRenewing(t, s, c, known, []RunFix{identity, hostKeys})
+		if !sameKey(renewed[w.ID], newEd) || len(renewed) != 1 {
+			t.Errorf("renewed = %v, want the new ed25519 key", renewed)
+		}
+		got := messages(log)
+		for _, line := range []string{
+			"success The server's new host key is " + ssh.FingerprintSHA256(newEd) + ", which Velrod recognizes it by from now on. Logged in with it.",
+			"success The server is back",
+		} {
+			if !strings.Contains(got, line) {
+				t.Errorf("log lacks %q:\n%s", line, got)
+			}
+		}
+	})
+
+	t.Run("recorded even when the SSH server didn't reload", func(t *testing.T) {
+		s := server()
+		s.fail = map[string]int{"systemctl try-reload-or-restart ssh.service": 1}
+		log, renewed := runFixesRenewing(t, s, c, known, []RunFix{hostKeys})
+		if !sameKey(renewed[w.ID], newEd) {
+			t.Errorf("renewed = %v, want the new key", renewed)
+		}
+		if got := messages(log); !strings.Contains(got, "warning The server's new host key is "+ssh.FingerprintSHA256(newEd)+
+			", which Velrod recognizes it by from now on, but its SSH server still uses the old ones. Restart it") {
+			t.Errorf("log lacks the warning:\n%s", got)
+		}
+	})
+
+	t.Run("nothing when the keys didn't change", func(t *testing.T) {
+		s := server()
+		s.fail = map[string]int{"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub": 1}
+		log, renewed := runFixesRenewing(t, s, c, known, []RunFix{hostKeys})
+		if len(renewed) != 0 || strings.Contains(messages(log), "new host key") {
+			t.Errorf("renewed = %v, log:\n%s", renewed, messages(log))
+		}
+	})
+
+	t.Run("an error when it can't read them", func(t *testing.T) {
+		s := server()
+		s.newFiles = ""
+		log, renewed := runFixesRenewing(t, s, c, known, []RunFix{hostKeys})
+		if len(renewed) != 0 || !strings.Contains(messages(log), "error Velrod couldn't read the server's SSH host keys in /etc/ssh") {
+			t.Errorf("renewed = %v, log:\n%s", renewed, messages(log))
 		}
 	})
 }

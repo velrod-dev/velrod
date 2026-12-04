@@ -18,6 +18,9 @@ hostname=control-plane-1
 machineid=9746678dc90a4d9eba29bb11e0e07411
 productuuid=
 mac=ens3 52:54:00:12:34:56
+hostkey=ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHvCh1WkzRz+gUbX6Mo3ZIRp3cdM0x8BOpB+UZpUfa4Kq5KGOhNYm4cZGYWxCtBDyVPQ0dE4ZVBGJyClQExs/E0=
+hostkey=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF9cCXlQDbt+bTBGNzi+mvXzQ7Ra16Ar6ZnMlxsxTZCa
+hostkey=ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7
 addr=lo 127.0.0.1/8
 addr=ens3 10.0.2.15/24 dynamic
 route=default via 10.0.2.2 dev ens3 proto dhcp src 10.0.2.15 metric 100 

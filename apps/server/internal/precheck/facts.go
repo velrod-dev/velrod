@@ -48,7 +48,9 @@ type facts struct {
 	// ntp says whether the clock is synchronized, ntpOn whether time sync is turned on, and canNTP
 	// whether a time sync service is installed to turn on; each is yes or no
 	ntp, ntpOn, canNTP string
-	reach              map[string]string
+	// hostKeys are the SSH server's public host keys, each its type and key
+	hostKeys []string
+	reach    map[string]string
 	// lookup is how long each host took to look up
 	lookup map[string]time.Duration
 }
@@ -206,6 +208,10 @@ func parseFacts(out []byte) facts {
 			f.ntpOn = value
 		case "canntp":
 			f.canNTP = value
+		case "hostkey":
+			if len(fields) == 2 {
+				f.hostKeys = append(f.hostKeys, fields[0]+" "+fields[1])
+			}
 		case "reach":
 			if len(fields) == 3 {
 				f.reach[fields[0]] = fields[1]

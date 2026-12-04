@@ -42,6 +42,10 @@ say productuuid "$(cat /sys/class/dmi/id/product_uuid 2>/dev/null)"
 for dev in /sys/class/net/*; do
   [ -e "$dev/device" ] && say mac "${dev##*/} $(cat "$dev/address")"
 done
+# The SSH server's host keys, type and key, which a cloned server shares with the one it was cloned from
+for key in /etc/ssh/ssh_host_*_key.pub; do
+  [ -r "$key" ] && awk 'NR == 1 { print "hostkey=" $1 " " $2 }' "$key"
+done
 
 ip -o -4 addr show | awk '{ print "addr=" $2 " " $4 ($0 ~ / dynamic / ? " dynamic" : "") }'
 ip -4 route show | sed 's/^/route=/'

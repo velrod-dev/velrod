@@ -1,6 +1,7 @@
 package precheck
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -50,9 +51,11 @@ func dialSSH(ctx context.Context, t remote.Target, signer ssh.Signer, known ssh.
 // the first that fails, and the other fixes go on, since the checks that follow say what's still wrong. Fixes that
 // restart their node go last on it; Velrod then waits for it to come back, and, after a restart or turning time sync
 // on, for its clock to synchronize, so the checks see the node settled. known holds the host keys Velrod recorded:
-// it only runs fixes on a node it can tell is the one that was checked. What happens goes to log.
-func ApplyFixes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix, log Logger) {
-	fixer{dial: dialSSH, signer: signer, log: log, every: 3 * time.Second}.apply(ctx, c, known, fixes)
+// it only runs fixes on a node it can tell is the one that was checked. What happens goes to log. It returns the new
+// host keys of the nodes whose fixes made them, for Velrod to recognize the nodes by from then on.
+func ApplyFixes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix,
+	log Logger) map[uuid.UUID]ssh.PublicKey {
+	return fixer{dial: dialSSH, signer: signer, log: log, every: 3 * time.Second}.apply(ctx, c, known, fixes)
 }
 
 type fixer struct {
@@ -63,8 +66,10 @@ type fixer struct {
 	every time.Duration
 }
 
-func (f fixer) apply(ctx context.Context, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix) {
+func (f fixer) apply(ctx context.Context, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix) map[uuid.UUID]ssh.PublicKey {
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	renewed := map[uuid.UUID]ssh.PublicKey{}
 	for _, n := range c.Nodes {
 		var mine []RunFix
 		for _, fix := range fixes {
@@ -77,7 +82,13 @@ func (f fixer) apply(ctx context.Context, c clusters.Cluster, known map[uuid.UUI
 		}
 		// Stable, so the rest keep their order
 		slices.SortStableFunc(mine, func(a, b RunFix) int { return boolCmp(a.Fix.Restart, b.Fix.Restart) })
-		wg.Go(func() { f.fixNode(ctx, n, known[n.ID], mine) })
+		wg.Go(func() {
+			if key := f.fixNode(ctx, n, known[n.ID], mine); key != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				renewed[n.ID] = key
+			}
+		})
 	}
 	gone := 0
 	for _, fix := range fixes {
@@ -89,6 +100,7 @@ func (f fixer) apply(ctx context.Context, c clusters.Cluster, known map[uuid.UUI
 		f.log(uuid.Nil, LevelWarning, fmt.Sprintf("Left out %s for nodes removed from the cluster.", plural(gone, "fix", "fixes")))
 	}
 	wg.Wait()
+	return renewed
 }
 
 func boolCmp(a, b bool) int {
@@ -101,26 +113,27 @@ func boolCmp(a, b bool) int {
 	return -1
 }
 
-func (f fixer) fixNode(ctx context.Context, n nodes.Node, known ssh.PublicKey, fixes []RunFix) {
+// fixNode runs a node's fixes, and returns its new host key if one of them made it new ones.
+func (f fixer) fixNode(ctx context.Context, n nodes.Node, known ssh.PublicKey, fixes []RunFix) (renewed ssh.PublicKey) {
 	ctx, cancel := context.WithTimeout(ctx, fixTimeout)
 	defer cancel()
 	log := func(level Level, message string) { f.log(n.ID, level, message) }
 	if known == nil {
 		log(LevelError, "Velrod has no host key recorded for this server, so it can't be sure it's the one that was checked. Its fixes were left out.")
-		return
+		return nil
 	}
 	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
 	log(LevelInfo, fmt.Sprintf("Connecting to %s on port %d as %s, to run %s.", target.Address, target.Port, target.User, plural(len(fixes), "fix", "fixes")))
 	client, err := f.dial(ctx, target, f.signer, known)
 	if err != nil {
 		log(LevelError, "The fixes didn't run: "+loginFailed(target, err).Message)
-		return
+		return nil
 	}
 	defer func() { client.Close() }()
 	root, sudo := checkSudo(ctx, client, target.User)
 	if sudo.Status == Failed {
 		log(LevelError, "The fixes didn't run: "+sudo.Message)
-		return
+		return nil
 	}
 	asRoot := func(cmd string) string {
 		// Output and errors in one stream, in the order they came
@@ -134,7 +147,14 @@ func (f fixer) fixNode(ctx context.Context, n nodes.Node, known ssh.PublicKey, f
 	var restart, clock bool
 	for _, fix := range fixes {
 		log(LevelInfo, fmt.Sprintf("Fixing %s. %s", fix.Title, fix.Fix.Summary))
-		if !f.runFix(ctx, client, asRoot, fix, log) {
+		ran := f.runFix(ctx, client, asRoot, fix, log)
+		// Even if a command after it failed, keys it made are the ones the SSH server uses from its next start
+		if fix.Check == HostKeysCheck {
+			if key := f.newHostKey(ctx, target, client, known, log); key != nil {
+				known, renewed = key, key
+			}
+		}
+		if !ran {
 			continue
 		}
 		log(LevelSuccess, fmt.Sprintf("Ran the fix for %s.", fix.Title))
@@ -143,12 +163,68 @@ func (f fixer) fixNode(ctx context.Context, n nodes.Node, known ssh.PublicKey, f
 	}
 	if restart {
 		if client = f.restart(ctx, target, known, client, asRoot, log); client == nil {
-			return
+			return renewed
 		}
 	}
 	if restart || clock {
 		f.waitForClock(ctx, client, log)
 	}
+	return renewed
+}
+
+// newHostKey reads the node's SSH host keys over the login Velrod trusts, and returns the one of the type it recorded,
+// or nil if that hasn't changed. It then logs in with it, to confirm the SSH server uses it.
+func (f fixer) newHostKey(ctx context.Context, target remote.Target, client session, old ssh.PublicKey, log func(Level, string)) ssh.PublicKey {
+	var keys []ssh.PublicKey
+	if out, err := client.Run(ctx, "cat /etc/ssh/ssh_host_*_key.pub", nil); err == nil {
+		// Each call parses the next key it knows, skipping the lines it doesn't
+		for rest := out.Stdout; len(rest) > 0; {
+			key, _, _, next, err := ssh.ParseAuthorizedKey(rest)
+			if err != nil {
+				break
+			}
+			keys, rest = append(keys, key), next
+		}
+	}
+	i := slices.IndexFunc(keys, func(k ssh.PublicKey) bool { return k.Type() == old.Type() })
+	if i < 0 {
+		i = slices.IndexFunc(keys, func(k ssh.PublicKey) bool { return k.Type() == ssh.KeyAlgoED25519 })
+	}
+	if i < 0 && len(keys) > 0 {
+		i = 0
+	}
+	if i < 0 {
+		log(LevelError, "Velrod couldn't read the server's SSH host keys in /etc/ssh, so it can't record its new one, and it won't log in "+
+			"to a server whose key changed. Make sure the server has keys there, then remove the node and add it again.")
+		return nil
+	}
+	key := keys[i]
+	if bytes.Equal(key.Marshal(), old.Marshal()) {
+		return nil
+	}
+
+	known := fmt.Sprintf("The server's new host key is %s, which Velrod recognizes it by from now on", ssh.FingerprintSHA256(key))
+	var err error
+	for try := range 3 {
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(f.every):
+			}
+		}
+		var next session
+		if next, err = f.dial(ctx, target, f.signer, key); err == nil {
+			next.Close()
+			log(LevelSuccess, known+". Logged in with it.")
+			return key
+		}
+	}
+	if _, ok := errors.AsType[*remote.HostKeyError](err); ok {
+		log(LevelWarning, known+", but its SSH server still uses the old ones. Restart it with systemctl restart ssh.service, then check again.")
+	} else {
+		log(LevelWarning, fmt.Sprintf("%s, but Velrod couldn't log in again to confirm the SSH server uses it: %v.", known, err))
+	}
+	return key
 }
 
 // runFix runs the fix's commands in order, logging each and its output, and reports whether they all succeeded.

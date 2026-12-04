@@ -45,7 +45,7 @@ type Worker struct {
 	keys     SignerSource
 	// check is CheckNodes, and fix ApplyFixes, unless a test replaces them
 	check func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, log Logger) []NodeReport
-	fix   func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix, log Logger)
+	fix   func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix, log Logger) map[uuid.UUID]ssh.PublicKey
 }
 
 // NewWorker returns a Worker that stores results in store.
@@ -96,7 +96,17 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 	if len(fixes) > 0 {
 		// Each fix is safe to run again, so a retried run runs them again rather than guess how far the last got
 		log(uuid.Nil, LevelInfo, fmt.Sprintf("Running %s, as allowed.", plural(len(fixes), "fix", "fixes")))
-		w.fix(ctx, signer, c, known, fixes, log)
+		renewed := w.fix(ctx, signer, c, known, fixes, log)
+		// Even when the worker is stopping, since a retry couldn't log in to a node whose new keys weren't recorded
+		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		for id, key := range renewed {
+			if err := nodes.ReplaceHostKey(record, w.store.pool, id, key); err != nil {
+				cancel()
+				return w.retryOrFail(ctx, job, fmt.Errorf("record node %s's new host key: %w", id, err))
+			}
+			known[id] = key
+		}
+		cancel()
 		if err := ctx.Err(); err != nil {
 			return err
 		}

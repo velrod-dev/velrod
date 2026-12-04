@@ -436,6 +436,43 @@ func TestCheckIdentity(t *testing.T) {
 	check([]*facts{a, b, nil, nil}, 1, Passed)
 }
 
+func TestCheckHostKeys(t *testing.T) {
+	list := []nodes.Node{{Name: "a"}, {Name: "b"}, {Name: "c"}, {Name: "d"}}
+	// a and c are clones that kept their keys; b shares only a key type with them; d couldn't be reached
+	keys := [][]string{
+		{"ssh-ed25519 AAAA1", "ecdsa-sha2-nistp256 AAAA2"},
+		{"ssh-ed25519 AAAA3", "ecdsa-sha2-nistp256 AAAA4"},
+		{"ssh-ed25519 AAAA5", "ecdsa-sha2-nistp256 AAAA2"},
+		nil,
+	}
+	commands := []string{"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub", "ssh-keygen -A", "systemctl try-reload-or-restart ssh.service"}
+	for _, c := range []struct {
+		i        int
+		want     Status
+		contains string
+		fixed    bool
+	}{
+		{0, Warning, "the same SSH host keys as c, which a cloned server keeps unless they're made again. Either could pose as the other to anything " +
+			"that logs in over SSH, Velrod included. Velrod's fix gives c new ones, and this server keeps its own.", false},
+		{1, Passed, "Its SSH host keys differ from the other nodes'.", false},
+		// The later of the two gets the fix, so a control plane, which comes first, keeps its keys
+		{2, Warning, "the same SSH host keys as a, which", true},
+	} {
+		got := checkHostKeys(list, keys, c.i)
+		if got.Check != HostKeysCheck || got.Status != c.want || !strings.Contains(got.Message, c.contains) {
+			t.Errorf("%s: %s %s, %q; want %s containing %q", list[c.i].Name, got.Check, got.Status, got.Message, c.want, c.contains)
+		}
+		if c.fixed != (got.Fix != nil) || c.fixed && (!slices.Equal(got.Fix.Commands, commands) || got.Fix.Restart || !strings.Contains(got.Fix.Summary, "records the new key")) {
+			t.Errorf("%s: fix = %+v, want one: %v", list[c.i].Name, got.Fix, c.fixed)
+		}
+	}
+	// A node that shares them with an earlier and a later one gets the fix, and the message names both
+	keys[1] = keys[0]
+	if got := checkHostKeys(list, keys, 1); got.Fix == nil || !strings.Contains(got.Message, "as a and c,") {
+		t.Errorf("b: %q, fix %+v; want it named with a and c, with a fix", got.Message, got.Fix)
+	}
+}
+
 func TestLoginFailed(t *testing.T) {
 	target := remote.Target{Address: "10.0.1.10", Port: 22, User: "ops"}
 	key := func() ssh.PublicKey {

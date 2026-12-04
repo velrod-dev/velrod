@@ -78,12 +78,27 @@ func CheckNodes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, know
 		})
 	}
 	wg.Wait()
+	hostKeys := make([][]string, len(c.Nodes))
+	for i, f := range probed {
+		if f != nil {
+			hostKeys[i] = slices.Clone(f.hostKeys)
+		}
+		// The key it logged in with too, in case the SSH server keeps its keys somewhere else
+		if f != nil && reports[i].HostKey != nil {
+			hostKeys[i] = append(hostKeys[i], authorizedKey(reports[i].HostKey))
+		}
+	}
 	for i := range reports {
 		if probed[i] != nil {
-			reports[i].add(log, checkIdentity(c.Nodes, probed, i))
+			reports[i].add(log, checkIdentity(c.Nodes, probed, i), checkHostKeys(c.Nodes, hostKeys, i))
 		}
 	}
 	return reports
+}
+
+// authorizedKey is key as its type and base64, the way an authorized_keys line or a .pub file starts.
+func authorizedKey(key ssh.PublicKey) string {
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
 }
 
 func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nodes.Node, known ssh.PublicKey, log Logger) (NodeReport, *facts) {
@@ -265,6 +280,38 @@ func checkIdentity(list []nodes.Node, probed []*facts, i int) Result {
 		return identityFix(result(id, title, Warning, "%s", strings.Join(warnings, " ")), list[i].Name, newMachineID, rename)
 	}
 	return result(id, title, Passed, "Its host name, MAC addresses, product UUID and machine ID differ from the other nodes'.")
+}
+
+// HostKeysCheck is the check whose fix makes a node new SSH host keys, which Velrod then records.
+const HostKeysCheck = "hostkeys"
+
+// checkHostKeys compares node i's SSH host keys with every other node's that was probed. A cloned server keeps the
+// keys of the one it was cloned from, so either can pose as the other to anything that logs in over SSH.
+func checkHostKeys(list []nodes.Node, keys [][]string, i int) Result {
+	const title = "SSH host keys"
+	var same, later []string
+	for j, other := range keys {
+		if j == i || other == nil || !slices.ContainsFunc(keys[i], func(k string) bool { return slices.Contains(other, k) }) {
+			continue
+		}
+		same = append(same, list[j].Name)
+		// Of two nodes that share them, the later gets the fix, so the control planes, which come first, keep theirs
+		if j > i {
+			later = append(later, list[j].Name)
+		}
+	}
+	if len(same) == 0 {
+		return result(HostKeysCheck, title, Passed, "Its SSH host keys differ from the other nodes'.")
+	}
+	message := fmt.Sprintf("This server has the same SSH host keys as %s, which a cloned server keeps unless they're made again. "+
+		"Either could pose as the other to anything that logs in over SSH, Velrod included.", joinAnd(same))
+	if len(later) == len(same) {
+		return result(HostKeysCheck, title, Warning, "%s Velrod's fix gives %s new ones, and this server keeps its own.", message, joinAnd(later))
+	}
+	return result(HostKeysCheck, title, Warning, "%s", message).withFix("Makes this server new SSH host keys and has its SSH server use them, "+
+		"then records the new key, so Velrod goes on recognizing it. Anything else that logs in to it over SSH will warn that its key changed, "+
+		"until the old one is removed there, with ssh-keygen -R.", false,
+		"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub", "ssh-keygen -A", "systemctl try-reload-or-restart ssh.service")
 }
 
 // identityFix gives r the fix for a copied machine ID, a shared host name, or both. The new host name is the node's

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -383,5 +384,109 @@ func TestWorkerFailsRunOnLastAttempt(t *testing.T) {
 	}
 	if latest.Status != RunFailed || latest.Error != "Velrod couldn't finish the checks: connection reset." {
 		t.Errorf("Latest = %+v, want a failed run saying why", latest)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestFixesRunFromTheLatestResults(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod")
+	cp, worker := c.Nodes[0], c.Nodes[1]
+	signer, key := newSigner(t), newSigner(t).PublicKey()
+
+	clock := Fix{Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"}}
+	identity := Fix{Summary: "Renews it.", Commands: []string{"systemd-machine-id-setup"}, Restart: true}
+	swap := Fix{Summary: "Turns swap off.", Commands: []string{"swapoff -a"}}
+	var mu sync.Mutex
+	var steps []string
+	var applied []RunFix
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	w.check = func(context.Context, ssh.Signer, clusters.Cluster, map[uuid.UUID]ssh.PublicKey, Logger) []NodeReport {
+		mu.Lock()
+		defer mu.Unlock()
+		steps = append(steps, "check")
+		return []NodeReport{
+			{NodeID: worker.ID, HostKey: key, Results: []Result{
+				result("identity", "Unique identity", Warning, "Cloned.").withFix(identity.Summary, true, identity.Commands...),
+				result("swap", "Swap", Warning, "On.").withFix(swap.Summary, false, swap.Commands...),
+			}},
+			{NodeID: cp.ID, HostKey: key, Results: []Result{
+				result("clock", "Clock", Warning, "Off.").withFix(clock.Summary, false, clock.Commands...),
+				result("address", "Cluster address", Warning, "From DHCP."),
+			}},
+		}
+	}
+	w.fix = func(_ context.Context, s ssh.Signer, _ clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix, _ Logger) {
+		mu.Lock()
+		defer mu.Unlock()
+		steps = append(steps, "fix")
+		applied = fixes
+		if s != signer || known[cp.ID] == nil || known[worker.ID] == nil {
+			t.Errorf("fix got signer %v and host keys %v", s, known)
+		}
+	}
+	next := work(t, pool, w)
+
+	first, err := store.Start(ctx, c.ID)
+	if err != nil || len(first.Fixes) != 0 {
+		t.Fatalf("Start = %+v, %v; want a run without fixes", first, err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("check ended as %s", kind)
+	}
+
+	// Picked in any order, and one twice, they run once each in the order the results came, control plane first
+	run, err := store.StartFixes(ctx, first.ID, []FixPick{{worker.ID, "swap"}, {cp.ID, "clock"}, {worker.ID, "identity"}, {worker.ID, "swap"}})
+	want := []RunFix{{cp.ID, "clock", "Clock", clock}, {worker.ID, "identity", "Unique identity", identity}, {worker.ID, "swap", "Swap", swap}}
+	if err != nil || run.Status != RunQueued || !reflect.DeepEqual(run.Fixes, want) {
+		t.Fatalf("StartFixes = %+v, %v; want a queued run of %+v", run, err, want)
+	}
+	var fixing bool
+	if err := pool.QueryRow(ctx, `SELECT coalesce((args->>'fixing')::bool, false) FROM river.river_job WHERE args->>'runId' = $1`, run.ID.String()).Scan(&fixing); err != nil || !fixing {
+		t.Errorf("the job's fixing = %v, %v; want true, for its longer timeout", fixing, err)
+	}
+	if _, err := store.StartFixes(ctx, first.ID, []FixPick{{worker.ID, "swap"}}); !errors.Is(err, ErrRunning) {
+		t.Errorf("StartFixes while a run waits: err = %v, want ErrRunning", err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("fix run ended as %s", kind)
+	}
+
+	// It applied the fixes, then checked
+	mu.Lock()
+	if !slices.Equal(steps, []string{"check", "fix", "check"}) || !reflect.DeepEqual(applied, want) {
+		t.Errorf("steps = %v, applied %+v", steps, applied)
+	}
+	mu.Unlock()
+	latest, err := store.Latest(ctx, c.ID)
+	if err != nil || latest.ID != run.ID || latest.Status != RunDone || !reflect.DeepEqual(latest.Fixes, want) || len(latest.Nodes) != 2 {
+		t.Errorf("Latest = %+v, %v; want the fix run, done, with its fixes and results", latest, err)
+	}
+	lines, err := store.Logs(ctx, run.ID, 0, 100)
+	if err != nil || len(lines) < 2 || lines[0].Message != "Running 3 fixes, as allowed." || lines[1].Message != "Checking cp-1 and worker-1." {
+		t.Errorf("log = %+v, %v; want the fixes announced before the checks", lines, err)
+	}
+
+	// The first run's results are out of date now
+	if _, err := store.StartFixes(ctx, first.ID, []FixPick{{worker.ID, "swap"}}); !errors.Is(err, ErrStale) {
+		t.Errorf("StartFixes from an older run: err = %v, want ErrStale", err)
+	}
+	for name, picks := range map[string][]FixPick{
+		"a result without a fix": {{cp.ID, "address"}},
+		"an unknown node":        {{uuid.New(), "swap"}},
+		"nothing":                nil,
+	} {
+		if _, err := store.StartFixes(ctx, run.ID, picks); !errors.Is(err, ErrNoFix) {
+			t.Errorf("StartFixes of %s: err = %v, want ErrNoFix", name, err)
+		}
+	}
+	if _, err := store.StartFixes(ctx, uuid.New(), []FixPick{{worker.ID, "swap"}}); !errors.Is(err, ErrRunNotFound) {
+		t.Errorf("StartFixes from an unknown run: err = %v, want ErrRunNotFound", err)
 	}
 }

@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,9 +27,11 @@ type fakePrechecks struct {
 	mu       sync.Mutex
 	started  []uuid.UUID
 	startErr error
-	latest   *precheck.Run
-	status   precheck.RunStatus
-	lines    []precheck.LogLine
+	// picked holds the picks of each StartFixes call
+	picked []precheck.FixPick
+	latest *precheck.Run
+	status precheck.RunStatus
+	lines  []precheck.LogLine
 	// polled is told about every status read, so a test can change things between them
 	polled chan struct{}
 }
@@ -40,6 +44,20 @@ func (f *fakePrechecks) Start(_ context.Context, clusterID uuid.UUID) (precheck.
 		return precheck.Run{}, f.startErr
 	}
 	return precheck.Run{ID: uuid.New(), ClusterID: clusterID, Status: precheck.RunQueued, CreatedAt: time.Now()}, nil
+}
+
+func (f *fakePrechecks) StartFixes(_ context.Context, runID uuid.UUID, picks []precheck.FixPick) (precheck.Run, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.picked = append(f.picked, picks...)
+	if f.startErr != nil {
+		return precheck.Run{}, f.startErr
+	}
+	fixes := make([]precheck.RunFix, len(picks))
+	for i, p := range picks {
+		fixes[i] = precheck.RunFix{NodeID: p.NodeID, Check: p.Check, Title: "Swap", Fix: precheck.Fix{Summary: "Turns swap off.", Commands: []string{"swapoff -a"}}}
+	}
+	return precheck.Run{ID: uuid.New(), ClusterID: uuid.New(), Status: precheck.RunQueued, CreatedAt: time.Now(), Fixes: fixes}, nil
 }
 
 func (f *fakePrechecks) Latest(_ context.Context, clusterID uuid.UUID) (precheck.Run, error) {
@@ -162,6 +180,54 @@ func TestStartPrecheck(t *testing.T) {
 			}
 			if run.ClusterID != clusterID || run.Status != PrecheckRunStatusQueued || run.StartedAt != nil || len(run.Nodes) != 0 {
 				t.Errorf("run = %+v", run)
+			}
+			// A plain check applies no fixes, and says so rather than leaving the field out
+			if !strings.Contains(rec.Body.String(), `"fixes":[]`) {
+				t.Errorf("body = %s, want an empty fixes list", rec.Body)
+			}
+		})
+	}
+}
+
+func TestFixPrecheckIssues(t *testing.T) {
+	runID, nodeID := uuid.New(), uuid.New()
+	one := `{"fixes":[{"nodeId":"` + nodeID.String() + `","check":"swap"}]}`
+	tests := []struct {
+		name       string
+		body       string
+		err        error
+		wantStatus int
+		wantTitle  string
+	}{
+		{name: "queued", body: one, wantStatus: http.StatusAccepted},
+		{name: "no picks", body: `{"fixes":[]}`, wantStatus: http.StatusBadRequest, wantTitle: "Invalid fixes"},
+		{name: "too many picks", body: `{"fixes":[` + strings.Repeat(`{"nodeId":"`+nodeID.String()+`","check":"swap"},`, maxFixPicks) + `{"nodeId":"` + nodeID.String() + `","check":"swap"}]}`,
+			wantStatus: http.StatusBadRequest, wantTitle: "Invalid fixes"},
+		{name: "no such fix", body: one, err: fmt.Errorf("%w: the swap check", precheck.ErrNoFix), wantStatus: http.StatusBadRequest, wantTitle: "Invalid fixes"},
+		{name: "unknown run", body: one, err: precheck.ErrRunNotFound, wantStatus: http.StatusNotFound, wantTitle: "Run not found"},
+		{name: "already running", body: one, err: precheck.ErrRunning, wantStatus: http.StatusConflict, wantTitle: "Already checking"},
+		{name: "checked again since", body: one, err: precheck.ErrStale, wantStatus: http.StatusConflict, wantTitle: "Checked again since"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &fakePrechecks{startErr: tt.err}
+			rec := do(t, handler(Stores{Prechecks: store}), http.MethodPost, "/api/v1/prechecks/"+runID.String()+"/fixes", tt.body)
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.wantStatus, rec.Body)
+			}
+			if tt.wantTitle != "" {
+				if p := decodeProblem(t, rec); p.Title != tt.wantTitle || p.Errors == nil && tt.wantStatus == http.StatusBadRequest {
+					t.Errorf("problem = %+v, want %q with field errors", p, tt.wantTitle)
+				}
+				return
+			}
+			var run PrecheckRun
+			if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil {
+				t.Fatal(err)
+			}
+			want := []precheck.FixPick{{NodeID: nodeID, Check: "swap"}}
+			if !slices.Equal(store.picked, want) || run.Status != PrecheckRunStatusQueued || len(run.Fixes) != 1 || run.Fixes[0].NodeID != nodeID || run.Fixes[0].Fix.Commands[0] != "swapoff -a" {
+				t.Errorf("picked %+v; run = %+v", store.picked, run)
 			}
 		})
 	}

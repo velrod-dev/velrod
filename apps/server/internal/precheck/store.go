@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,6 +42,22 @@ type Run struct {
 	CreatedAt, StartedAt, FinishedAt time.Time
 	// Nodes holds each node's results once the run is done, control planes first
 	Nodes []NodeResults
+	// Fixes are what the run applies before it checks, in the order it applies them; none for a plain check
+	Fixes []RunFix
+}
+
+// RunFix is a fix a run applies: the result it's for, on which node, and what it runs.
+type RunFix struct {
+	NodeID uuid.UUID `json:"nodeId"`
+	Check  string    `json:"check"`
+	Title  string    `json:"title"`
+	Fix    Fix       `json:"fix"`
+}
+
+// FixPick picks a fix to apply, by the node and check of the result it's for.
+type FixPick struct {
+	NodeID uuid.UUID
+	Check  string
 }
 
 // NodeResults are the results of one node, in the order the checks ran.
@@ -57,6 +75,10 @@ var (
 	ErrNoRun = errors.New("the cluster's nodes haven't been checked yet")
 	// ErrRunNotFound means no run has the ID.
 	ErrRunNotFound = errors.New("the run doesn't exist")
+	// ErrStale means the cluster was checked again after the run, so its fixes may not be what the nodes need now.
+	ErrStale = errors.New("the cluster's nodes were checked again since")
+	// ErrNoFix means a picked result doesn't exist in the run, or has no fix.
+	ErrNoFix = errors.New("no such fix")
 	// errRunGone means the run was deleted, with its cluster, before the worker got to it
 	errRunGone = errors.New("the run no longer exists")
 )
@@ -73,12 +95,12 @@ func NewStore(pool *pgxpool.Pool, jobs *river.Client[pgx.Tx]) *Store {
 	return &Store{pool: pool, jobs: jobs}
 }
 
-const runColumns = `id, cluster_id, status, coalesce(error, ''), created_at, started_at, finished_at`
+const runColumns = `id, cluster_id, status, coalesce(error, ''), created_at, started_at, finished_at, fixes`
 
 func scanRun(row pgx.CollectableRow) (Run, error) {
 	var r Run
 	var started, finished *time.Time
-	err := row.Scan(&r.ID, &r.ClusterID, &r.Status, &r.Error, &r.CreatedAt, &started, &finished)
+	err := row.Scan(&r.ID, &r.ClusterID, &r.Status, &r.Error, &r.CreatedAt, &started, &finished, &r.Fixes)
 	if started != nil {
 		r.StartedAt = *started
 	}
@@ -98,7 +120,15 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	// A no-op once committed
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	rows, _ := tx.Query(ctx, `INSERT INTO precheck_runs (cluster_id) VALUES ($1) RETURNING `+runColumns, clusterID)
+	return s.insertRun(ctx, tx, clusterID, nil)
+}
+
+// insertRun adds a run that applies fixes, if any, then checks the cluster, with the job that works it, and commits tx.
+func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, fixes []RunFix) (Run, error) {
+	if fixes == nil {
+		fixes = []RunFix{}
+	}
+	rows, _ := tx.Query(ctx, `INSERT INTO precheck_runs (cluster_id, fixes) VALUES ($1, $2) RETURNING `+runColumns, clusterID, fixes)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.ConstraintName {
@@ -112,10 +142,69 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 		return Run{}, err
 	}
 	// In the same transaction, so a run is never left without the job that works it
-	if _, err := s.jobs.InsertTx(ctx, tx, Args{RunID: run.ID}, nil); err != nil {
+	if _, err := s.jobs.InsertTx(ctx, tx, Args{RunID: run.ID, Fixing: len(fixes) > 0}, nil); err != nil {
 		return Run{}, err
 	}
 	return run, tx.Commit(ctx)
+}
+
+// StartFixes queues a run that applies the picked fixes from the run with runID, then checks the cluster again.
+// The fixes are copied from that run's results, so what runs is what was shown. The run must be the cluster's latest:
+// it returns ErrRunning while another is waiting or in progress, ErrStale once a newer one has checked the nodes,
+// ErrRunNotFound for an unknown run, and an error wrapping ErrNoFix for a pick that has no fix in it.
+func (s *Store) StartFixes(ctx context.Context, runID uuid.UUID, picks []FixPick) (Run, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Run{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var clusterID uuid.UUID
+	var latest, active bool
+	err = tx.QueryRow(ctx, `SELECT r.cluster_id,
+			r.id = (SELECT id FROM precheck_runs WHERE cluster_id = r.cluster_id ORDER BY created_at DESC, id DESC LIMIT 1),
+			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = r.cluster_id AND status IN ('queued', 'running'))
+		FROM precheck_runs r WHERE r.id = $1`, runID).Scan(&clusterID, &latest, &active)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return Run{}, ErrRunNotFound
+	case err != nil:
+		return Run{}, err
+	case active:
+		return Run{}, ErrRunning
+	case !latest:
+		return Run{}, ErrStale
+	}
+
+	// In the order the run reported them, control planes first, so that's the order they're applied in
+	rows, _ := tx.Query(ctx, `SELECT r.node_id, r.check_id, r.title, r.fix
+		FROM precheck_results r JOIN nodes n ON n.id = r.node_id
+		WHERE r.run_id = $1 AND r.fix IS NOT NULL ORDER BY n.role = 'worker', n.created_at, n.id, r.position`, runID)
+	available, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RunFix, error) {
+		var f RunFix
+		err := row.Scan(&f.NodeID, &f.Check, &f.Title, &f.Fix)
+		return f, err
+	})
+	if err != nil {
+		return Run{}, err
+	}
+	wanted := make(map[FixPick]bool, len(picks))
+	for _, p := range picks {
+		if !slices.ContainsFunc(available, func(f RunFix) bool { return f.NodeID == p.NodeID && f.Check == p.Check }) {
+			return Run{}, fmt.Errorf("%w: the %s check on node %s", ErrNoFix, p.Check, p.NodeID)
+		}
+		wanted[p] = true
+	}
+	var fixes []RunFix
+	for _, f := range available {
+		if wanted[FixPick{f.NodeID, f.Check}] {
+			fixes = append(fixes, f)
+		}
+	}
+	if len(fixes) == 0 {
+		return Run{}, fmt.Errorf("%w: none was picked", ErrNoFix)
+	}
+	return s.insertRun(ctx, tx, clusterID, fixes)
 }
 
 // Latest returns the cluster's most recent run with its results, or ErrNoRun.
@@ -198,15 +287,16 @@ func (s *Store) logger(ctx context.Context, runID uuid.UUID) Logger {
 	}
 }
 
-// begin marks the run as running and returns its cluster, or errRunGone.
-func (s *Store) begin(ctx context.Context, runID uuid.UUID) (uuid.UUID, error) {
+// begin marks the run as running and returns its cluster and the fixes it applies, or errRunGone.
+func (s *Store) begin(ctx context.Context, runID uuid.UUID) (uuid.UUID, []RunFix, error) {
 	var clusterID uuid.UUID
+	var fixes []RunFix
 	err := s.pool.QueryRow(ctx, `UPDATE precheck_runs SET status = 'running', started_at = now()
-		WHERE id = $1 RETURNING cluster_id`, runID).Scan(&clusterID)
+		WHERE id = $1 RETURNING cluster_id, fixes`, runID).Scan(&clusterID, &fixes)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, errRunGone
+		return uuid.Nil, nil, errRunGone
 	}
-	return clusterID, err
+	return clusterID, fixes, err
 }
 
 // finish stores the reports, records the host keys of nodes logged in to for the first time, marks

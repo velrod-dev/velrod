@@ -1,6 +1,6 @@
 // Package precheck checks a cluster's nodes over SSH before setup, for everything that would make
 // setting them up with kubeadm fail: access, the system, its resources, conflicts and the network.
-// It only reads; it changes nothing on the nodes.
+// The checks only read. What they find to fix is fixed only in a run a person asked for, with the fixes they picked.
 package precheck
 
 import (
@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"strings"
@@ -155,8 +156,13 @@ func loginFailed(t remote.Target, err error) Result {
 	return result(id, title, Failed, "Couldn't log in to %s: %v.", where, err)
 }
 
+// runner runs commands on a node; a *remote.Client does it over SSH.
+type runner interface {
+	Run(ctx context.Context, cmd string, stdin io.Reader) (remote.Output, error)
+}
+
 // checkSudo reports whether the login user is root, and whether setup can run as root at all.
-func checkSudo(ctx context.Context, client *remote.Client, user string) (bool, Result) {
+func checkSudo(ctx context.Context, client runner, user string) (bool, Result) {
 	const id, title = "sudo", "Root access"
 	out, err := client.Run(ctx, "sh -c "+shellQuote(`if [ "$(id -u)" = 0 ]; then echo root; `+
 		`elif ! command -v sudo >/dev/null 2>&1; then echo no-sudo; `+

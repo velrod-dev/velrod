@@ -51,6 +51,7 @@ type SSHKeyStore interface {
 // PrecheckStore queues runs of the checks on a cluster's nodes, and reads their results and logs.
 type PrecheckStore interface {
 	Start(ctx context.Context, clusterID uuid.UUID) (precheck.Run, error)
+	StartFixes(ctx context.Context, runID uuid.UUID, picks []precheck.FixPick) (precheck.Run, error)
 	Latest(ctx context.Context, clusterID uuid.UUID) (precheck.Run, error)
 	Status(ctx context.Context, runID uuid.UUID) (precheck.RunStatus, error)
 	Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]precheck.LogLine, error)

@@ -203,6 +203,44 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/prechecks/{runId}/fixes:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        description: The run whose results the fixes come from. It must be the cluster's latest.
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: fixPrecheckIssues
+      tags: [prechecks]
+      summary: Fix what the checks found, then check again
+      description: >-
+        Queues a run that applies the picked fixes, then checks every node again. Each fix is
+        the one stored with its result, so what runs is what was shown: its commands run as root
+        over SSH on the result's node, and a fix that restarts its node waits for it to come back.
+        Follow the run's log with streamPrecheckLogs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FixPrecheckIssuesRequest'
+      responses:
+        '202':
+          description: The run is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrecheckRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /api/v1/prechecks/{runId}/logs:
     parameters:
       - name: runId
@@ -600,7 +638,7 @@ components:
 
     PrecheckRun:
       type: object
-      required: [id, clusterId, status, createdAt, nodes]
+      required: [id, clusterId, status, createdAt, nodes, fixes]
       properties:
         id:
           type: string
@@ -627,6 +665,50 @@ components:
           description: Each node's results once the run is done, control planes first.
           items:
             $ref: '#/components/schemas/PrecheckNodeResults'
+        fixes:
+          type: array
+          description: >-
+            The fixes the run applies before it checks, in the order it applies them. Empty for a
+            plain check.
+          items:
+            $ref: '#/components/schemas/PrecheckRunFix'
+
+    PrecheckRunFix:
+      type: object
+      required: [nodeId, check, title, fix]
+      properties:
+        nodeId:
+          type: string
+          format: uuid
+        check:
+          type: string
+          description: The check whose result the fix is for.
+          examples: [swap]
+        title:
+          type: string
+          examples: [Swap]
+        fix:
+          $ref: '#/components/schemas/PrecheckFix'
+
+    FixPrecheckIssuesRequest:
+      type: object
+      required: [fixes]
+      properties:
+        fixes:
+          type: array
+          description: The results to fix, each by its node and check. Each must have a fix.
+          minItems: 1
+          maxItems: 500
+          items:
+            type: object
+            required: [nodeId, check]
+            properties:
+              nodeId:
+                type: string
+                format: uuid
+              check:
+                type: string
+                examples: [swap]
 
     LogLevel:
       type: string

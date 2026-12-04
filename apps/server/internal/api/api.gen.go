@@ -206,6 +206,16 @@ type FieldError struct {
 	Message string `json:"message"`
 }
 
+// FixPrecheckIssuesRequest defines model for FixPrecheckIssuesRequest.
+type FixPrecheckIssuesRequest struct {
+	// Fixes The results to fix, each by its node and check. Each must have a fix.
+	Fixes []struct {
+		// Check Examples: swap
+		Check  string             `json:"check"`
+		NodeID openapi_types.UUID `json:"nodeId"`
+	} `json:"fixes"`
+}
+
 // InternalIP The IP the node uses inside the cluster: the kubelet's --node-ip, and for a control plane the API server's advertise address. Without it, kubeadm uses the IP of the node's default route.
 type InternalIP = string
 
@@ -400,9 +410,12 @@ type PrecheckRun struct {
 	CreatedAt time.Time          `json:"createdAt"`
 
 	// Error Why a failed run couldn't check the nodes.
-	Error      *string            `json:"error,omitempty"`
-	FinishedAt *time.Time         `json:"finishedAt,omitempty"`
-	ID         openapi_types.UUID `json:"id"`
+	Error      *string    `json:"error,omitempty"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+
+	// Fixes The fixes the run applies before it checks, in the order it applies them. Empty for a plain check.
+	Fixes []PrecheckRunFix   `json:"fixes"`
+	ID    openapi_types.UUID `json:"id"`
 
 	// Nodes Each node's results once the run is done, control planes first.
 	Nodes     []PrecheckNodeResults `json:"nodes"`
@@ -410,6 +423,21 @@ type PrecheckRun struct {
 
 	// Status Where a run is. A failed run couldn't check the nodes at all, as when Velrod's SSH key can't be read; problems found on the nodes are results of a done run instead.
 	Status PrecheckRunStatus `json:"status"`
+}
+
+// PrecheckRunFix defines model for PrecheckRunFix.
+type PrecheckRunFix struct {
+	// Check The check whose result the fix is for.
+	//
+	// Examples: swap
+	Check string `json:"check"`
+
+	// Fix What Velrod can run on the node, as root, to resolve a warning or failure, once a person allows it. Results that are up to a person to fix have none.
+	Fix    PrecheckFix        `json:"fix"`
+	NodeID openapi_types.UUID `json:"nodeId"`
+
+	// Title Examples: Swap
+	Title string `json:"title"`
 }
 
 // PrecheckRunStatus Where a run is. A failed run couldn't check the nodes at all, as when Velrod's SSH key can't be read; problems found on the nodes are results of a done run instead.
@@ -480,6 +508,9 @@ type CreateClusterJSONRequestBody = NewCluster
 // CreateNodeJSONRequestBody defines body for CreateNode for application/json ContentType.
 type CreateNodeJSONRequestBody = NewNode
 
+// FixPrecheckIssuesJSONRequestBody defines body for FixPrecheckIssues for application/json ContentType.
+type FixPrecheckIssuesJSONRequestBody = FixPrecheckIssuesRequest
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// ListClusters List clusters
@@ -503,6 +534,9 @@ type ServerInterface interface {
 	// CreateNode Add a worker to a cluster
 	// (POST /api/v1/nodes)
 	CreateNode(w http.ResponseWriter, r *http.Request)
+	// FixPrecheckIssues Fix what the checks found, then check again
+	// (POST /api/v1/prechecks/{runId}/fixes)
+	FixPrecheckIssues(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID)
 	// StreamPrecheckLogs Follow a run's log live
 	// (GET /api/v1/prechecks/{runId}/logs)
 	StreamPrecheckLogs(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID, params StreamPrecheckLogsParams)
@@ -651,6 +685,32 @@ func (siw *ServerInterfaceWrapper) CreateNode(w http.ResponseWriter, r *http.Req
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateNode(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// FixPrecheckIssues operation middleware
+func (siw *ServerInterfaceWrapper) FixPrecheckIssues(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "runId" -------------
+	var runID openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "runId", r.PathValue("runId"), &runID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "runId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.FixPrecheckIssues(w, r, runID)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -881,6 +941,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}", wrapper.GetCluster)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/prechecks", wrapper.StartPrecheck)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/prechecks/latest", wrapper.GetLatestPrecheck)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/prechecks/{runId}/fixes", wrapper.FixPrecheckIssues)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/prechecks/{runId}/logs", wrapper.StreamPrecheckLogs)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/ssh-key", wrapper.GetSSHKey)
 
@@ -1173,6 +1234,77 @@ func (response CreateNode409ApplicationProblemPlusJSONResponse) VisitCreateNodeR
 	return err
 }
 
+type FixPrecheckIssuesRequestObject struct {
+	RunID openapi_types.UUID `json:"runId"`
+	Body  *FixPrecheckIssuesJSONRequestBody
+}
+
+type FixPrecheckIssuesResponseObject interface {
+	VisitFixPrecheckIssuesResponse(w http.ResponseWriter) error
+}
+
+type FixPrecheckIssues202JSONResponse PrecheckRun
+
+func (response FixPrecheckIssues202JSONResponse) VisitFixPrecheckIssuesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type FixPrecheckIssues400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response FixPrecheckIssues400ApplicationProblemPlusJSONResponse) VisitFixPrecheckIssuesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type FixPrecheckIssues404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response FixPrecheckIssues404ApplicationProblemPlusJSONResponse) VisitFixPrecheckIssuesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type FixPrecheckIssues409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response FixPrecheckIssues409ApplicationProblemPlusJSONResponse) VisitFixPrecheckIssuesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StreamPrecheckLogsRequestObject struct {
 	RunID  openapi_types.UUID `json:"runId"`
 	Params StreamPrecheckLogsParams
@@ -1332,6 +1464,9 @@ type StrictServerInterface interface {
 	// CreateNode Add a worker to a cluster
 	// (POST /api/v1/nodes)
 	CreateNode(ctx context.Context, request CreateNodeRequestObject) (CreateNodeResponseObject, error)
+	// FixPrecheckIssues Fix what the checks found, then check again
+	// (POST /api/v1/prechecks/{runId}/fixes)
+	FixPrecheckIssues(ctx context.Context, request FixPrecheckIssuesRequestObject) (FixPrecheckIssuesResponseObject, error)
 	// StreamPrecheckLogs Follow a run's log live
 	// (GET /api/v1/prechecks/{runId}/logs)
 	StreamPrecheckLogs(ctx context.Context, request StreamPrecheckLogsRequestObject) (StreamPrecheckLogsResponseObject, error)
@@ -1569,6 +1704,39 @@ func (sh *strictHandler) CreateNode(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CreateNodeResponseObject); ok {
 		if err := validResponse.VisitCreateNodeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// FixPrecheckIssues operation middleware
+func (sh *strictHandler) FixPrecheckIssues(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID) {
+	var request FixPrecheckIssuesRequestObject
+
+	request.RunID = runID
+
+	var body FixPrecheckIssuesJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.FixPrecheckIssues(ctx, request.(FixPrecheckIssuesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "FixPrecheckIssues")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(FixPrecheckIssuesResponseObject); ok {
+		if err := validResponse.VisitFixPrecheckIssuesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

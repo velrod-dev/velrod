@@ -40,6 +40,41 @@ func (s *server) StartPrecheck(ctx context.Context, req StartPrecheckRequestObje
 	return StartPrecheck202JSONResponse(toAPIRun(run)), nil
 }
 
+// maxFixPicks bounds a request's picks; a run of real nodes has far fewer fixes
+const maxFixPicks = 500
+
+// FixPrecheckIssues queues a run that applies the picked fixes from a run's results, then checks the nodes again.
+func (s *server) FixPrecheckIssues(ctx context.Context, req FixPrecheckIssuesRequestObject) (FixPrecheckIssuesResponseObject, error) {
+	if req.Body == nil || len(req.Body.Fixes) == 0 || len(req.Body.Fixes) > maxFixPicks {
+		p := problem(http.StatusBadRequest, "Invalid fixes", fmt.Sprintf("Pick between 1 and %d fixes.", maxFixPicks))
+		p.Errors = &[]FieldError{{Field: "fixes", Message: fmt.Sprintf("must hold between 1 and %d fixes", maxFixPicks)}}
+		return FixPrecheckIssues400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	picks := make([]precheck.FixPick, len(req.Body.Fixes))
+	for i, f := range req.Body.Fixes {
+		picks[i] = precheck.FixPick{NodeID: f.NodeID, Check: f.Check}
+	}
+	run, err := s.Prechecks.StartFixes(ctx, req.RunID, picks)
+	switch {
+	case errors.Is(err, precheck.ErrRunNotFound):
+		p := problem(http.StatusNotFound, "Run not found", "No run of the checks has this ID.")
+		return FixPrecheckIssues404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(p)}, nil
+	case errors.Is(err, precheck.ErrRunning):
+		p := problem(http.StatusConflict, "Already checking", "The cluster's nodes are being checked already; follow that run instead.")
+		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
+	case errors.Is(err, precheck.ErrStale):
+		p := problem(http.StatusConflict, "Checked again since", "The cluster's nodes were checked again after this run, so its fixes may not be what they need now. Pick from the latest results.")
+		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
+	case errors.Is(err, precheck.ErrNoFix):
+		p := problem(http.StatusBadRequest, "Invalid fixes", "Every pick must be a result of the run that has a fix.")
+		p.Errors = &[]FieldError{{Field: "fixes", Message: err.Error()}}
+		return FixPrecheckIssues400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+	case err != nil:
+		return nil, err
+	}
+	return FixPrecheckIssues202JSONResponse(toAPIRun(run)), nil
+}
+
 // GetLatestPrecheck returns the cluster's most recent run, with its results once it's done.
 func (s *server) GetLatestPrecheck(ctx context.Context, req GetLatestPrecheckRequestObject) (GetLatestPrecheckResponseObject, error) {
 	run, err := s.Prechecks.Latest(ctx, req.ClusterID)
@@ -165,6 +200,11 @@ func toAPIRun(r precheck.Run) PrecheckRun {
 		Status:    PrecheckRunStatus(r.Status),
 		CreatedAt: r.CreatedAt.UTC(),
 		Nodes:     make([]PrecheckNodeResults, len(r.Nodes)),
+		Fixes:     make([]PrecheckRunFix, len(r.Fixes)),
+	}
+	for i, f := range r.Fixes {
+		out.Fixes[i] = PrecheckRunFix{NodeID: f.NodeID, Check: f.Check, Title: f.Title,
+			Fix: PrecheckFix{Summary: f.Fix.Summary, Commands: f.Fix.Commands, Restart: f.Fix.Restart}}
 	}
 	if r.Error != "" {
 		out.Error = &r.Error

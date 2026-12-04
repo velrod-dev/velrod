@@ -1,0 +1,253 @@
+package precheck
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/darseen/velrod/apps/server/internal/clusters"
+	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/darseen/velrod/apps/server/internal/remote"
+)
+
+const (
+	// fixTimeout bounds the fixes of one node, a restart and the waits after it included
+	fixTimeout = 10 * time.Minute
+	// commandTimeout bounds one command, long enough for apt to download and install a package
+	commandTimeout = 5 * time.Minute
+	// restartTimeout is how long a restarted node has to come back
+	restartTimeout = 5 * time.Minute
+	// syncTimeout is how long to wait for the clock to synchronize, which takes seconds once time sync is on
+	syncTimeout = time.Minute
+	// maxOutputLines of a command's output go in the log, the last ones, since that's where errors are
+	maxOutputLines = 30
+)
+
+// session is a login to a node; *remote.Client is one, and tests fake it.
+type session interface {
+	runner
+	Close() error
+}
+
+type dialFunc func(ctx context.Context, t remote.Target, signer ssh.Signer, known ssh.PublicKey) (session, error)
+
+func dialSSH(ctx context.Context, t remote.Target, signer ssh.Signer, known ssh.PublicKey) (session, error) {
+	client, err := remote.Dial(ctx, t, signer, known)
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+// ApplyFixes runs the fixes over SSH, as root: each node's in order, and the nodes at once. A fix's commands stop at
+// the first that fails, and the other fixes go on, since the checks that follow say what's still wrong. Fixes that
+// restart their node go last on it; Velrod then waits for it to come back, and, after a restart or turning time sync
+// on, for its clock to synchronize, so the checks see the node settled. known holds the host keys Velrod recorded:
+// it only runs fixes on a node it can tell is the one that was checked. What happens goes to log.
+func ApplyFixes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix, log Logger) {
+	fixer{dial: dialSSH, signer: signer, log: log, every: 3 * time.Second}.apply(ctx, c, known, fixes)
+}
+
+type fixer struct {
+	dial   dialFunc
+	signer ssh.Signer
+	log    Logger
+	// every is how often to look again while waiting for a node to restart, or its clock to synchronize
+	every time.Duration
+}
+
+func (f fixer) apply(ctx context.Context, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix) {
+	var wg sync.WaitGroup
+	for _, n := range c.Nodes {
+		var mine []RunFix
+		for _, fix := range fixes {
+			if fix.NodeID == n.ID {
+				mine = append(mine, fix)
+			}
+		}
+		if len(mine) == 0 {
+			continue
+		}
+		// Stable, so the rest keep their order
+		slices.SortStableFunc(mine, func(a, b RunFix) int { return boolCmp(a.Fix.Restart, b.Fix.Restart) })
+		wg.Go(func() { f.fixNode(ctx, n, known[n.ID], mine) })
+	}
+	gone := 0
+	for _, fix := range fixes {
+		if !slices.ContainsFunc(c.Nodes, func(n nodes.Node) bool { return n.ID == fix.NodeID }) {
+			gone++
+		}
+	}
+	if gone > 0 {
+		f.log(uuid.Nil, LevelWarning, fmt.Sprintf("Left out %s for nodes removed from the cluster.", plural(gone, "fix", "fixes")))
+	}
+	wg.Wait()
+}
+
+func boolCmp(a, b bool) int {
+	if a == b {
+		return 0
+	}
+	if a {
+		return 1
+	}
+	return -1
+}
+
+func (f fixer) fixNode(ctx context.Context, n nodes.Node, known ssh.PublicKey, fixes []RunFix) {
+	ctx, cancel := context.WithTimeout(ctx, fixTimeout)
+	defer cancel()
+	log := func(level Level, message string) { f.log(n.ID, level, message) }
+	if known == nil {
+		log(LevelError, "Velrod has no host key recorded for this server, so it can't be sure it's the one that was checked. Its fixes were left out.")
+		return
+	}
+	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
+	log(LevelInfo, fmt.Sprintf("Connecting to %s on port %d as %s, to run %s.", target.Address, target.Port, target.User, plural(len(fixes), "fix", "fixes")))
+	client, err := f.dial(ctx, target, f.signer, known)
+	if err != nil {
+		log(LevelError, "The fixes didn't run: "+loginFailed(target, err).Message)
+		return
+	}
+	defer func() { client.Close() }()
+	root, sudo := checkSudo(ctx, client, target.User)
+	if sudo.Status == Failed {
+		log(LevelError, "The fixes didn't run: "+sudo.Message)
+		return
+	}
+	asRoot := func(cmd string) string {
+		// Output and errors in one stream, in the order they came
+		cmd = "bash -c " + shellQuote("exec 2>&1\n"+cmd)
+		if root {
+			return cmd
+		}
+		return "sudo -n " + cmd
+	}
+
+	var restart, clock bool
+	for _, fix := range fixes {
+		log(LevelInfo, fmt.Sprintf("Fixing %s. %s", fix.Title, fix.Fix.Summary))
+		if !f.runFix(ctx, client, asRoot, fix, log) {
+			continue
+		}
+		log(LevelSuccess, fmt.Sprintf("Ran the fix for %s.", fix.Title))
+		restart = restart || fix.Fix.Restart
+		clock = clock || fix.Check == "clock"
+	}
+	if restart {
+		if client = f.restart(ctx, target, known, client, asRoot, log); client == nil {
+			return
+		}
+	}
+	if restart || clock {
+		f.waitForClock(ctx, client, log)
+	}
+}
+
+// runFix runs the fix's commands in order, logging each and its output, and reports whether they all succeeded.
+func (f fixer) runFix(ctx context.Context, client session, asRoot func(string) string, fix RunFix, log func(Level, string)) bool {
+	for _, cmd := range fix.Fix.Commands {
+		log(LevelInfo, "# "+cmd)
+		cmdCtx, cancel := context.WithTimeout(ctx, commandTimeout)
+		out, err := client.Run(cmdCtx, asRoot(cmd), nil)
+		cancel()
+		logOutput(log, out.Stdout)
+		switch {
+		case err != nil:
+			log(LevelError, fmt.Sprintf("The fix for %s stopped: the command couldn't run: %v.", fix.Title, err))
+			return false
+		case out.ExitCode != 0:
+			log(LevelError, fmt.Sprintf("The fix for %s stopped: the command exited with status %d.", fix.Title, out.ExitCode))
+			return false
+		}
+	}
+	return true
+}
+
+// logOutput logs what a command printed, a line at a time and indented under it, keeping the last maxOutputLines.
+func logOutput(log func(Level, string), out []byte) {
+	text := strings.TrimRight(strings.ReplaceAll(string(out), "\r", ""), "\n ")
+	if text == "" {
+		return
+	}
+	lines := strings.Split(text, "\n")
+	if left := len(lines) - maxOutputLines; left > 0 {
+		log(LevelInfo, fmt.Sprintf("  (%s of output left out)", plural(left, "line", "lines")))
+		lines = lines[left:]
+	}
+	for _, line := range lines {
+		log(LevelInfo, "  "+strings.TrimRight(line, " \t"))
+	}
+}
+
+// restart restarts the node and waits for it to come back with a new boot ID, which tells a restarted server from
+// one still shutting down. It returns a login to the restarted node, or nil if it didn't come back.
+func (f fixer) restart(ctx context.Context, target remote.Target, known ssh.PublicKey, client session, asRoot func(string) string,
+	log func(Level, string)) session {
+	before := bootID(ctx, client)
+	log(LevelInfo, "Restarting the server.")
+	// The connection drops as the server goes down, so how the command ends says nothing
+	_, _ = client.Run(ctx, asRoot("systemctl reboot"), nil)
+	client.Close()
+
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, restartTimeout)
+	defer cancel()
+	for {
+		select {
+		case <-ctx.Done():
+			log(LevelError, fmt.Sprintf("The server didn't come back within %s.", formatDuration(restartTimeout)))
+			return nil
+		case <-time.After(f.every):
+		}
+		next, err := f.dial(ctx, target, f.signer, known)
+		if hostKeyErr, ok := errors.AsType[*remote.HostKeyError](err); ok {
+			log(LevelError, "The server came back with a different host key, so Velrod stopped: "+hostKeyErr.Error()+".")
+			return nil
+		}
+		if err != nil {
+			continue
+		}
+		if id := bootID(ctx, next); id != "" && id != before {
+			log(LevelSuccess, fmt.Sprintf("The server is back, after %s.", formatDuration(time.Since(started))))
+			return next
+		}
+		next.Close()
+	}
+}
+
+// bootID is the kernel's ID for the current boot, which changes with every restart; empty if it can't be read.
+func bootID(ctx context.Context, client runner) string {
+	out, err := client.Run(ctx, "cat /proc/sys/kernel/random/boot_id", nil)
+	if err != nil || out.ExitCode != 0 {
+		return ""
+	}
+	return strings.TrimSpace(string(out.Stdout))
+}
+
+// waitForClock waits for the node's clock to synchronize with a time server, so the clock check sees it settled.
+func (f fixer) waitForClock(ctx context.Context, client runner, log func(Level, string)) {
+	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
+	defer cancel()
+	log(LevelInfo, "Waiting for the clock to synchronize with a time server.")
+	for {
+		out, err := client.Run(ctx, "timedatectl show -p NTPSynchronized --value", nil)
+		if err == nil && strings.TrimSpace(string(out.Stdout)) == "yes" {
+			log(LevelSuccess, "The clock is synchronized.")
+			return
+		}
+		select {
+		case <-ctx.Done():
+			log(LevelWarning, fmt.Sprintf("The clock hasn't synchronized within %s; the clock check says what to look at.", formatDuration(syncTimeout)))
+			return
+		case <-time.After(f.every):
+		}
+	}
+}

@@ -18,6 +18,8 @@ import (
 // Args is the job that works one run.
 type Args struct {
 	RunID uuid.UUID `json:"runId"`
+	// Fixing is whether the run applies fixes before it checks, which can take minutes
+	Fixing bool `json:"fixing,omitempty"`
 }
 
 func (Args) Kind() string { return "precheck" }
@@ -41,21 +43,27 @@ type Worker struct {
 	store    *Store
 	clusters ClusterGetter
 	keys     SignerSource
-	// check is CheckNodes, unless a test replaces it
+	// check is CheckNodes, and fix ApplyFixes, unless a test replaces them
 	check func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, log Logger) []NodeReport
+	fix   func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix, log Logger)
 }
 
 // NewWorker returns a Worker that stores results in store.
 func NewWorker(store *Store, clusters ClusterGetter, keys SignerSource) *Worker {
-	return &Worker{store: store, clusters: clusters, keys: keys, check: CheckNodes}
+	return &Worker{store: store, clusters: clusters, keys: keys, check: CheckNodes, fix: ApplyFixes}
 }
 
-// Timeout leaves a minute beyond the nodes' own limit, which they share since they run in parallel.
-func (w *Worker) Timeout(*river.Job[Args]) time.Duration { return nodeTimeout + time.Minute }
+// Timeout leaves a minute beyond the nodes' own limits, which they share since they run in parallel.
+func (w *Worker) Timeout(job *river.Job[Args]) time.Duration {
+	if job.Args.Fixing {
+		return fixTimeout + nodeTimeout + time.Minute
+	}
+	return nodeTimeout + time.Minute
+}
 
-// Work checks the run's cluster and stores the results.
+// Work applies the run's fixes, if it has any, checks the run's cluster and stores the results.
 func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
-	clusterID, err := w.store.begin(ctx, job.Args.RunID)
+	clusterID, fixes, err := w.store.begin(ctx, job.Args.RunID)
 	if errors.Is(err, errRunGone) {
 		return nil
 	}
@@ -85,6 +93,14 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 		return w.retryOrFail(ctx, job, err)
 	}
 
+	if len(fixes) > 0 {
+		// Each fix is safe to run again, so a retried run runs them again rather than guess how far the last got
+		log(uuid.Nil, LevelInfo, fmt.Sprintf("Running %s, as allowed.", plural(len(fixes), "fix", "fixes")))
+		w.fix(ctx, signer, c, known, fixes, log)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	log(uuid.Nil, LevelInfo, fmt.Sprintf("Checking %s.", nodeNames(c.Nodes)))
 	reports := w.check(ctx, signer, c, known, log)
 	// Stopped part way, as when the worker shuts down: results from then would be misleading, so try later

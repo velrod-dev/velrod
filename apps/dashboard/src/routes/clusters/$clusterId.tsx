@@ -304,6 +304,10 @@ function RunStatus({
     icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Waiting for the worker'
     text = "The checks start once Velrod's worker picks them up. If they don't, make sure velrod worker is running."
+  } else if (status === 'running' && run.fixes.length > 0) {
+    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
+    title = `Running ${plural(run.fixes.length, 'fix', 'fixes')}, then checking ${nodes}`
+    text = 'Velrod runs the fixes you allowed as root, waits for any node it restarts to come back, then checks every node again. A restart takes a minute or so.'
   } else if (status === 'running') {
     icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
     title = `Checking ${nodes}`
@@ -315,7 +319,7 @@ function RunStatus({
   } else if (failedNodes.length > 0) {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = `${nameList(failedNodes)} ${failedNodes.length === 1 ? 'needs' : 'need'} fixing`
-    text = 'Resolve issues lists what to fix on each node, with commands for what Velrod can fix. Then check again.'
+    text = 'Resolve issues lists what to fix on each node, and runs the fixes Velrod has once you allow them, then checks again.'
   } else if (totals.warnings > 0) {
     icon = <TriangleAlertIcon aria-hidden="true" className="size-4 text-warning" />
     title = 'Ready, with warnings'
@@ -349,7 +353,8 @@ function RunStatus({
           <p>{text}</p>
           {status === 'done' && run.startedAt && run.finishedAt ? (
             <p>
-              Checked <time dateTime={run.finishedAt}>{finishedFormat.format(new Date(run.finishedAt))}</time>, in{' '}
+              {run.fixes.length > 0 ? `Ran ${plural(run.fixes.length, 'fix', 'fixes')}, then checked ` : 'Checked '}
+              <time dateTime={run.finishedAt}>{finishedFormat.format(new Date(run.finishedAt))}</time>, in{' '}
               {duration(run.startedAt, run.finishedAt)}. Velrod doesn't set clusters up yet; that comes next.
             </p>
           ) : null}
@@ -358,7 +363,7 @@ function RunStatus({
       {isFinished(status) ? (
         // Pinned to the summary line, so the text below it can use the full width; on phones, in a row below it
         <div className="flex gap-2 px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">
-          {issues.length > 0 ? <ResolveIssues nodes={issues} /> : null}
+          {issues.length > 0 ? <ResolveIssues clusterId={cluster.id} run={run} nodes={issues} onStarted={onStarted} /> : null}
           <Button type="button" size="sm" variant="outline" onClick={checkNodes} disabled={pending}>
             {pending ? 'Starting…' : 'Check again'}
           </Button>
@@ -388,6 +393,8 @@ function Announcement({
   const ref = useRef<HTMLParagraphElement>(null)
   let message: string
   if (status === 'queued') message = "Waiting for Velrod's worker to start the checks."
+  else if (status === 'running' && run.fixes.length > 0)
+    message = `Running ${plural(run.fixes.length, 'fix', 'fixes')}, then checking ${plural(cluster.nodes.length, 'node', 'nodes')}.`
   else if (status === 'running') message = `Checking ${plural(cluster.nodes.length, 'node', 'nodes')}.`
   else if (status === 'failed') message = `The checks couldn't run. ${run.error ?? ''}`
   else message = `Checks finished: ${totals.passed} passed, ${plural(totals.warnings, 'warning', 'warnings')} and ${totals.failed} failed.`

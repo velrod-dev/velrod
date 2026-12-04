@@ -252,6 +252,14 @@ export interface PrecheckNodeResults {
   results: PrecheckResult[];
 }
 
+export interface PrecheckRunFix {
+  nodeId: string;
+  /** The check whose result the fix is for. */
+  check: string;
+  title: string;
+  fix: PrecheckFix;
+}
+
 export interface PrecheckRun {
   id: string;
   clusterId: string;
@@ -263,6 +271,22 @@ export interface PrecheckRun {
   finishedAt?: string;
   /** Each node's results once the run is done, control planes first. */
   nodes: PrecheckNodeResults[];
+  /** The fixes the run applies before it checks, in the order it applies them. Empty for a plain check. */
+  fixes: PrecheckRunFix[];
+}
+
+export type FixPrecheckIssuesRequestFixesItem = {
+  nodeId: string;
+  check: string;
+};
+
+export interface FixPrecheckIssuesRequest {
+  /**
+     * The results to fix, each by its node and check. Each must have a fix.
+     * @minItems 1
+     * @maxItems 500
+     */
+  fixes: FixPrecheckIssuesRequestFixesItem[];
 }
 
 /**
@@ -1843,6 +1867,112 @@ export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof g
 
 
 
+
+export type fixPrecheckIssuesResponse202 = {
+  data: PrecheckRun
+  status: 202
+}
+
+export type fixPrecheckIssuesResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type fixPrecheckIssuesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type fixPrecheckIssuesResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type fixPrecheckIssuesResponseSuccess = (fixPrecheckIssuesResponse202) & {
+  headers: Headers;
+};
+export type fixPrecheckIssuesResponseError = (fixPrecheckIssuesResponse400 | fixPrecheckIssuesResponse404 | fixPrecheckIssuesResponse409) & {
+  headers: Headers;
+};
+
+export type fixPrecheckIssuesResponse = (fixPrecheckIssuesResponseSuccess | fixPrecheckIssuesResponseError)
+
+export const getFixPrecheckIssuesUrl = (runId: string,) => {
+
+
+
+
+  return `/api/v1/prechecks/${runId}/fixes`
+}
+
+/**
+ * Queues a run that applies the picked fixes, then checks every node again. Each fix is the one stored with its result, so what runs is what was shown: its commands run as root over SSH on the result's node, and a fix that restarts its node waits for it to come back. Follow the run's log with streamPrecheckLogs.
+ * @summary Fix what the checks found, then check again
+ */
+export const fixPrecheckIssues = async (runId: string,
+    fixPrecheckIssuesRequest: FixPrecheckIssuesRequest, options?: Parameters<typeof apiFetch>[1]): Promise<fixPrecheckIssuesResponse> => {
+
+  return apiFetch<fixPrecheckIssuesResponse>(getFixPrecheckIssuesUrl(runId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(fixPrecheckIssuesRequest)
+  }
+);}
+
+
+
+
+
+export const getFixPrecheckIssuesMutationKey = () => ['fixPrecheckIssues'] as const;
+
+export const getFixPrecheckIssuesMutationOptions = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof fixPrecheckIssues>>, TError,FixPrecheckIssuesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof fixPrecheckIssues>>, TError,FixPrecheckIssuesMutationVariables, TContext> => {
+
+const mutationKey = getFixPrecheckIssuesMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof fixPrecheckIssues>>, FixPrecheckIssuesMutationVariables> = (props) => {
+          const {runId,data} = props ?? {};
+
+          return  fixPrecheckIssues(runId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type FixPrecheckIssuesMutationResult = NonNullable<Awaited<ReturnType<typeof fixPrecheckIssues>>>
+    export type FixPrecheckIssuesMutationBody = FixPrecheckIssuesRequest
+    export type FixPrecheckIssuesMutationError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>
+    export type FixPrecheckIssuesMutationVariables = {runId: string;data: FixPrecheckIssuesRequest}
+
+    /**
+ * Queues a run that applies the picked fixes, then checks every node again. Each fix is the one stored with its result, so what runs is what was shown: its commands run as root over SSH on the result's node, and a fix that restarts its node waits for it to come back. Follow the run's log with streamPrecheckLogs.
+ * @summary Fix what the checks found, then check again
+ */
+export const useFixPrecheckIssues = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof fixPrecheckIssues>>, TError,FixPrecheckIssuesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof fixPrecheckIssues>>,
+        TError,
+        FixPrecheckIssuesMutationVariables,
+        TContext
+      > => {
+      return useMutation(getFixPrecheckIssuesMutationOptions(options), queryClient);
+    }
 
 export type streamPrecheckLogsResponse200 = {
   data: string

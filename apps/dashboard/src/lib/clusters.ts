@@ -4,7 +4,7 @@ export const runtimeLabels: Record<ContainerRuntime, string> = { containerd: 'co
 
 export const cniLabels: Record<Cni, string> = { flannel: 'Flannel', cilium: 'Cilium' }
 
-const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
+export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 
 // "1 control plane, 2 workers"; a cluster without workers shows only its control planes
 export function nodeSummary(nodes: Cluster['nodes']) {

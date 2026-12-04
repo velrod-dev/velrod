@@ -31,3 +31,10 @@ export async function apiFetch<T>(url: string, init: RequestInit): Promise<T> {
   }
   return { data, status: res.status, headers: res.headers } as T
 }
+
+type Success<R> = Extract<R, { status: 200 | 201 | 202 }>
+
+// A generated response also lists the error bodies, but apiFetch throws on those, so one that resolved is a success
+export function successData<R extends { status: number; data: unknown }>(res: R): Success<R>['data'] {
+  return (res as Success<R>).data
+}

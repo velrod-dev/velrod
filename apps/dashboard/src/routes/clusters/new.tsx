@@ -13,6 +13,7 @@ import {
   type Cni,
   type NewCluster,
 } from '@/api/api.gen'
+import { successData } from '@/api/fetch'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { FormErrors, TextField } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
@@ -210,8 +211,8 @@ function NewClusterPage() {
               queryClient.invalidateQueries({ queryKey, refetchType: 'all' }),
             ),
           )
-          const created = res.status === 201 ? res.data.name : undefined
-          await navigate({ to: '/clusters', search: { created } })
+          // On to the new cluster, where its nodes are being checked
+          await navigate({ to: '/clusters/$clusterId', params: { clusterId: successData(res).id } })
           // The submit button is gone, so start the new page from its title
           document.getElementById(MAIN_CONTENT_ID)?.focus()
         },
@@ -335,7 +336,8 @@ function NewClusterPage() {
         {draft ? <Review draft={draft} onEdit={show} /> : null}
         <FormErrors title="Couldn't create the cluster." errors={formErrors} />
         <p className="text-sm text-muted-foreground">
-          For now, Velrod only saves the cluster: it doesn't connect to its nodes yet.
+          Velrod then checks each node over SSH, changing nothing on it, and shows you what it finds. Setting the
+          cluster up comes later.
         </p>
       </Step>
 

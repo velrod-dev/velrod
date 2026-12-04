@@ -6,6 +6,7 @@ import {
   Link,
   Outlet,
   createRootRouteWithContext,
+  isNotFound,
   rootRouteId,
   useMatches,
 } from '@tanstack/react-router'
@@ -35,14 +36,17 @@ function skipToContent(event: MouseEvent<HTMLAnchorElement>) {
   document.getElementById(MAIN_CONTENT_ID)?.focus()
 }
 
-// Routes name their page in staticData.title, and the deepest one wins, so a dialog route keeps its page's title.
-// Only the root matches when no route does.
+// A route names its page in staticData.title, or in its loader's title when the name is data; the deepest wins
 function usePageTitle() {
   return useMatches({
     select: (matches) => {
       const leaf = matches.at(-1)
-      if (!leaf || leaf.routeId === rootRouteId || leaf.status === 'notFound') return 'Page not found'
-      return matches.findLast((match) => match.staticData.title)?.staticData.title ?? 'Velrod'
+      // A loader's notFound() ends up as the error of the route that shows it, which here is the root
+      const notFound = matches.some((match) => match.status === 'notFound' || isNotFound(match.error))
+      if (!leaf || leaf.routeId === rootRouteId || notFound) return 'Page not found'
+      const titleOf = (match: (typeof matches)[number]) =>
+        match.staticData.title ?? (match.loaderData as { title?: string } | undefined)?.title
+      return matches.map(titleOf).findLast(Boolean) ?? 'Velrod'
     },
   })
 }

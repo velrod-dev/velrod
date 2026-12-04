@@ -8,12 +8,13 @@
 
 </div>
 
-**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: it saves clusters and their nodes today, and setting them up on your servers comes next.
+**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it saves clusters and checks their nodes over SSH, and setting them up on your servers comes next.
 
 ## Features
 
 - **Guided cluster creation**: Five steps for the cluster, its network, the control plane and the workers, with a review before anything is saved. Choose Kubernetes 1.37, 1.36 or 1.35, containerd or CRI-O, and Flannel or Cilium.
-- **Checks before anything runs**: Velrod catches Pod and Service networks that overlap or are too small, nodes inside them, repeated names and servers that belong to another cluster, and shows each problem on the field it belongs to.
+- **Checks before anything is saved**: Velrod catches Pod and Service networks that overlap or are too small, nodes inside them, repeated names and servers that belong to another cluster, and shows each problem on the field it belongs to.
+- **Node checks over SSH**: Creating a cluster starts checking every node for anything that would make setup fail: SSH access and sudo, the system and kernel, cgroups, CPUs, memory and disk, leftovers from an earlier install, conflicting packages, busy ports, overlapping networks, internet access, clocks and cloned servers. Results come in as they're found, with a live log, and the checks change nothing on the nodes.
 - **Nodes across clusters**: See every node with its cluster and role, and add a worker to an existing cluster in three steps, with a review before it's saved.
 - **Its own SSH key**: Velrod creates an Ed25519 key on first start and stores it encrypted. The dashboard shows the one command that authorizes it on a server, for root or a user with passwordless sudo.
 - **API**: Everything the dashboard does goes through a REST API described by an OpenAPI contract.
@@ -30,6 +31,12 @@
   <img src="./.github/images/create-cluster.png" alt="The first step of creating a cluster: its name, Kubernetes version and container runtime" width="100%"/>
   <img src="./.github/images/create-cluster-workers.png" alt="The workers step, with Velrod's SSH key and two workers" width="100%"/>
   <img src="./.github/images/create-cluster-review.png" alt="The review step, summing up the cluster, network, control plane and workers" width="100%"/>
+</div>
+
+<div align="center">
+  <h3> Cluster </h3>
+  <img src="./.github/images/cluster-checks.png" alt="A cluster's node checks: two nodes ready with a warning each, and one that didn't answer over SSH" width="100%"/>
+  <img src="./.github/images/cluster-log.png" alt="The live log of the checks, with each node's results as they came in" width="100%"/>
 </div>
 
 <div align="center">

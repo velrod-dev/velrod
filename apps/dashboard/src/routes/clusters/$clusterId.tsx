@@ -15,12 +15,13 @@ import { CopyButton } from '@/components/copy-button'
 import { FormErrors } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
 import { LogTable } from '@/components/log-table'
+import { ResolveIssues } from '@/components/resolve-issues'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useRunLog, type LogConnection } from '@/hooks/use-run-log'
 import { cniLabels, nodeSummary, plural, runtimeLabels } from '@/lib/clusters'
 import { downloadText, formatOffset, logsAsText, matchesFilter, type LogRow } from '@/lib/logs'
-import { isFinished, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
+import { isFinished, issuesByNode, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
 import { cn } from '@/lib/utils'
 
 export const Route = createFileRoute('/clusters/$clusterId')({
@@ -314,18 +315,20 @@ function RunStatus({
   } else if (failedNodes.length > 0) {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = `${nameList(failedNodes)} ${failedNodes.length === 1 ? 'needs' : 'need'} fixing`
-    text = "Fix what failed, then check again. Filter the log by a node's name to see only its lines."
+    text = 'Resolve issues lists what to fix on each node, with commands for what Velrod can fix. Then check again.'
   } else if (totals.warnings > 0) {
     icon = <TriangleAlertIcon aria-hidden="true" className="size-4 text-warning" />
     title = 'Ready, with warnings'
-    text = 'Nothing blocks setup, but read the warnings: they say what to look at, or what setup will change.'
+    text = 'Nothing blocks setup, but read the warnings in Resolve issues: they say what to look at, or what setup will change.'
   } else {
     icon = <CircleCheckIcon aria-hidden="true" className="size-4 text-success" />
     title = 'All checks passed'
     text = 'Every node is ready for setup.'
   }
 
-  // The button and any error stay outside the fold, so folding never hides them
+  const issues = status === 'done' ? issuesByNode(cluster, run) : []
+
+  // The buttons and any error stay outside the fold, so folding never hides them
   return (
     <div className="relative shrink-0 border-b">
       <Fold
@@ -339,8 +342,8 @@ function RunStatus({
         open={open}
         onOpenChange={onOpenChange}
         summaryRef={summaryRef}
-        // Room for the button pinned beside it
-        summaryClassName={isFinished(status) ? 'pr-32' : undefined}
+        // Room for the buttons pinned beside it, from sm up
+        summaryClassName={isFinished(status) ? (issues.length > 0 ? 'sm:pr-64' : 'sm:pr-32') : undefined}
       >
         <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
           <p>{text}</p>
@@ -353,17 +356,13 @@ function RunStatus({
         </div>
       </Fold>
       {isFinished(status) ? (
-        // Pinned to the summary line, so the text below it can use the full width
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={checkNodes}
-          disabled={pending}
-          className="absolute top-1 right-4"
-        >
-          {pending ? 'Starting…' : 'Check again'}
-        </Button>
+        // Pinned to the summary line, so the text below it can use the full width; on phones, in a row below it
+        <div className="flex gap-2 px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">
+          {issues.length > 0 ? <ResolveIssues nodes={issues} /> : null}
+          <Button type="button" size="sm" variant="outline" onClick={checkNodes} disabled={pending}>
+            {pending ? 'Starting…' : 'Check again'}
+          </Button>
+        </div>
       ) : null}
       {error ? (
         <div className="px-4 pb-3">

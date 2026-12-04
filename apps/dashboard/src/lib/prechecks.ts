@@ -1,5 +1,5 @@
 import { queryOptions } from '@tanstack/react-query'
-import { getLatestPrecheck, type PrecheckResult, type PrecheckRun, type PrecheckRunStatus } from '@/api/api.gen'
+import { getLatestPrecheck, type Cluster, type PrecheckResult, type PrecheckRun, type PrecheckRunStatus } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 
 // Its own key, since it holds the run itself, or null for a cluster that was never checked
@@ -28,4 +28,14 @@ export function tally(results: Pick<PrecheckResult, 'status'>[]): Tally {
     else t.failed++
   }
   return t
+}
+
+export type NodeIssues = { nodeId: string; name: string; issues: PrecheckResult[] }
+
+// The warnings and failures of each node, in the run's order; nodes without any are left out
+export function issuesByNode(cluster: Cluster, run: PrecheckRun): NodeIssues[] {
+  const names = new Map(cluster.nodes.map((n) => [n.id, n.name]))
+  return run.nodes
+    .map((n) => ({ nodeId: n.nodeId, name: names.get(n.nodeId) ?? 'node', issues: n.results.filter((r) => r.status !== 'passed') }))
+    .filter((n) => n.issues.length > 0)
 }

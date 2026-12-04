@@ -166,6 +166,14 @@
   body {
     @apply bg-background text-foreground;
   }
+  /* Scrolling in a modal dialog, or over its backdrop, stays there rather than scrolling the page behind it */
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
   button:not(:disabled), [role="button"]:not(:disabled) {
     cursor: pointer;
   }

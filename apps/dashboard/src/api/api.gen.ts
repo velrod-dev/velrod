@@ -224,6 +224,18 @@ export const PrecheckStatus = {
   failed: 'failed',
 } as const;
 
+/**
+ * What Velrod can run on the node, as root, to resolve a warning or failure, once a person allows it. Results that are up to a person to fix have none.
+ */
+export interface PrecheckFix {
+  /** What the fix does, in a sentence. */
+  summary: string;
+  /** Run in order, each as root, stopping at the first that fails. */
+  commands: string[];
+  /** Whether the server restarts after the commands, to finish the fix. */
+  restart: boolean;
+}
+
 export interface PrecheckResult {
   /** Identifies the check. */
   check: string;
@@ -231,6 +243,7 @@ export interface PrecheckResult {
   status: PrecheckStatus;
   /** What was found and, unless the check passed, what to do about it. */
   message: string;
+  fix?: PrecheckFix;
 }
 
 export interface PrecheckNodeResults {

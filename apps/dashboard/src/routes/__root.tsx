@@ -13,6 +13,7 @@ import {
 import { TanStackRouterDevtools } from '@tanstack/react-router-devtools'
 import { AppSidebar } from '@/components/app-sidebar'
 import { ColorSchemeToggle } from '@/components/color-scheme-toggle'
+import { PageBody } from '@/components/page-body'
 import { buttonVariants } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -52,10 +53,12 @@ function usePageTitle() {
   })
 }
 
-// Only a page that loaded fills: its error and not-found screens keep the padded layout
+// A filling page keeps the layout for its error screen, which pads itself, so it lays out the same whether loading
+// or rendering failed. Not found is the root's screen, so that one is padded here.
 function useFillLayout() {
   return useMatches({
-    select: (matches) => !!matches.at(-1)?.staticData.fill && matches.every((match) => match.status === 'success'),
+    select: (matches) =>
+      !!matches.at(-1)?.staticData.fill && !matches.some((match) => match.status === 'notFound' || isNotFound(match.error)),
   })
 }
 
@@ -97,11 +100,9 @@ function RootLayout() {
                   <Outlet />
                 </div>
               ) : (
-                <div className="flex-1 px-4 py-5">
-                  <div className="mx-auto w-full max-w-5xl">
-                    <Outlet />
-                  </div>
-                </div>
+                <PageBody>
+                  <Outlet />
+                </PageBody>
               )}
             </main>
           </SidebarInset>

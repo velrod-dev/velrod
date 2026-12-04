@@ -15,6 +15,7 @@ import { CopyButton } from '@/components/copy-button'
 import { FormErrors } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
 import { LogTable } from '@/components/log-table'
+import { PageBody } from '@/components/page-body'
 import { ResolveIssues } from '@/components/resolve-issues'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -38,7 +39,12 @@ export const Route = createFileRoute('/clusters/$clusterId')({
     return { title: successData(res).name }
   },
   head: ({ loaderData }) => ({ meta: [{ title: `${loaderData?.title ?? 'Cluster'} | Velrod` }] }),
-  errorComponent: ({ error }) => <LoadError title="Couldn't load the cluster." error={error} />,
+  // The page fills the panel, so its error screen brings the padding other pages get from the layout
+  errorComponent: ({ error }) => (
+    <PageBody>
+      <LoadError title="Couldn't load the cluster." error={error} />
+    </PageBody>
+  ),
   component: ClusterPage,
 })
 

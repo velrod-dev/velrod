@@ -15,7 +15,8 @@ export function LoadError({ title, error }: { title: string; error: unknown }) {
   }, [queryErrorResetBoundary])
 
   return (
-    <div role="alert" className="flex max-w-2xl flex-col items-start gap-3 rounded-lg border border-destructive/40 p-4">
+    // Centred, since it's all the page shows
+    <div role="alert" className="mx-auto flex w-full max-w-2xl flex-col items-start gap-3 rounded-lg border border-destructive/40 p-4">
       <p className="font-medium">{title}</p>
       <p className="text-sm text-muted-foreground">Check that the Velrod API is running, then try again.</p>
       <p className="text-sm text-muted-foreground">

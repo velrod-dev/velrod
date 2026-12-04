@@ -239,29 +239,50 @@ func TestCheckIdentity(t *testing.T) {
 			macs:        []nic{{"eth0", fmt.Sprintf("52:54:00:00:00:0%d", n)}},
 		}
 	}
+	check := func(probed []*facts, i int, want Status, contains ...string) {
+		t.Helper()
+		got := checkIdentity(list, probed, i)
+		if got.Status != want {
+			t.Errorf("%s: %s, %q; want %s", list[i].Name, got.Status, got.Message, want)
+		}
+		for _, c := range contains {
+			if !strings.Contains(got.Message, c) {
+				t.Errorf("%s: %q doesn't contain %q", list[i].Name, got.Message, c)
+			}
+		}
+	}
+
+	// b is a full clone of a; c only shares a host name with a; d couldn't be reached
 	a, b, c := base(1), base(2), base(3)
-	// b is a clone of a; c only shares a host name with a; d couldn't be reached
 	b.machineID, b.productUUID, b.macs = a.machineID, a.productUUID, a.macs
 	c.hostname = a.hostname
 	probed := []*facts{a, b, c, nil}
+	check(probed, 0, Failed, "same product UUID and MAC address 52:54:00:00:00:01 as b,", "give the virtual machine a new UUID and a new MAC address", "same machine ID too")
+	check(probed, 1, Failed, "as a,")
+	check(probed, 2, Warning, "host name, host-1, as a.")
 
-	got := checkIdentity(list, probed, 0)
-	if got.Status != Failed || !strings.Contains(got.Message, "same product UUID, machine ID and MAC address 52:54:00:00:00:01 as b") {
-		t.Errorf("a: %s, %q", got.Status, got.Message)
+	// Different firmware UUIDs and MAC addresses, but /etc/machine-id copied from a template: kubeadm doesn't mind
+	a, b = base(1), base(2)
+	b.machineID = a.machineID
+	check([]*facts{a, b, nil, nil}, 0, Warning, "same machine ID, from /etc/machine-id, as b,", "Kubernetes doesn't need it to differ", "systemd-machine-id-setup")
+	// The machine ID's fix isn't one for the UUID or MAC address
+	if got := checkIdentity(list, []*facts{a, b, nil, nil}, 0); strings.Contains(got.Message, "UUID") || strings.Contains(got.Message, "MAC") {
+		t.Errorf("a machine ID warning mentions the UUID or MAC address: %q", got.Message)
 	}
-	if got := checkIdentity(list, probed, 1); got.Status != Failed || !strings.Contains(got.Message, "as a,") {
-		t.Errorf("b: %s, %q", got.Status, got.Message)
-	}
-	if got := checkIdentity(list, probed, 2); got.Status != Warning || !strings.Contains(got.Message, "host name, host-1, as a") {
-		t.Errorf("c: %s, %q", got.Status, got.Message)
-	}
+
+	// Both warnings at once
+	b.hostname = a.hostname
+	check([]*facts{a, b, nil, nil}, 1, Warning, "same machine ID", "same host name, host-1, as a.")
+
+	// Only the MAC address: the fix names only it
+	a, b = base(1), base(2)
+	b.macs = a.macs
+	check([]*facts{a, b, nil, nil}, 0, Failed, "same MAC address 52:54:00:00:00:01 as b,", "give the virtual machine a new MAC address in the hypervisor.")
 
 	// An empty product UUID, where the firmware has none, matches nothing
+	a, b = base(1), base(2)
 	a.productUUID, b.productUUID = "", ""
-	b.machineID, b.macs = "machine-2", base(2).macs
-	if got := checkIdentity(list, probed, 1); got.Status != Passed {
-		t.Errorf("b after giving it its own IDs: %s, %q", got.Status, got.Message)
-	}
+	check([]*facts{a, b, nil, nil}, 1, Passed)
 }
 
 func TestLoginFailed(t *testing.T) {

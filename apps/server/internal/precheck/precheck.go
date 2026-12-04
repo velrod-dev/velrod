@@ -176,45 +176,74 @@ func checkSudo(ctx context.Context, client *remote.Client, user string) (bool, R
 		"\"%s ALL=(ALL) NOPASSWD: ALL\" in a file under /etc/sudoers.d, or log in as root.", user, user, user)
 }
 
-// checkIdentity compares node i's identity with every other node's that was probed.
+// Regenerating a clone's machine ID: setup reuses a copy in /run or D-Bus if one is left, so all go (systemd-machine-id-setup(8))
+const machineIDFix = "Give one of them a new one with sudo rm -f /etc/machine-id /run/machine-id /var/lib/dbus/machine-id && " +
+	"sudo systemd-machine-id-setup && sudo ln -sf /etc/machine-id /var/lib/dbus/machine-id, then reboot it."
+
+// checkIdentity compares node i's identity with every other node's that was probed. kubeadm needs the product UUID
+// and MAC addresses to differ; a shared machine ID or host name only warns.
 func checkIdentity(list []nodes.Node, probed []*facts, i int) Result {
 	const id, title = "identity", "Unique identity"
 	me := probed[i]
-	var shared []string
-	var with []string
-	var sameHostname []string
-	same := func(what string, match bool, other string) {
-		if match && !slices.Contains(shared, what) {
-			shared = append(shared, what)
-		}
-		if match && !slices.Contains(with, other) {
-			with = append(with, other)
-		}
-	}
+	var shared, clones, sameMachineID, sameHostname []string
 	for j, other := range probed {
 		if j == i || other == nil {
 			continue
 		}
 		name := list[j].Name
-		same("product UUID", me.productUUID != "" && me.productUUID == other.productUUID, name)
-		same("machine ID", me.machineID != "" && me.machineID == other.machineID, name)
+		var same []string
+		if me.productUUID != "" && me.productUUID == other.productUUID {
+			same = append(same, "product UUID")
+		}
 		for _, a := range me.macs {
-			for _, b := range other.macs {
-				same("MAC address "+a.mac, a.mac == b.mac, name)
+			if slices.ContainsFunc(other.macs, func(b nic) bool { return b.mac == a.mac }) {
+				same = append(same, "MAC address "+a.mac)
 			}
+		}
+		for _, what := range same {
+			if !slices.Contains(shared, what) {
+				shared = append(shared, what)
+			}
+		}
+		if len(same) > 0 {
+			clones = append(clones, name)
+		}
+		if me.machineID != "" && me.machineID == other.machineID {
+			sameMachineID = append(sameMachineID, name)
 		}
 		if me.hostname != "" && me.hostname == other.hostname {
 			sameHostname = append(sameHostname, name)
 		}
 	}
+
 	if len(shared) > 0 {
-		return result(id, title, Failed, "This server has the same %s as %s, so it's the same server or a clone of it. kubeadm needs every node to have its own: "+
-			"give a cloned virtual machine a new UUID and MAC address in the hypervisor, and a new machine ID with systemd-machine-id-setup.",
-			joinAnd(shared), joinAnd(with))
+		var fixes []string
+		if slices.Contains(shared, "product UUID") {
+			fixes = append(fixes, "a new UUID")
+		}
+		if slices.ContainsFunc(shared, func(what string) bool { return strings.HasPrefix(what, "MAC") }) {
+			fixes = append(fixes, "a new MAC address")
+		}
+		message := fmt.Sprintf("This server has the same %s as %s, so it's a clone of it or the same server. kubeadm needs every node to have its own: "+
+			"give the virtual machine %s in the hypervisor.", joinAnd(shared), joinAnd(clones), joinAnd(fixes))
+		if len(sameMachineID) > 0 {
+			message += " It has the same machine ID too. " + machineIDFix
+		}
+		return result(id, title, Failed, "%s", message)
+	}
+
+	var warnings []string
+	if len(sameMachineID) > 0 {
+		warnings = append(warnings, fmt.Sprintf("This server has the same machine ID, from /etc/machine-id, as %s, which a cloned virtual machine keeps unless it's cleared. "+
+			"Kubernetes doesn't need it to differ, but systemd expects every machine to have its own, and software that tells servers apart by it can mix them up. %s",
+			joinAnd(sameMachineID), machineIDFix))
 	}
 	if len(sameHostname) > 0 {
-		return result(id, title, Warning, "This server has the same host name, %s, as %s. Velrod names each node itself, but the Kubernetes docs ask for unique host names, "+
-			"and tools that go by host name will mix the servers up.", me.hostname, joinAnd(sameHostname))
+		warnings = append(warnings, fmt.Sprintf("This server has the same host name, %s, as %s. Velrod names each node itself, but the Kubernetes docs ask for unique host names, "+
+			"and tools that go by host name will mix the servers up.", me.hostname, joinAnd(sameHostname)))
+	}
+	if len(warnings) > 0 {
+		return result(id, title, Warning, "%s", strings.Join(warnings, " "))
 	}
 	return result(id, title, Passed, "Its host name, MAC addresses, product UUID and machine ID differ from the other nodes'.")
 }

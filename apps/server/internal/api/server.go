@@ -16,6 +16,8 @@ import (
 	"github.com/darseen/velrod/apps/server/internal/clusters"
 	"github.com/darseen/velrod/apps/server/internal/nodes"
 	"github.com/darseen/velrod/apps/server/internal/precheck"
+	"github.com/darseen/velrod/apps/server/internal/runlog"
+	"github.com/darseen/velrod/apps/server/internal/setup"
 	"github.com/darseen/velrod/apps/server/internal/sshkeys"
 	"github.com/darseen/velrod/apps/server/internal/validation"
 )
@@ -57,6 +59,14 @@ type PrecheckStore interface {
 	Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]precheck.LogLine, error)
 }
 
+// SetupStore queues setups of a cluster's nodes, and reads their stages and logs.
+type SetupStore interface {
+	Start(ctx context.Context, clusterID uuid.UUID) (setup.Run, error)
+	Latest(ctx context.Context, clusterID uuid.UUID) (setup.Run, error)
+	Status(ctx context.Context, runID uuid.UUID) (setup.RunStatus, error)
+	Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]runlog.Line, error)
+}
+
 // Stores are what the API reads and writes.
 type Stores struct {
 	DB        Pinger
@@ -64,6 +74,7 @@ type Stores struct {
 	Nodes     NodeStore
 	SSHKeys   SSHKeyStore
 	Prechecks PrecheckStore
+	Setups    SetupStore
 }
 
 // server implements the operations of the OpenAPI contract.

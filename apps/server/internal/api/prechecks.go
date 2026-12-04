@@ -2,27 +2,13 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
-	"strconv"
-	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/darseen/velrod/apps/server/internal/clusters"
 	"github.com/darseen/velrod/apps/server/internal/precheck"
-)
-
-const (
-	// How often a log stream looks for new lines
-	logPollInterval = 400 * time.Millisecond
-	// Lines a log stream reads at once
-	logBatch = 500
-	// An idle stream sends a comment this often, so proxies don't close it
-	keepAliveInterval = 15 * time.Second
+	"github.com/darseen/velrod/apps/server/internal/runlog"
 )
 
 // StartPrecheck queues a run of the checks on the cluster's nodes.
@@ -34,10 +20,16 @@ func (s *server) StartPrecheck(ctx context.Context, req StartPrecheckRequestObje
 	case errors.Is(err, precheck.ErrRunning):
 		p := problem(http.StatusConflict, "Already checking", "The cluster's nodes are being checked already; follow that run instead.")
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
+	case errors.Is(err, precheck.ErrSettingUp):
+		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(settingUp())}, nil
 	case err != nil:
 		return nil, err
 	}
 	return StartPrecheck202JSONResponse(toAPIRun(run)), nil
+}
+
+func settingUp() Problem {
+	return problem(http.StatusConflict, "Setting up", "The cluster is being set up, so its nodes aren't checked or fixed until that's over.")
 }
 
 // maxFixPicks bounds a request's picks; a run of real nodes has far fewer fixes
@@ -62,6 +54,8 @@ func (s *server) FixPrecheckIssues(ctx context.Context, req FixPrecheckIssuesReq
 	case errors.Is(err, precheck.ErrRunning):
 		p := problem(http.StatusConflict, "Already checking", "The cluster's nodes are being checked already; follow that run instead.")
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
+	case errors.Is(err, precheck.ErrSettingUp):
+		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(settingUp())}, nil
 	case errors.Is(err, precheck.ErrStale):
 		p := problem(http.StatusConflict, "Checked again since", "The cluster's nodes were checked again after this run, so its fixes may not be what they need now. Pick from the latest results.")
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
@@ -102,95 +96,14 @@ func (s *server) StreamPrecheckLogs(ctx context.Context, req StreamPrecheckLogsR
 	} else if err != nil {
 		return nil, err
 	}
-	stream := &logStream{ctx: ctx, store: s.Prechecks, runID: req.RunID}
-	if id := req.Params.LastEventID; id != nil {
-		stream.after, _ = strconv.ParseInt(*id, 10, 64)
+	status := func(ctx context.Context) (string, error) {
+		st, err := s.Prechecks.Status(ctx, req.RunID)
+		return string(st), err
 	}
-	return stream, nil
-}
-
-// logStream writes a run's log as Server-Sent Events until the run ends or the client goes away.
-type logStream struct {
-	ctx   context.Context
-	store PrecheckStore
-	runID uuid.UUID
-	// after is the ID of the last line sent
-	after int64
-}
-
-func (l *logStream) VisitStreamPrecheckLogsResponse(w http.ResponseWriter) error {
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-store")
-	// Asks proxies such as nginx to pass each event on as it comes, not buffer them
-	h.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-
-	// Once the response has started, errors can't become a problem response: the stream just ends
-	if err := l.follow(w, http.NewResponseController(w)); err != nil && l.ctx.Err() == nil {
-		slog.Warn("pre-check log stream ended early", "run", l.runID, "err", err)
+	logs := func(ctx context.Context, after int64, limit int) ([]runlog.Line, error) {
+		return s.Prechecks.Logs(ctx, req.RunID, after, limit)
 	}
-	return nil
-}
-
-func (l *logStream) follow(w http.ResponseWriter, rc *http.ResponseController) error {
-	var sent precheck.RunStatus
-	lastWrite := time.Now()
-	ticker := time.NewTicker(logPollInterval)
-	defer ticker.Stop()
-	for {
-		// Status first: the worker writes every line before it marks the run done, so a final status means all lines are in
-		status, err := l.store.Status(l.ctx, l.runID)
-		if err != nil {
-			return err
-		}
-		wrote := false
-		for {
-			lines, err := l.store.Logs(l.ctx, l.runID, l.after, logBatch)
-			if err != nil {
-				return err
-			}
-			for _, line := range lines {
-				data, err := json.Marshal(toAPILogLine(line))
-				if err != nil {
-					return err
-				}
-				if _, err := fmt.Fprintf(w, "id: %d\nevent: log\ndata: %s\n\n", line.ID, data); err != nil {
-					return err
-				}
-				l.after, wrote = line.ID, true
-			}
-			if len(lines) < logBatch {
-				break
-			}
-		}
-		if status != sent {
-			if _, err := fmt.Fprintf(w, "event: status\ndata: {\"status\":%q}\n\n", status); err != nil {
-				return err
-			}
-			sent, wrote = status, true
-		}
-		if !wrote && time.Since(lastWrite) >= keepAliveInterval {
-			if _, err := fmt.Fprint(w, ": keep-alive\n\n"); err != nil {
-				return err
-			}
-			wrote = true
-		}
-		if wrote {
-			if err := rc.Flush(); err != nil {
-				return err
-			}
-			lastWrite = time.Now()
-		}
-		if status == precheck.RunDone || status == precheck.RunFailed {
-			return nil
-		}
-		select {
-		case <-l.ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
-	}
+	return newLogStream(ctx, req.RunID, req.Params.LastEventID, status, logs), nil
 }
 
 func toAPIRun(r precheck.Run) PrecheckRun {
@@ -226,14 +139,6 @@ func toAPIRun(r precheck.Run) PrecheckRun {
 			}
 		}
 		out.Nodes[i] = PrecheckNodeResults{NodeID: n.NodeID, Results: results}
-	}
-	return out
-}
-
-func toAPILogLine(l precheck.LogLine) PrecheckLogLine {
-	out := PrecheckLogLine{ID: l.ID, Time: l.Time.UTC(), Level: LogLevel(l.Level), Message: l.Message}
-	if l.NodeID != uuid.Nil {
-		out.NodeID = &l.NodeID
 	}
 	return out
 }

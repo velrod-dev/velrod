@@ -173,7 +173,7 @@ func (f fixer) runFix(ctx context.Context, client session, asRoot func(string) s
 
 // logOutput logs what a command printed, a line at a time and indented under it, keeping the last maxOutputLines.
 func logOutput(log func(Level, string), out []byte) {
-	text := strings.TrimRight(strings.ReplaceAll(string(out), "\r", ""), "\n ")
+	text := strings.TrimRight(terminalText(string(out)), "\n ")
 	if text == "" {
 		return
 	}
@@ -185,6 +185,20 @@ func logOutput(log func(Level, string), out []byte) {
 	for _, line := range lines {
 		log(LevelInfo, "  "+strings.TrimRight(line, " \t"))
 	}
+}
+
+// terminalText is what a terminal would show of out: progress that redraws a line with carriage returns, as apt's and
+// dpkg's does, leaves only its last state.
+func terminalText(out string) string {
+	lines := strings.Split(out, "\n")
+	for i, line := range lines {
+		line = strings.TrimRight(line, "\r")
+		if j := strings.LastIndex(line, "\r"); j >= 0 {
+			line = line[j+1:]
+		}
+		lines[i] = line
+	}
+	return strings.Join(lines, "\n")
 }
 
 // restart restarts the node and waits for it to come back with a new boot ID, which tells a restarted server from

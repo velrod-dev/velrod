@@ -12,6 +12,7 @@ import (
 	"github.com/darseen/velrod/apps/server/internal/nodes"
 	"github.com/darseen/velrod/apps/server/internal/precheck"
 	"github.com/darseen/velrod/apps/server/internal/secrets"
+	"github.com/darseen/velrod/apps/server/internal/setup"
 	"github.com/darseen/velrod/apps/server/internal/sshkeys"
 )
 
@@ -61,6 +62,7 @@ func newAPICmd() *cobra.Command {
 				Nodes:     nodes.NewStore(pool),
 				SSHKeys:   keys,
 				Prechecks: precheck.NewStore(pool, jobClient),
+				Setups:    setup.NewStore(pool, jobClient),
 			})
 		},
 	}

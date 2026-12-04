@@ -21,7 +21,12 @@ tags:
   - name: prechecks
     description: >-
       Checks Velrod runs on a cluster's nodes over SSH before setting them up, for everything
-      that would make setup fail. They only read; they change nothing on the nodes.
+      that would make setup fail. The checks only read; fixes for what they find run only when
+      a person picks them.
+  - name: setups
+    description: >-
+      Setting a cluster's nodes up for Kubernetes over SSH, in stages. Each stage records what it
+      changed on each node, and what was there before, so setup can be undone or picked up again.
 
 paths:
   /healthz:
@@ -258,13 +263,89 @@ paths:
         so far, then each new one as the worker writes it, and ends when the run does.
 
 
-        - A `log` event carries a PrecheckLogLine as JSON, with the line's id as the event id.
+        - A `log` event carries a LogLine as JSON, with the line's id as the event id.
 
         - A `status` event carries `{"status": <PrecheckRunStatus>}`, first with the run's status
           and then whenever it changes. After `done` or `failed` the stream ends, so close the
           EventSource then, or it reconnects.
 
         - Comments keep an idle connection open.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          description: >-
+            The id of the last line received. An EventSource sends it when it reconnects, and the
+            stream resumes after that line.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The stream of events.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/clusters/{clusterId}/setups:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    post:
+      operationId: startSetup
+      tags: [setups]
+      summary: Set the cluster's nodes up
+      description: >-
+        Queues a setup of every node of the cluster. It needs a clean check first: the latest
+        check must be finished, cover every node, and have found no failures; warnings are
+        fine. The worker logs in to each node over SSH and takes it through each stage; follow
+        its log with streamSetupLogs.
+      responses:
+        '202':
+          description: The setup is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetupRun'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/clusters/{clusterId}/setups/latest:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: getLatestSetup
+      tags: [setups]
+      summary: Get the latest setup of the cluster's nodes
+      description: The most recent setup, with each node's stages and what they changed.
+      responses:
+        '200':
+          description: The setup.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetupRun'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/setups/{runId}/logs:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: streamSetupLogs
+      tags: [setups]
+      summary: Follow a setup's log live
+      description: >-
+        A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log`
+        events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the
+        stream ends after `done` or `failed`.
       parameters:
         - name: Last-Event-ID
           in: header
@@ -715,9 +796,9 @@ components:
       description: How a log line reads; for a check's result, how the check came out.
       enum: [info, success, warning, error]
 
-    PrecheckLogLine:
+    LogLine:
       type: object
-      description: One line of a run's log, as streamPrecheckLogs sends it.
+      description: One line of a run's log, as streamPrecheckLogs and streamSetupLogs send it.
       required: [id, time, level, message]
       properties:
         id:
@@ -736,6 +817,103 @@ components:
         message:
           type: string
           examples: ['Memory: 1.9 GB.']
+
+    SetupRunStatus:
+      type: string
+      description: Where a setup is. It fails when a stage fails on any node.
+      enum: [queued, running, done, failed]
+
+    SetupStageStatus:
+      type: string
+      enum: [pending, running, done, failed]
+
+    SetupRun:
+      type: object
+      required: [id, clusterId, status, createdAt, nodes]
+      properties:
+        id:
+          type: string
+          format: uuid
+        clusterId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/SetupRunStatus'
+        error:
+          type: string
+          description: Why a failed setup failed.
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        nodes:
+          type: array
+          description: Each node's stages, control planes first.
+          items:
+            $ref: '#/components/schemas/SetupNode'
+
+    SetupNode:
+      type: object
+      required: [nodeId, stages]
+      properties:
+        nodeId:
+          type: string
+          format: uuid
+        stages:
+          type: array
+          description: In the order the node goes through them.
+          items:
+            $ref: '#/components/schemas/SetupStage'
+
+    SetupStage:
+      type: object
+      required: [stage, title, status, changes]
+      properties:
+        stage:
+          type: string
+          description: Identifies the stage.
+          examples: [runtime]
+        title:
+          type: string
+          examples: [Container runtime]
+        status:
+          $ref: '#/components/schemas/SetupStageStatus'
+        error:
+          type: string
+          description: Why the stage failed on the node.
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        changes:
+          type: array
+          description: >-
+            What the stage changed on the node, in order, including what it changed before it
+            failed.
+          items:
+            $ref: '#/components/schemas/SetupChange'
+
+    SetupChange:
+      type: object
+      required: [kind, summary]
+      properties:
+        kind:
+          type: string
+          description: >-
+            A file created or replaced, a package installed, upgraded or removed, or a service
+            turned on.
+          enum: [file, package, package-removed, service]
+        summary:
+          type: string
+          description: What the change did, in a sentence.
+          examples: [Installed containerd.io 2.4.2-4~debian.13~trixie.]
 
     Problem:
       type: object

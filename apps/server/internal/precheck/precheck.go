@@ -22,6 +22,7 @@ import (
 	"github.com/darseen/velrod/apps/server/internal/clusters"
 	"github.com/darseen/velrod/apps/server/internal/nodes"
 	"github.com/darseen/velrod/apps/server/internal/remote"
+	"github.com/darseen/velrod/apps/server/internal/runlog"
 )
 
 //go:embed probe.sh
@@ -40,20 +41,19 @@ type NodeReport struct {
 }
 
 // Level is how a log line reads: progress, or how a check came out.
-type Level string
+type Level = runlog.Level
 
 const (
-	LevelInfo    Level = "info"
-	LevelSuccess Level = "success"
-	LevelWarning Level = "warning"
-	LevelError   Level = "error"
+	LevelInfo    = runlog.Info
+	LevelSuccess = runlog.Success
+	LevelWarning = runlog.Warning
+	LevelError   = runlog.Error
 )
 
 var statusLevels = map[Status]Level{Passed: LevelSuccess, Warning: LevelWarning, Failed: LevelError}
 
-// Logger records what the checks do as they go, for people to follow live. nodeID is uuid.Nil for
-// lines about the whole run. It's called from one goroutine per node at once.
-type Logger func(nodeID uuid.UUID, level Level, message string)
+// Logger records what the checks do as they go, for people to follow live; see runlog.Logger.
+type Logger = runlog.Logger
 
 // add appends results to the report and logs each one.
 func (r *NodeReport) add(log Logger, results ...Result) {
@@ -150,10 +150,19 @@ func loginFailed(t remote.Target, err error) Result {
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return result(id, title, Failed, "%s refused the connection. Check the address and SSH port, and that the SSH server is running.", where)
 	}
+	if errors.Is(err, syscall.ECONNRESET) {
+		return result(id, title, Failed, "%s closed the connection before Velrod could log in. Check that the SSH server is running, and that nothing between Velrod and it cuts connections.", where)
+	}
 	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() || errors.Is(err, context.DeadlineExceeded) {
 		return result(id, title, Failed, "%s didn't answer in time. Check the address, and that firewalls let Velrod reach the SSH port.", where)
 	}
-	return result(id, title, Failed, "Couldn't log in to %s: %v.", where, err)
+	// remote's errors start by naming the login, which this sentence does already
+	return result(id, title, Failed, "Couldn't log in to %s: %s.", where, strings.TrimPrefix(err.Error(), "log in to "+t.String()+": "))
+}
+
+// LoginProblem says, in a sentence, why logging in to t failed, and what to do about it.
+func LoginProblem(t remote.Target, err error) string {
+	return loginFailed(t, err).Message
 }
 
 // runner runs commands on a node; a *remote.Client does it over SSH.

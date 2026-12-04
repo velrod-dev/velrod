@@ -1,0 +1,254 @@
+package setup
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+
+	"github.com/darseen/velrod/apps/server/internal/runlog"
+)
+
+var (
+	// ErrClusterNotFound means the cluster doesn't exist.
+	ErrClusterNotFound = errors.New("the cluster doesn't exist")
+	// ErrRunning means the cluster already has a setup waiting or in progress.
+	ErrRunning = errors.New("the cluster is being set up already")
+	// ErrChecking means the cluster's nodes are being checked, and setup waits for what the checks find.
+	ErrChecking = errors.New("the cluster's nodes are being checked")
+	// ErrNotChecked means the nodes haven't all been checked: never, or not since a node was added.
+	ErrNotChecked = errors.New("the cluster's nodes haven't all been checked")
+	// ErrChecksFailed means the latest check found something that would make setup fail.
+	ErrChecksFailed = errors.New("the latest check of the cluster's nodes found problems")
+	// ErrNoRun means the cluster hasn't been set up yet.
+	ErrNoRun = errors.New("the cluster hasn't been set up yet")
+	// ErrRunNotFound means no run has the ID.
+	ErrRunNotFound = errors.New("the run doesn't exist")
+	// errRunGone means the run was deleted, with its cluster, before the worker got to it
+	errRunGone = errors.New("the run no longer exists")
+)
+
+const logTable runlog.Table = "setup_logs"
+
+// Store keeps setup runs, their stages and their logs in Postgres.
+type Store struct {
+	pool *pgxpool.Pool
+	jobs *river.Client[pgx.Tx]
+}
+
+// NewStore returns a Store backed by pool. Start enqueues runs with jobs, which may be nil for a store that only the
+// worker uses.
+func NewStore(pool *pgxpool.Pool, jobs *river.Client[pgx.Tx]) *Store {
+	return &Store{pool: pool, jobs: jobs}
+}
+
+const runColumns = `id, cluster_id, status, coalesce(error, ''), created_at, started_at, finished_at`
+
+func scanRun(row pgx.CollectableRow) (Run, error) {
+	var r Run
+	var started, finished *time.Time
+	err := row.Scan(&r.ID, &r.ClusterID, &r.Status, &r.Error, &r.CreatedAt, &started, &finished)
+	r.StartedAt, r.FinishedAt = deref(started), deref(finished)
+	return r, err
+}
+
+func deref(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
+}
+
+// Start queues a setup of the cluster's nodes. Setup needs a clean check first: it returns ErrNotChecked unless the
+// latest check finished and covered every node, ErrChecksFailed if it found a failure, ErrChecking while one runs,
+// ErrRunning while a setup waits or runs, and ErrClusterNotFound for an unknown cluster.
+func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Run{}, err
+	}
+	// A no-op once committed
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Locks the cluster, as starting a check does, so a check and a setup can't start together
+	var checking, checked, failed bool
+	err = tx.QueryRow(ctx, `WITH latest AS (
+			SELECT id, status FROM precheck_runs WHERE cluster_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1
+		)
+		SELECT
+			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id AND status IN ('queued', 'running')),
+			EXISTS (SELECT 1 FROM latest WHERE status = 'done') AND NOT EXISTS (
+				SELECT 1 FROM nodes n WHERE n.cluster_id = c.id
+					AND NOT EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.node_id = n.id)),
+			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed')
+		FROM clusters c WHERE c.id = $1 FOR UPDATE OF c`, clusterID).Scan(&checking, &checked, &failed)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return Run{}, ErrClusterNotFound
+	case err != nil:
+		return Run{}, err
+	case checking:
+		return Run{}, ErrChecking
+	case !checked:
+		return Run{}, ErrNotChecked
+	case failed:
+		return Run{}, ErrChecksFailed
+	}
+
+	rows, _ := tx.Query(ctx, `INSERT INTO setup_runs (cluster_id) VALUES ($1) RETURNING `+runColumns, clusterID)
+	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "setup_runs_one_active" {
+		return Run{}, ErrRunning
+	}
+	if err != nil {
+		return Run{}, err
+	}
+	// Every node starts with every stage pending
+	if _, err := tx.Exec(ctx, `INSERT INTO setup_stages (run_id, node_id, stage, position)
+		SELECT $1, n.id, s.stage, s.position - 1 FROM nodes n, unnest($3::text[]) WITH ORDINALITY AS s (stage, position)
+		WHERE n.cluster_id = $2`, run.ID, clusterID, stages); err != nil {
+		return Run{}, err
+	}
+	// In the same transaction, so a run is never left without the job that works it
+	if _, err := s.jobs.InsertTx(ctx, tx, Args{RunID: run.ID}, nil); err != nil {
+		return Run{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Run{}, err
+	}
+	return s.withStages(ctx, run)
+}
+
+// Latest returns the cluster's most recent setup with its stages, or ErrNoRun.
+func (s *Store) Latest(ctx context.Context, clusterID uuid.UUID) (Run, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT `+runColumns+` FROM setup_runs WHERE cluster_id = $1
+		ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID)
+	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Run{}, ErrNoRun
+	}
+	if err != nil {
+		return Run{}, err
+	}
+	return s.withStages(ctx, run)
+}
+
+// withStages reads the run's stages, control planes first, as each node goes through them.
+func (s *Store) withStages(ctx context.Context, run Run) (Run, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT st.node_id, st.stage, st.status, coalesce(st.error, ''), st.started_at, st.finished_at, st.changes
+		FROM setup_stages st JOIN nodes n ON n.id = st.node_id
+		WHERE st.run_id = $1 ORDER BY n.role = 'worker', n.created_at, n.id, st.position`, run.ID)
+	var nodeID uuid.UUID
+	var st Stage
+	var started, finished *time.Time
+	_, err := pgx.ForEachRow(rows, []any{&nodeID, &st.ID, &st.Status, &st.Error, &started, &finished, &st.Changes}, func() error {
+		st.Title, st.StartedAt, st.FinishedAt = stageTitles[st.ID], deref(started), deref(finished)
+		if len(run.Nodes) == 0 || run.Nodes[len(run.Nodes)-1].NodeID != nodeID {
+			run.Nodes = append(run.Nodes, NodeStages{NodeID: nodeID})
+		}
+		last := &run.Nodes[len(run.Nodes)-1]
+		last.Stages = append(last.Stages, st)
+		// The next row scans into fresh changes, rather than into the ones this stage keeps
+		st = Stage{}
+		return nil
+	})
+	return run, err
+}
+
+// Status returns where the run is, or ErrRunNotFound.
+func (s *Store) Status(ctx context.Context, runID uuid.UUID) (RunStatus, error) {
+	var status RunStatus
+	err := s.pool.QueryRow(ctx, `SELECT status FROM setup_runs WHERE id = $1`, runID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrRunNotFound
+	}
+	return status, err
+}
+
+// Logs returns up to limit lines of the run's log, oldest first, starting after the line with ID after.
+func (s *Store) Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]runlog.Line, error) {
+	return logTable.Read(ctx, s.pool, runID, after, limit)
+}
+
+func (s *Store) logger(ctx context.Context, runID uuid.UUID) runlog.Logger {
+	return logTable.Writer(ctx, s.pool, runID)
+}
+
+// begin marks the run as running and returns its cluster, or errRunGone.
+func (s *Store) begin(ctx context.Context, runID uuid.UUID) (uuid.UUID, error) {
+	var clusterID uuid.UUID
+	err := s.pool.QueryRow(ctx, `UPDATE setup_runs SET status = 'running', started_at = coalesce(started_at, now())
+		WHERE id = $1 RETURNING cluster_id`, runID).Scan(&clusterID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, errRunGone
+	}
+	return clusterID, err
+}
+
+// remaining returns each node's stages that aren't done, in order: all of them on a first attempt, and on a retry
+// the ones left, since a done stage stays done.
+func (s *Store) remaining(ctx context.Context, runID uuid.UUID) (map[uuid.UUID][]string, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT node_id, stage FROM setup_stages WHERE run_id = $1 AND status <> 'done' ORDER BY position`, runID)
+	left := map[uuid.UUID][]string{}
+	var nodeID uuid.UUID
+	var stage string
+	_, err := pgx.ForEachRow(rows, []any{&nodeID, &stage}, func() error {
+		left[nodeID] = append(left[nodeID], stage)
+		return nil
+	})
+	return left, err
+}
+
+// startStage marks the stage as running on the node, clearing an error from an earlier attempt.
+func (s *Store) startStage(ctx context.Context, runID, nodeID uuid.UUID, stage string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE setup_stages SET status = 'running', error = NULL, started_at = now(), finished_at = NULL
+		WHERE run_id = $1 AND node_id = $2 AND stage = $3`, runID, nodeID, stage)
+	return err
+}
+
+// finishStage records how the stage ended on the node, adding its changes to any from earlier attempts. The changes
+// are kept even when it failed, since they're what undoing it needs.
+func (s *Store) finishStage(ctx context.Context, runID, nodeID uuid.UUID, stage string, changes []Change, failure string) error {
+	if changes == nil {
+		changes = []Change{}
+	}
+	status, errText := StageDone, (*string)(nil)
+	if failure != "" {
+		status, errText = StageFailed, &failure
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE setup_stages SET status = $4, error = $5, finished_at = now(), changes = changes || $6::jsonb
+		WHERE run_id = $1 AND node_id = $2 AND stage = $3`, runID, nodeID, stage, status, errText, changes)
+	return err
+}
+
+// finish marks the run done, or failed with failure, and completes its job, in one transaction.
+func (s *Store) finish(ctx context.Context, job *river.Job[Args], failure string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	status, errText := RunDone, (*string)(nil)
+	if failure != "" {
+		status, errText = RunFailed, &failure
+	}
+	if _, err := tx.Exec(ctx, `UPDATE setup_runs SET status = $2, error = $3, finished_at = now() WHERE id = $1`, job.Args.RunID, status, errText); err != nil {
+		return err
+	}
+	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// fail marks the run failed, with what stopped it.
+func (s *Store) fail(ctx context.Context, runID uuid.UUID, message string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE setup_runs SET status = 'failed', error = $2, finished_at = now() WHERE id = $1`, runID, message)
+	return err
+}

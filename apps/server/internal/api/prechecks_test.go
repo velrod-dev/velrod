@@ -161,6 +161,7 @@ func TestStartPrecheck(t *testing.T) {
 		{name: "queued", wantStatus: http.StatusAccepted},
 		{name: "unknown cluster", err: precheck.ErrClusterNotFound, wantStatus: http.StatusNotFound, wantTitle: "Cluster not found"},
 		{name: "already running", err: precheck.ErrRunning, wantStatus: http.StatusConflict, wantTitle: "Already checking"},
+		{name: "setting up", err: precheck.ErrSettingUp, wantStatus: http.StatusConflict, wantTitle: "Setting up"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -207,6 +208,7 @@ func TestFixPrecheckIssues(t *testing.T) {
 		{name: "unknown run", body: one, err: precheck.ErrRunNotFound, wantStatus: http.StatusNotFound, wantTitle: "Run not found"},
 		{name: "already running", body: one, err: precheck.ErrRunning, wantStatus: http.StatusConflict, wantTitle: "Already checking"},
 		{name: "checked again since", body: one, err: precheck.ErrStale, wantStatus: http.StatusConflict, wantTitle: "Checked again since"},
+		{name: "setting up", body: one, err: precheck.ErrSettingUp, wantStatus: http.StatusConflict, wantTitle: "Setting up"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

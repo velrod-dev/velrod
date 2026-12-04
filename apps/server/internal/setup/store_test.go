@@ -1,0 +1,276 @@
+package setup
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/darseen/velrod/apps/server/internal/clusters"
+	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
+	"github.com/darseen/velrod/apps/server/internal/jobs"
+	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/darseen/velrod/apps/server/internal/precheck"
+	"github.com/darseen/velrod/apps/server/internal/remote"
+)
+
+func createCluster(t *testing.T, pool *pgxpool.Pool, name string, workers int) clusters.Cluster {
+	t.Helper()
+	list := []nodes.New{{Role: nodes.RoleControlPlane, Name: "cp-1", Address: name + "-cp.example.com", SSHPort: 22, SSHUser: "root"}}
+	for i := range workers {
+		n := string(rune('1' + i))
+		list = append(list, nodes.New{Role: nodes.RoleWorker, Name: "worker-" + n, Address: name + "-w" + n + ".example.com", SSHPort: 22, SSHUser: "ops"})
+	}
+	c, err := clusters.NewStore(pool).Create(t.Context(), clusters.New{
+		Name: name, KubernetesVersion: "1.37", ContainerRuntime: clusters.RuntimeContainerd, CNI: clusters.CNIFlannel,
+		PodNetworkCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12", DNSDomain: "cluster.local", Nodes: list,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func newSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer
+}
+
+type signerFunc func() (ssh.Signer, error)
+
+func (f signerFunc) Signer(context.Context) (ssh.Signer, error) { return f() }
+
+// checked records a check of the cluster with the status given, and a result for each node listed, failed or passed.
+func checked(t *testing.T, pool *pgxpool.Pool, c clusters.Cluster, status string, result string, nodeIDs ...uuid.UUID) {
+	t.Helper()
+	var runID uuid.UUID
+	// A moment apart, so each is the latest when it's recorded
+	time.Sleep(2 * time.Millisecond)
+	if err := pool.QueryRow(t.Context(), `INSERT INTO precheck_runs (cluster_id, status) VALUES ($1, $2) RETURNING id`, c.ID, status).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range nodeIDs {
+		if _, err := pool.Exec(t.Context(), `INSERT INTO precheck_results (run_id, node_id, position, check_id, title, status, message)
+			VALUES ($1, $2, 0, 'memory', 'Memory', $3, 'Found.')`, runID, id, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// work starts a River client running w, and returns a function that waits for the next job to end and says how.
+func work(t *testing.T, pool *pgxpool.Pool, w *Worker) func() river.EventKind {
+	t.Helper()
+	workers := river.NewWorkers()
+	river.AddWorker(workers, w)
+	client, err := jobs.NewClient(pool, workers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, cancel := client.Subscribe(river.EventKindJobCompleted, river.EventKindJobCancelled, river.EventKindJobFailed)
+	t.Cleanup(cancel)
+	if err := client.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if err := client.Stop(ctx); err != nil {
+			t.Errorf("stop worker: %v", err)
+		}
+	})
+	return func() river.EventKind {
+		t.Helper()
+		select {
+		case e := <-events:
+			return e.Kind
+		case <-time.After(15 * time.Second):
+			t.Fatal("the job didn't finish")
+			return ""
+		}
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStartNeedsACleanCheck(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod", 1)
+	cp, worker := c.Nodes[0].ID, c.Nodes[1].ID
+
+	steps := []struct {
+		name  string
+		setup func()
+		want  error
+	}{
+		{"never checked", func() {}, ErrNotChecked},
+		{"checking", func() { checked(t, pool, c, "running", "passed") }, ErrChecking},
+		{"a check that couldn't run", func() {
+			if _, err := pool.Exec(ctx, `UPDATE precheck_runs SET status = 'failed'`); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrNotChecked},
+		{"a node added since", func() { checked(t, pool, c, "done", "passed", cp) }, ErrNotChecked},
+		{"a failure", func() { checked(t, pool, c, "done", "failed", cp, worker) }, ErrChecksFailed},
+	}
+	for _, s := range steps {
+		s.setup()
+		if _, err := store.Start(ctx, c.ID); !errors.Is(err, s.want) {
+			t.Errorf("%s: err = %v, want %v", s.name, err, s.want)
+		}
+	}
+	if _, err := store.Start(ctx, uuid.New()); !errors.Is(err, ErrClusterNotFound) {
+		t.Errorf("unknown cluster: err = %v", err)
+	}
+
+	// Warnings are fine
+	checked(t, pool, c, "done", "warning", cp, worker)
+	run, err := store.Start(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != RunQueued || len(run.Nodes) != 2 || run.Nodes[0].NodeID != cp ||
+		!reflect.DeepEqual(run.Nodes[1].Stages, []Stage{{ID: StageRuntime, Title: "Container runtime", Status: StagePending, Changes: []Change{}}}) {
+		t.Errorf("Start = %+v, want each node's stages pending, control plane first", run)
+	}
+	var kind string
+	if err := pool.QueryRow(ctx, `SELECT kind FROM river.river_job WHERE args->>'runId' = $1`, run.ID.String()).Scan(&kind); err != nil || kind != "setup" {
+		t.Errorf("job = %q, %v", kind, err)
+	}
+	if _, err := store.Start(ctx, c.ID); !errors.Is(err, ErrRunning) {
+		t.Errorf("second Start: err = %v, want ErrRunning", err)
+	}
+	// While it sets up, the nodes aren't checked or fixed
+	if _, err := precheck.NewStore(pool, inserter).Start(ctx, c.ID); !errors.Is(err, precheck.ErrSettingUp) {
+		t.Errorf("a check during setup: err = %v, want ErrSettingUp", err)
+	}
+	if latest, err := store.Latest(ctx, c.ID); err != nil || latest.ID != run.ID {
+		t.Errorf("Latest = %+v, %v", latest, err)
+	}
+	if _, err := store.Latest(ctx, uuid.New()); !errors.Is(err, ErrNoRun) {
+		t.Errorf("Latest of another cluster: err = %v, want ErrNoRun", err)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestWorkerRecordsEachNodesStages(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod", 2)
+	cp, w1, w2 := c.Nodes[0], c.Nodes[1], c.Nodes[2]
+	key := newSigner(t).PublicKey()
+	// Velrod never logged in to worker-2, so it has no host key
+	for _, n := range []nodes.Node{cp, w1} {
+		if err := nodes.RecordHostKey(ctx, pool, n.ID, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checked(t, pool, c, "done", "passed", cp.ID, w1.ID, w2.ID)
+
+	machines := map[string]*fakeNode{cp.Address: newFakeNode(), w1.Address: newFakeNode()}
+	signer := newSigner(t)
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	w.dial = func(_ context.Context, target remote.Target, s ssh.Signer, known ssh.PublicKey) (session, error) {
+		if s != signer || known == nil {
+			t.Errorf("dial got signer %v and host key %v", s, known)
+		}
+		return machines[target.Address], nil
+	}
+	// The control plane's stage changes something; worker-1's fails after changing something
+	w.stage = func(_ context.Context, n *node, _ clusters.Cluster, _ uuid.UUID, stage string) ([]Change, error) {
+		if !n.sudo {
+			t.Error("the node logs in as ops, so it needs sudo")
+		}
+		if n.s == machines[cp.Address] {
+			return []Change{{Kind: ChangePackage, Name: "containerd.io", Value: "2.4.2-4"}}, nil
+		}
+		return []Change{{Kind: ChangeFile, Path: dockerSources}}, errors.New("apt-get install failed")
+	}
+	next := work(t, pool, w)
+
+	run, err := store.Start(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("job ended as %s", kind)
+	}
+	latest, err := store.Latest(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest.ID != run.ID || latest.Status != RunFailed || latest.Error != "Setup failed on worker-1 and worker-2." || latest.FinishedAt.IsZero() {
+		t.Fatalf("Latest = %+v", latest)
+	}
+	got := map[uuid.UUID]Stage{}
+	for _, n := range latest.Nodes {
+		got[n.NodeID] = n.Stages[0]
+		if st := n.Stages[0]; st.StartedAt.IsZero() || st.FinishedAt.IsZero() {
+			t.Errorf("%s's stage has no times: %+v", n.NodeID, st)
+		}
+	}
+	if st := got[cp.ID]; st.Status != StageDone || st.Error != "" || !reflect.DeepEqual(st.Changes, []Change{{Kind: ChangePackage, Name: "containerd.io", Value: "2.4.2-4"}}) {
+		t.Errorf("control plane: %+v", st)
+	}
+	// What a failed stage changed is kept, for undoing it
+	if st := got[w1.ID]; st.Status != StageFailed || st.Error != "Apt-get install failed." || len(st.Changes) != 1 || st.Changes[0].Path != dockerSources {
+		t.Errorf("worker-1: %+v", st)
+	}
+	if st := got[w2.ID]; st.Status != StageFailed || !strings.HasPrefix(st.Error, "Velrod has no host key recorded for this server") || len(st.Changes) != 0 {
+		t.Errorf("worker-2: %+v", st)
+	}
+
+	lines, err := store.Logs(ctx, run.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log []string
+	for _, l := range lines {
+		log = append(log, string(l.Level)+" "+l.Message)
+	}
+	for _, line := range []string{"info Setting up cp-1, worker-1 and worker-2.", "success Container runtime: ready, after 1 change.",
+		"info Installed containerd.io 2.4.2-4.", "error Container runtime: Apt-get install failed.", "error Setup failed on worker-1 and worker-2."} {
+		if !slices.Contains(log, line) {
+			t.Errorf("log lacks %q:\n%s", line, strings.Join(log, "\n"))
+		}
+	}
+	if log[len(log)-1] != "error Setup failed on worker-1 and worker-2." {
+		t.Errorf("the summary isn't last: %q", log[len(log)-1])
+	}
+
+	// A retry would take up only what's left: the workers' stages, not the control plane's
+	left, err := store.remaining(ctx, run.ID)
+	if err != nil || len(left) != 2 || len(left[cp.ID]) != 0 || !slices.Equal(left[w1.ID], []string{StageRuntime}) {
+		t.Errorf("remaining = %v, %v", left, err)
+	}
+	// Once it's over, the nodes can be checked again
+	if _, err := precheck.NewStore(pool, inserter).Start(ctx, c.ID); err != nil {
+		t.Errorf("a check after setup: %v", err)
+	}
+}

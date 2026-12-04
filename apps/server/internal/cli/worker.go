@@ -12,6 +12,7 @@ import (
 	"github.com/darseen/velrod/apps/server/internal/jobs"
 	"github.com/darseen/velrod/apps/server/internal/precheck"
 	"github.com/darseen/velrod/apps/server/internal/secrets"
+	"github.com/darseen/velrod/apps/server/internal/setup"
 	"github.com/darseen/velrod/apps/server/internal/sshkeys"
 )
 
@@ -47,6 +48,7 @@ func newWorkerCmd() *cobra.Command {
 
 			workers := river.NewWorkers()
 			river.AddWorker(workers, precheck.NewWorker(precheck.NewStore(pool, nil), clusters.NewStore(pool), keys))
+			river.AddWorker(workers, setup.NewWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			client, err := jobs.NewClient(pool, workers)
 			if err != nil {
 				return err

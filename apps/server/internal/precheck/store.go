@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +16,7 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/darseen/velrod/apps/server/internal/runlog"
 )
 
 // RunStatus is where a run of the checks is.
@@ -69,6 +68,8 @@ type NodeResults struct {
 var (
 	// ErrRunning means the cluster already has a run waiting or in progress.
 	ErrRunning = errors.New("the cluster's nodes are being checked already")
+	// ErrSettingUp means the cluster is being set up, and checking or fixing its nodes now would get in the way.
+	ErrSettingUp = errors.New("the cluster is being set up")
 	// ErrClusterNotFound means the cluster doesn't exist.
 	ErrClusterNotFound = errors.New("the cluster doesn't exist")
 	// ErrNoRun means the cluster's nodes haven't been checked yet.
@@ -127,6 +128,18 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, fixes []RunFix) (Run, error) {
 	if fixes == nil {
 		fixes = []RunFix{}
+	}
+	// Locks the cluster, as starting a setup does, so a check and a setup can't start together
+	var settingUp bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND status IN ('queued', 'running'))
+		FROM clusters c WHERE c.id = $1 FOR UPDATE`, clusterID).Scan(&settingUp)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return Run{}, ErrClusterNotFound
+	case err != nil:
+		return Run{}, err
+	case settingUp:
+		return Run{}, ErrSettingUp
 	}
 	rows, _ := tx.Query(ctx, `INSERT INTO precheck_runs (cluster_id, fixes) VALUES ($1, $2) RETURNING `+runColumns, clusterID, fixes)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
@@ -248,43 +261,18 @@ func (s *Store) Status(ctx context.Context, runID uuid.UUID) (RunStatus, error) 
 }
 
 // LogLine is one line of a run's log.
-type LogLine struct {
-	ID int64
-	// NodeID is uuid.Nil for lines about the whole run
-	NodeID  uuid.UUID
-	Time    time.Time
-	Level   Level
-	Message string
-}
+type LogLine = runlog.Line
 
 // Logs returns up to limit lines of the run's log, oldest first, starting after the line with ID after.
 func (s *Store) Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]LogLine, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT id, coalesce(node_id, '00000000-0000-0000-0000-000000000000'), created_at, level, message
-		FROM precheck_logs WHERE run_id = $1 AND id > $2 ORDER BY id LIMIT $3`, runID, after, limit)
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (LogLine, error) {
-		var l LogLine
-		err := row.Scan(&l.ID, &l.NodeID, &l.Time, &l.Level, &l.Message)
-		return l, err
-	})
+	return logTable.Read(ctx, s.pool, runID, after, limit)
 }
 
-// logger returns a Logger that appends to the run's log. It writes one line at a time, so each line
-// commits before the next gets its ID, and a reader following the IDs can't skip one. A line that
-// can't be written is dropped, since the results still record what was found.
+const logTable runlog.Table = "precheck_logs"
+
+// logger returns a Logger that appends to the run's log.
 func (s *Store) logger(ctx context.Context, runID uuid.UUID) Logger {
-	var mu sync.Mutex
-	return func(nodeID uuid.UUID, level Level, message string) {
-		mu.Lock()
-		defer mu.Unlock()
-		var node *uuid.UUID
-		if nodeID != uuid.Nil {
-			node = &nodeID
-		}
-		if _, err := s.pool.Exec(ctx, `INSERT INTO precheck_logs (run_id, node_id, level, message) VALUES ($1, $2, $3, $4)`,
-			runID, node, level, message); err != nil {
-			slog.Warn("couldn't write a pre-check log line", "run", runID, "err", err)
-		}
-	}
+	return logTable.Writer(ctx, s.pool, runID)
 }
 
 // begin marks the run as running and returns its cluster and the fixes it applies, or errRunGone.

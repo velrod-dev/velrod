@@ -455,6 +455,10 @@ func TestLoginFailed(t *testing.T) {
 		{fmt.Errorf("%w: %w", remote.ErrUnreachable, &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}), "refused the connection"},
 		{fmt.Errorf("%w: %w", remote.ErrUnreachable, context.DeadlineExceeded), "didn't answer in time"},
 		{errors.New("ssh: handshake failed: EOF"), "Couldn't log in to 10.0.1.10 on port 22: ssh: handshake failed: EOF."},
+		// What a port forward that accepts, then finds nothing listening, does
+		{fmt.Errorf("log in to 10.0.1.10:22: ssh: handshake failed: %w", &net.OpError{Op: "read", Err: syscall.ECONNRESET}), "closed the connection before Velrod could log in"},
+		// remote names the login first, which the message doesn't repeat
+		{errors.New("log in to 10.0.1.10:22: ssh: no common algorithm"), "Couldn't log in to 10.0.1.10 on port 22: ssh: no common algorithm."},
 	}
 	for _, tc := range cases {
 		got := loginFailed(target, tc.err)

@@ -49,6 +49,7 @@ func newWorkerCmd() *cobra.Command {
 			workers := river.NewWorkers()
 			river.AddWorker(workers, precheck.NewWorker(precheck.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, setup.NewWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
+			river.AddWorker(workers, setup.NewRollbackWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			client, err := jobs.NewClient(pool, workers)
 			if err != nil {
 				return err

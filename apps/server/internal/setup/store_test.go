@@ -75,11 +75,12 @@ func checked(t *testing.T, pool *pgxpool.Pool, c clusters.Cluster, status string
 	}
 }
 
-// work starts a River client running w, and returns a function that waits for the next job to end and says how.
-func work(t *testing.T, pool *pgxpool.Pool, w *Worker) func() river.EventKind {
+// work starts a River client running the workers register adds, and returns a function that waits for the next job
+// to end and says how.
+func work(t *testing.T, pool *pgxpool.Pool, register func(*river.Workers)) func() river.EventKind {
 	t.Helper()
 	workers := river.NewWorkers()
-	river.AddWorker(workers, w)
+	register(workers)
 	client, err := jobs.NewClient(pool, workers)
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +225,7 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 		}
 		return []Change{{Kind: ChangeFile, Path: containerdUnit}}, errors.New("apt-get install failed")
 	}
-	next := work(t, pool, w)
+	next := work(t, pool, func(workers *river.Workers) { river.AddWorker(workers, w) })
 
 	run, err := store.Start(ctx, c.ID)
 	if err != nil {

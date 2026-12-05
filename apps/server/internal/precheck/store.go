@@ -70,6 +70,9 @@ var (
 	ErrRunning = errors.New("the cluster's nodes are being checked already")
 	// ErrSettingUp means the cluster is being set up, and checking or fixing its nodes now would get in the way.
 	ErrSettingUp = errors.New("the cluster is being set up")
+	// ErrRollingBack means the cluster's setup is being rolled back, which checking or fixing its nodes would get in
+	// the way of.
+	ErrRollingBack = errors.New("the cluster's setup is being rolled back")
 	// ErrClusterNotFound means the cluster doesn't exist.
 	ErrClusterNotFound = errors.New("the cluster doesn't exist")
 	// ErrNoRun means the cluster's nodes haven't been checked yet.
@@ -129,10 +132,11 @@ func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, f
 	if fixes == nil {
 		fixes = []RunFix{}
 	}
-	// Locks the cluster, as starting a setup does, so a check and a setup can't start together
-	var settingUp bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND status IN ('queued', 'running'))
-		FROM clusters c WHERE c.id = $1 FOR UPDATE`, clusterID).Scan(&settingUp)
+	// Locks the cluster, as starting a setup or its rollback does, so a check can't start beside either
+	var settingUp, rollingBack bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND status IN ('queued', 'running')),
+			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND status IN ('queued', 'running'))
+		FROM clusters c WHERE c.id = $1 FOR UPDATE`, clusterID).Scan(&settingUp, &rollingBack)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Run{}, ErrClusterNotFound
@@ -140,6 +144,8 @@ func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, f
 		return Run{}, err
 	case settingUp:
 		return Run{}, ErrSettingUp
+	case rollingBack:
+		return Run{}, ErrRollingBack
 	}
 	rows, _ := tx.Query(ctx, `INSERT INTO precheck_runs (cluster_id, fixes) VALUES ($1, $2) RETURNING `+runColumns, clusterID, fixes)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)

@@ -66,6 +66,9 @@ func newFakeNode() *fakeNode {
 			"kubectl":        {version: "1.37.3-1.1", needs: kubernetesSources},
 			"kubernetes-cni": {version: "1.9.1-1.1", needs: kubernetesSources},
 			"cri-tools":      {version: "1.37.0-1.1", needs: kubernetesSources},
+			// The distribution's, and Docker's from a repository the server has already, for putting back what setup removes
+			"runc":          {version: "1.1.15+ds1-2"},
+			"containerd.io": {version: "2.4.2-4~debian.13~trixie"},
 		},
 		files: map[string]string{"/etc/apt/sources.list.d/debian.sources": "URIs: http://deb.debian.org/debian\n"},
 		urls: map[string]string{
@@ -109,9 +112,9 @@ func (m *fakeNode) Close() error { return nil }
 
 var (
 	grepRe     = regexp.MustCompile(`^grep -rqs (\S+) /etc/apt/sources.list /etc/apt/sources.list.d$`)
-	curlRe     = regexp.MustCompile(`^curl -fsSL --retry 3 '([^']*)'$`)
-	latestRe   = regexp.MustCompile(`^curl -fsSLI --retry 3 -o /dev/null -w '%\{url_effective\}' '([^']*)'$`)
-	downloadRe = regexp.MustCompile(`^curl -fsSL --retry 3 -o '([^']*)' '([^']*)'$`)
+	curlRe     = regexp.MustCompile(`^` + regexp.QuoteMeta(curl) + ` '([^']*)'$`)
+	latestRe   = regexp.MustCompile(`^` + regexp.QuoteMeta(curl) + ` -I -o /dev/null -w '%\{url_effective\}' '([^']*)'$`)
+	downloadRe = regexp.MustCompile(`^` + regexp.QuoteMeta(curl) + ` -o '([^']*)' '([^']*)'$`)
 	catRe      = regexp.MustCompile(`^cat ('[^']*')$`)
 	cpRe       = regexp.MustCompile(`^cp -p ('[^']*') ('[^']*')$`)
 	writeRe    = regexp.MustCompile(`^cat > ('[^']*') && chmod 0644 '[^']*'$`)
@@ -121,7 +124,13 @@ var (
 	extractRe  = regexp.MustCompile(`^tar Cxzvf /usr/local '([^']*)'$`)
 	installRe  = regexp.MustCompile(`^install -m 755 '([^']*)' (\S+)$`)
 	existingRe = regexp.MustCompile(`^for f in (.*); do if \[ -e "\$f" \]; then echo "\$f"; fi; done$`)
+	restoreRe  = regexp.MustCompile(`^for f in (.*); do if \[ -e "\$f(\S+)" \]; then mv -f .*; else rm -f "\$f"; fi; done$`)
+	mvRe       = regexp.MustCompile(`^mv -f ('[^']*') ('[^']*')$`)
+	simulateRe = regexp.MustCompile(`^apt-get -s -q purge (.+)$`)
 )
+
+// services are the services packages bring, which go with them
+var services = map[string]string{"kubelet": "kubelet", "cri-o": "crio", "containerd.io": "containerd"}
 
 // unquote undoes shellQuote
 func unquote(s string) string {
@@ -238,6 +247,15 @@ func (m *fakeNode) read(c string) remote.Output {
 			out.WriteString(name + "\n")
 		}
 		return ok(out.String())
+	case simulateRe.MatchString(c):
+		var out strings.Builder
+		for _, name := range m.purged(strings.Fields(simulateRe.FindStringSubmatch(c)[1])) {
+			fmt.Fprintf(&out, "Purg %s [%s]\n", name, m.installed[name])
+		}
+		return ok(out.String())
+	case strings.HasPrefix(c, "test -e "):
+		_, exists := m.files[unquote(strings.TrimPrefix(c, "test -e "))]
+		return when(exists)
 	case c == "kubelet --version", c == "kubeadm version -o short", c == "kubectl version --client":
 		name := strings.Fields(c)[0]
 		version, installed := m.installed[name]
@@ -263,10 +281,26 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 					m.active["containerd"] = false
 				}
 			}
+		case "purge":
+			for _, name := range m.purged(strings.Fields(names)) {
+				delete(m.installed, name)
+				if service, ok := services[name]; ok {
+					delete(m.services, service)
+					delete(m.active, service)
+				}
+			}
 		case "install":
 			for _, name := range strings.Fields(names) {
+				if strings.HasPrefix(name, "--") {
+					continue
+				}
+				// A version asked for is the one installed, as an older one still in the repository would be
+				name, version, pinned := strings.Cut(name, "=")
 				if !m.install(name) {
 					return remote.Output{Stdout: []byte("E: Unable to locate package " + name + "\n"), ExitCode: 100}
+				}
+				if pinned {
+					m.installed[name] = version
 				}
 			}
 		}
@@ -282,10 +316,44 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 	switch {
 	case c == "install -m 0755 -d /etc/apt/keyrings":
 	case strings.HasPrefix(c, "install -d "), c == "systemctl daemon-reload":
-		// systemd sees a unit file that's new as a service that's off
-		if _, exists := m.files[containerdUnit]; exists && m.services["containerd"] == "" {
+		// systemd sees a unit file that's new as a service that's off. Reloaded, it forgets one whose file is gone,
+		// unless a link left behind still turns it on at boot, as removing Docker's containerd.io leaves one
+		_, unit := m.files[containerdUnit]
+		_, packaged := m.installed["containerd.io"]
+		switch {
+		case unit && m.services["containerd"] == "":
 			m.services["containerd"] = "disabled"
+		case c == "systemctl daemon-reload" && !unit && !packaged && m.services["containerd"] != "enabled":
+			delete(m.services, "containerd")
 		}
+	case c == "apt-mark unhold" || strings.HasPrefix(c, "apt-mark unhold "):
+		for _, name := range strings.Fields(strings.TrimPrefix(c, "apt-mark unhold ")) {
+			delete(m.held, name)
+		}
+	case strings.HasPrefix(c, "rm -f "):
+		for _, f := range strings.Fields(strings.TrimPrefix(c, "rm -f ")) {
+			delete(m.files, unquote(f))
+		}
+	case mvRe.MatchString(c):
+		sub := mvRe.FindStringSubmatch(c)
+		m.files[unquote(sub[2])] = m.files[unquote(sub[1])]
+		delete(m.files, unquote(sub[1]))
+	case restoreRe.MatchString(c):
+		sub := restoreRe.FindStringSubmatch(c)
+		for _, f := range strings.Fields(sub[1]) {
+			f = unquote(f)
+			if kept, exists := m.files[f+sub[2]]; exists {
+				m.files[f] = kept
+				delete(m.files, f+sub[2])
+			} else {
+				delete(m.files, f)
+			}
+		}
+	case strings.HasPrefix(c, "systemctl disable --now "):
+		name := strings.TrimPrefix(c, "systemctl disable --now ")
+		m.services[name], m.active[name] = "disabled", false
+	case strings.HasPrefix(c, "systemctl stop "):
+		m.active[strings.TrimPrefix(c, "systemctl stop ")] = false
 	case downloadRe.MatchString(c):
 		sub := downloadRe.FindStringSubmatch(c)
 		body, found := m.urls[sub[2]]
@@ -359,8 +427,29 @@ func (m *fakeNode) install(name string) bool {
 	case "kubelet":
 		// pkgs.k8s.io's package turns it on at boot, and leaves it stopped
 		m.services["kubelet"] = "enabled"
+	case "containerd.io":
+		m.services["containerd"], m.active["containerd"] = "enabled", true
 	}
 	return true
+}
+
+// purged is what purging names takes with it: those installed, and whatever installed needs one of them, as apt says.
+func (m *fakeNode) purged(names []string) []string {
+	gone := map[string]bool{}
+	for _, name := range names {
+		if _, ok := m.installed[name]; ok {
+			gone[name] = true
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for name := range m.installed {
+			if !gone[name] && slices.ContainsFunc(m.repo[name].deps, func(dep string) bool { return gone[dep] }) {
+				gone[name], changed = true, true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(gone))
 }
 
 func runStageOn(t *testing.T, m *fakeNode, runtime clusters.Runtime) ([]Change, error, []string) {

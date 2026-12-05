@@ -1,0 +1,343 @@
+package setup
+
+import (
+	"context"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/riverqueue/river"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/darseen/velrod/apps/server/internal/clusters"
+	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
+	"github.com/darseen/velrod/apps/server/internal/jobs"
+	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/darseen/velrod/apps/server/internal/precheck"
+	"github.com/darseen/velrod/apps/server/internal/remote"
+	"github.com/darseen/velrod/apps/server/internal/runlog"
+)
+
+// snapshot is what a rollback puts back on a node: its packages, holds, files, services, and what runs.
+type snapshot struct {
+	installed map[string]string
+	held      []string
+	files     map[string]string
+	services  map[string]string
+	running   []string
+}
+
+func snap(m *fakeNode) snapshot {
+	var running []string
+	for name, active := range m.active {
+		if active {
+			running = append(running, name)
+		}
+	}
+	slices.Sort(running)
+	return snapshot{maps.Clone(m.installed), slices.Sorted(maps.Keys(m.held)), maps.Clone(m.files), maps.Clone(m.services), running}
+}
+
+func setUpOn(t *testing.T, m *fakeNode, runtime clusters.Runtime, runID string) []Change {
+	t.Helper()
+	n := &node{s: m, sudo: true, log: func(runlog.Level, string) {}}
+	changes, err := installPackages(t.Context(), n, clusters.Cluster{ContainerRuntime: runtime, KubernetesVersion: "1.37"}, uuid.MustParse(runID))
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	return changes
+}
+
+// rollBackOn undoes the changes of each run given, oldest run first, as the worker does: newest first, in batches.
+func rollBackOn(t *testing.T, m *fakeNode, runs ...[]Change) ([]string, error) {
+	t.Helper()
+	var log []string
+	var undo []recorded
+	for _, changes := range slices.Backward(runs) {
+		for _, c := range slices.Backward(changes) {
+			undo = append(undo, recorded{change: c})
+		}
+	}
+	u := &undoer{node: &node{s: m, sudo: true, log: func(l runlog.Level, msg string) { log = append(log, string(l)+" "+msg) }}}
+	for len(undo) > 0 {
+		batch := nextBatch(undo)
+		if err := u.undo(t.Context(), batch); err != nil {
+			return log, err
+		}
+		undo = undo[len(batch):]
+	}
+	return log, nil
+}
+
+func TestRollBackPutsTheNodeBack(t *testing.T) {
+	for name, prepare := range map[string]func(m *fakeNode) clusters.Runtime{
+		"containerd on a fresh node": func(*fakeNode) clusters.Runtime { return clusters.RuntimeContainerd },
+		"CRI-O":                      func(*fakeNode) clusters.Runtime { return clusters.RuntimeCRIO },
+		// Docker's containerd, which setup replaces, and the config its package left
+		"containerd where Docker's was": func(m *fakeNode) clusters.Runtime {
+			delete(m.installed, "runc")
+			m.installed["containerd.io"] = "2.4.2-4~debian.13~trixie"
+			m.files[containerdConfig] = `disabled_plugins = ["cri"]` + "\n"
+			m.services["containerd"], m.active["containerd"] = "enabled", true
+			return clusters.RuntimeContainerd
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newFakeNode()
+			runtime := prepare(m)
+			before := snap(m)
+			changes := setUpOn(t, m, runtime, "01a24117-0000-7000-8000-000000000000")
+			if reflect.DeepEqual(snap(m), before) {
+				t.Fatal("setup changed nothing")
+			}
+			log, err := rollBackOn(t, m, changes)
+			if err != nil {
+				t.Fatalf("rollback: %v\n%s", err, strings.Join(log, "\n"))
+			}
+			if after := snap(m); !reflect.DeepEqual(after, before) {
+				t.Errorf("after the rollback:\n%+v\nwant, as before setup:\n%+v", after, before)
+			}
+		})
+	}
+}
+
+func TestRollBackTwoSetups(t *testing.T) {
+	// The second setup upgraded containerd, keeping the first one's binaries
+	m := newFakeNode()
+	before := snap(m)
+	first := setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+	m.urls["https://github.com/containerd/containerd/releases/latest"] = "https://github.com/containerd/containerd/releases/tag/v2.4.4"
+	second := setUpOn(t, m, clusters.RuntimeContainerd, "01a24200-0000-7000-8000-000000000000")
+	if len(second) != 1 || second[0].Previous != "2.4.3" {
+		t.Fatalf("second setup's changes = %+v", second)
+	}
+	// The second undone alone puts the first one's containerd back
+	if _, err := rollBackOn(t, m, second); err != nil || m.files[containerdBin] != "containerd 2.4.3" || m.files[containerdBin+".velrod-01a24200"] != "" {
+		t.Fatalf("err %v, containerd %q", err, m.files[containerdBin])
+	}
+	if _, err := rollBackOn(t, m, first); err != nil {
+		t.Fatal(err)
+	}
+	if after := snap(m); !reflect.DeepEqual(after, before) {
+		t.Errorf("after both:\n%+v\nwant:\n%+v", after, before)
+	}
+}
+
+func TestRollBackStops(t *testing.T) {
+	t.Run("before purging what setup didn't install", func(t *testing.T) {
+		m := newFakeNode()
+		changes := setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+		// Something installed since that needs the kubelet
+		m.repo["kubelet-plugin"] = repoPackage{version: "1.0", deps: []string{"kubelet"}}
+		m.installed["kubelet-plugin"] = "1.0"
+		_, err := rollBackOn(t, m, changes)
+		if err == nil || err.Error() != "purging kubernetes-cni, kubelet, kubectl, kubeadm and cri-tools would also remove kubelet-plugin, which setup didn't install; "+
+			"remove what needs them first, or keep them" || m.installed["kubelet"] == "" {
+			t.Errorf("err = %v, kubelet %q", err, m.installed["kubelet"])
+		}
+	})
+	t.Run("when a kept file is gone", func(t *testing.T) {
+		m := newFakeNode()
+		m.files[containerdConfig] = "# the server's own\n"
+		changes := setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+		delete(m.files, containerdConfig+".velrod-01a24117")
+		_, err := rollBackOn(t, m, changes)
+		if err == nil || err.Error() != "the copy of /etc/containerd/config.toml setup kept, /etc/containerd/config.toml.velrod-01a24117, is gone, so it can't be put back" {
+			t.Errorf("err = %v", err)
+		}
+	})
+}
+
+func TestUndone(t *testing.T) {
+	for _, c := range []struct {
+		change Change
+		want   string
+	}{
+		{Change{Kind: ChangeFile, Path: containerdConfig, Backup: containerdConfig + ".velrod-1"}, "Put back the /etc/containerd/config.toml from before setup."},
+		{Change{Kind: ChangeFile, Path: containerdUnit}, "Removed " + containerdUnit + "."},
+		{Change{Kind: ChangePackage, Name: "kubelet", Value: "1.37.3-1.1"}, "Purged kubelet 1.37.3-1.1."},
+		{Change{Kind: ChangePackage, Name: "cri-o", Value: "1.37.0-1.1", Previous: "1.36.2-1.1"}, "Put cri-o back to 1.36.2-1.1."},
+		{Change{Kind: ChangePackageRemoved, Name: "runc", Previous: "1.1.15"}, "Reinstalled runc 1.1.15."},
+		{Change{Kind: ChangePackageHeld, Name: "kubelet"}, "Released the hold on kubelet."},
+		{containerdRelease("2.4.3", ""), "Removed containerd 2.4.3: /usr/local/bin/containerd, containerd-shim-runc-v2, ctr and containerd-stress."},
+		{containerdRelease("2.4.4", "2.4.3"), "Put containerd 2.4.3 back, in place of 2.4.4."},
+		{Change{Kind: ChangeService, Name: "containerd"}, "Turned containerd off."},
+	} {
+		if got := c.change.Undone(); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.change, got, c.want)
+		}
+	}
+}
+
+// workBoth starts a River client running a setup worker and a rollback worker.
+func workBoth(t *testing.T, w *Worker, rw *RollbackWorker) func() river.EventKind {
+	t.Helper()
+	return work(t, w.store.pool, func(workers *river.Workers) {
+		river.AddWorker(workers, w)
+		river.AddWorker(workers, rw)
+	})
+}
+
+func TestRollbackWorker(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod", 1)
+	cp, w1 := c.Nodes[0], c.Nodes[1]
+	key := newSigner(t).PublicKey()
+	for _, n := range c.Nodes {
+		if err := nodes.RecordHostKey(ctx, pool, n.ID, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checked(t, pool, c, "done", "passed", cp.ID, w1.ID)
+
+	machines := map[string]*fakeNode{cp.Address: newFakeNode(), w1.Address: newFakeNode()}
+	before := map[string]snapshot{cp.Address: snap(machines[cp.Address]), w1.Address: snap(machines[w1.Address])}
+	signer := newSigner(t)
+	keys := signerFunc(func() (ssh.Signer, error) { return signer, nil })
+	dial := func(_ context.Context, target remote.Target, _ ssh.Signer, _ ssh.PublicKey) (session, error) {
+		return machines[target.Address], nil
+	}
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), keys)
+	rw := NewRollbackWorker(NewStore(pool, nil), clusters.NewStore(pool), keys)
+	w.dial, rw.dial = dial, dial
+	next := workBoth(t, w, rw)
+
+	if _, err := store.StartRollback(ctx, c.ID); err != ErrNoRun {
+		t.Errorf("StartRollback before any setup: err = %v, want ErrNoRun", err)
+	}
+	if _, err := store.Start(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("setup ended as %s", kind)
+	}
+	if latest, err := store.Latest(ctx, c.ID); err != nil || latest.Status != RunDone {
+		t.Fatalf("setup = %+v, %v", latest, err)
+	}
+
+	// The worker's packages can't be purged the first time, so the rollback stops there
+	worker := machines[w1.Address]
+	purge := aptGet + " purge kubernetes-cni kubelet kubectl kubeadm cri-tools"
+	worker.fail[purge] = "E: Sub-process /usr/bin/dpkg returned an error code (1)\n"
+	rollback, err := store.StartRollback(ctx, c.ID)
+	if err != nil || rollback.Status != RunQueued {
+		t.Fatalf("StartRollback = %+v, %v", rollback, err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("rollback ended as %s", kind)
+	}
+	latest, err := store.LatestRollback(ctx, c.ID)
+	if err != nil || latest.ID != rollback.ID || latest.Status != RunFailed || latest.Error != "Rollback failed on worker-1." {
+		t.Fatalf("LatestRollback = %+v, %v", latest, err)
+	}
+	// The control plane is back as it was, and the worker's holds are released; what's left is recorded for the next try
+	if after := snap(machines[cp.Address]); !reflect.DeepEqual(after, before[cp.Address]) {
+		t.Errorf("control plane after the rollback:\n%+v\nwant:\n%+v", after, before[cp.Address])
+	}
+	setup, err := store.Latest(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("the setup went with a failed rollback: %v", err)
+	}
+	for _, n := range setup.Nodes {
+		left := len(n.Stages[0].Changes)
+		if n.NodeID == cp.ID && left != 0 || n.NodeID == w1.ID && left != 16-3 {
+			t.Errorf("%s has %d changes left", n.NodeID, left)
+		}
+	}
+	lines, err := store.RollbackLogs(ctx, rollback.ID, 0, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log []string
+	for _, l := range lines {
+		log = append(log, string(l.Level)+" "+l.Message)
+	}
+	for _, line := range []string{"info Rolling setup back on cp-1 and worker-1.", "info Undoing 16 changes, newest first.", "info Released the hold on kubectl.",
+		"success Rolled back: the node is as it was before setup.", "error Rollback failed on worker-1."} {
+		if !slices.Contains(log, line) {
+			t.Errorf("log lacks %q:\n%s", line, strings.Join(log, "\n"))
+		}
+	}
+
+	// The next try undoes what's left, then removes the setup
+	delete(worker.fail, purge)
+	rollback, err = store.StartRollback(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("rollback ended as %s", kind)
+	}
+	if latest, err := store.LatestRollback(ctx, c.ID); err != nil || latest.Status != RunDone || latest.Error != "" {
+		t.Errorf("LatestRollback = %+v, %v", latest, err)
+	}
+	for addr, m := range machines {
+		if after := snap(m); !reflect.DeepEqual(after, before[addr]) {
+			t.Errorf("%s after the rollback:\n%+v\nwant:\n%+v", addr, after, before[addr])
+		}
+	}
+	if _, err := store.Latest(ctx, c.ID); err != ErrNoRun {
+		t.Errorf("the setup is left after the rollback: %v", err)
+	}
+	// As if setup never ran: the clean check allows a setup again
+	if _, err := store.Start(ctx, c.ID); err != nil {
+		t.Errorf("Start after the rollback: %v", err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("setup ended as %s", kind)
+	}
+}
+
+func TestRollbackWaitsForTheRest(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod", 1)
+	checked(t, pool, c, "done", "passed", c.Nodes[0].ID, c.Nodes[1].ID)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	exec(`INSERT INTO setup_runs (cluster_id, status) VALUES ($1, 'running')`, c.ID)
+	if _, err := store.StartRollback(ctx, c.ID); err != ErrRunning {
+		t.Errorf("StartRollback during a setup: err = %v, want ErrRunning", err)
+	}
+	exec(`UPDATE setup_runs SET status = 'done' WHERE cluster_id = $1`, c.ID)
+	exec(`INSERT INTO precheck_runs (cluster_id, status) VALUES ($1, 'running')`, c.ID)
+	if _, err := store.StartRollback(ctx, c.ID); err != ErrChecking {
+		t.Errorf("StartRollback during a check: err = %v, want ErrChecking", err)
+	}
+	exec(`UPDATE precheck_runs SET status = 'failed' WHERE status = 'running'`)
+	checked(t, pool, c, "done", "passed", c.Nodes[0].ID, c.Nodes[1].ID)
+
+	// While a rollback runs, nothing else starts, another rollback included
+	exec(`INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'setup', 'running')`, c.ID)
+	if _, err := store.StartRollback(ctx, c.ID); err != ErrRollingBack {
+		t.Errorf("StartRollback during one: err = %v, want ErrRollingBack", err)
+	}
+	if _, err := store.Start(ctx, c.ID); err != ErrRollingBack {
+		t.Errorf("Start during a rollback: err = %v, want ErrRollingBack", err)
+	}
+	if _, err := precheck.NewStore(pool, inserter).Start(ctx, c.ID); err != precheck.ErrRollingBack {
+		t.Errorf("a check during a rollback: err = %v, want precheck.ErrRollingBack", err)
+	}
+	if _, err := store.StartRollback(ctx, uuid.New()); err != ErrClusterNotFound {
+		t.Errorf("StartRollback of an unknown cluster: err = %v", err)
+	}
+}

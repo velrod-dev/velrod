@@ -22,6 +22,8 @@ func (s *server) StartPrecheck(ctx context.Context, req StartPrecheckRequestObje
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
 	case errors.Is(err, precheck.ErrSettingUp):
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(settingUp())}, nil
+	case errors.Is(err, precheck.ErrRollingBack):
+		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(rollingBack())}, nil
 	case err != nil:
 		return nil, err
 	}
@@ -30,6 +32,10 @@ func (s *server) StartPrecheck(ctx context.Context, req StartPrecheckRequestObje
 
 func settingUp() Problem {
 	return problem(http.StatusConflict, "Setting up", "The cluster is being set up, so its nodes aren't checked or fixed until that's over.")
+}
+
+func rollingBack() Problem {
+	return problem(http.StatusConflict, "Rolling back", "The cluster's setup is being rolled back, so its nodes aren't checked, fixed or set up until that's over.")
 }
 
 // maxFixPicks bounds a request's picks; a run of real nodes has far fewer fixes
@@ -56,6 +62,8 @@ func (s *server) FixPrecheckIssues(ctx context.Context, req FixPrecheckIssuesReq
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
 	case errors.Is(err, precheck.ErrSettingUp):
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(settingUp())}, nil
+	case errors.Is(err, precheck.ErrRollingBack):
+		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(rollingBack())}, nil
 	case errors.Is(err, precheck.ErrStale):
 		p := problem(http.StatusConflict, "Checked again since", "The cluster's nodes were checked again after this run, so its fixes may not be what they need now. Pick from the latest results.")
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil

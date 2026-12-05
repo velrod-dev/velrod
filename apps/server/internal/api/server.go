@@ -59,12 +59,16 @@ type PrecheckStore interface {
 	Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]precheck.LogLine, error)
 }
 
-// SetupStore queues setups of a cluster's nodes, and reads their stages and logs.
+// SetupStore queues setups of a cluster's nodes and rollbacks of them, and reads their stages and logs.
 type SetupStore interface {
 	Start(ctx context.Context, clusterID uuid.UUID) (setup.Run, error)
 	Latest(ctx context.Context, clusterID uuid.UUID) (setup.Run, error)
 	Status(ctx context.Context, runID uuid.UUID) (setup.RunStatus, error)
 	Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]runlog.Line, error)
+	StartRollback(ctx context.Context, clusterID uuid.UUID) (setup.Rollback, error)
+	LatestRollback(ctx context.Context, clusterID uuid.UUID) (setup.Rollback, error)
+	RollbackStatus(ctx context.Context, id uuid.UUID) (setup.RunStatus, error)
+	RollbackLogs(ctx context.Context, id uuid.UUID, after int64, limit int) ([]runlog.Line, error)
 }
 
 // Stores are what the API reads and writes.

@@ -48,6 +48,8 @@ func (l *logStream) VisitStreamPrecheckLogsResponse(w http.ResponseWriter) error
 
 func (l *logStream) VisitStreamSetupLogsResponse(w http.ResponseWriter) error { return l.serve(w) }
 
+func (l *logStream) VisitStreamRollbackLogsResponse(w http.ResponseWriter) error { return l.serve(w) }
+
 func (l *logStream) serve(w http.ResponseWriter) error {
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")

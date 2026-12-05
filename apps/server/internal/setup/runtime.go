@@ -29,6 +29,10 @@ const (
 	containerdConfig = "/etc/containerd/config.toml"
 	runcBin          = "/usr/local/sbin/runc"
 
+	// curl gives up on a server that doesn't answer in 30 seconds, or a download that crawls below 1 kB/s for a minute,
+	// and tries again, three times, rather than wait out the stage (curl.se/docs/manpage.html, checked 2026-12-05)
+	curl = "curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60"
+
 	// apt-get without questions: it keeps config files changed on the server, and waits for another apt to finish
 	aptGet = "DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
 )
@@ -158,7 +162,7 @@ func (s *stageChanges) ensure(ctx context.Context, names ...string) error {
 
 // fetch downloads url on the node, as text, for a key that's then written like any other file.
 func (s *stageChanges) fetch(ctx context.Context, url string) (string, error) {
-	out, ok, err := s.read(ctx, "curl -fsSL --retry 3 "+shellQuote(url))
+	out, ok, err := s.read(ctx, curl+" "+shellQuote(url))
 	if err != nil {
 		return "", err
 	}
@@ -238,7 +242,7 @@ func (s *stageChanges) installContainerd(ctx context.Context) error {
 	}
 
 	// The unit from the same release, which the guide takes from containerd's repository
-	unit, ok, err := s.read(ctx, "curl -fsSL --retry 3 "+shellQuote("https://raw.githubusercontent.com/containerd/containerd/v"+version+"/containerd.service"))
+	unit, ok, err := s.read(ctx, curl+" "+shellQuote("https://raw.githubusercontent.com/containerd/containerd/v"+version+"/containerd.service"))
 	if err != nil {
 		return err
 	}
@@ -408,7 +412,7 @@ func (s *stageChanges) installRelease(ctx context.Context, change Change, instal
 // latestRelease reads the version of a GitHub project's latest release, without its v, from where github.com sends its
 // latest release page. Unlike GitHub's API, that doesn't limit nodes to 60 lookups an hour.
 func (s *stageChanges) latestRelease(ctx context.Context, repo string) (string, error) {
-	out, ok, err := s.read(ctx, "curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' "+shellQuote("https://github.com/"+repo+"/releases/latest"))
+	out, ok, err := s.read(ctx, curl+" -I -o /dev/null -w '%{url_effective}' "+shellQuote("https://github.com/"+repo+"/releases/latest"))
 	if err != nil {
 		return "", err
 	}
@@ -422,7 +426,7 @@ func (s *stageChanges) latestRelease(ctx context.Context, repo string) (string, 
 // download downloads url into dir on the node, keeping its name, and returns where it put it.
 func (s *stageChanges) download(ctx context.Context, dir, url string) (string, error) {
 	file := dir + "/" + path.Base(url)
-	return file, s.change(ctx, "curl -fsSL --retry 3 -o "+shellQuote(file)+" "+shellQuote(url), "")
+	return file, s.change(ctx, curl+" -o "+shellQuote(file)+" "+shellQuote(url), "")
 }
 
 // installedVersion is the version a release's binary reports with cmd, without its v, or empty if it isn't there.

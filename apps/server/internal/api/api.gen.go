@@ -161,6 +161,21 @@ func (e PrecheckStatus) Valid() bool {
 	}
 }
 
+// Defines values for RollbackStep.
+const (
+	RollbackStepSetup RollbackStep = "setup"
+)
+
+// Valid indicates whether the value is a known member of the RollbackStep enum.
+func (e RollbackStep) Valid() bool {
+	switch e {
+	case RollbackStepSetup:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SetupChangeKind.
 const (
 	File           SetupChangeKind = "file"
@@ -539,6 +554,27 @@ type Problem struct {
 	Title string `json:"title"`
 }
 
+// Rollback defines model for Rollback.
+type Rollback struct {
+	ClusterID openapi_types.UUID `json:"clusterId"`
+	CreatedAt time.Time          `json:"createdAt"`
+
+	// Error Why a failed rollback failed.
+	Error      *string            `json:"error,omitempty"`
+	FinishedAt *time.Time         `json:"finishedAt,omitempty"`
+	ID         openapi_types.UUID `json:"id"`
+	StartedAt  *time.Time         `json:"startedAt,omitempty"`
+
+	// Status Where a setup, or a rollback of one, is. It fails when it fails on any node.
+	Status SetupRunStatus `json:"status"`
+
+	// Step The step it rolls back.
+	Step RollbackStep `json:"step"`
+}
+
+// RollbackStep The step it rolls back.
+type RollbackStep string
+
 // SSHKey defines model for SSHKey.
 type SSHKey struct {
 	CreatedAt time.Time `json:"createdAt"`
@@ -598,11 +634,11 @@ type SetupRun struct {
 	Nodes     []SetupNode `json:"nodes"`
 	StartedAt *time.Time  `json:"startedAt,omitempty"`
 
-	// Status Where a setup is. It fails when a stage fails on any node.
+	// Status Where a setup, or a rollback of one, is. It fails when it fails on any node.
 	Status SetupRunStatus `json:"status"`
 }
 
-// SetupRunStatus Where a setup is. It fails when a stage fails on any node.
+// SetupRunStatus Where a setup, or a rollback of one, is. It fails when it fails on any node.
 type SetupRunStatus string
 
 // SetupStage defines model for SetupStage.
@@ -646,6 +682,12 @@ type StreamPrecheckLogsParams struct {
 	LastEventID *string `json:"Last-Event-ID,omitempty"`
 }
 
+// StreamRollbackLogsParams defines parameters for StreamRollbackLogs.
+type StreamRollbackLogsParams struct {
+	// LastEventID The id of the last line received. An EventSource sends it when it reconnects, and the stream resumes after that line.
+	LastEventID *string `json:"Last-Event-ID,omitempty"`
+}
+
 // StreamSetupLogsParams defines parameters for StreamSetupLogs.
 type StreamSetupLogsParams struct {
 	// LastEventID The id of the last line received. An EventSource sends it when it reconnects, and the stream resumes after that line.
@@ -678,12 +720,18 @@ type ServerInterface interface {
 	// GetLatestPrecheck Get the latest check of the cluster's nodes
 	// (GET /api/v1/clusters/{clusterId}/prechecks/latest)
 	GetLatestPrecheck(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// GetLatestRollback Get the latest rollback of the cluster's setup
+	// (GET /api/v1/clusters/{clusterId}/rollbacks/latest)
+	GetLatestRollback(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
 	// StartSetup Set the cluster's nodes up
 	// (POST /api/v1/clusters/{clusterId}/setups)
 	StartSetup(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
 	// GetLatestSetup Get the latest setup of the cluster's nodes
 	// (GET /api/v1/clusters/{clusterId}/setups/latest)
 	GetLatestSetup(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// StartSetupRollback Roll the cluster's setup back
+	// (POST /api/v1/clusters/{clusterId}/setups/rollback)
+	StartSetupRollback(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request)
@@ -696,6 +744,9 @@ type ServerInterface interface {
 	// StreamPrecheckLogs Follow a run's log live
 	// (GET /api/v1/prechecks/{runId}/logs)
 	StreamPrecheckLogs(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID, params StreamPrecheckLogsParams)
+	// StreamRollbackLogs Follow a rollback's log live
+	// (GET /api/v1/rollbacks/{runId}/logs)
+	StreamRollbackLogs(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID, params StreamRollbackLogsParams)
 	// StreamSetupLogs Follow a setup's log live
 	// (GET /api/v1/setups/{runId}/logs)
 	StreamSetupLogs(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID, params StreamSetupLogsParams)
@@ -825,6 +876,32 @@ func (siw *ServerInterfaceWrapper) GetLatestPrecheck(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// GetLatestRollback operation middleware
+func (siw *ServerInterfaceWrapper) GetLatestRollback(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "clusterId" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "clusterId", r.PathValue("clusterId"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "clusterId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetLatestRollback(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // StartSetup operation middleware
 func (siw *ServerInterfaceWrapper) StartSetup(w http.ResponseWriter, r *http.Request) {
 
@@ -868,6 +945,32 @@ func (siw *ServerInterfaceWrapper) GetLatestSetup(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetLatestSetup(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartSetupRollback operation middleware
+func (siw *ServerInterfaceWrapper) StartSetupRollback(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "clusterId" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "clusterId", r.PathValue("clusterId"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "clusterId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartSetupRollback(w, r, clusterID)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -972,6 +1075,56 @@ func (siw *ServerInterfaceWrapper) StreamPrecheckLogs(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.StreamPrecheckLogs(w, r, runID, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StreamRollbackLogs operation middleware
+func (siw *ServerInterfaceWrapper) StreamRollbackLogs(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "runId" -------------
+	var runID openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "runId", r.PathValue("runId"), &runID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "runId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StreamRollbackLogsParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Last-Event-ID" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Last-Event-ID")]; found {
+		var LastEventID string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Last-Event-ID", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Last-Event-ID", valueList[0], &LastEventID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Last-Event-ID", Err: err})
+			return
+		}
+
+		params.LastEventID = &LastEventID
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StreamRollbackLogs(w, r, runID, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1207,6 +1360,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/setups", wrapper.StartSetup)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/setups/latest", wrapper.GetLatestSetup)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/setups/{runId}/logs", wrapper.StreamSetupLogs)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/setups/rollback", wrapper.StartSetupRollback)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/rollbacks/latest", wrapper.GetLatestRollback)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/rollbacks/{runId}/logs", wrapper.StreamRollbackLogs)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/ssh-key", wrapper.GetSSHKey)
 
 	return m
@@ -1423,6 +1579,44 @@ func (response GetLatestPrecheck404ApplicationProblemPlusJSONResponse) VisitGetL
 	return err
 }
 
+type GetLatestRollbackRequestObject struct {
+	ClusterID ClusterID `json:"clusterId"`
+}
+
+type GetLatestRollbackResponseObject interface {
+	VisitGetLatestRollbackResponse(w http.ResponseWriter) error
+}
+
+type GetLatestRollback200JSONResponse Rollback
+
+func (response GetLatestRollback200JSONResponse) VisitGetLatestRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLatestRollback404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetLatestRollback404ApplicationProblemPlusJSONResponse) VisitGetLatestRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StartSetupRequestObject struct {
 	ClusterID ClusterID `json:"clusterId"`
 }
@@ -1511,6 +1705,60 @@ func (response GetLatestSetup404ApplicationProblemPlusJSONResponse) VisitGetLate
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartSetupRollbackRequestObject struct {
+	ClusterID ClusterID `json:"clusterId"`
+}
+
+type StartSetupRollbackResponseObject interface {
+	VisitStartSetupRollbackResponse(w http.ResponseWriter) error
+}
+
+type StartSetupRollback202JSONResponse Rollback
+
+func (response StartSetupRollback202JSONResponse) VisitStartSetupRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartSetupRollback404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response StartSetupRollback404ApplicationProblemPlusJSONResponse) VisitStartSetupRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartSetupRollback409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response StartSetupRollback409ApplicationProblemPlusJSONResponse) VisitStartSetupRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -1729,6 +1977,74 @@ func (response StreamPrecheckLogs404ApplicationProblemPlusJSONResponse) VisitStr
 	return err
 }
 
+type StreamRollbackLogsRequestObject struct {
+	RunID  openapi_types.UUID `json:"runId"`
+	Params StreamRollbackLogsParams
+}
+
+type StreamRollbackLogsResponseObject interface {
+	VisitStreamRollbackLogsResponse(w http.ResponseWriter) error
+}
+
+type StreamRollbackLogs200TextEventStreamResponse struct {
+	Body          io.Reader
+	ContentLength int64
+}
+
+func (response StreamRollbackLogs200TextEventStreamResponse) VisitStreamRollbackLogsResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		// If w doesn't support flushing, fall back to io.Copy.
+		_, err := io.Copy(w, response.Body)
+		return err
+	}
+	// text/event-stream messages are typically small; use a
+	// modest buffer and flush after each chunk so clients see
+	// events immediately instead of waiting on OS buffering.
+	buf := make([]byte, 4096)
+	for {
+		n, err := response.Body.Read(buf)
+		if n > 0 {
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return writeErr
+			}
+			flusher.Flush()
+		}
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+type StreamRollbackLogs404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response StreamRollbackLogs404ApplicationProblemPlusJSONResponse) VisitStreamRollbackLogsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StreamSetupLogsRequestObject struct {
 	RunID  openapi_types.UUID `json:"runId"`
 	Params StreamSetupLogsParams
@@ -1882,12 +2198,18 @@ type StrictServerInterface interface {
 	// GetLatestPrecheck Get the latest check of the cluster's nodes
 	// (GET /api/v1/clusters/{clusterId}/prechecks/latest)
 	GetLatestPrecheck(ctx context.Context, request GetLatestPrecheckRequestObject) (GetLatestPrecheckResponseObject, error)
+	// GetLatestRollback Get the latest rollback of the cluster's setup
+	// (GET /api/v1/clusters/{clusterId}/rollbacks/latest)
+	GetLatestRollback(ctx context.Context, request GetLatestRollbackRequestObject) (GetLatestRollbackResponseObject, error)
 	// StartSetup Set the cluster's nodes up
 	// (POST /api/v1/clusters/{clusterId}/setups)
 	StartSetup(ctx context.Context, request StartSetupRequestObject) (StartSetupResponseObject, error)
 	// GetLatestSetup Get the latest setup of the cluster's nodes
 	// (GET /api/v1/clusters/{clusterId}/setups/latest)
 	GetLatestSetup(ctx context.Context, request GetLatestSetupRequestObject) (GetLatestSetupResponseObject, error)
+	// StartSetupRollback Roll the cluster's setup back
+	// (POST /api/v1/clusters/{clusterId}/setups/rollback)
+	StartSetupRollback(ctx context.Context, request StartSetupRollbackRequestObject) (StartSetupRollbackResponseObject, error)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
@@ -1900,6 +2222,9 @@ type StrictServerInterface interface {
 	// StreamPrecheckLogs Follow a run's log live
 	// (GET /api/v1/prechecks/{runId}/logs)
 	StreamPrecheckLogs(ctx context.Context, request StreamPrecheckLogsRequestObject) (StreamPrecheckLogsResponseObject, error)
+	// StreamRollbackLogs Follow a rollback's log live
+	// (GET /api/v1/rollbacks/{runId}/logs)
+	StreamRollbackLogs(ctx context.Context, request StreamRollbackLogsRequestObject) (StreamRollbackLogsResponseObject, error)
 	// StreamSetupLogs Follow a setup's log live
 	// (GET /api/v1/setups/{runId}/logs)
 	StreamSetupLogs(ctx context.Context, request StreamSetupLogsRequestObject) (StreamSetupLogsResponseObject, error)
@@ -2089,6 +2414,32 @@ func (sh *strictHandler) GetLatestPrecheck(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+// GetLatestRollback operation middleware
+func (sh *strictHandler) GetLatestRollback(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request GetLatestRollbackRequestObject
+
+	request.ClusterID = clusterID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetLatestRollback(ctx, request.(GetLatestRollbackRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetLatestRollback")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetLatestRollbackResponseObject); ok {
+		if err := validResponse.VisitGetLatestRollbackResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // StartSetup operation middleware
 func (sh *strictHandler) StartSetup(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
 	var request StartSetupRequestObject
@@ -2134,6 +2485,32 @@ func (sh *strictHandler) GetLatestSetup(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetLatestSetupResponseObject); ok {
 		if err := validResponse.VisitGetLatestSetupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartSetupRollback operation middleware
+func (sh *strictHandler) StartSetupRollback(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request StartSetupRollbackRequestObject
+
+	request.ClusterID = clusterID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.StartSetupRollback(ctx, request.(StartSetupRollbackRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartSetupRollback")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StartSetupRollbackResponseObject); ok {
+		if err := validResponse.VisitStartSetupRollbackResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -2249,6 +2626,33 @@ func (sh *strictHandler) StreamPrecheckLogs(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(StreamPrecheckLogsResponseObject); ok {
 		if err := validResponse.VisitStreamPrecheckLogsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StreamRollbackLogs operation middleware
+func (sh *strictHandler) StreamRollbackLogs(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID, params StreamRollbackLogsParams) {
+	var request StreamRollbackLogsRequestObject
+
+	request.RunID = runID
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.StreamRollbackLogs(ctx, request.(StreamRollbackLogsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StreamRollbackLogs")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StreamRollbackLogsResponseObject); ok {
+		if err := validResponse.VisitStreamRollbackLogsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

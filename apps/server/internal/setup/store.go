@@ -68,7 +68,8 @@ func deref(t *time.Time) time.Time {
 
 // Start queues a setup of the cluster's nodes. Setup needs a clean check first: it returns ErrNotChecked unless the
 // latest check finished and covered every node, ErrChecksFailed if it found a failure, ErrChecking while one runs,
-// ErrRunning while a setup waits or runs, and ErrClusterNotFound for an unknown cluster.
+// ErrRunning while a setup waits or runs, ErrRollingBack while a rollback does, and ErrClusterNotFound for an unknown
+// cluster.
 func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -77,18 +78,19 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	// A no-op once committed
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Locks the cluster, as starting a check does, so a check and a setup can't start together
-	var checking, checked, failed bool
+	// Locks the cluster, as starting a check or a rollback does, so none of them can start together
+	var checking, rollingBack, checked, failed bool
 	err = tx.QueryRow(ctx, `WITH latest AS (
 			SELECT id, status FROM precheck_runs WHERE cluster_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1
 		)
 		SELECT
 			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id AND status IN ('queued', 'running')),
+			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND status IN ('queued', 'running')),
 			EXISTS (SELECT 1 FROM latest WHERE status = 'done') AND NOT EXISTS (
 				SELECT 1 FROM nodes n WHERE n.cluster_id = c.id
 					AND NOT EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.node_id = n.id)),
 			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed')
-		FROM clusters c WHERE c.id = $1 FOR UPDATE OF c`, clusterID).Scan(&checking, &checked, &failed)
+		FROM clusters c WHERE c.id = $1 FOR UPDATE OF c`, clusterID).Scan(&checking, &rollingBack, &checked, &failed)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Run{}, ErrClusterNotFound
@@ -96,6 +98,8 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 		return Run{}, err
 	case checking:
 		return Run{}, ErrChecking
+	case rollingBack:
+		return Run{}, ErrRollingBack
 	case !checked:
 		return Run{}, ErrNotChecked
 	case failed:

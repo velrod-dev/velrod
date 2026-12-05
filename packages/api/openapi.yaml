@@ -364,6 +364,85 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/clusters/{clusterId}/setups/rollback:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    post:
+      operationId: startSetupRollback
+      tags: [setups]
+      summary: Roll the cluster's setup back
+      description: >-
+        Queues a rollback of the cluster's setup. The worker logs in to each node over SSH and
+        undoes every change any setup made there, newest first. Once every node is back as it
+        was, the setups are removed, as if they never ran; follow its log with
+        streamRollbackLogs. It needs a setup to roll back, and none waiting or running, nor a
+        check.
+      responses:
+        '202':
+          description: The rollback is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rollback'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/clusters/{clusterId}/rollbacks/latest:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: getLatestRollback
+      tags: [setups]
+      summary: Get the latest rollback of the cluster's setup
+      description: >-
+        The most recent rollback. One that's done removed the setup it rolled back, and
+        only its log is left.
+      responses:
+        '200':
+          description: The rollback.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rollback'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/rollbacks/{runId}/logs:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: streamRollbackLogs
+      tags: [setups]
+      summary: Follow a rollback's log live
+      description: >-
+        A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs:
+        `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`,
+        and the stream ends after `done` or `failed`.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          description: >-
+            The id of the last line received. An EventSource sends it when it reconnects, and the
+            stream resumes after that line.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The stream of events.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/v1/ssh-key:
     get:
       operationId: getSSHKey
@@ -820,7 +899,7 @@ components:
 
     SetupRunStatus:
       type: string
-      description: Where a setup is. It fails when a stage fails on any node.
+      description: Where a setup, or a rollback of one, is. It fails when it fails on any node.
       enum: [queued, running, done, failed]
 
     SetupStageStatus:
@@ -856,6 +935,36 @@ components:
           description: Each node's stages, control planes first.
           items:
             $ref: '#/components/schemas/SetupNode'
+
+    Rollback:
+      type: object
+      required: [id, clusterId, step, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        clusterId:
+          type: string
+          format: uuid
+        step:
+          type: string
+          description: The step it rolls back.
+          enum: [setup]
+          x-enum-varnames: [RollbackStepSetup]
+        status:
+          $ref: '#/components/schemas/SetupRunStatus'
+        error:
+          type: string
+          description: Why a failed rollback failed.
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
 
     SetupNode:
       type: object

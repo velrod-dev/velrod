@@ -24,6 +24,8 @@ func (s *server) StartSetup(ctx context.Context, req StartSetupRequestObject) (S
 		return conflict("Already setting up", "The cluster is being set up already; follow that setup instead."), nil
 	case errors.Is(err, setup.ErrChecking):
 		return conflict("Checking", "The cluster's nodes are being checked. Set them up once the checks pass."), nil
+	case errors.Is(err, setup.ErrRollingBack):
+		return StartSetup409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(rollingBack())}, nil
 	case errors.Is(err, setup.ErrNotChecked):
 		return conflict("Not checked", "Every node must pass a check before setup, and some haven't been checked, or not since they were added. Check the nodes first."), nil
 	case errors.Is(err, setup.ErrChecksFailed):

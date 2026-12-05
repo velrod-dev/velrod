@@ -65,8 +65,15 @@ func newSigner(t *testing.T) ssh.Signer {
 // and reports how: completed or cancelled.
 func work(t *testing.T, pool *pgxpool.Pool, w *Worker) func() river.EventKind {
 	t.Helper()
+	return workWith(t, pool, func(workers *river.Workers) { river.AddWorker(workers, w) })
+}
+
+// workWith starts a River client running the workers register adds, and returns a function that waits for the next
+// job to end and says how.
+func workWith(t *testing.T, pool *pgxpool.Pool, register func(*river.Workers)) func() river.EventKind {
+	t.Helper()
 	workers := river.NewWorkers()
-	river.AddWorker(workers, w)
+	register(workers)
 	client, err := jobs.NewClient(pool, workers)
 	if err != nil {
 		t.Fatal(err)
@@ -426,16 +433,17 @@ func TestFixesRunFromTheLatestResults(t *testing.T) {
 			}},
 		}
 	}
-	w.fix = func(_ context.Context, s ssh.Signer, _ clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix, _ Logger) map[uuid.UUID]ssh.PublicKey {
+	w.fix = func(_ context.Context, s ssh.Signer, _ clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix, _ Logger) Applied {
 		mu.Lock()
 		defer mu.Unlock()
 		steps = append(steps, "fix")
-		applied = fixes
+		applied = slices.Clone(fixes)
 		if s != signer || known[cp.ID] == nil || known[worker.ID] == nil {
 			t.Errorf("fix got signer %v and host keys %v", s, known)
 		}
 		// As when a fix makes the worker new SSH host keys
-		return map[uuid.UUID]ssh.PublicKey{worker.ID: renewed}
+		// Every fix ran, the last failing part way
+		return Applied{Ran: []int{0, 1, 2}, Done: []int{0, 1}, Renewed: map[uuid.UUID]ssh.PublicKey{worker.ID: renewed}}
 	}
 	next := work(t, pool, w)
 
@@ -449,7 +457,8 @@ func TestFixesRunFromTheLatestResults(t *testing.T) {
 
 	// Picked in any order, and one twice, they run once each in the order the results came, control plane first
 	run, err := store.StartFixes(ctx, first.ID, []FixPick{{worker.ID, "swap"}, {cp.ID, "clock"}, {worker.ID, "identity"}, {worker.ID, "swap"}})
-	want := []RunFix{{cp.ID, "clock", "Clock", clock}, {worker.ID, "identity", "Unique identity", identity}, {worker.ID, "swap", "Swap", swap}}
+	want := []RunFix{{NodeID: cp.ID, Check: "clock", Title: "Clock", Fix: clock}, {NodeID: worker.ID, Check: "identity", Title: "Unique identity", Fix: identity},
+		{NodeID: worker.ID, Check: "swap", Title: "Swap", Fix: swap}}
 	if err != nil || run.Status != RunQueued || !reflect.DeepEqual(run.Fixes, want) {
 		t.Fatalf("StartFixes = %+v, %v; want a queued run of %+v", run, err, want)
 	}
@@ -477,7 +486,12 @@ func TestFixesRunFromTheLatestResults(t *testing.T) {
 		t.Errorf("recorded host keys = %v, %v; want the worker's new one", recorded, err)
 	}
 	latest, err := store.Latest(ctx, c.ID)
-	if err != nil || latest.ID != run.ID || latest.Status != RunDone || !reflect.DeepEqual(latest.Fixes, want) || len(latest.Nodes) != 2 {
+	// Each fix whose commands ran is recorded as having run, for a rollback to undo
+	ran := slices.Clone(want)
+	for i := range ran {
+		ran[i].Ran = true
+	}
+	if err != nil || latest.ID != run.ID || latest.Status != RunDone || !reflect.DeepEqual(latest.Fixes, ran) || len(latest.Nodes) != 2 {
 		t.Errorf("Latest = %+v, %v; want the fix run, done, with its fixes and results", latest, err)
 	}
 	lines, err := store.Logs(ctx, run.ID, 0, 100)

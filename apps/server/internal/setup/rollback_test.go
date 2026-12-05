@@ -18,6 +18,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -228,15 +229,16 @@ func TestRollbackWorker(t *testing.T) {
 	worker := machines[w1.Address]
 	purge := aptGet + " purge kubernetes-cni kubelet kubectl kubeadm cri-tools"
 	worker.fail[purge] = "E: Sub-process /usr/bin/dpkg returned an error code (1)\n"
-	rollback, err := store.StartRollback(ctx, c.ID)
-	if err != nil || rollback.Status != RunQueued {
-		t.Fatalf("StartRollback = %+v, %v", rollback, err)
+	rollbacks := rollback.NewStore(pool)
+	rb, err := store.StartRollback(ctx, c.ID)
+	if err != nil || rb.Status != rollback.Queued || rb.Step != rollback.StepSetup {
+		t.Fatalf("StartRollback = %+v, %v", rb, err)
 	}
 	if kind := next(); kind != river.EventKindJobCompleted {
 		t.Fatalf("rollback ended as %s", kind)
 	}
-	latest, err := store.LatestRollback(ctx, c.ID)
-	if err != nil || latest.ID != rollback.ID || latest.Status != RunFailed || latest.Error != "Rollback failed on worker-1." {
+	latest, err := rollbacks.Latest(ctx, c.ID)
+	if err != nil || latest.ID != rb.ID || latest.Status != rollback.Failed || latest.Error != "Rollback failed on worker-1." {
 		t.Fatalf("LatestRollback = %+v, %v", latest, err)
 	}
 	// The control plane is back as it was, and the worker's holds are released; what's left is recorded for the next try
@@ -253,7 +255,7 @@ func TestRollbackWorker(t *testing.T) {
 			t.Errorf("%s has %d changes left", n.NodeID, left)
 		}
 	}
-	lines, err := store.RollbackLogs(ctx, rollback.ID, 0, 500)
+	lines, err := rollbacks.Logs(ctx, rb.ID, 0, 500)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,14 +272,14 @@ func TestRollbackWorker(t *testing.T) {
 
 	// The next try undoes what's left, then removes the setup
 	delete(worker.fail, purge)
-	rollback, err = store.StartRollback(ctx, c.ID)
+	_, err = store.StartRollback(ctx, c.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if kind := next(); kind != river.EventKindJobCompleted {
 		t.Fatalf("rollback ended as %s", kind)
 	}
-	if latest, err := store.LatestRollback(ctx, c.ID); err != nil || latest.Status != RunDone || latest.Error != "" {
+	if latest, err := rollbacks.Latest(ctx, c.ID); err != nil || latest.Status != rollback.Done || latest.Error != "" {
 		t.Errorf("LatestRollback = %+v, %v", latest, err)
 	}
 	for addr, m := range machines {

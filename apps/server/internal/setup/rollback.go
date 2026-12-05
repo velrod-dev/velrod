@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"golang.org/x/crypto/ssh"
@@ -21,47 +20,20 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
-var (
-	// ErrRollingBack means the cluster's setup is being rolled back.
-	ErrRollingBack = errors.New("the cluster's setup is being rolled back")
-	// ErrNoRollback means the cluster's setup was never rolled back.
-	ErrNoRollback = errors.New("the cluster's setup hasn't been rolled back")
-)
-
-const rollbackLogTable runlog.Table = "rollback_logs"
-
-// Rollback undoes every change setup made on a cluster's nodes, newest first, then removes the setups, as if they
-// never ran.
-type Rollback struct {
-	ID        uuid.UUID
-	ClusterID uuid.UUID
-	Status    RunStatus
-	// Error says why a failed rollback failed
-	Error string
-	// StartedAt and FinishedAt are zero until the rollback gets that far
-	CreatedAt, StartedAt, FinishedAt time.Time
-}
-
-const rollbackColumns = `id, cluster_id, status, coalesce(error, ''), created_at, started_at, finished_at`
-
-func scanRollback(row pgx.CollectableRow) (Rollback, error) {
-	var r Rollback
-	var started, finished *time.Time
-	err := row.Scan(&r.ID, &r.ClusterID, &r.Status, &r.Error, &r.CreatedAt, &started, &finished)
-	r.StartedAt, r.FinishedAt = deref(started), deref(finished)
-	return r, err
-}
+// ErrRollingBack means the cluster is being rolled back.
+var ErrRollingBack = errors.New("the cluster is being rolled back")
 
 // StartRollback queues a rollback of the cluster's setup. It returns ErrNoRun when there's no setup to roll back,
 // ErrRunning while a setup waits or runs, ErrChecking while a check does, ErrRollingBack while a rollback does, and
 // ErrClusterNotFound for an unknown cluster.
-func (s *Store) StartRollback(ctx context.Context, clusterID uuid.UUID) (Rollback, error) {
+func (s *Store) StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return Rollback{}, err
+		return rollback.Rollback{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -74,65 +46,27 @@ func (s *Store) StartRollback(ctx context.Context, clusterID uuid.UUID) (Rollbac
 		FROM clusters c WHERE c.id = $1 FOR UPDATE OF c`, clusterID).Scan(&setUp, &settingUp, &checking)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return Rollback{}, ErrClusterNotFound
+		return rollback.Rollback{}, ErrClusterNotFound
 	case err != nil:
-		return Rollback{}, err
+		return rollback.Rollback{}, err
 	case settingUp:
-		return Rollback{}, ErrRunning
+		return rollback.Rollback{}, ErrRunning
 	case checking:
-		return Rollback{}, ErrChecking
+		return rollback.Rollback{}, ErrChecking
 	case !setUp:
-		return Rollback{}, ErrNoRun
+		return rollback.Rollback{}, ErrNoRun
 	}
-	rows, _ := tx.Query(ctx, `INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup') RETURNING `+rollbackColumns, clusterID)
-	rollback, err := pgx.CollectExactlyOneRow(rows, scanRollback)
-	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "rollbacks_one_active" {
-		return Rollback{}, ErrRollingBack
+	r, err := rollback.Insert(ctx, tx, clusterID, rollback.StepSetup, false)
+	if errors.Is(err, rollback.ErrActive) {
+		return rollback.Rollback{}, ErrRollingBack
 	}
 	if err != nil {
-		return Rollback{}, err
+		return rollback.Rollback{}, err
 	}
-	if _, err := s.jobs.InsertTx(ctx, tx, RollbackArgs{RollbackID: rollback.ID}, nil); err != nil {
-		return Rollback{}, err
+	if _, err := s.jobs.InsertTx(ctx, tx, RollbackArgs{RollbackID: r.ID}, nil); err != nil {
+		return rollback.Rollback{}, err
 	}
-	return rollback, tx.Commit(ctx)
-}
-
-// LatestRollback returns the cluster's most recent rollback, or ErrNoRollback.
-func (s *Store) LatestRollback(ctx context.Context, clusterID uuid.UUID) (Rollback, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT `+rollbackColumns+` FROM rollbacks WHERE cluster_id = $1
-		ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID)
-	rollback, err := pgx.CollectExactlyOneRow(rows, scanRollback)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Rollback{}, ErrNoRollback
-	}
-	return rollback, err
-}
-
-// RollbackStatus returns where the rollback is, or ErrRunNotFound.
-func (s *Store) RollbackStatus(ctx context.Context, id uuid.UUID) (RunStatus, error) {
-	var status RunStatus
-	err := s.pool.QueryRow(ctx, `SELECT status FROM rollbacks WHERE id = $1`, id).Scan(&status)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrRunNotFound
-	}
-	return status, err
-}
-
-// RollbackLogs returns up to limit lines of the rollback's log, oldest first, starting after the line with ID after.
-func (s *Store) RollbackLogs(ctx context.Context, id uuid.UUID, after int64, limit int) ([]runlog.Line, error) {
-	return rollbackLogTable.Read(ctx, s.pool, id, after, limit)
-}
-
-// beginRollback marks the rollback as running and returns its cluster, or errRunGone.
-func (s *Store) beginRollback(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	var clusterID uuid.UUID
-	err := s.pool.QueryRow(ctx, `UPDATE rollbacks SET status = 'running', started_at = coalesce(started_at, now())
-		WHERE id = $1 RETURNING cluster_id`, id).Scan(&clusterID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, errRunGone
-	}
-	return clusterID, err
+	return r, tx.Commit(ctx)
 }
 
 // recorded is a change a setup stage made on a node, and where it's recorded.
@@ -176,25 +110,18 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	status, errText := RunDone, (*string)(nil)
-	if failure != "" {
-		status, errText = RunFailed, &failure
-	} else if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE cluster_id = $1`, clusterID); err != nil {
-		return err
+	if failure == "" {
+		if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE cluster_id = $1`, clusterID); err != nil {
+			return err
+		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE rollbacks SET status = $2, error = $3, finished_at = now() WHERE id = $1`, job.Args.RollbackID, status, errText); err != nil {
+	if err := rollback.Finish(ctx, tx, job.Args.RollbackID, failure); err != nil {
 		return err
 	}
 	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-// failRollback marks the rollback failed, with what stopped it.
-func (s *Store) failRollback(ctx context.Context, id uuid.UUID, message string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE rollbacks SET status = 'failed', error = $2, finished_at = now() WHERE id = $1`, id, message)
-	return err
 }
 
 // RollbackArgs is the job that works one rollback.
@@ -229,21 +156,21 @@ func (w *RollbackWorker) Timeout(*river.Job[RollbackArgs]) time.Duration {
 
 // Work undoes the changes left on each node, and records how it went.
 func (w *RollbackWorker) Work(ctx context.Context, job *river.Job[RollbackArgs]) error {
-	clusterID, err := w.store.beginRollback(ctx, job.Args.RollbackID)
-	if errors.Is(err, errRunGone) {
+	r, err := rollback.Begin(ctx, w.store.pool, job.Args.RollbackID)
+	if errors.Is(err, rollback.ErrGone) {
 		return nil
 	}
 	if err != nil {
 		return w.retryOrFail(ctx, job, err)
 	}
-	c, err := w.clusters.Get(ctx, clusterID)
+	c, err := w.clusters.Get(ctx, r.ClusterID)
 	if errors.Is(err, clusters.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return w.retryOrFail(ctx, job, err)
 	}
-	log := rollbackLogTable.Writer(ctx, w.store.pool, job.Args.RollbackID)
+	log := rollback.LogTable.Writer(ctx, w.store.pool, job.Args.RollbackID)
 	if job.Attempt > 1 {
 		log(uuid.Nil, runlog.Info, fmt.Sprintf("Trying again, from where it stopped: attempt %d of %d.", job.Attempt, job.MaxAttempts))
 	}
@@ -353,12 +280,12 @@ func (w *RollbackWorker) retryOrFail(ctx context.Context, job *river.Job[Rollbac
 		return err
 	}
 	message := fmt.Sprintf("Velrod couldn't finish the rollback: %v.", err)
-	rollbackLogTable.Writer(ctx, w.store.pool, job.Args.RollbackID)(uuid.Nil, runlog.Error, message)
+	rollback.LogTable.Writer(ctx, w.store.pool, job.Args.RollbackID)(uuid.Nil, runlog.Error, message)
 	return w.giveUp(ctx, job, message)
 }
 
 func (w *RollbackWorker) giveUp(ctx context.Context, job *river.Job[RollbackArgs], message string) error {
-	if err := w.store.failRollback(ctx, job.Args.RollbackID, message); err != nil {
+	if err := rollback.Fail(ctx, w.store.pool, job.Args.RollbackID, message); err != nil {
 		return err
 	}
 	return river.JobCancel(errors.New(message))

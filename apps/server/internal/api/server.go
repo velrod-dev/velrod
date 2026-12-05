@@ -16,6 +16,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
@@ -57,6 +58,8 @@ type PrecheckStore interface {
 	Latest(ctx context.Context, clusterID uuid.UUID) (precheck.Run, error)
 	Status(ctx context.Context, runID uuid.UUID) (precheck.RunStatus, error)
 	Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]precheck.LogLine, error)
+	StartRollback(ctx context.Context, clusterID uuid.UUID, undoFixes bool) (rollback.Rollback, error)
+	AppliedFixes(ctx context.Context, clusterID uuid.UUID) ([]precheck.AppliedFix, error)
 }
 
 // SetupStore queues setups of a cluster's nodes and rollbacks of them, and reads their stages and logs.
@@ -65,10 +68,14 @@ type SetupStore interface {
 	Latest(ctx context.Context, clusterID uuid.UUID) (setup.Run, error)
 	Status(ctx context.Context, runID uuid.UUID) (setup.RunStatus, error)
 	Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]runlog.Line, error)
-	StartRollback(ctx context.Context, clusterID uuid.UUID) (setup.Rollback, error)
-	LatestRollback(ctx context.Context, clusterID uuid.UUID) (setup.Rollback, error)
-	RollbackStatus(ctx context.Context, id uuid.UUID) (setup.RunStatus, error)
-	RollbackLogs(ctx context.Context, id uuid.UUID, after int64, limit int) ([]runlog.Line, error)
+	StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error)
+}
+
+// RollbackStore reads rollbacks of any step, and their logs.
+type RollbackStore interface {
+	Latest(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error)
+	Status(ctx context.Context, id uuid.UUID) (rollback.Status, error)
+	Logs(ctx context.Context, id uuid.UUID, after int64, limit int) ([]runlog.Line, error)
 }
 
 // Stores are what the API reads and writes.
@@ -79,6 +86,7 @@ type Stores struct {
 	SSHKeys   SSHKeyStore
 	Prechecks PrecheckStore
 	Setups    SetupStore
+	Rollbacks RollbackStore
 }
 
 // server implements the operations of the OpenAPI contract.

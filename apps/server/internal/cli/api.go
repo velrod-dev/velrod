@@ -11,6 +11,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
@@ -63,6 +64,7 @@ func newAPICmd() *cobra.Command {
 				SSHKeys:   keys,
 				Prechecks: precheck.NewStore(pool, jobClient),
 				Setups:    setup.NewStore(pool, jobClient),
+				Rollbacks: rollback.NewStore(pool),
 			})
 		},
 	}

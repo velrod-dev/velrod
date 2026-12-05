@@ -208,6 +208,59 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/clusters/{clusterId}/prechecks/rollback:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    post:
+      operationId: startChecksRollback
+      tags: [prechecks]
+      summary: Roll the cluster's node checks back
+      description: >-
+        Queues a rollback of the cluster's checks, which removes every check, as if none ran,
+        so the cluster shows as never checked. With undoFixes, the worker first logs in to each
+        node over SSH and undoes the fixes the checks ran, newest first; fixes that can't be
+        undone stay. Follow its log with streamRollbackLogs. It needs a check to roll back,
+        none waiting or running, and no setup, which is rolled back first.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChecksRollbackRequest'
+      responses:
+        '202':
+          description: The rollback is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rollback'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/clusters/{clusterId}/prechecks/applied-fixes:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: listAppliedFixes
+      tags: [prechecks]
+      summary: List the fixes the checks ran
+      description: >-
+        Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback
+        has undone, newest first, with what undoing it runs, or why it can't be undone.
+      responses:
+        '200':
+          description: The fixes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppliedFixList'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/v1/prechecks/{runId}/fixes:
     parameters:
       - name: runId
@@ -936,6 +989,56 @@ components:
           items:
             $ref: '#/components/schemas/SetupNode'
 
+    ChecksRollbackRequest:
+      type: object
+      required: [undoFixes]
+      properties:
+        undoFixes:
+          type: boolean
+          description: Whether to undo the fixes the checks ran, rather than keep them.
+
+    AppliedFixList:
+      type: object
+      required: [fixes]
+      properties:
+        fixes:
+          type: array
+          items:
+            $ref: '#/components/schemas/AppliedFix'
+
+    AppliedFix:
+      type: object
+      required: [runId, nodeId, check, title, summary, ranAt, undo, undoRestart]
+      properties:
+        runId:
+          type: string
+          format: uuid
+        nodeId:
+          type: string
+          format: uuid
+        check:
+          type: string
+          description: The check whose result the fix resolved.
+        title:
+          type: string
+        summary:
+          type: string
+          description: What the fix did, in a sentence.
+        ranAt:
+          type: string
+          format: date-time
+        undo:
+          type: array
+          description: The commands that undo it, in order, each run as root; empty if it can't be undone.
+          items:
+            type: string
+        undoRestart:
+          type: boolean
+          description: Whether the server restarts after the undo commands, to finish putting it back.
+        irreversible:
+          type: string
+          description: Why it can't be undone, when it can't.
+
     Rollback:
       type: object
       required: [id, clusterId, step, status, createdAt]
@@ -949,8 +1052,11 @@ components:
         step:
           type: string
           description: The step it rolls back.
-          enum: [setup]
-          x-enum-varnames: [RollbackStepSetup]
+          enum: [checks, setup]
+          x-enum-varnames: [RollbackStepChecks, RollbackStepSetup]
+        undoFixes:
+          type: boolean
+          description: For a rollback of the checks, whether it undoes the fixes they ran too.
         status:
           $ref: '#/components/schemas/SetupRunStatus'
         error:

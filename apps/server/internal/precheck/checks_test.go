@@ -283,18 +283,22 @@ func TestFixes(t *testing.T) {
 		want *Fix
 	}{
 		{"interrupted install", "packages", func(f *facts, _ *time.Duration) { f.dpkgBroken = true }, &Fix{
-			Summary:  "Finishes the interrupted installation, keeping any config files changed on the server.",
-			Commands: []string{"DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold"},
+			Summary:      "Finishes the interrupted installation, keeping any config files changed on the server.",
+			Commands:     []string{"DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold"},
+			Irreversible: "An installation, once finished, can't be interrupted again.",
 		}},
-		{"swap", "swap", func(f *facts, _ *time.Duration) { f.swapKB = 1 << 20 }, &Fix{
-			Summary: "Turns swap off now, and comments it out of /etc/fstab so it stays off after a restart, keeping a copy as /etc/fstab.velrod-bak.",
+		// Undoing it turns back on the swap that was on, and uncomments just the entries it commented out
+		{"swap", "swap", func(f *facts, _ *time.Duration) { f.swapKB, f.swaps = 1<<20, []string{"/swapfile"} }, &Fix{
+			Summary: "Turns swap off now, and comments it out of /etc/fstab, marked as Velrod's, so it stays off after a restart.",
 			Commands: []string{"swapoff -a",
-				`sed -E -i.velrod-bak '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/# /' /etc/fstab`},
+				`sed -E -i '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/# Turned off by Velrod: /' /etc/fstab`},
+			Undo: []string{`sed -i 's/^# Turned off by Velrod: //' /etc/fstab`, "grep -q '^/swapfile ' /proc/swaps || swapon '/swapfile'"},
 		}},
 		{"swap only at the next boot", "swap", func(f *facts, _ *time.Duration) { f.fstabSwap = true }, &Fix{
-			Summary: "Turns swap off now, and comments it out of /etc/fstab so it stays off after a restart, keeping a copy as /etc/fstab.velrod-bak.",
+			Summary: "Turns swap off now, and comments it out of /etc/fstab, marked as Velrod's, so it stays off after a restart.",
 			Commands: []string{"swapoff -a",
-				`sed -E -i.velrod-bak '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/# /' /etc/fstab`},
+				`sed -E -i '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/# Turned off by Velrod: /' /etc/fstab`},
+			Undo: []string{`sed -i 's/^# Turned off by Velrod: //' /etc/fstab`},
 		}},
 		{"forwarding off", "forwarding", func(f *facts, _ *time.Duration) { f.sysctl["net.ipv4.ip_forward"] = "0" }, &Fix{
 			Summary: "Turns IPv4 forwarding on, now and at every boot, in a file of Velrod's: /etc/sysctl.d/99-velrod-ip-forward.conf.",
@@ -302,6 +306,7 @@ func TestFixes(t *testing.T) {
 				`printf '%s\n' '# Written by Velrod: Kubernetes needs IPv4 forwarding.' 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/99-velrod-ip-forward.conf`,
 				"sysctl -p /etc/sysctl.d/99-velrod-ip-forward.conf",
 			},
+			Undo: []string{"rm -f /etc/sysctl.d/99-velrod-ip-forward.conf", "sysctl -w net.ipv4.ip_forward=0"},
 		}},
 		{"br_netfilter not at boot", "modules", func(f *facts, _ *time.Duration) { f.bootModules["br_netfilter"] = false }, &Fix{
 			Summary: "Loads br_netfilter now and at every boot, and lets iptables see bridged traffic, in files of Velrod's: " +
@@ -312,21 +317,49 @@ func TestFixes(t *testing.T) {
 				`printf '%s\n' '# Written by Velrod: iptables sees bridged traffic, which kube-proxy needs.' 'net.bridge.bridge-nf-call-iptables = 1' 'net.bridge.bridge-nf-call-ip6tables = 1' > /etc/sysctl.d/99-velrod-bridge.conf`,
 				"sysctl -p /etc/sysctl.d/99-velrod-bridge.conf",
 			},
+			// Loaded before, it stays loaded, with its parameters as they were
+			Undo: []string{"rm -f /etc/modules-load.d/velrod-br-netfilter.conf /etc/sysctl.d/99-velrod-bridge.conf"},
+		}},
+		{"br_netfilter not loaded", "modules", func(f *facts, _ *time.Duration) {
+			f.loaded["br_netfilter"], f.bootModules["br_netfilter"] = false, false
+		}, &Fix{
+			Summary: "Loads br_netfilter now and at every boot, and lets iptables see bridged traffic, in files of Velrod's: " +
+				"/etc/modules-load.d/velrod-br-netfilter.conf and /etc/sysctl.d/99-velrod-bridge.conf.",
+			Commands: []string{
+				"modprobe br_netfilter",
+				`printf '%s\n' '# Written by Velrod: Flannel needs br_netfilter.' br_netfilter > /etc/modules-load.d/velrod-br-netfilter.conf`,
+				`printf '%s\n' '# Written by Velrod: iptables sees bridged traffic, which kube-proxy needs.' 'net.bridge.bridge-nf-call-iptables = 1' 'net.bridge.bridge-nf-call-ip6tables = 1' > /etc/sysctl.d/99-velrod-bridge.conf`,
+				"sysctl -p /etc/sysctl.d/99-velrod-bridge.conf",
+			},
+			Undo: []string{"rm -f /etc/modules-load.d/velrod-br-netfilter.conf /etc/sysctl.d/99-velrod-bridge.conf",
+				"modprobe -r br_netfilter || echo 'br_netfilter is in use, so it stays loaded until the next restart.'"},
+		}},
+		{"bridged traffic off", "modules", func(f *facts, _ *time.Duration) { f.sysctl["net.bridge.bridge-nf-call-iptables"] = "0" }, &Fix{
+			Summary: "Loads br_netfilter now and at every boot, and lets iptables see bridged traffic, in files of Velrod's: " +
+				"/etc/modules-load.d/velrod-br-netfilter.conf and /etc/sysctl.d/99-velrod-bridge.conf.",
+			Commands: []string{
+				"modprobe br_netfilter",
+				`printf '%s\n' '# Written by Velrod: Flannel needs br_netfilter.' br_netfilter > /etc/modules-load.d/velrod-br-netfilter.conf`,
+				`printf '%s\n' '# Written by Velrod: iptables sees bridged traffic, which kube-proxy needs.' 'net.bridge.bridge-nf-call-iptables = 1' 'net.bridge.bridge-nf-call-ip6tables = 1' > /etc/sysctl.d/99-velrod-bridge.conf`,
+				"sysctl -p /etc/sysctl.d/99-velrod-bridge.conf",
+			},
+			Undo: []string{"rm -f /etc/modules-load.d/velrod-br-netfilter.conf /etc/sysctl.d/99-velrod-bridge.conf", "sysctl -w net.bridge.bridge-nf-call-iptables=0"},
 		}},
 		// A module that isn't there can't be loaded: it's up to a person
 		{"br_netfilter missing", "modules", func(f *facts, _ *time.Duration) { f.modules["br_netfilter"] = false }, nil},
 		{"time sync off, still synchronized", "clock", func(f *facts, _ *time.Duration) { f.ntpOn = "no" }, &Fix{
-			Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"},
+			Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"}, Undo: []string{"timedatectl set-ntp false"},
 		}},
 		{"time sync off", "clock", func(f *facts, _ *time.Duration) { f.ntp, f.ntpOn = "no", "no" }, &Fix{
-			Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"},
+			Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"}, Undo: []string{"timedatectl set-ntp false"},
 		}},
 		{"no time sync service", "clock", func(f *facts, _ *time.Duration) { f.ntp, f.ntpOn, f.canNTP = "no", "no", "no" }, &Fix{
 			Summary:  "Installs systemd-timesyncd and turns time sync on.",
 			Commands: []string{"apt-get update", "DEBIAN_FRONTEND=noninteractive apt-get install -y systemd-timesyncd", "timedatectl set-ntp true"},
+			Undo:     []string{"timedatectl set-ntp false", "DEBIAN_FRONTEND=noninteractive apt-get purge -y systemd-timesyncd"},
 		}},
 		{"clock off with time sync off", "clock", func(f *facts, offset *time.Duration) { *offset, f.ntpOn = time.Hour, "no" }, &Fix{
-			Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"},
+			Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"}, Undo: []string{"timedatectl set-ntp false"},
 		}},
 		// Time sync that's on can't be turned on: the server can't reach its time servers, or Velrod's clock is wrong
 		{"time sync on but unsynchronized", "clock", func(f *facts, _ *time.Duration) { f.ntp = "no" }, nil},
@@ -406,22 +439,27 @@ func TestCheckIdentity(t *testing.T) {
 		return checkIdentity(list, probed, i).Fix
 	}
 	newID := []string{"rm -f /etc/machine-id /run/machine-id /var/lib/dbus/machine-id", "systemd-machine-id-setup", "ln -sf /etc/machine-id /var/lib/dbus/machine-id"}
-	rename := []string{"hostnamectl set-hostname 'b'", `sed -i -E 's/^(127\.0\.1\.1[[:space:]]+).*/\1b/' /etc/hosts`}
+	rename := []string{"[ -e /etc/hosts.velrod-bak ] || cp -p /etc/hosts /etc/hosts.velrod-bak", "hostnamectl set-hostname 'b'",
+		`sed -i -E 's/^(127\.0\.1\.1[[:space:]]+).*/\1b/' /etc/hosts`}
+	// Undoing them puts back what this node had, copied or not
+	undoID := []string{`printf '%s\n' 'machine-1' > /etc/machine-id`}
+	undoRename := []string{"hostnamectl set-hostname 'host-1'", "if [ -e /etc/hosts.velrod-bak ]; then mv -f /etc/hosts.velrod-bak /etc/hosts; fi"}
 	a, b = base(1), base(2)
 	b.machineID = a.machineID
 	if got := fix([]*facts{a, b, nil, nil}, 0); got != nil {
 		t.Errorf("the earlier node has a fix: %+v", got)
 	}
-	if got, want := fix([]*facts{a, b, nil, nil}, 1), (&Fix{Summary: "Gives this server a new machine ID, then restarts it so every service uses the new ID.", Commands: newID, Restart: true}); !reflect.DeepEqual(got, want) {
+	if got, want := fix([]*facts{a, b, nil, nil}, 1), (&Fix{Summary: "Gives this server a new machine ID, then restarts it so every service uses the new ID.", Commands: newID, Restart: true,
+		Undo: undoID, UndoRestart: true}); !reflect.DeepEqual(got, want) {
 		t.Errorf("machine ID fix = %+v, want %+v", got, want)
 	}
 	b.machineID, b.hostname = base(2).machineID, a.hostname
-	if got, want := fix([]*facts{a, b, nil, nil}, 1), (&Fix{Summary: "Renames it b, its node name.", Commands: rename}); !reflect.DeepEqual(got, want) {
+	if got, want := fix([]*facts{a, b, nil, nil}, 1), (&Fix{Summary: "Renames it b, its node name.", Commands: rename, Undo: undoRename}); !reflect.DeepEqual(got, want) {
 		t.Errorf("host name fix = %+v, want %+v", got, want)
 	}
 	b.machineID = a.machineID
 	want := &Fix{Summary: "Gives this server a new machine ID and renames it b, its node name, then restarts it so every service uses the new ID.",
-		Commands: slices.Concat(newID, rename), Restart: true}
+		Commands: slices.Concat(newID, rename), Restart: true, Undo: slices.Concat(undoID, undoRename), UndoRestart: true}
 	if got := fix([]*facts{a, b, nil, nil}, 1); !reflect.DeepEqual(got, want) {
 		t.Errorf("both fixes = %+v, want %+v", got, want)
 	}
@@ -446,7 +484,11 @@ func TestCheckHostKeys(t *testing.T) {
 		{"ssh-ed25519 AAAA5", "ecdsa-sha2-nistp256 AAAA2"},
 		nil,
 	}
-	commands := []string{"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub", "ssh-keygen -A", "systemctl try-reload-or-restart ssh.service"}
+	// The keys from before are kept, and undoing the fix puts them back
+	commands := []string{"[ -d /etc/ssh/velrod-host-keys-before ] || { install -d -m 0700 /etc/ssh/velrod-host-keys-before && cp -p /etc/ssh/ssh_host_* /etc/ssh/velrod-host-keys-before/; }",
+		"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub", "ssh-keygen -A", "systemctl try-reload-or-restart ssh.service"}
+	undo := []string{"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub",
+		"mv /etc/ssh/velrod-host-keys-before/ssh_host_* /etc/ssh/ && rmdir /etc/ssh/velrod-host-keys-before", "systemctl try-reload-or-restart ssh.service"}
 	for _, c := range []struct {
 		i        int
 		want     Status
@@ -463,7 +505,8 @@ func TestCheckHostKeys(t *testing.T) {
 		if got.Check != HostKeysCheck || got.Status != c.want || !strings.Contains(got.Message, c.contains) {
 			t.Errorf("%s: %s %s, %q; want %s containing %q", list[c.i].Name, got.Check, got.Status, got.Message, c.want, c.contains)
 		}
-		if c.fixed != (got.Fix != nil) || c.fixed && (!slices.Equal(got.Fix.Commands, commands) || got.Fix.Restart || !strings.Contains(got.Fix.Summary, "records the new key")) {
+		if c.fixed != (got.Fix != nil) || c.fixed && (!slices.Equal(got.Fix.Commands, commands) || !slices.Equal(got.Fix.Undo, undo) || got.Fix.Restart ||
+			!strings.Contains(got.Fix.Summary, "records the new key")) {
 			t.Errorf("%s: fix = %+v, want one: %v", list[c.i].Name, got.Fix, c.fixed)
 		}
 	}

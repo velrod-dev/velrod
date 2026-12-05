@@ -277,7 +277,7 @@ func checkIdentity(list []nodes.Node, probed []*facts, i int) Result {
 			"and tools that go by host name will mix the servers up.", me.hostname, joinAnd(sameHostname)))
 	}
 	if len(warnings) > 0 {
-		return identityFix(result(id, title, Warning, "%s", strings.Join(warnings, " ")), list[i].Name, newMachineID, rename)
+		return identityFix(result(id, title, Warning, "%s", strings.Join(warnings, " ")), list[i].Name, me, newMachineID, rename)
 	}
 	return result(id, title, Passed, "Its host name, MAC addresses, product UUID and machine ID differ from the other nodes'.")
 }
@@ -308,25 +308,35 @@ func checkHostKeys(list []nodes.Node, keys [][]string, i int) Result {
 	if len(later) == len(same) {
 		return result(HostKeysCheck, title, Warning, "%s Velrod's fix gives %s new ones, and this server keeps its own.", message, joinAnd(later))
 	}
-	return result(HostKeysCheck, title, Warning, "%s", message).withFix("Makes this server new SSH host keys and has its SSH server use them, "+
-		"then records the new key, so Velrod goes on recognizing it. Anything else that logs in to it over SSH will warn that its key changed, "+
-		"until the old one is removed there, with ssh-keygen -R.", false,
-		"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub", "ssh-keygen -A", "systemctl try-reload-or-restart ssh.service")
+	// The keys from before the first fix are kept, so undoing it can put them back
+	return result(HostKeysCheck, title, Warning, "%s", message).withFix("Makes this server new SSH host keys, keeping the old ones in "+oldHostKeys+
+		", and has its SSH server use them, then records the new key, so Velrod goes on recognizing it. Anything else that logs in to it over SSH "+
+		"will warn that its key changed, until the old one is removed there, with ssh-keygen -R.", false,
+		"[ -d "+oldHostKeys+" ] || { install -d -m 0700 "+oldHostKeys+" && cp -p /etc/ssh/ssh_host_* "+oldHostKeys+"/; }",
+		"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub", "ssh-keygen -A", "systemctl try-reload-or-restart ssh.service").
+		undoneBy(false, "rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub", "mv "+oldHostKeys+"/ssh_host_* /etc/ssh/ && rmdir "+oldHostKeys,
+			"systemctl try-reload-or-restart ssh.service")
 }
 
+// Where the host keys fix keeps the keys from before it
+const oldHostKeys = "/etc/ssh/velrod-host-keys-before"
+
 // identityFix gives r the fix for a copied machine ID, a shared host name, or both. The new host name is the node's
-// name, a DNS label, so it's a valid one.
-func identityFix(r Result, name string, newMachineID, rename bool) Result {
-	var commands, does []string
+// name, a DNS label, so it's a valid one. me is what the check found, which undoing the fix puts back.
+func identityFix(r Result, name string, me *facts, newMachineID, rename bool) Result {
+	var commands, undo, does []string
 	if newMachineID {
 		commands = append(commands, "rm -f /etc/machine-id /run/machine-id /var/lib/dbus/machine-id", "systemd-machine-id-setup",
 			"ln -sf /etc/machine-id /var/lib/dbus/machine-id")
+		undo = append(undo, "printf '%s\\n' "+shellQuote(me.machineID)+" > /etc/machine-id")
 		does = append(does, "gives this server a new machine ID")
 	}
 	if rename {
-		// Where /etc/hosts names the server on 127.0.1.1, as Debian's installer writes it, the name there changes too
-		commands = append(commands, "hostnamectl set-hostname "+shellQuote(name),
+		// Where /etc/hosts names the server on 127.0.1.1, as Debian's installer writes it, the name there changes too,
+		// with the file from before the first rename kept
+		commands = append(commands, "[ -e "+oldHosts+" ] || cp -p /etc/hosts "+oldHosts, "hostnamectl set-hostname "+shellQuote(name),
 			"sed -i -E "+shellQuote(`s/^(127\.0\.1\.1[[:space:]]+).*/\1`+name+"/")+" /etc/hosts")
+		undo = append(undo, "hostnamectl set-hostname "+shellQuote(me.hostname), "if [ -e "+oldHosts+" ]; then mv -f "+oldHosts+" /etc/hosts; fi")
 		does = append(does, "renames it "+name+", its node name")
 	}
 	if len(commands) == 0 {
@@ -335,11 +345,14 @@ func identityFix(r Result, name string, newMachineID, rename bool) Result {
 	summary := strings.Join(does, " and ")
 	summary = strings.ToUpper(summary[:1]) + summary[1:]
 	if newMachineID {
-		// Services read the machine ID when they start, so they all pick up the new one
-		return r.withFix(summary+", then restarts it so every service uses the new ID.", true, commands...)
+		// Services read the machine ID when they start, so they all pick up the new one, and the old one when it's back
+		return r.withFix(summary+", then restarts it so every service uses the new ID.", true, commands...).undoneBy(true, undo...)
 	}
-	return r.withFix(summary+".", false, commands...)
+	return r.withFix(summary+".", false, commands...).undoneBy(false, undo...)
 }
+
+// Where the identity fix keeps /etc/hosts from before it renames the server
+const oldHosts = "/etc/hosts.velrod-bak"
 
 // shellQuote single-quotes s for a POSIX shell.
 func shellQuote(s string) string {

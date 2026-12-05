@@ -139,8 +139,8 @@ func runFixes(t *testing.T, s *fakeServer, c clusters.Cluster, known map[uuid.UU
 	return log
 }
 
-// runFixesRenewing runs the fixes, and returns the new host keys they made too.
-func runFixesRenewing(t *testing.T, s *fakeServer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix) ([]logged, map[uuid.UUID]ssh.PublicKey) {
+// runFixesRenewing runs the fixes, and returns what they did too.
+func runFixesRenewing(t *testing.T, s *fakeServer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix) ([]logged, Applied) {
 	t.Helper()
 	var mu sync.Mutex
 	var log []logged
@@ -149,8 +149,7 @@ func runFixesRenewing(t *testing.T, s *fakeServer, c clusters.Cluster, known map
 		defer mu.Unlock()
 		log = append(log, logged{n, l, m})
 	}, every: time.Millisecond}
-	renewed := f.apply(t.Context(), c, known, fixes)
-	return log, renewed
+	return log, f.apply(t.Context(), c, known, fixes)
 }
 
 func messages(log []logged) string {
@@ -165,10 +164,10 @@ func TestApplyFixes(t *testing.T) {
 	w := nodes.Node{ID: uuid.New(), Name: "w", Address: "10.0.0.2", SSHPort: 22, SSHUser: "ops"}
 	c := clusters.Cluster{Nodes: []nodes.Node{w}}
 	known := map[uuid.UUID]ssh.PublicKey{w.ID: newSigner(t).PublicKey()}
-	identity := RunFix{w.ID, "identity", "Unique identity", Fix{Summary: "Renews it, then restarts.", Commands: []string{"systemd-machine-id-setup", "hostnamectl set-hostname 'w'"}, Restart: true}}
-	packages := RunFix{w.ID, "packages", "Package manager", Fix{Summary: "Finishes it.", Commands: []string{"dpkg --configure -a"}}}
-	swap := RunFix{w.ID, "swap", "Swap", Fix{Summary: "Turns it off.", Commands: []string{"swapoff -a", "sed -i x /etc/fstab"}}}
-	clock := RunFix{w.ID, "clock", "Clock", Fix{Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"}}}
+	identity := RunFix{NodeID: w.ID, Check: "identity", Title: "Unique identity", Fix: Fix{Summary: "Renews it, then restarts.", Commands: []string{"systemd-machine-id-setup", "hostnamectl set-hostname 'w'"}, Restart: true}}
+	packages := RunFix{NodeID: w.ID, Check: "packages", Title: "Package manager", Fix: Fix{Summary: "Finishes it.", Commands: []string{"dpkg --configure -a"}}}
+	swap := RunFix{NodeID: w.ID, Check: "swap", Title: "Swap", Fix: Fix{Summary: "Turns it off.", Commands: []string{"swapoff -a", "sed -i x /etc/fstab"}}}
+	clock := RunFix{NodeID: w.ID, Check: "clock", Title: "Clock", Fix: Fix{Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"}}}
 
 	t.Run("in order, with the restart last, then waits", func(t *testing.T) {
 		s := &fakeServer{synced: []string{"no", "no", "yes"}, output: map[string]string{"dpkg --configure -a": "Setting up hello (2.10-5) ...\r\n\n"}}
@@ -241,7 +240,7 @@ func TestApplyFixes(t *testing.T) {
 	})
 
 	t.Run("not on a removed node", func(t *testing.T) {
-		gone := RunFix{uuid.New(), "swap", "Swap", swap.Fix}
+		gone := RunFix{NodeID: uuid.New(), Check: "swap", Title: "Swap", Fix: swap.Fix}
 		s := &fakeServer{}
 		log := runFixes(t, s, c, known, []RunFix{gone})
 		if s.dials != 0 || len(log) != 1 || log[0].node != uuid.Nil || log[0].message != "Left out 1 fix for nodes removed from the cluster." {
@@ -263,9 +262,9 @@ func TestApplyFixesRecordsNewHostKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	known := map[uuid.UUID]ssh.PublicKey{w.ID: oldEd}
-	hostKeys := RunFix{w.ID, HostKeysCheck, "SSH host keys", Fix{Summary: "Makes new ones.",
+	hostKeys := RunFix{NodeID: w.ID, Check: HostKeysCheck, Title: "SSH host keys", Fix: Fix{Summary: "Makes new ones.",
 		Commands: []string{"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub", "ssh-keygen -A", "systemctl try-reload-or-restart ssh.service"}}}
-	identity := RunFix{w.ID, "identity", "Unique identity", Fix{Summary: "Renews it, then restarts.", Commands: []string{"systemd-machine-id-setup"}, Restart: true}}
+	identity := RunFix{NodeID: w.ID, Check: "identity", Title: "Unique identity", Fix: Fix{Summary: "Renews it, then restarts.", Commands: []string{"systemd-machine-id-setup"}, Restart: true}}
 	// What a cloned server's .pub files hold before and after, an ECDSA key first and a type Velrod doesn't know among them
 	server := func() *fakeServer {
 		return &fakeServer{root: true, synced: []string{"yes"}, hostKey: oldEd, newKey: newEd,
@@ -275,7 +274,8 @@ func TestApplyFixesRecordsNewHostKeys(t *testing.T) {
 
 	t.Run("the new key of the type it knew, confirmed by a login, and used after a restart", func(t *testing.T) {
 		s := server()
-		log, renewed := runFixesRenewing(t, s, c, known, []RunFix{identity, hostKeys})
+		log, applied := runFixesRenewing(t, s, c, known, []RunFix{identity, hostKeys})
+		renewed := applied.Renewed
 		if !sameKey(renewed[w.ID], newEd) || len(renewed) != 1 {
 			t.Errorf("renewed = %v, want the new ed25519 key", renewed)
 		}
@@ -293,7 +293,8 @@ func TestApplyFixesRecordsNewHostKeys(t *testing.T) {
 	t.Run("recorded even when the SSH server didn't reload", func(t *testing.T) {
 		s := server()
 		s.fail = map[string]int{"systemctl try-reload-or-restart ssh.service": 1}
-		log, renewed := runFixesRenewing(t, s, c, known, []RunFix{hostKeys})
+		log, applied := runFixesRenewing(t, s, c, known, []RunFix{hostKeys})
+		renewed := applied.Renewed
 		if !sameKey(renewed[w.ID], newEd) {
 			t.Errorf("renewed = %v, want the new key", renewed)
 		}
@@ -306,7 +307,8 @@ func TestApplyFixesRecordsNewHostKeys(t *testing.T) {
 	t.Run("nothing when the keys didn't change", func(t *testing.T) {
 		s := server()
 		s.fail = map[string]int{"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub": 1}
-		log, renewed := runFixesRenewing(t, s, c, known, []RunFix{hostKeys})
+		log, applied := runFixesRenewing(t, s, c, known, []RunFix{hostKeys})
+		renewed := applied.Renewed
 		if len(renewed) != 0 || strings.Contains(messages(log), "new host key") {
 			t.Errorf("renewed = %v, log:\n%s", renewed, messages(log))
 		}
@@ -315,11 +317,58 @@ func TestApplyFixesRecordsNewHostKeys(t *testing.T) {
 	t.Run("an error when it can't read them", func(t *testing.T) {
 		s := server()
 		s.newFiles = ""
-		log, renewed := runFixesRenewing(t, s, c, known, []RunFix{hostKeys})
+		log, applied := runFixesRenewing(t, s, c, known, []RunFix{hostKeys})
+		renewed := applied.Renewed
 		if len(renewed) != 0 || !strings.Contains(messages(log), "error Velrod couldn't read the server's SSH host keys in /etc/ssh") {
 			t.Errorf("renewed = %v, log:\n%s", renewed, messages(log))
 		}
 	})
+}
+
+func TestUndoFixes(t *testing.T) {
+	w := nodes.Node{ID: uuid.New(), Name: "w", Address: "10.0.0.2", SSHPort: 22, SSHUser: "ops"}
+	c := clusters.Cluster{Nodes: []nodes.Node{w}}
+	known := map[uuid.UUID]ssh.PublicKey{w.ID: newSigner(t).PublicKey()}
+	// Undo commands, given as fixes: the identity's restarts the server, the swap's fails part way
+	identity := RunFix{NodeID: w.ID, Check: "identity", Title: "Unique identity", Fix: Fix{Commands: []string{"systemd-machine-id-setup"}, Restart: true}}
+	swap := RunFix{NodeID: w.ID, Check: "swap", Title: "Swap", Fix: Fix{Commands: []string{"swapoff -a", "sed -i x /etc/fstab"}}}
+	clock := RunFix{NodeID: w.ID, Check: "clock", Title: "Clock", Fix: Fix{Commands: []string{"timedatectl set-ntp true"}}}
+	s := &fakeServer{synced: []string{"no"}, fail: map[string]int{"sed -i x /etc/fstab": 1}}
+	var mu sync.Mutex
+	var log []logged
+	f := fixer{dial: s.dial, every: time.Millisecond, undo: true, log: func(n uuid.UUID, l Level, m string) {
+		mu.Lock()
+		defer mu.Unlock()
+		log = append(log, logged{n, l, m})
+	}}
+	applied := f.apply(t.Context(), c, known, []RunFix{identity, swap, clock})
+	// All three ran; the identity's is done once the server is back, and the swap's isn't
+	if !slices.Equal(applied.Ran, []int{0, 1, 2}) || !slices.Equal(applied.Done, []int{0, 2}) {
+		t.Errorf("ran %v, done %v", applied.Ran, applied.Done)
+	}
+	got := messages(log)
+	for _, line := range []string{
+		"info Connecting to 10.0.0.2 on port 22 as ops, to undo 3 fixes.",
+		"info Undoing the fix for Swap.",
+		"error Undoing the fix for Swap stopped: the command exited with status 1.",
+		"success Undid the fix for Clock.",
+		"success The server is back",
+	} {
+		if !strings.Contains(got, line) {
+			t.Errorf("log lacks %q:\n%s", line, got)
+		}
+	}
+	// Undoing turns time sync off, if anything, so it doesn't wait for the clock
+	if strings.Contains(got, "Waiting for the clock") {
+		t.Errorf("it waited for the clock:\n%s", got)
+	}
+
+	// A server it can't log in to undoes nothing
+	s = &fakeServer{dialErr: fmt.Errorf("%w: connection refused", remote.ErrUnreachable)}
+	f.dial = s.dial
+	if applied := f.apply(t.Context(), c, known, []RunFix{clock}); len(applied.Ran) != 0 || len(applied.Done) != 0 {
+		t.Errorf("unreachable: %+v", applied)
+	}
 }
 
 func TestLogOutputKeepsTheLastLines(t *testing.T) {

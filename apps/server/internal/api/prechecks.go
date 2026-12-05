@@ -35,7 +35,7 @@ func settingUp() Problem {
 }
 
 func rollingBack() Problem {
-	return problem(http.StatusConflict, "Rolling back", "The cluster's setup is being rolled back, so its nodes aren't checked, fixed or set up until that's over.")
+	return problem(http.StatusConflict, "Rolling back", "The cluster is being rolled back, so its nodes aren't checked, fixed or set up until that's over.")
 }
 
 // maxFixPicks bounds a request's picks; a run of real nodes has far fewer fixes

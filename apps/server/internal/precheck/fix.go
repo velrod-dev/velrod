@@ -51,11 +51,26 @@ func dialSSH(ctx context.Context, t remote.Target, signer ssh.Signer, known ssh.
 // the first that fails, and the other fixes go on, since the checks that follow say what's still wrong. Fixes that
 // restart their node go last on it; Velrod then waits for it to come back, and, after a restart or turning time sync
 // on, for its clock to synchronize, so the checks see the node settled. known holds the host keys Velrod recorded:
-// it only runs fixes on a node it can tell is the one that was checked. What happens goes to log. It returns the new
-// host keys of the nodes whose fixes made them, for Velrod to recognize the nodes by from then on.
+// it only runs fixes on a node it can tell is the one that was checked. What happens goes to log.
 func ApplyFixes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix,
-	log Logger) map[uuid.UUID]ssh.PublicKey {
+	log Logger) Applied {
 	return fixer{dial: dialSSH, signer: signer, log: log, every: 3 * time.Second}.apply(ctx, c, known, fixes)
+}
+
+// UndoFixes runs the fixes' undo commands as ApplyFixes runs fixes, each given as a fix whose commands are its undo
+// commands, saying so in the log, and without waiting for clocks to synchronize.
+func UndoFixes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, undo []RunFix,
+	log Logger) Applied {
+	return fixer{dial: dialSSH, signer: signer, log: log, every: 3 * time.Second, undo: true}.apply(ctx, c, known, undo)
+}
+
+// Applied is what running fixes did.
+type Applied struct {
+	// Ran are the fixes whose commands ran, in whole or in part, and Done those whose commands all succeeded, each by
+	// its place in the fixes given
+	Ran, Done []int
+	// Renewed holds the new host keys of the nodes whose fixes made them, for Velrod to recognize them by from then on
+	Renewed map[uuid.UUID]ssh.PublicKey
 }
 
 type fixer struct {
@@ -64,30 +79,40 @@ type fixer struct {
 	log    Logger
 	// every is how often to look again while waiting for a node to restart, or its clock to synchronize
 	every time.Duration
+	// undo is whether the fixes undo earlier ones
+	undo bool
 }
 
-func (f fixer) apply(ctx context.Context, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix) map[uuid.UUID]ssh.PublicKey {
+// indexedFix is a fix and its place in the fixes given.
+type indexedFix struct {
+	RunFix
+	at int
+}
+
+func (f fixer) apply(ctx context.Context, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix) Applied {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	renewed := map[uuid.UUID]ssh.PublicKey{}
+	applied := Applied{Renewed: map[uuid.UUID]ssh.PublicKey{}}
 	for _, n := range c.Nodes {
-		var mine []RunFix
-		for _, fix := range fixes {
+		var mine []indexedFix
+		for i, fix := range fixes {
 			if fix.NodeID == n.ID {
-				mine = append(mine, fix)
+				mine = append(mine, indexedFix{fix, i})
 			}
 		}
 		if len(mine) == 0 {
 			continue
 		}
 		// Stable, so the rest keep their order
-		slices.SortStableFunc(mine, func(a, b RunFix) int { return boolCmp(a.Fix.Restart, b.Fix.Restart) })
+		slices.SortStableFunc(mine, func(a, b indexedFix) int { return boolCmp(a.Fix.Restart, b.Fix.Restart) })
 		wg.Go(func() {
-			if key := f.fixNode(ctx, n, known[n.ID], mine); key != nil {
-				mu.Lock()
-				defer mu.Unlock()
-				renewed[n.ID] = key
+			key, ran, done := f.fixNode(ctx, n, known[n.ID], mine)
+			mu.Lock()
+			defer mu.Unlock()
+			if key != nil {
+				applied.Renewed[n.ID] = key
 			}
+			applied.Ran, applied.Done = append(applied.Ran, ran...), append(applied.Done, done...)
 		})
 	}
 	gone := 0
@@ -100,7 +125,9 @@ func (f fixer) apply(ctx context.Context, c clusters.Cluster, known map[uuid.UUI
 		f.log(uuid.Nil, LevelWarning, fmt.Sprintf("Left out %s for nodes removed from the cluster.", plural(gone, "fix", "fixes")))
 	}
 	wg.Wait()
-	return renewed
+	slices.Sort(applied.Ran)
+	slices.Sort(applied.Done)
+	return applied
 }
 
 func boolCmp(a, b bool) int {
@@ -113,27 +140,32 @@ func boolCmp(a, b bool) int {
 	return -1
 }
 
-// fixNode runs a node's fixes, and returns its new host key if one of them made it new ones.
-func (f fixer) fixNode(ctx context.Context, n nodes.Node, known ssh.PublicKey, fixes []RunFix) (renewed ssh.PublicKey) {
+// fixNode runs a node's fixes. It returns the node's new host key if one of them made it new ones, and the places of
+// the fixes that ran, in whole or in part, and of those that all ran.
+func (f fixer) fixNode(ctx context.Context, n nodes.Node, known ssh.PublicKey, fixes []indexedFix) (renewed ssh.PublicKey, ran, done []int) {
 	ctx, cancel := context.WithTimeout(ctx, fixTimeout)
 	defer cancel()
 	log := func(level Level, message string) { f.log(n.ID, level, message) }
+	notRun, verb := "The fixes didn't run: ", "run"
+	if f.undo {
+		notRun, verb = "The fixes weren't undone: ", "undo"
+	}
 	if known == nil {
-		log(LevelError, "Velrod has no host key recorded for this server, so it can't be sure it's the one that was checked. Its fixes were left out.")
-		return nil
+		log(LevelError, notRun+"Velrod has no host key recorded for this server, so it can't be sure it's the one that was checked.")
+		return nil, nil, nil
 	}
 	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
-	log(LevelInfo, fmt.Sprintf("Connecting to %s on port %d as %s, to run %s.", target.Address, target.Port, target.User, plural(len(fixes), "fix", "fixes")))
+	log(LevelInfo, fmt.Sprintf("Connecting to %s on port %d as %s, to %s %s.", target.Address, target.Port, target.User, verb, plural(len(fixes), "fix", "fixes")))
 	client, err := f.dial(ctx, target, f.signer, known)
 	if err != nil {
-		log(LevelError, "The fixes didn't run: "+loginFailed(target, err).Message)
-		return nil
+		log(LevelError, notRun+loginFailed(target, err).Message)
+		return nil, nil, nil
 	}
 	defer func() { client.Close() }()
 	root, sudo := checkSudo(ctx, client, target.User)
 	if sudo.Status == Failed {
-		log(LevelError, "The fixes didn't run: "+sudo.Message)
-		return nil
+		log(LevelError, notRun+sudo.Message)
+		return nil, nil, nil
 	}
 	asRoot := func(cmd string) string {
 		// Output and errors in one stream, in the order they came
@@ -145,31 +177,49 @@ func (f fixer) fixNode(ctx context.Context, n nodes.Node, known ssh.PublicKey, f
 	}
 
 	var restart, clock bool
+	var waiting []int
 	for _, fix := range fixes {
-		log(LevelInfo, fmt.Sprintf("Fixing %s. %s", fix.Title, fix.Fix.Summary))
-		ran := f.runFix(ctx, client, asRoot, fix, log)
+		if f.undo {
+			log(LevelInfo, fmt.Sprintf("Undoing the fix for %s.", fix.Title))
+		} else {
+			log(LevelInfo, fmt.Sprintf("Fixing %s. %s", fix.Title, fix.Fix.Summary))
+		}
+		ran = append(ran, fix.at)
+		ok := f.runFix(ctx, client, asRoot, fix.RunFix, log)
 		// Even if a command after it failed, keys it made are the ones the SSH server uses from its next start
 		if fix.Check == HostKeysCheck {
 			if key := f.newHostKey(ctx, target, client, known, log); key != nil {
 				known, renewed = key, key
 			}
 		}
-		if !ran {
+		if !ok {
 			continue
 		}
-		log(LevelSuccess, fmt.Sprintf("Ran the fix for %s.", fix.Title))
+		if f.undo {
+			log(LevelSuccess, fmt.Sprintf("Undid the fix for %s.", fix.Title))
+		} else {
+			log(LevelSuccess, fmt.Sprintf("Ran the fix for %s.", fix.Title))
+		}
 		restart = restart || fix.Fix.Restart
 		clock = clock || fix.Check == "clock"
+		// Done once a restart, if it asks for one, brings the node back
+		if fix.Fix.Restart {
+			waiting = append(waiting, fix.at)
+		} else {
+			done = append(done, fix.at)
+		}
 	}
 	if restart {
 		if client = f.restart(ctx, target, known, client, asRoot, log); client == nil {
-			return renewed
+			return renewed, ran, done
 		}
+		done = append(done, waiting...)
 	}
-	if restart || clock {
+	// Undoing turns time sync off, if anything, so there's no clock to wait for
+	if (restart || clock) && !f.undo {
 		f.waitForClock(ctx, client, log)
 	}
-	return renewed
+	return renewed, ran, done
 }
 
 // newHostKey reads the node's SSH host keys over the login Velrod trusts, and returns the one of the type it recorded,
@@ -204,6 +254,9 @@ func (f fixer) newHostKey(ctx context.Context, target remote.Target, client sess
 	}
 
 	known := fmt.Sprintf("The server's new host key is %s, which Velrod recognizes it by from now on", ssh.FingerprintSHA256(key))
+	if f.undo {
+		known = fmt.Sprintf("The server's host key is %s again, which Velrod recognizes it by from now on", ssh.FingerprintSHA256(key))
+	}
 	var err error
 	for try := range 3 {
 		if try > 0 {
@@ -237,14 +290,22 @@ func (f fixer) runFix(ctx context.Context, client session, asRoot func(string) s
 		logOutput(log, out.Stdout)
 		switch {
 		case err != nil:
-			log(LevelError, fmt.Sprintf("The fix for %s stopped: the command couldn't run: %v.", fix.Title, err))
+			log(LevelError, fmt.Sprintf("%s stopped: the command couldn't run: %v.", f.what(fix), err))
 			return false
 		case out.ExitCode != 0:
-			log(LevelError, fmt.Sprintf("The fix for %s stopped: the command exited with status %d.", fix.Title, out.ExitCode))
+			log(LevelError, fmt.Sprintf("%s stopped: the command exited with status %d.", f.what(fix), out.ExitCode))
 			return false
 		}
 	}
 	return true
+}
+
+// what names what runs, a fix or the undoing of one, at the start of a sentence.
+func (f fixer) what(fix RunFix) string {
+	if f.undo {
+		return "Undoing the fix for " + fix.Title
+	}
+	return "The fix for " + fix.Title
 }
 
 // logOutput logs what a command printed, a line at a time and indented under it, keeping the last maxOutputLines.

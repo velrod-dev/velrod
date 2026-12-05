@@ -16,9 +16,11 @@ type facts struct {
 	apt, systemd                                bool
 	glibc, virt, arch, kernel, cgroupFS         string
 
-	cpus      int
-	memKB     int64
-	swapKB    int64
+	cpus   int
+	memKB  int64
+	swapKB int64
+	// swaps are the swap devices and files that are on
+	swaps     []string
 	disk      disk
 	hostname  string
 	machineID string
@@ -131,6 +133,7 @@ func parseFacts(out []byte) facts {
 			if len(fields) == 2 {
 				size, _ := strconv.ParseInt(fields[1], 10, 64)
 				f.swapKB += size
+				f.swaps = append(f.swaps, fields[0])
 			}
 		case "disk":
 			if len(fields) == 3 {

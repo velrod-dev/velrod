@@ -51,6 +51,9 @@ type RunFix struct {
 	Check  string    `json:"check"`
 	Title  string    `json:"title"`
 	Fix    Fix       `json:"fix"`
+	// Ran is whether its commands ran, in whole or in part, and Undone whether a rollback has undone it since
+	Ran    bool `json:"ran,omitempty"`
+	Undone bool `json:"undone,omitempty"`
 }
 
 // FixPick picks a fix to apply, by the node and check of the result it's for.
@@ -70,9 +73,8 @@ var (
 	ErrRunning = errors.New("the cluster's nodes are being checked already")
 	// ErrSettingUp means the cluster is being set up, and checking or fixing its nodes now would get in the way.
 	ErrSettingUp = errors.New("the cluster is being set up")
-	// ErrRollingBack means the cluster's setup is being rolled back, which checking or fixing its nodes would get in
-	// the way of.
-	ErrRollingBack = errors.New("the cluster's setup is being rolled back")
+	// ErrRollingBack means the cluster is being rolled back, which checking or fixing its nodes would get in the way of.
+	ErrRollingBack = errors.New("the cluster is being rolled back")
 	// ErrClusterNotFound means the cluster doesn't exist.
 	ErrClusterNotFound = errors.New("the cluster doesn't exist")
 	// ErrNoRun means the cluster's nodes haven't been checked yet.
@@ -291,6 +293,12 @@ func (s *Store) begin(ctx context.Context, runID uuid.UUID) (uuid.UUID, []RunFix
 		return uuid.Nil, nil, errRunGone
 	}
 	return clusterID, fixes, err
+}
+
+// recordFixes records the run's fixes as they are now: which ran, and which a rollback has undone.
+func (s *Store) recordFixes(ctx context.Context, runID uuid.UUID, fixes []RunFix) error {
+	_, err := s.pool.Exec(ctx, `UPDATE precheck_runs SET fixes = $2 WHERE id = $1`, runID, fixes)
+	return err
 }
 
 // finish stores the reports, records the host keys of nodes logged in to for the first time, marks

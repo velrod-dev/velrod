@@ -45,6 +45,12 @@ type Fix struct {
 	Commands []string `json:"commands"`
 	// Restart is whether the server restarts after the commands, to finish the fix
 	Restart bool `json:"restart"`
+	// Undo puts back what the commands change, as the check found it; empty for a fix that can't be undone
+	Undo []string `json:"undo,omitempty"`
+	// UndoRestart is whether the server restarts after the undo commands, to finish putting it back
+	UndoRestart bool `json:"undoRestart,omitempty"`
+	// Irreversible says why the fix can't be undone, when it can't
+	Irreversible string `json:"irreversible,omitempty"`
 }
 
 func result(check, title string, status Status, format string, args ...any) Result {
@@ -54,6 +60,18 @@ func result(check, title string, status Status, format string, args ...any) Resu
 // withFix returns r with the fix that resolves it.
 func (r Result) withFix(summary string, restart bool, commands ...string) Result {
 	r.Fix = &Fix{Summary: summary, Commands: commands, Restart: restart}
+	return r
+}
+
+// irreversible marks r's fix as one that can't be undone, for the reason given.
+func (r Result) irreversible(reason string) Result {
+	r.Fix.Irreversible = reason
+	return r
+}
+
+// undoneBy gives r's fix the commands that undo it, and whether the server restarts after them.
+func (r Result) undoneBy(restart bool, commands ...string) Result {
+	r.Fix.Undo, r.Fix.UndoRestart = commands, restart
 	return r
 }
 
@@ -137,7 +155,8 @@ func (n node) checkPackages() Result {
 		// Without a terminal, dpkg can't ask about changed config files, so it keeps the server's own
 		return result(id, title, Failed, "A package installation on this server was interrupted. Finish it with dpkg --configure -a, then check again.").
 			withFix("Finishes the interrupted installation, keeping any config files changed on the server.", false,
-				"DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold")
+				"DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold").
+			irreversible("An installation, once finished, can't be interrupted again.")
 	}
 	return result(id, title, Passed, "Ready to install packages.")
 }
@@ -295,13 +314,25 @@ func (n node) checkModules() Result {
 			}
 		}
 		if len(problems) > 0 {
-			r := result(id, title, Failed, "%s", strings.Join(problems, " "))
-			return r.withFix(fmt.Sprintf("Loads br_netfilter now and at every boot, and lets iptables see bridged traffic, in files of Velrod's: %s and %s.",
-				brNetfilterModulesFile, bridgeSysctlFile), false,
-				"modprobe br_netfilter",
-				`printf '%s\n' '# Written by Velrod: Flannel needs br_netfilter.' br_netfilter > `+brNetfilterModulesFile,
-				`printf '%s\n' '# Written by Velrod: iptables sees bridged traffic, which kube-proxy needs.' '`+bridgeParams[0]+` = 1' '`+bridgeParams[1]+` = 1' > `+bridgeSysctlFile,
-				"sysctl -p "+bridgeSysctlFile)
+			r := result(id, title, Failed, "%s", strings.Join(problems, " ")).
+				withFix(fmt.Sprintf("Loads br_netfilter now and at every boot, and lets iptables see bridged traffic, in files of Velrod's: %s and %s.",
+					brNetfilterModulesFile, bridgeSysctlFile), false,
+					"modprobe br_netfilter",
+					`printf '%s\n' '# Written by Velrod: Flannel needs br_netfilter.' br_netfilter > `+brNetfilterModulesFile,
+					`printf '%s\n' '# Written by Velrod: iptables sees bridged traffic, which kube-proxy needs.' '`+bridgeParams[0]+` = 1' '`+bridgeParams[1]+` = 1' > `+bridgeSysctlFile,
+					"sysctl -p "+bridgeSysctlFile)
+			// Unloaded, br_netfilter takes its parameters with it; loaded before, they go back to what they were
+			undo := []string{"rm -f " + brNetfilterModulesFile + " " + bridgeSysctlFile}
+			if !n.f.loaded["br_netfilter"] {
+				undo = append(undo, "modprobe -r br_netfilter || echo 'br_netfilter is in use, so it stays loaded until the next restart.'")
+			} else {
+				for _, p := range bridgeParams {
+					if v := n.f.sysctl[p]; v != "" && v != "1" {
+						undo = append(undo, "sysctl -w "+p+"="+v)
+					}
+				}
+			}
+			return r.undoneBy(false, undo...)
 		}
 	}
 	if !n.f.modules["overlay"] {
@@ -374,11 +405,19 @@ func (n node) checkSwap() Result {
 	default:
 		return result(id, title, Passed, "Off, and /etc/fstab doesn't turn it on.")
 	}
-	// Comments out each fstab entry whose type, the third field, is swap
-	return r.withFix("Turns swap off now, and comments it out of /etc/fstab so it stays off after a restart, keeping a copy as /etc/fstab.velrod-bak.", false,
+	// Comments out each fstab entry whose type, the third field, is swap, marked so undoing it finds just those
+	r = r.withFix("Turns swap off now, and comments it out of /etc/fstab, marked as Velrod's, so it stays off after a restart.", false,
 		"swapoff -a",
-		`sed -E -i.velrod-bak '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/# /' /etc/fstab`)
+		`sed -E -i '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/`+swapMark+`/' /etc/fstab`)
+	undo := []string{`sed -i 's/^` + swapMark + `//' /etc/fstab`}
+	for _, s := range n.f.swaps {
+		undo = append(undo, fmt.Sprintf("grep -q '^%s ' /proc/swaps || swapon %s", s, shellQuote(s)))
+	}
+	return r.undoneBy(false, undo...)
 }
+
+// What the swap fix puts before the fstab entries it comments out
+const swapMark = "# Turned off by Velrod: "
 
 // Velrod's own file for IPv4 forwarding; 99, so it comes after the distribution's files
 const forwardingSysctlFile = "/etc/sysctl.d/99-velrod-ip-forward.conf"
@@ -398,9 +437,14 @@ func (n node) checkForwarding() Result {
 	default:
 		return result(id, title, Passed, "On, now and at every boot.")
 	}
-	return r.withFix("Turns IPv4 forwarding on, now and at every boot, in a file of Velrod's: "+forwardingSysctlFile+".", false,
+	r = r.withFix("Turns IPv4 forwarding on, now and at every boot, in a file of Velrod's: "+forwardingSysctlFile+".", false,
 		`printf '%s\n' '# Written by Velrod: Kubernetes needs IPv4 forwarding.' 'net.ipv4.ip_forward = 1' > `+forwardingSysctlFile,
 		"sysctl -p "+forwardingSysctlFile)
+	undo := []string{"rm -f " + forwardingSysctlFile}
+	if now := n.f.sysctl["net.ipv4.ip_forward"]; now != "1" {
+		undo = append(undo, "sysctl -w net.ipv4.ip_forward="+now)
+	}
+	return r.undoneBy(false, undo...)
 }
 
 var minorVersion = regexp.MustCompile(`^(\d+\.\d+)`)
@@ -696,9 +740,10 @@ func (n node) checkClock() Result {
 		return r
 	case n.f.canNTP == "no":
 		return r.withFix("Installs systemd-timesyncd and turns time sync on.", false,
-			"apt-get update", "DEBIAN_FRONTEND=noninteractive apt-get install -y systemd-timesyncd", "timedatectl set-ntp true")
+			"apt-get update", "DEBIAN_FRONTEND=noninteractive apt-get install -y systemd-timesyncd", "timedatectl set-ntp true").
+			undoneBy(false, "timedatectl set-ntp false", "DEBIAN_FRONTEND=noninteractive apt-get purge -y systemd-timesyncd")
 	}
-	return r.withFix("Turns time sync on.", false, "timedatectl set-ntp true")
+	return r.withFix("Turns time sync on.", false, "timedatectl set-ntp true").undoneBy(false, "timedatectl set-ntp false")
 }
 
 func (n node) checkFirewall() Result {

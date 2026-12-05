@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
@@ -21,29 +22,44 @@ type fakeSetups struct {
 	latest   *setup.Run
 	status   setup.RunStatus
 	lines    []runlog.Line
-	rollback *setup.Rollback
 }
 
-func (f *fakeSetups) StartRollback(_ context.Context, clusterID uuid.UUID) (setup.Rollback, error) {
+func (f *fakeSetups) StartRollback(_ context.Context, clusterID uuid.UUID) (rollback.Rollback, error) {
 	if f.startErr != nil {
-		return setup.Rollback{}, f.startErr
+		return rollback.Rollback{}, f.startErr
 	}
-	return setup.Rollback{ID: uuid.New(), ClusterID: clusterID, Status: setup.RunQueued, CreatedAt: time.Now()}, nil
+	return rollback.Rollback{ID: uuid.New(), ClusterID: clusterID, Step: rollback.StepSetup, Status: rollback.Queued, CreatedAt: time.Now()}, nil
 }
 
-func (f *fakeSetups) LatestRollback(_ context.Context, clusterID uuid.UUID) (setup.Rollback, error) {
-	if f.rollback == nil || f.rollback.ClusterID != clusterID {
-		return setup.Rollback{}, setup.ErrNoRollback
+// fakeRollbacks holds one rollback, with its status and log.
+type fakeRollbacks struct {
+	latest *rollback.Rollback
+	status rollback.Status
+	lines  []runlog.Line
+}
+
+func (f *fakeRollbacks) Latest(_ context.Context, clusterID uuid.UUID) (rollback.Rollback, error) {
+	if f.latest == nil || f.latest.ClusterID != clusterID {
+		return rollback.Rollback{}, rollback.ErrNone
 	}
-	return *f.rollback, nil
+	return *f.latest, nil
 }
 
-func (f *fakeSetups) RollbackStatus(ctx context.Context, id uuid.UUID) (setup.RunStatus, error) {
-	return f.Status(ctx, id)
+func (f *fakeRollbacks) Status(context.Context, uuid.UUID) (rollback.Status, error) {
+	if f.status == "" {
+		return "", rollback.ErrNotFound
+	}
+	return f.status, nil
 }
 
-func (f *fakeSetups) RollbackLogs(ctx context.Context, id uuid.UUID, after int64, limit int) ([]runlog.Line, error) {
-	return f.Logs(ctx, id, after, limit)
+func (f *fakeRollbacks) Logs(_ context.Context, _ uuid.UUID, after int64, limit int) ([]runlog.Line, error) {
+	var out []runlog.Line
+	for _, l := range f.lines {
+		if l.ID > after && len(out) < limit {
+			out = append(out, l)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeSetups) Start(_ context.Context, clusterID uuid.UUID) (setup.Run, error) {
@@ -222,15 +238,17 @@ func TestStartSetupRollback(t *testing.T) {
 func TestGetLatestRollback(t *testing.T) {
 	clusterID := uuid.New()
 	started := time.Date(2026, 12, 5, 1, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
-	rollback := setup.Rollback{ID: uuid.New(), ClusterID: clusterID, Status: setup.RunFailed, Error: "Rollback failed on w.", CreatedAt: started, StartedAt: started}
+	// A rollback of the checks says whether it undoes their fixes; one of setup doesn't
+	r := rollback.Rollback{ID: uuid.New(), ClusterID: clusterID, Step: rollback.StepChecks, UndoFixes: true, Status: rollback.Failed,
+		Error: "Rollback failed on w.", CreatedAt: started, StartedAt: started}
 	store := &fakeClusters{list: []clusters.Cluster{{ID: clusterID}, {ID: uuid.New()}}}
-	h := handler(Stores{Clusters: store, Setups: &fakeSetups{rollback: &rollback}})
+	h := handler(Stores{Clusters: store, Rollbacks: &fakeRollbacks{latest: &r}})
 
 	rec := do(t, h, http.MethodGet, "/api/v1/clusters/"+clusterID.String()+"/rollbacks/latest", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
 	}
-	for _, want := range []string{`"error":"Rollback failed on w."`, `"step":"setup"`, `"status":"failed"`, `"startedAt":"2026-12-04T22:00:00Z"`} {
+	for _, want := range []string{`"error":"Rollback failed on w."`, `"step":"checks"`, `"undoFixes":true`, `"status":"failed"`, `"startedAt":"2026-12-04T22:00:00Z"`} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("body lacks %s:\n%s", want, rec.Body)
 		}
@@ -250,8 +268,8 @@ func TestGetLatestRollback(t *testing.T) {
 
 func TestStreamRollbackLogs(t *testing.T) {
 	at := time.Date(2026, 12, 5, 1, 2, 3, 0, time.UTC)
-	store := &fakeSetups{status: setup.RunDone, lines: []runlog.Line{{ID: 1, Time: at, Level: runlog.Info, Message: "Rolling setup back on cp."}}}
-	srv := httptest.NewServer(handler(Stores{Setups: store}))
+	store := &fakeRollbacks{status: rollback.Done, lines: []runlog.Line{{ID: 1, Time: at, Level: runlog.Info, Message: "Rolling setup back on cp."}}}
+	srv := httptest.NewServer(handler(Stores{Rollbacks: store}))
 	defer srv.Close()
 	resp, err := http.Get(srv.URL + "/api/v1/rollbacks/" + uuid.NewString() + "/logs")
 	if err != nil {
@@ -266,7 +284,7 @@ func TestStreamRollbackLogs(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("events:\n%s", strings.Join(got, "\n"))
 	}
-	rec := do(t, handler(Stores{Setups: &fakeSetups{}}), http.MethodGet, "/api/v1/rollbacks/"+uuid.NewString()+"/logs", "")
+	rec := do(t, handler(Stores{Rollbacks: &fakeRollbacks{}}), http.MethodGet, "/api/v1/rollbacks/"+uuid.NewString()+"/logs", "")
 	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Rollback not found" {
 		t.Errorf("unknown rollback: %d %+v", rec.Code, p)
 	}

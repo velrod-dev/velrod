@@ -20,6 +20,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 )
 
 // fakePrechecks keeps runs in memory. Its run's status and log can change while a stream reads them.
@@ -34,6 +35,25 @@ type fakePrechecks struct {
 	lines  []precheck.LogLine
 	// polled is told about every status read, so a test can change things between them
 	polled chan struct{}
+	// undoFixes is what the last StartRollback was asked; rollbackErr what it returns
+	undoFixes   *bool
+	rollbackErr error
+	applied     []precheck.AppliedFix
+}
+
+func (f *fakePrechecks) StartRollback(_ context.Context, clusterID uuid.UUID, undoFixes bool) (rollback.Rollback, error) {
+	f.undoFixes = &undoFixes
+	if f.rollbackErr != nil {
+		return rollback.Rollback{}, f.rollbackErr
+	}
+	return rollback.Rollback{ID: uuid.New(), ClusterID: clusterID, Step: rollback.StepChecks, UndoFixes: undoFixes, Status: rollback.Queued, CreatedAt: time.Now()}, nil
+}
+
+func (f *fakePrechecks) AppliedFixes(_ context.Context, clusterID uuid.UUID) ([]precheck.AppliedFix, error) {
+	if f.applied == nil {
+		return nil, precheck.ErrClusterNotFound
+	}
+	return f.applied, nil
 }
 
 func (f *fakePrechecks) Start(_ context.Context, clusterID uuid.UUID) (precheck.Run, error) {
@@ -441,5 +461,81 @@ func TestStreamPrecheckLogsEnds(t *testing.T) {
 				t.Fatal("the server didn't stop: the stream kept it open")
 			}
 		})
+	}
+}
+
+func TestStartChecksRollback(t *testing.T) {
+	clusterID := uuid.New()
+	url := "/api/v1/clusters/" + clusterID.String() + "/prechecks/rollback"
+	for _, tt := range []struct {
+		body       string
+		err        error
+		wantStatus int
+		wantTitle  string
+	}{
+		{`{"undoFixes":true}`, nil, http.StatusAccepted, ""},
+		{`{"undoFixes":false}`, nil, http.StatusAccepted, ""},
+		{``, nil, http.StatusBadRequest, "Malformed request"},
+		{`{"undoFixes":true}`, precheck.ErrClusterNotFound, http.StatusNotFound, "Cluster not found"},
+		{`{"undoFixes":true}`, precheck.ErrNoRun, http.StatusConflict, "Not checked"},
+		{`{"undoFixes":true}`, precheck.ErrRunning, http.StatusConflict, "Checking"},
+		{`{"undoFixes":true}`, precheck.ErrSetUp, http.StatusConflict, "Set up"},
+		{`{"undoFixes":true}`, precheck.ErrRollingBack, http.StatusConflict, "Already rolling back"},
+	} {
+		store := &fakePrechecks{rollbackErr: tt.err}
+		rec := do(t, handler(Stores{Prechecks: store}), http.MethodPost, url, tt.body)
+		if rec.Code != tt.wantStatus {
+			t.Errorf("%s, %v: status = %d, want %d: %s", tt.body, tt.err, rec.Code, tt.wantStatus, rec.Body)
+			continue
+		}
+		if tt.wantTitle != "" {
+			if p := decodeProblem(t, rec); p.Title != tt.wantTitle {
+				t.Errorf("%s, %v: title = %q, want %q", tt.body, tt.err, p.Title, tt.wantTitle)
+			}
+			continue
+		}
+		// What the person chose reaches the store, and comes back
+		var r Rollback
+		if err := json.Unmarshal(rec.Body.Bytes(), &r); err != nil || r.Step != RollbackStepChecks || r.UndoFixes == nil ||
+			store.undoFixes == nil || *r.UndoFixes != *store.undoFixes || strings.Contains(tt.body, "true") != *r.UndoFixes {
+			t.Errorf("%s: rollback = %+v, %v; store got %v", tt.body, r, err, store.undoFixes)
+		}
+	}
+}
+
+func TestListAppliedFixes(t *testing.T) {
+	clusterID, nodeID := uuid.New(), uuid.New()
+	ranAt := time.Date(2026, 12, 5, 1, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
+	store := &fakePrechecks{applied: []precheck.AppliedFix{
+		{RunID: uuid.New(), NodeID: nodeID, Check: "swap", Title: "Swap", RanAt: ranAt,
+			Fix: precheck.Fix{Summary: "Turns swap off.", Commands: []string{"swapoff -a"}, Undo: []string{"swapon /swapfile"}}},
+		{RunID: uuid.New(), NodeID: nodeID, Check: "packages", Title: "Package manager", RanAt: ranAt,
+			Fix: precheck.Fix{Summary: "Finishes it.", Commands: []string{"dpkg --configure -a"}, Irreversible: "It can't be."}},
+		// Recorded before fixes kept how to undo them
+		{RunID: uuid.New(), NodeID: nodeID, Check: "clock", Title: "Clock", RanAt: ranAt, Fix: precheck.Fix{Summary: "Turns time sync on."}},
+	}}
+	rec := do(t, handler(Stores{Prechecks: store}), http.MethodGet, "/api/v1/clusters/"+clusterID.String()+"/prechecks/applied-fixes", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+	}
+	var list AppliedFixList
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list.Fixes) != 3 {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if f := list.Fixes[0]; f.Irreversible != nil || len(f.Undo) != 1 || f.RanAt != ranAt.UTC() || f.Summary != "Turns swap off." {
+		t.Errorf("swap = %+v", f)
+	}
+	if f := list.Fixes[1]; f.Irreversible == nil || *f.Irreversible != "It can't be." || f.Undo == nil {
+		t.Errorf("packages = %+v", f)
+	}
+	if f := list.Fixes[2]; f.Irreversible == nil || *f.Irreversible != "It ran before Velrod kept how to undo its fixes." {
+		t.Errorf("clock = %+v", f)
+	}
+	if !strings.Contains(rec.Body.String(), `"undo":[]`) {
+		t.Errorf("a fix that can't be undone has no undo list: %s", rec.Body)
+	}
+	rec = do(t, handler(Stores{Prechecks: &fakePrechecks{}}), http.MethodGet, "/api/v1/clusters/"+uuid.NewString()+"/prechecks/applied-fixes", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Cluster not found" {
+		t.Errorf("unknown cluster: %d %+v", rec.Code, p)
 	}
 }

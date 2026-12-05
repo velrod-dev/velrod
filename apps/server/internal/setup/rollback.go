@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -382,19 +383,64 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 				}
 			}
 		}
-		quoted := make([]string, len(c.Files))
-		for i, f := range c.Files {
-			quoted[i] = shellQuote(f)
-		}
 		if c.Backup == "" {
-			return u.change(ctx, "rm -f "+strings.Join(quoted, " "), "")
+			return u.change(ctx, "rm -f "+quoteAll(c.Files), "")
 		}
 		// The ones it replaced come back; the rest were new
-		return u.change(ctx, "for f in "+strings.Join(quoted, " ")+`; do if [ -e "$f`+c.Backup+`" ]; then mv -f "$f`+c.Backup+`" "$f"; else rm -f "$f"; fi; done`, "")
+		return u.change(ctx, "for f in "+quoteAll(c.Files)+`; do if [ -e "$f`+c.Backup+`" ]; then mv -f "$f`+c.Backup+`" "$f"; else rm -f "$f"; fi; done`, "")
 	case ChangeService:
 		return u.change(ctx, "systemctl disable --now "+c.Name, "")
+	case ChangeControlPlane:
+		return u.resetControlPlane(ctx, c)
 	}
 	return fmt.Errorf("Velrod doesn't know how to undo a change of kind %q", batch[0].change.Kind)
+}
+
+// resetControlPlane undoes kubeadm init with kubeadm reset, then cleans up what reset leaves, as its docs say
+// (kubernetes.io/docs/reference/setup-tools/kubeadm/kubeadm-reset, checked 2026-12-05): the iptables rules kube-proxy
+// and the kubelet added, the kernel settings they changed, the images the cluster pulled, the directories it made, and
+// the kubelet's slices for Pods.
+func (u *undoer) resetControlPlane(ctx context.Context, c Change) error {
+	if err := u.change(ctx, "kubeadm reset --force --cri-socket "+c.Path+" --cleanup-tmp-dir", ""); err != nil {
+		return err
+	}
+	// Their chains are all named KUBE-, as are the rules that lead to them; the rest stay
+	if err := u.change(ctx, `for t in iptables ip6tables; do if command -v "$t-save" >/dev/null; then "$t-save" | grep -v -- KUBE- | "$t-restore"; fi; done`, ""); err != nil {
+		return err
+	}
+	if len(c.Settings) > 0 {
+		var settings []string
+		for _, key := range slices.Sorted(maps.Keys(c.Settings)) {
+			settings = append(settings, key+"="+c.Settings[key])
+		}
+		if err := u.change(ctx, "sysctl -q -e -w "+quoteAll(settings), ""); err != nil {
+			return err
+		}
+	}
+	held, err := u.images(ctx, c.Path)
+	if err != nil {
+		return err
+	}
+	var pulled []string
+	for _, id := range held {
+		if !slices.Contains(c.Images, id) {
+			pulled = append(pulled, id)
+		}
+	}
+	if len(pulled) > 0 {
+		if err := u.change(ctx, crictl(c.Path)+" rmi "+strings.Join(pulled, " "), ""); err != nil {
+			return err
+		}
+	}
+	if len(c.Files) > 0 {
+		if err := u.change(ctx, "rm -rf "+quoteAll(c.Files), ""); err != nil {
+			return err
+		}
+	}
+	if _, active, err := u.read(ctx, "systemctl is-active --quiet kubepods.slice"); err != nil || !active {
+		return err
+	}
+	return u.change(ctx, "systemctl stop kubepods.slice", "")
 }
 
 // purge purges packages setup installed. apt would also remove whatever depends on them, so it's asked first, and
@@ -459,6 +505,9 @@ func (c Change) Undone() string {
 		return fmt.Sprintf("Removed %s %s: %s.", c.Name, c.Value, filesList(c.Files))
 	case ChangeService:
 		return fmt.Sprintf("Turned %s off.", c.Name)
+	case ChangeControlPlane:
+		return "Reset the control plane with kubeadm reset, removed the iptables rules, images and directories it leaves, " +
+			"and put back the kernel settings the kubelet and kube-proxy changed."
 	}
 	return string(c.Kind)
 }

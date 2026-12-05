@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 )
 
 // RunStatus is where a run of setup is.
@@ -33,12 +35,18 @@ const (
 )
 
 // Stages, in the order each node goes through them.
-const StagePackages = "packages"
+const (
+	StagePackages     = "packages"
+	StageControlPlane = "control-plane"
+)
 
-var stageTitles = map[string]string{StagePackages: "Packages"}
+var stageTitles = map[string]string{StagePackages: "Packages", StageControlPlane: "Control plane"}
 
-// stages is every stage a node goes through, in order.
-var stages = []string{StagePackages}
+// stages is every stage a node goes through, in order, by its role: only the control plane creates the cluster.
+var stages = map[nodes.Role][]string{
+	nodes.RoleControlPlane: {StagePackages, StageControlPlane},
+	nodes.RoleWorker:       {StagePackages},
+}
 
 // Run is one pass of setup over a cluster's nodes.
 type Run struct {
@@ -74,13 +82,19 @@ type Stage struct {
 // Change is one thing a stage changed on a node, with enough of what was there before to undo it.
 type Change struct {
 	Kind ChangeKind `json:"kind"`
-	// Path is the file a file change wrote
+	// Path is the file a file change wrote, or the socket of the runtime a control plane was created on
 	Path string `json:"path,omitempty"`
 	// Backup is where a file change kept the file it replaced, empty when it created the file; for a release, what's
 	// after the names of the files it replaced, where it kept them
 	Backup string `json:"backup,omitempty"`
-	// Files are the files a release installed
+	// Files are the files a release installed, or the directories creating a control plane made, which kubeadm reset leaves
 	Files []string `json:"files,omitempty"`
+	// Images are the images the runtime held before a control plane was created, which undoing it keeps
+	Images []string `json:"images,omitempty"`
+	// Settings are the kernel settings the kubelet and kube-proxy change, as they were before a control plane was created
+	Settings map[string]string `json:"settings,omitempty"`
+	// Partial is a control plane that stopped before kubeadm init finished creating it
+	Partial bool `json:"partial,omitempty"`
 	// Name is the package or service changed
 	Name string `json:"name,omitempty"`
 	// Value is the version a package change installed, and Previous the version before, or a service's state before
@@ -105,6 +119,9 @@ const (
 	ChangeRelease ChangeKind = "release"
 	// ChangeService enabled a service at boot, which was Previous before, as systemctl is-enabled says; undoing it disables it
 	ChangeService ChangeKind = "service"
+	// ChangeControlPlane created the cluster's control plane, at Kubernetes version Value, with kubeadm init; undoing it
+	// resets the node with kubeadm reset, and cleans up what that leaves
+	ChangeControlPlane ChangeKind = "control-plane"
 )
 
 // Summary says what the change did, in a sentence.
@@ -136,6 +153,11 @@ func (c Change) Summary() string {
 		return summary
 	case ChangeService:
 		return fmt.Sprintf("Turned %s on at boot.", c.Name)
+	case ChangeControlPlane:
+		if c.Partial {
+			return fmt.Sprintf("Began creating the cluster's control plane, at Kubernetes %s, and stopped part way.", c.Value)
+		}
+		return fmt.Sprintf("Created the cluster's control plane with kubeadm init, at Kubernetes %s.", c.Value)
 	}
 	return string(c.Kind)
 }

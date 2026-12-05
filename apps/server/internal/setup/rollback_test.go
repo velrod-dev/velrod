@@ -22,13 +22,17 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
-// snapshot is what a rollback puts back on a node: its packages, holds, files, services, and what runs.
+// snapshot is what a rollback puts back on a node: its packages, holds, files, services, what runs, its kernel
+// settings, images and iptables rules.
 type snapshot struct {
 	installed map[string]string
 	held      []string
 	files     map[string]string
 	services  map[string]string
 	running   []string
+	sysctl    map[string]string
+	images    []string
+	rules     []string
 }
 
 func snap(m *fakeNode) snapshot {
@@ -39,7 +43,9 @@ func snap(m *fakeNode) snapshot {
 		}
 	}
 	slices.Sort(running)
-	return snapshot{maps.Clone(m.installed), slices.Sorted(maps.Keys(m.held)), maps.Clone(m.files), maps.Clone(m.services), running}
+	return snapshot{maps.Clone(m.installed), slices.Sorted(maps.Keys(m.held)), maps.Clone(m.files), maps.Clone(m.services), running,
+		// Copied onto nil, so none is the same as an emptied list
+		maps.Clone(m.sysctl), append([]string(nil), m.images...), append([]string(nil), m.rules...)}
 }
 
 func setUpOn(t *testing.T, m *fakeNode, runtime clusters.Runtime, runID string) []Change {
@@ -166,6 +172,8 @@ func TestUndone(t *testing.T) {
 		{containerdRelease("2.4.3", ""), "Removed containerd 2.4.3: /usr/local/bin/containerd, containerd-shim-runc-v2, ctr and containerd-stress."},
 		{containerdRelease("2.4.4", "2.4.3"), "Put containerd 2.4.3 back, in place of 2.4.4."},
 		{Change{Kind: ChangeService, Name: "containerd"}, "Turned containerd off."},
+		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3"}, "Reset the control plane with kubeadm reset, " +
+			"removed the iptables rules, images and directories it leaves, and put back the kernel settings the kubelet and kube-proxy changed."},
 	} {
 		if got := c.change.Undone(); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.change, got, c.want)

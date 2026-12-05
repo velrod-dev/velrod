@@ -152,8 +152,11 @@ func TestStartNeedsACleanCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Only the control plane creates the cluster
+	packages := Stage{ID: StagePackages, Title: "Packages", Status: StagePending, Changes: []Change{}}
+	controlPlane := Stage{ID: StageControlPlane, Title: "Control plane", Status: StagePending, Changes: []Change{}}
 	if run.Status != RunQueued || len(run.Nodes) != 2 || run.Nodes[0].NodeID != cp ||
-		!reflect.DeepEqual(run.Nodes[1].Stages, []Stage{{ID: StagePackages, Title: "Packages", Status: StagePending, Changes: []Change{}}}) {
+		!reflect.DeepEqual(run.Nodes[0].Stages, []Stage{packages, controlPlane}) || !reflect.DeepEqual(run.Nodes[1].Stages, []Stage{packages}) {
 		t.Errorf("Start = %+v, want each node's stages pending, control plane first", run)
 	}
 	var kind string
@@ -204,8 +207,10 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 		}
 		return machines[target.Address], nil
 	}
-	// A second stage, as the next ones will be, to see a node go through them in order
-	withStages(t, map[string]string{StagePackages: "Packages", "later": "Later"}, StagePackages, "later")
+	// A second stage for every node, to see a node go through them in order
+	withStages(t, map[string]string{StagePackages: "Packages", "later": "Later"}, map[nodes.Role][]string{
+		nodes.RoleControlPlane: {StagePackages, "later"}, nodes.RoleWorker: {StagePackages, "later"},
+	})
 	// The control plane's stages each change something; worker-1's first fails after changing something
 	cpChanges := map[string]Change{
 		StagePackages: {Kind: ChangePackage, Name: "kubeadm", Value: "1.37.3-1.1"},
@@ -213,13 +218,16 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var ran []string
-	w.stage = func(_ context.Context, n *node, _ clusters.Cluster, _ uuid.UUID, stage string) ([]Change, error) {
-		if !n.sudo {
+	w.stage = func(_ context.Context, conn *node, _ clusters.Cluster, n nodes.Node, _ uuid.UUID, stage string) ([]Change, error) {
+		if !conn.sudo {
 			t.Error("the node logs in as ops, so it needs sudo")
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if n.s == machines[cp.Address] {
+		if conn.s != machines[n.Address] {
+			t.Errorf("%s's stage got another node's connection", n.Name)
+		}
+		if n.ID == cp.ID {
 			ran = append(ran, stage)
 			return []Change{cpChanges[stage]}, nil
 		}
@@ -249,7 +257,7 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 		}
 	}
 	// The control plane goes through its stages in order
-	if !slices.Equal(ran, stages) {
+	if !slices.Equal(ran, stages[nodes.RoleControlPlane]) {
 		t.Errorf("the control plane ran %v", ran)
 	}
 	for _, st := range []Stage{got[cp.ID], later[cp.ID]} {
@@ -292,7 +300,7 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 
 	// A retry would take up only what's left: the workers' stages, not the control plane's
 	left, err := store.remaining(ctx, run.ID)
-	if err != nil || len(left) != 2 || len(left[cp.ID]) != 0 || !slices.Equal(left[w1.ID], stages) || !slices.Equal(left[w2.ID], stages) {
+	if err != nil || len(left) != 2 || len(left[cp.ID]) != 0 || !slices.Equal(left[w1.ID], stages[nodes.RoleWorker]) || !slices.Equal(left[w2.ID], stages[nodes.RoleWorker]) {
 		t.Errorf("remaining = %v, %v", left, err)
 	}
 	// Once it's over, the nodes can be checked again
@@ -302,9 +310,9 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 }
 
 // withStages has setup's stages be these, with these titles, for the rest of the test.
-func withStages(t *testing.T, titles map[string]string, ids ...string) {
+func withStages(t *testing.T, titles map[string]string, byRole map[nodes.Role][]string) {
 	t.Helper()
 	before, beforeTitles := stages, stageTitles
-	stages, stageTitles = ids, titles
+	stages, stageTitles = byRole, titles
 	t.Cleanup(func() { stages, stageTitles = before, beforeTitles })
 }

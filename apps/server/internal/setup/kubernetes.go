@@ -18,8 +18,13 @@ const (
 // kubernetesPackages are what kubeadm needs on every node: kubeadm itself, the kubelet it sets up, and kubectl
 var kubernetesPackages = []string{"kubelet", "kubeadm", "kubectl"}
 
+// crictl talks to whichever runtime the node has, as kubeadm's troubleshooting docs do with it, and removes the images
+// a control plane pulled when it's undone. kubeadm no longer brings it
+const criTools = "cri-tools"
+
 // installKubernetes installs kubelet, kubeadm and kubectl at the cluster's Kubernetes version, holds them there so
-// upgrades leave them to kubeadm, and turns the kubelet on at boot. kubeadm starts it when it sets the node up.
+// upgrades leave them to kubeadm, and turns the kubelet on at boot. kubeadm starts it when it sets the node up. It
+// installs crictl beside them.
 func (s *stageChanges) installKubernetes(ctx context.Context, version string) error {
 	repo := "https://pkgs.k8s.io/core:/stable:/v" + version + "/deb/"
 	if _, configured, err := s.read(ctx, "grep -rqs "+shellQuote("pkgs.k8s.io/core:/stable:/v"+version+"/deb")+" /etc/apt/sources.list /etc/apt/sources.list.d"); err != nil {
@@ -47,11 +52,11 @@ func (s *stageChanges) installKubernetes(ctx context.Context, version string) er
 		}
 	}
 
-	s.log(runlog.Info, fmt.Sprintf("Installing kubelet, kubeadm and kubectl %s.", version))
+	s.log(runlog.Info, fmt.Sprintf("Installing kubelet, kubeadm and kubectl %s, and crictl.", version))
 	if err := s.change(ctx, aptGet+" update", ""); err != nil {
 		return err
 	}
-	if err := s.apt(ctx, "install "+strings.Join(kubernetesPackages, " ")); err != nil {
+	if err := s.apt(ctx, "install "+strings.Join(kubernetesPackages, " ")+" "+criTools); err != nil {
 		return err
 	}
 	if err := s.hold(ctx, kubernetesPackages...); err != nil {

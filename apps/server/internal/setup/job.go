@@ -19,8 +19,12 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
-// nodeTimeout bounds every stage of one node
-const nodeTimeout = 10 * time.Minute
+// stageTimeout bounds each stage on a node, and nodeTimeout everything a rollback undoes on one. A stage's downloads
+// give up on their own once they stall, so its limit leaves room for a slow link
+const (
+	stageTimeout = 30 * time.Minute
+	nodeTimeout  = 10 * time.Minute
+)
 
 // Args is the job that works one run.
 type Args struct {
@@ -51,7 +55,7 @@ type Worker struct {
 	keys     SignerSource
 	dial     dialFunc
 	// stage runs one stage on a node; a test replaces it
-	stage func(ctx context.Context, n *node, c clusters.Cluster, runID uuid.UUID, stage string) ([]Change, error)
+	stage func(ctx context.Context, conn *node, c clusters.Cluster, n nodes.Node, runID uuid.UUID, stage string) ([]Change, error)
 }
 
 // NewWorker returns a Worker that records runs in store.
@@ -59,16 +63,24 @@ func NewWorker(store *Store, clusters ClusterGetter, keys SignerSource) *Worker 
 	return &Worker{store: store, clusters: clusters, keys: keys, dial: dialSSH, stage: runStage}
 }
 
-func runStage(ctx context.Context, n *node, c clusters.Cluster, runID uuid.UUID, stage string) ([]Change, error) {
+func runStage(ctx context.Context, conn *node, c clusters.Cluster, n nodes.Node, runID uuid.UUID, stage string) ([]Change, error) {
 	switch stage {
 	case StagePackages:
-		return installPackages(ctx, n, c, runID)
+		return installPackages(ctx, conn, c, runID)
+	case StageControlPlane:
+		return createControlPlane(ctx, conn, c, n, runID)
 	}
 	return nil, fmt.Errorf("unknown stage %q", stage)
 }
 
-// Timeout leaves a minute beyond the nodes' own limit, which they share since they run in parallel.
-func (w *Worker) Timeout(*river.Job[Args]) time.Duration { return nodeTimeout + time.Minute }
+// Timeout leaves a minute beyond the limits of the node with the most stages, since the nodes run in parallel.
+func (w *Worker) Timeout(*river.Job[Args]) time.Duration {
+	most := 0
+	for _, ids := range stages {
+		most = max(most, len(ids))
+	}
+	return time.Duration(most)*stageTimeout + time.Minute
+}
 
 // Work takes the run's nodes through their stages and records how it went.
 func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
@@ -156,9 +168,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 // setUpNode takes the node through its stages, in order, until one fails. It reports whether they all succeeded, and
 // an error only when it couldn't record how they went.
 func (w *Worker) setUpNode(ctx context.Context, runID uuid.UUID, c clusters.Cluster, n nodes.Node, signer ssh.Signer, known ssh.PublicKey,
-	stages []string, log runlog.Logger) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
-	defer cancel()
+	left []string, log runlog.Logger) (bool, error) {
 	nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
 	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
 
@@ -168,20 +178,22 @@ func (w *Worker) setUpNode(ctx context.Context, runID uuid.UUID, c clusters.Clus
 		// Nothing runs without a login, so the first stage left carries the failure
 		message := sentence(err)
 		nodeLog(runlog.Error, message)
-		if err := w.store.startStage(ctx, runID, n.ID, stages[0]); err != nil {
+		if err := w.store.startStage(ctx, runID, n.ID, left[0]); err != nil {
 			return false, err
 		}
-		return false, w.store.finishStage(ctx, runID, n.ID, stages[0], nil, message)
+		return false, w.store.finishStage(ctx, runID, n.ID, left[0], nil, message)
 	}
 	defer conn.close()
 
-	for _, stage := range stages {
+	for _, stage := range left {
 		title := stageTitles[stage]
 		if err := w.store.startStage(ctx, runID, n.ID, stage); err != nil {
 			return false, err
 		}
 		nodeLog(runlog.Info, title+": starting.")
-		changes, err := w.stage(ctx, conn, c, runID, stage)
+		stageCtx, cancel := context.WithTimeout(ctx, stageTimeout)
+		changes, err := w.stage(stageCtx, conn, c, n, runID, stage)
+		cancel()
 		for _, change := range changes {
 			nodeLog(runlog.Info, change.Summary())
 		}
@@ -194,7 +206,8 @@ func (w *Worker) setUpNode(ctx context.Context, runID uuid.UUID, c clusters.Clus
 		} else {
 			nodeLog(runlog.Success, fmt.Sprintf("%s: ready, after %s.", title, plural(len(changes), "change", "changes")))
 		}
-		if err := w.store.finishStage(ctx, runID, n.ID, stage, changes, failure); err != nil {
+		// Recorded even as the worker stops, since what the stage changed is what undoing it needs
+		if err := w.store.finishStage(context.WithoutCancel(ctx), runID, n.ID, stage, changes, failure); err != nil {
 			return false, err
 		}
 		if failure != "" {

@@ -1,0 +1,259 @@
+package setup
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+)
+
+const (
+	// The runtimes' CRI sockets, as kubeadm names them
+	// (kubernetes.io/docs/setup/production-environment/container-runtimes, checked 2026-12-05)
+	containerdSocket = "unix:///var/run/containerd/containerd.sock"
+	crioSocket       = "unix:///var/run/crio/crio.sock"
+
+	// The kubeconfig kubeadm init writes for the cluster's admin, which kubectl uses on the node
+	adminConf = "/etc/kubernetes/admin.conf"
+	kubectl   = "kubectl --kubeconfig " + adminConf + " --request-timeout 10s"
+)
+
+// The kernel settings the kubelet changes as it starts, and kube-proxy as it sets up its rules, which kubeadm reset
+// leaves as they are (the kubelet's kernel tunables and kube-proxy's conntrack and route_localnet, checked at v1.37.3)
+var controlPlaneSettings = []string{
+	"kernel.keys.root_maxbytes", "kernel.keys.root_maxkeys", "kernel.panic", "kernel.panic_on_oops", "vm.overcommit_memory", "vm.panic_on_oom",
+	"net.ipv4.conf.all.route_localnet", "net.netfilter.nf_conntrack_max", "net.netfilter.nf_conntrack_tcp_timeout_close_wait",
+	"net.netfilter.nf_conntrack_tcp_timeout_established",
+}
+
+// The directories kubeadm init and the kubelet make, which kubeadm reset empties or leaves
+var controlPlaneDirs = []string{"/etc/kubernetes/pki", "/etc/kubernetes/tmp", "/var/lib/etcd", "/var/log/pods", "/var/log/containers", "/usr/libexec/kubernetes"}
+
+// The control plane's components, which kubeadm runs as static Pods
+var controlPlaneComponents = []string{"etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler"}
+
+// How long the control plane's components have to turn ready once kubeadm init is over, and how often Velrod asks;
+// tests shorten them
+var (
+	readyTimeout = 3 * time.Minute
+	pollInterval = 3 * time.Second
+)
+
+// createControlPlane creates the cluster on its control plane with kubeadm init, from a config Velrod writes, and waits
+// for the control plane's components to be ready. It returns what it changed, including on failure.
+func createControlPlane(ctx context.Context, conn *node, c clusters.Cluster, n nodes.Node, runID uuid.UUID) ([]Change, error) {
+	s := &stageChanges{node: conn, suffix: ".velrod-" + runID.String()[:8]}
+	err := s.createControlPlane(ctx, c, n)
+	return s.changes, err
+}
+
+func (s *stageChanges) createControlPlane(ctx context.Context, c clusters.Cluster, n nodes.Node) error {
+	socket := criSocket(c)
+	// The checks found no Kubernetes here before setup, so anything kubeadm left is from an earlier try of this stage,
+	// as when the worker stopped, and that try's record undoes it
+	if left, err := s.existing(ctx, []string{adminConf, "/etc/kubernetes/manifests/kube-apiserver.yaml"}); err != nil {
+		return err
+	} else if len(left) > 0 {
+		s.log(runlog.Info, "kubeadm init ran here on an earlier try that didn't finish, so Velrod resets the node and runs it again.")
+		if err := s.change(ctx, "kubeadm reset --force --cri-socket "+socket+" --cleanup-tmp-dir", ""); err != nil {
+			return err
+		}
+	}
+
+	// The version the Packages stage installed, rather than the latest kubeadm would look up
+	out, _, err := s.read(ctx, "kubeadm version -o short")
+	if err != nil {
+		return err
+	}
+	version := versionIn(out)
+	if version == "nothing" {
+		return fmt.Errorf("kubeadm didn't say its version: %q", strings.TrimSpace(out))
+	}
+	config := kubeadmConfig(c, n, socket, version)
+
+	// What reset leaves, as it is before kubeadm runs, recorded first so whatever kubeadm gets through is undone
+	change := Change{Kind: ChangeControlPlane, Path: socket, Value: version, Partial: true}
+	if change.Settings, err = s.settings(ctx); err != nil {
+		return err
+	}
+	if change.Images, err = s.images(ctx, socket); err != nil {
+		return err
+	}
+	existing, err := s.existing(ctx, controlPlaneDirs)
+	if err != nil {
+		return err
+	}
+	for _, dir := range controlPlaneDirs {
+		if !slices.Contains(existing, dir) {
+			change.Files = append(change.Files, dir)
+		}
+	}
+	s.changes = append(s.changes, change)
+	recorded := len(s.changes) - 1
+
+	s.log(runlog.Info, fmt.Sprintf("Creating the cluster with kubeadm init, at Kubernetes %s, from this config:", version))
+	for line := range strings.SplitSeq(strings.TrimRight(config, "\n"), "\n") {
+		s.log(runlog.Info, "  "+line)
+	}
+	s.log(runlog.Info, "Pulling the control plane's images first, which can take a few minutes.")
+	if err := s.change(ctx, "kubeadm config images pull --config /dev/stdin", config); err != nil {
+		return err
+	}
+	// The bootstrap token it would print lets anyone holding it join a node, so it stays out of the log
+	if err := s.change(ctx, "kubeadm init --config /dev/stdin --skip-token-print", config); err != nil {
+		return err
+	}
+	s.changes[recorded].Partial = false
+	return s.waitForControlPlane(ctx, n.Name)
+}
+
+func criSocket(c clusters.Cluster) string {
+	if c.ContainerRuntime == clusters.RuntimeCRIO {
+		return crioSocket
+	}
+	return containerdSocket
+}
+
+// kubeadmConfig is kubeadm init's config for the cluster, in kubeadm's v1beta4 API
+// (kubernetes.io/docs/reference/config-api/kubeadm-config.v1beta4, checked 2026-12-05). Its strings are quoted, so a
+// cluster named like a number or a boolean stays a name.
+func kubeadmConfig(c clusters.Cluster, n nodes.Node, socket, version string) string {
+	var b strings.Builder
+	b.WriteString("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\nnodeRegistration:\n")
+	fmt.Fprintf(&b, "  name: %q\n  criSocket: %q\n", n.Name, socket)
+	if c.ScheduleOnControlPlane {
+		// Without kubeadm's taint, workloads run on the control plane too
+		b.WriteString("  taints: []\n")
+	}
+	if n.InternalIP.IsValid() {
+		// Otherwise kubeadm and the kubelet take the address of the default route, as the checks found
+		fmt.Fprintf(&b, "  kubeletExtraArgs:\n    - name: node-ip\n      value: %q\nlocalAPIEndpoint:\n  advertiseAddress: %q\n", n.InternalIP, n.InternalIP)
+	}
+	b.WriteString("---\napiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\n")
+	fmt.Fprintf(&b, "clusterName: %q\nkubernetesVersion: %q\n", c.Name, version)
+	if c.ControlPlaneEndpoint != "" {
+		fmt.Fprintf(&b, "controlPlaneEndpoint: %q\n", c.ControlPlaneEndpoint)
+	}
+	fmt.Fprintf(&b, "networking:\n  podSubnet: %q\n  serviceSubnet: %q\n  dnsDomain: %q\n", c.PodNetworkCIDR, c.ServiceCIDR, c.DNSDomain)
+	// The API server's certificate also names the address Velrod reaches the node at, so Velrod can reach it there
+	fmt.Fprintf(&b, "apiServer:\n  certSANs:\n    - %q\n", n.Address)
+	return b.String()
+}
+
+// settings reads those of controlPlaneSettings the kernel has.
+func (n *node) settings(ctx context.Context) (map[string]string, error) {
+	out, _, err := n.read(ctx, "sysctl -e "+strings.Join(controlPlaneSettings, " "))
+	if err != nil {
+		return nil, err
+	}
+	settings := map[string]string{}
+	for line := range strings.SplitSeq(out, "\n") {
+		if key, value, ok := strings.Cut(line, " = "); ok && slices.Contains(controlPlaneSettings, key) {
+			settings[key] = value
+		}
+	}
+	return settings, nil
+}
+
+// crictl talks to the runtime at socket, with no config file to look for.
+func crictl(socket string) string {
+	return "crictl --config /dev/null --runtime-endpoint " + socket
+}
+
+// images lists the IDs of the images the runtime at socket holds.
+func (n *node) images(ctx context.Context, socket string) ([]string, error) {
+	out, ok, err := n.read(ctx, crictl(socket)+" images -q")
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("crictl couldn't list the images at %s", socket)
+	}
+	return strings.Fields(out), nil
+}
+
+// waitForControlPlane waits for each of the control plane's components to run ready on the node, as the API server
+// reports them.
+func (s *stageChanges) waitForControlPlane(ctx context.Context, name string) error {
+	s.log(runlog.Info, "Waiting for the control plane's components to be ready.")
+	deadline := time.Now().Add(readyTimeout)
+	for {
+		waiting, err := s.notReady(ctx, name)
+		if err != nil {
+			return err
+		}
+		if waiting == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the control plane wasn't ready in time after kubeadm init: %s; crictl ps -a on the node lists its containers", waiting)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pollInterval):
+		}
+	}
+	s.log(runlog.Info, "The control plane is ready: etcd, the API server, the controller manager and the scheduler.")
+	s.log(runlog.Info, fmt.Sprintf("%s shows as NotReady, and CoreDNS waits, until a Pod network is installed.", name))
+	return nil
+}
+
+// notReady says which of the control plane's components aren't running ready on the node yet, or nothing once they all are.
+func (s *stageChanges) notReady(ctx context.Context, name string) (string, error) {
+	out, ok, err := s.read(ctx, kubectl+" get --raw "+shellQuote("/api/v1/namespaces/kube-system/pods?labelSelector=tier%3Dcontrol-plane"))
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "the API server doesn't answer", nil
+	}
+	var pods struct {
+		Items []struct {
+			Metadata struct {
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+			Spec struct {
+				NodeName string `json:"nodeName"`
+			} `json:"spec"`
+			Status struct {
+				Conditions []struct {
+					Type   string `json:"type"`
+					Status string `json:"status"`
+				} `json:"conditions"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &pods); err != nil {
+		return "", fmt.Errorf("couldn't read the control plane's Pods from the API server: %w", err)
+	}
+	ready := map[string]bool{}
+	for _, p := range pods.Items {
+		for _, c := range p.Status.Conditions {
+			if p.Spec.NodeName == name && c.Type == "Ready" && c.Status == "True" {
+				ready[p.Metadata.Labels["component"]] = true
+			}
+		}
+	}
+	var waiting []string
+	for _, component := range controlPlaneComponents {
+		if !ready[component] {
+			waiting = append(waiting, component)
+		}
+	}
+	switch len(waiting) {
+	case 0:
+		return "", nil
+	case 1:
+		return waiting[0] + " isn't ready", nil
+	}
+	return joinAnd(waiting) + " aren't ready", nil
+}

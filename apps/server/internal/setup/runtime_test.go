@@ -39,6 +39,14 @@ type fakeNode struct {
 	fail map[string]string
 	// noCRI keeps containerd's CRI service off whatever its config says
 	noCRI bool
+	// The kernel's settings, the runtime's images, and the iptables rules, one per line
+	sysctl map[string]string
+	images []string
+	rules  []string
+	// kubeadmConfig is the config kubeadm init was last given; notReady is how many more times the control plane's
+	// Pods report not ready, or -1 for ever
+	kubeadmConfig string
+	notReady      int
 }
 
 type repoPackage struct {
@@ -60,9 +68,9 @@ func newFakeNode() *fakeNode {
 			"conntrack":   {version: "1:1.4.8-2"},
 			"curl":        {version: "8.14.1-2", deps: []string{"libcurl4t64"}},
 			"libcurl4t64": {version: "8.14.1-2"},
-			// As pkgs.k8s.io has them, the kubelet needing the CNI plugins' package and kubeadm crictl's
+			// As pkgs.k8s.io has them, the kubelet needing the CNI plugins' package
 			"kubelet":        {version: "1.37.3-1.1", needs: kubernetesSources, deps: []string{"kubernetes-cni"}},
-			"kubeadm":        {version: "1.37.3-1.1", needs: kubernetesSources, deps: []string{"cri-tools"}},
+			"kubeadm":        {version: "1.37.3-1.1", needs: kubernetesSources},
 			"kubectl":        {version: "1.37.3-1.1", needs: kubernetesSources},
 			"kubernetes-cni": {version: "1.9.1-1.1", needs: kubernetesSources},
 			"cri-tools":      {version: "1.37.0-1.1", needs: kubernetesSources},
@@ -83,6 +91,11 @@ func newFakeNode() *fakeNode {
 		active:   map[string]bool{},
 		held:     map[string]bool{},
 		fail:     map[string]string{},
+		sysctl: map[string]string{"kernel.keys.root_maxbytes": "25000000", "kernel.keys.root_maxkeys": "1000000", "kernel.panic": "0",
+			"kernel.panic_on_oops": "0", "vm.overcommit_memory": "0", "vm.panic_on_oom": "0", "net.ipv4.conf.all.route_localnet": "0",
+			"net.ipv4.ip_forward": "1"},
+		// The server's own firewall rule, which outlasts the cluster
+		rules: []string{"-A INPUT -p tcp --dport 22 -j ACCEPT"},
 	}
 	m.release("containerd", "2.4.3")
 	m.release("containerd", "2.4.4")
@@ -127,6 +140,15 @@ var (
 	restoreRe  = regexp.MustCompile(`^for f in (.*); do if \[ -e "\$f(\S+)" \]; then mv -f .*; else rm -f "\$f"; fi; done$`)
 	mvRe       = regexp.MustCompile(`^mv -f ('[^']*') ('[^']*')$`)
 	simulateRe = regexp.MustCompile(`^apt-get -s -q purge (.+)$`)
+	crictlRe   = regexp.MustCompile(`^crictl --config /dev/null --runtime-endpoint (\S+) (.+)$`)
+	resetRe    = regexp.MustCompile(`^kubeadm reset --force --cri-socket (\S+) --cleanup-tmp-dir$`)
+)
+
+// What kubeadm init makes: the files reset removes, and the directories it leaves
+var (
+	kubeadmFiles = []string{adminConf, "/etc/kubernetes/kubelet.conf", "/etc/kubernetes/manifests/kube-apiserver.yaml", "/etc/kubernetes/pki/ca.crt",
+		"/var/lib/etcd/member/snap/db", "/var/lib/kubelet/config.yaml"}
+	controlPlaneImages = []string{"sha256:apiserver", "sha256:controller-manager", "sha256:scheduler", "sha256:proxy", "sha256:coredns", "sha256:pause", "sha256:etcd"}
 )
 
 // services are the services packages bring, which go with them
@@ -256,6 +278,33 @@ func (m *fakeNode) read(c string) remote.Output {
 	case strings.HasPrefix(c, "test -e "):
 		_, exists := m.files[unquote(strings.TrimPrefix(c, "test -e "))]
 		return when(exists)
+	case strings.HasPrefix(c, "sysctl -e "):
+		var out strings.Builder
+		for _, key := range strings.Fields(strings.TrimPrefix(c, "sysctl -e ")) {
+			if value, ok := m.sysctl[key]; ok {
+				fmt.Fprintf(&out, "%s = %s\n", key, value)
+			}
+		}
+		return ok(out.String())
+	case crictlRe.MatchString(c):
+		if sub := crictlRe.FindStringSubmatch(c); m.installed["cri-tools"] == "" || sub[2] != "images -q" {
+			return remote.Output{ExitCode: 127}
+		}
+		return ok(strings.Join(m.images, "\n") + "\n")
+	case strings.HasPrefix(c, kubectl+" get --raw "):
+		if _, up := m.files[adminConf]; !up || !m.active["kubelet"] {
+			return failed
+		}
+		ready := "True"
+		if m.notReady != 0 {
+			m.notReady--
+			ready = "False"
+		}
+		var pods []string
+		for _, component := range controlPlaneComponents {
+			pods = append(pods, fmt.Sprintf(`{"metadata":{"labels":{"component":%q,"tier":"control-plane"}},"spec":{"nodeName":"cp-1"},"status":{"conditions":[{"type":"Ready","status":%q}]}}`, component, ready))
+		}
+		return ok(`{"kind":"PodList","items":[` + strings.Join(pods, ",") + `]}`)
 	case c == "kubelet --version", c == "kubeadm version -o short", c == "kubectl version --client":
 		name := strings.Fields(c)[0]
 		version, installed := m.installed[name]
@@ -382,11 +431,53 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		sub := installRe.FindStringSubmatch(c)
 		m.files[sub[2]] = m.files[sub[1]]
 	case strings.HasPrefix(c, "rm -rf "):
-		dir := unquote(strings.TrimPrefix(c, "rm -rf "))
-		for f := range m.files {
-			if strings.HasPrefix(f, dir+"/") {
-				delete(m.files, f)
+		for _, dir := range strings.Fields(strings.TrimPrefix(c, "rm -rf ")) {
+			dir = unquote(dir)
+			for f := range m.files {
+				if f == dir || strings.HasPrefix(f, dir+"/") {
+					delete(m.files, f)
+				}
 			}
+		}
+	case c == "kubeadm config images pull --config /dev/stdin":
+		for _, image := range controlPlaneImages {
+			if !slices.Contains(m.images, image) {
+				m.images = append(m.images, image)
+			}
+		}
+	case c == "kubeadm init --config /dev/stdin --skip-token-print":
+		if _, there := m.files[adminConf]; there {
+			return remote.Output{Stdout: []byte("[ERROR FileAvailable--etc-kubernetes-admin.conf]: /etc/kubernetes/admin.conf already exists\n"), ExitCode: 1}
+		}
+		m.kubeadmConfig = stdin
+		for _, f := range kubeadmFiles {
+			m.files[f] = "kubeadm"
+		}
+		for _, dir := range controlPlaneDirs {
+			m.files[dir] = "directory"
+		}
+		m.active["kubelet"], m.active["kubepods.slice"] = true, true
+		for key, value := range map[string]string{"kernel.panic": "10", "kernel.panic_on_oops": "1", "vm.overcommit_memory": "1", "net.ipv4.conf.all.route_localnet": "1"} {
+			m.sysctl[key] = value
+		}
+		m.rules = append(m.rules, ":KUBE-SERVICES - [0:0]", "-A OUTPUT -m comment --comment \"kubernetes service portals\" -j KUBE-SERVICES", "-A KUBE-FIREWALL -j DROP")
+		return remote.Output{Stdout: []byte("Your Kubernetes control-plane has initialized successfully!\n\nkubeadm join 10.0.0.1:6443 --token <value withheld> \\\n")}
+	case resetRe.MatchString(c):
+		// It removes its files and empties the directories, which stay
+		for _, f := range kubeadmFiles {
+			delete(m.files, f)
+		}
+		m.active["kubelet"] = false
+	case strings.HasPrefix(c, "for t in iptables ip6tables; do "):
+		m.rules = slices.DeleteFunc(m.rules, func(r string) bool { return strings.Contains(r, "KUBE-") })
+	case strings.HasPrefix(c, "sysctl -q -e -w "):
+		for _, setting := range strings.Fields(strings.TrimPrefix(c, "sysctl -q -e -w ")) {
+			key, value, _ := strings.Cut(unquote(setting), "=")
+			m.sysctl[key] = value
+		}
+	case crictlRe.MatchString(c) && strings.HasPrefix(crictlRe.FindStringSubmatch(c)[2], "rmi "):
+		for _, id := range strings.Fields(strings.TrimPrefix(crictlRe.FindStringSubmatch(c)[2], "rmi ")) {
+			m.images = slices.DeleteFunc(m.images, func(image string) bool { return image == id })
 		}
 	case cpRe.MatchString(c):
 		sub := cpRe.FindStringSubmatch(c)
@@ -685,6 +776,8 @@ func TestChangeSummaries(t *testing.T) {
 		{runcRelease("1.6.0"), "Installed runc 1.6.0 from its release on GitHub, as /usr/local/sbin/runc."},
 		{upgrade, "Upgraded containerd to 2.4.4, from 2.4.3, from its release on GitHub, as /usr/local/bin/containerd, containerd-shim-runc-v2, ctr and containerd-stress. " +
 			"The files it replaced are kept with .velrod-1 after their names."},
+		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3"}, "Created the cluster's control plane with kubeadm init, at Kubernetes v1.37.3."},
+		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3", Partial: true}, "Began creating the cluster's control plane, at Kubernetes v1.37.3, and stopped part way."},
 	} {
 		if got := c.change.Summary(); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.change, got, c.want)

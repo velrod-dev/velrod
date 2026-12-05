@@ -389,15 +389,11 @@ func (s *stageChanges) installRunc(ctx context.Context, dir, arch string) error 
 
 // installRelease runs install, which puts change's files in place, keeping those it replaces, and records change.
 func (s *stageChanges) installRelease(ctx context.Context, change Change, install string) error {
-	quoted := make([]string, len(change.Files))
-	for i, f := range change.Files {
-		quoted[i] = shellQuote(f)
-	}
-	existing, _, err := s.read(ctx, "for f in "+strings.Join(quoted, " ")+`; do if [ -e "$f" ]; then echo "$f"; fi; done`)
+	existing, err := s.existing(ctx, change.Files)
 	if err != nil {
 		return err
 	}
-	for _, f := range strings.Fields(existing) {
+	for _, f := range existing {
 		if err := s.change(ctx, "cp -p "+shellQuote(f)+" "+shellQuote(f+s.suffix), ""); err != nil {
 			return err
 		}
@@ -407,6 +403,12 @@ func (s *stageChanges) installRelease(ctx context.Context, change Change, instal
 	// Put in place in part, it counts as changed, for undoing
 	s.changes = append(s.changes, change)
 	return err
+}
+
+// existing returns those of paths that exist on the node.
+func (n *node) existing(ctx context.Context, paths []string) ([]string, error) {
+	out, _, err := n.read(ctx, "for f in "+quoteAll(paths)+`; do if [ -e "$f" ]; then echo "$f"; fi; done`)
+	return strings.Fields(out), err
 }
 
 // latestRelease reads the version of a GitHub project's latest release, without its v, from where github.com sends its

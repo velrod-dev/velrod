@@ -58,7 +58,7 @@ func TestInstallKubernetes(t *testing.T) {
 	want := []Change{
 		{Kind: ChangeFile, Path: kubernetesKey},
 		{Kind: ChangeFile, Path: kubernetesSources},
-		// What they need comes with them, and counts, for undoing
+		// crictl, and what they need, which comes with them and counts, for undoing
 		{Kind: ChangePackage, Name: "cri-tools", Value: "1.37.0-1.1"},
 		{Kind: ChangePackage, Name: "kubeadm", Value: "1.37.3-1.1"},
 		{Kind: ChangePackage, Name: "kubectl", Value: "1.37.3-1.1"},
@@ -128,7 +128,7 @@ func TestInstallKubernetesFailures(t *testing.T) {
 	})
 	t.Run("apt fails", func(t *testing.T) {
 		m := newFakeNode()
-		m.fail[aptGet+" install kubelet kubeadm kubectl"] = "E: Unable to locate package kubelet\n"
+		m.fail[aptGet+" install kubelet kubeadm kubectl cri-tools"] = "E: Unable to locate package kubelet\n"
 		changes, err, _ := installKubernetesOn(t, m)
 		if err == nil || !strings.Contains(err.Error(), "exited with status 100: E: Unable to locate package kubelet") || len(changes) != 2 {
 			t.Errorf("changes = %+v, err = %v", changes, err)

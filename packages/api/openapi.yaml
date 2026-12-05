@@ -1123,8 +1123,10 @@ components:
           type: string
           description: >-
             A file created or replaced, a package installed, upgraded, removed or held at its
-            version, a project's release installed from GitHub, or a service turned on at boot.
-          enum: [file, package, package-removed, package-held, release, service]
+            version, a project's release installed from GitHub, a service turned on at boot, or
+            the cluster's control plane created with kubeadm init.
+          enum: [file, package, package-removed, package-held, release, service, control-plane]
+          x-enum-varnames: [File, Package, PackageRemoved, PackageHeld, Release, Service, SetupChangeKindControlPlane]
         summary:
           type: string
           description: What the change did, in a sentence.

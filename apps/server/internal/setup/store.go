@@ -13,6 +13,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -114,10 +115,11 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
-	// Every node starts with every stage pending
+	// Every node starts with each of its role's stages pending
 	if _, err := tx.Exec(ctx, `INSERT INTO setup_stages (run_id, node_id, stage, position)
-		SELECT $1, n.id, s.stage, s.position - 1 FROM nodes n, unnest($3::text[]) WITH ORDINALITY AS s (stage, position)
-		WHERE n.cluster_id = $2`, run.ID, clusterID, stages); err != nil {
+		SELECT $1, n.id, s.stage, s.position - 1 FROM nodes n,
+			unnest(CASE n.role WHEN 'control-plane' THEN $3::text[] ELSE $4::text[] END) WITH ORDINALITY AS s (stage, position)
+		WHERE n.cluster_id = $2`, run.ID, clusterID, stages[nodes.RoleControlPlane], stages[nodes.RoleWorker]); err != nil {
 		return Run{}, err
 	}
 	// In the same transaction, so a run is never left without the job that works it

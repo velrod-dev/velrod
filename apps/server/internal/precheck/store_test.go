@@ -19,10 +19,10 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/darseen/velrod/apps/server/internal/clusters"
-	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
-	"github.com/darseen/velrod/apps/server/internal/jobs"
-	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 )
 
 func createCluster(t *testing.T, pool *pgxpool.Pool, name string, list ...nodes.New) clusters.Cluster {

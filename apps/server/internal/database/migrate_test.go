@@ -7,8 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/darseen/velrod/apps/server/internal/database"
-	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
+	"github.com/velrod-dev/velrod/apps/server/internal/database"
+	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 )
 
 var migrationName = regexp.MustCompile(`^\d{5}_[a-z0-9_]+\.sql$`)

@@ -15,8 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/darseen/velrod/apps/server/internal/nodes"
-	"github.com/darseen/velrod/apps/server/internal/validation"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
 // KubernetesVersions are the minor versions Velrod can install, newest first: the three the

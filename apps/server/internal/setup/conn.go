@@ -9,9 +9,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/darseen/velrod/apps/server/internal/precheck"
-	"github.com/darseen/velrod/apps/server/internal/remote"
-	"github.com/darseen/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
 // session is a login to a node; *remote.Client is one, and tests fake it.

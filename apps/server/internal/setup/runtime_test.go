@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/darseen/velrod/apps/server/internal/clusters"
-	"github.com/darseen/velrod/apps/server/internal/remote"
-	"github.com/darseen/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
 const defaultContainerdConfig = "version = 4\n[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]\n  ShimCgroup = ''\n  SystemdCgroup = false\n"

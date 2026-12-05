@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/darseen/velrod/apps/server/internal/clusters"
-	"github.com/darseen/velrod/apps/server/internal/precheck"
-	"github.com/darseen/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
 // StartPrecheck queues a run of the checks on the cluster's nodes.

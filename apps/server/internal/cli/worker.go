@@ -7,13 +7,13 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/spf13/cobra"
 
-	"github.com/darseen/velrod/apps/server/internal/clusters"
-	"github.com/darseen/velrod/apps/server/internal/database"
-	"github.com/darseen/velrod/apps/server/internal/jobs"
-	"github.com/darseen/velrod/apps/server/internal/precheck"
-	"github.com/darseen/velrod/apps/server/internal/secrets"
-	"github.com/darseen/velrod/apps/server/internal/setup"
-	"github.com/darseen/velrod/apps/server/internal/sshkeys"
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/database"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
+	"github.com/velrod-dev/velrod/apps/server/internal/setup"
+	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
 )
 
 func newWorkerCmd() *cobra.Command {

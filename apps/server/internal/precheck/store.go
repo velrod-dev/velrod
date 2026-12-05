@@ -15,8 +15,8 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
-	"github.com/darseen/velrod/apps/server/internal/nodes"
-	"github.com/darseen/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
 // RunStatus is where a run of the checks is.

@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/darseen/velrod/apps/server/internal/validation"
+	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
 // Role is a node's part in its cluster.

@@ -12,8 +12,8 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivermigrate"
 
-	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
-	"github.com/darseen/velrod/apps/server/internal/database/migrations"
+	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
+	"github.com/velrod-dev/velrod/apps/server/internal/database/migrations"
 )
 
 // River's migration SQL marks where the schema prefix goes; the exported files fill in "river."

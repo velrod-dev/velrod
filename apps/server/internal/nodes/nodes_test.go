@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/darseen/velrod/apps/server/internal/validation"
+	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
 func valid() New {

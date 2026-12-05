@@ -6,9 +6,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
-	"github.com/darseen/velrod/apps/server/internal/nodes"
-	"github.com/darseen/velrod/apps/server/internal/validation"
+	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.

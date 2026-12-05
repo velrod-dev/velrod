@@ -16,9 +16,9 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/darseen/velrod/apps/server/internal/clusters"
-	"github.com/darseen/velrod/apps/server/internal/nodes"
-	"github.com/darseen/velrod/apps/server/internal/remote"
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
 
 // fakeServer plays a node: it answers the fixer's own commands, records the ones it runs as root, and restarts.

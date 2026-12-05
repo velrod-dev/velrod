@@ -15,10 +15,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/darseen/velrod/apps/server/internal/clusters"
-	"github.com/darseen/velrod/apps/server/internal/nodes"
-	"github.com/darseen/velrod/apps/server/internal/sshkeys"
-	"github.com/darseen/velrod/apps/server/internal/validation"
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
+	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
 type fakePinger struct{ err error }

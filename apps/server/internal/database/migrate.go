@@ -6,7 +6,7 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
 
-	"github.com/darseen/velrod/apps/server/internal/database/migrations"
+	"github.com/velrod-dev/velrod/apps/server/internal/database/migrations"
 )
 
 // NewMigrator returns a goose provider for the migrations compiled into the binary. A Postgres

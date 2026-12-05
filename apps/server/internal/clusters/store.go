@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 )
 
 var (

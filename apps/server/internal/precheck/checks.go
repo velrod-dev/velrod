@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/darseen/velrod/apps/server/internal/clusters"
-	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 )
 
 // Status is how a check came out.

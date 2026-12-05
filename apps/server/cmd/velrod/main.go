@@ -4,7 +4,7 @@ package main
 import (
 	"os"
 
-	"github.com/darseen/velrod/apps/server/internal/cli"
+	"github.com/velrod-dev/velrod/apps/server/internal/cli"
 )
 
 func main() {

@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/darseen/velrod/apps/server/internal/clusters"
-	"github.com/darseen/velrod/apps/server/internal/runlog"
-	"github.com/darseen/velrod/apps/server/internal/setup"
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
 
 // StartSetup queues a setup of the cluster's nodes, once a clean check allows it.

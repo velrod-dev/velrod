@@ -12,10 +12,10 @@ import (
 	"github.com/riverqueue/river"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/darseen/velrod/apps/server/internal/clusters"
-	"github.com/darseen/velrod/apps/server/internal/database/databasetest"
-	"github.com/darseen/velrod/apps/server/internal/jobs"
-	"github.com/darseen/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 )
 
 // realNodes reads the servers named in VELROD_TEST_NODES, as comma-separated

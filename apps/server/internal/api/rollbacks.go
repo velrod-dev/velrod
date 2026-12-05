@@ -5,9 +5,9 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/darseen/velrod/apps/server/internal/clusters"
-	"github.com/darseen/velrod/apps/server/internal/runlog"
-	"github.com/darseen/velrod/apps/server/internal/setup"
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
 
 // StartSetupRollback queues a rollback of the cluster's setup, once nothing else runs on its nodes.

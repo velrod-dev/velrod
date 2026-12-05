@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/darseen/velrod/apps/server/internal/secrets"
+	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
 )
 
 // privateKeyLabel ties sealed private keys to their column, so no other secret can stand in.

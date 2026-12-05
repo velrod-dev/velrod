@@ -1,4 +1,4 @@
-module github.com/darseen/velrod/apps/server
+module github.com/velrod-dev/velrod/apps/server
 
 go 1.27.4
 

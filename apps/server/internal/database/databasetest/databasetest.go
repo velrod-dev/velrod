@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/darseen/velrod/apps/server/internal/database"
+	"github.com/velrod-dev/velrod/apps/server/internal/database"
 )
 
 // New creates an empty database for the test and drops it when the test ends. The test is

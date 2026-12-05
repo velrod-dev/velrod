@@ -12,7 +12,7 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/spf13/cobra"
 
-	"github.com/darseen/velrod/apps/server/internal/database"
+	"github.com/velrod-dev/velrod/apps/server/internal/database"
 )
 
 func newMigrateCmd() *cobra.Command {

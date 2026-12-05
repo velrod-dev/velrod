@@ -98,11 +98,12 @@ func TestChecks(t *testing.T) {
 		}, Failed, "this server runs Fedora Linux 43"},
 		{"no systemd", "os", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.systemd = false }, Failed, "systemd"},
 		{"no glibc", "os", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.glibc = "" }, Failed, "glibc"},
-		{"release without Docker packages", "os", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
-			f.osCodename, f.osName = "bullseye", "Debian GNU/Linux 11 (bullseye)"
-		}, Failed, "not for Debian GNU/Linux 11"},
-		{"CRI-O doesn't need Docker's repository", "os", func(c *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
-			c.ContainerRuntime, f.osCodename = clusters.RuntimeCRIO, "bullseye"
+		{"glibc older than containerd's", "os", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.osCodename, f.osName, f.glibc = "bullseye", "Debian GNU/Linux 11 (bullseye)", "glibc 2.31"
+		}, Failed, "need glibc 2.34 or newer, and this server has glibc 2.31."},
+		{"glibc 2.34 exactly", "os", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) { f.glibc = "glibc 2.34" }, Passed, ""},
+		{"CRI-O doesn't need containerd's glibc", "os", func(c *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			c.ContainerRuntime, f.glibc = clusters.RuntimeCRIO, "glibc 2.31"
 		}, Passed, ""},
 		{"Ubuntu derivative", "os", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.osID, f.osLike, f.osCodename = "linuxmint", "ubuntu debian", "noble"
@@ -183,16 +184,16 @@ func TestChecks(t *testing.T) {
 		}, Passed, "installed already"},
 		{"distribution's Docker", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.packages["docker.io"] = "26.1.5+dfsg1-9"
-		}, Failed, "would remove Docker"},
+		}, Failed, "The distribution's Docker, docker.io 26.1.5+dfsg1-9, is installed. Velrod installs containerd and runc from their projects' releases, and removing Docker's would remove Docker"},
+		{"Docker Engine", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.packages["docker-ce"], f.packages["containerd.io"] = "5:29.1.2-1~debian.13~trixie", "2.4.2-4~debian.13~trixie"
+		}, Failed, "Docker Engine, docker-ce 5:29.1.2-1~debian.13~trixie, is installed."},
 		{"distribution's containerd", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.packages["containerd"], f.packages["runc"] = "1.7.24~ds1-6", "1.1.15+ds1-2"
-		}, Warning, "Setup removes containerd 1.7.24~ds1-6 and runc 1.1.15+ds1-2"},
-		{"containerd 1 from Docker", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
-			f.packages["containerd.io"] = "1.7.28-1~debian.12~bookworm"
-		}, Warning, "upgrades it to containerd 2"},
-		{"containerd 2 from Docker", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
-			f.packages["containerd.io"] = "2.1.4-1~debian.13~trixie"
-		}, Passed, ""},
+		}, Warning, "Setup removes containerd 1.7.24~ds1-6 and runc 1.1.15+ds1-2, and installs containerd and runc from their projects' releases instead."},
+		{"Docker's containerd", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.packages["containerd.io"] = "2.4.2-4~debian.13~trixie"
+		}, Warning, "Setup removes containerd.io 2.4.2-4~debian.13~trixie,"},
 		{"CRI-O beside containerd", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.sockets = []string{"/var/run/crio/crio.sock"}
 		}, Warning, "CRI-O is installed too"},

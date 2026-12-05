@@ -88,24 +88,24 @@ func (n node) checkMachine() Result {
 	return result(id, title, Passed, "A virtual or physical machine, not a container.")
 }
 
-// Releases Docker's apt repository, where containerd 2 comes from, has packages for (docs.docker.com, checked 2026-12-04)
-var dockerReleases = map[string][]string{
-	"debian": {"bookworm", "trixie"},
-	"ubuntu": {"jammy", "noble", "resolute", "stonking"},
-}
+// containerd's release binaries, all but its shim, need glibc 2.34 or newer (2.4.3's, checked 2026-12-05)
+const containerdGlibc = "2.34"
 
-const dockerReleaseNames = "Debian 12 and 13, and Ubuntu 22.04, 24.04, 26.04 and 26.10"
-
-// osFamily is debian or ubuntu for those and the distributions based on them.
-func (f facts) osFamily() string {
-	like := strings.Fields(f.osLike)
-	switch {
-	case f.osID == "ubuntu" || slices.Contains(like, "ubuntu"):
-		return "ubuntu"
-	case f.osID == "debian" || slices.Contains(like, "debian"):
-		return "debian"
+// olderGlibc reports whether glibc, as getconf GNU_LIBC_VERSION says it, like "glibc 2.31", is older than version.
+func olderGlibc(glibc, version string) bool {
+	have := strings.Split(strings.TrimPrefix(glibc, "glibc "), ".")
+	want := strings.Split(version, ".")
+	for i := range 2 {
+		var h, w int
+		if i < len(have) {
+			h, _ = strconv.Atoi(have[i])
+		}
+		w, _ = strconv.Atoi(want[i])
+		if h != w {
+			return h < w
+		}
 	}
-	return ""
+	return false
 }
 
 func (n node) checkOS() Result {
@@ -121,10 +121,9 @@ func (n node) checkOS() Result {
 	if n.f.glibc == "" {
 		problems = append(problems, "kubeadm needs glibc, the GNU C library, which this server doesn't have.")
 	}
-	if n.f.apt && n.cluster.ContainerRuntime == clusters.RuntimeContainerd &&
-		!slices.Contains(dockerReleases[n.f.osFamily()], n.f.osCodename) {
-		problems = append(problems, fmt.Sprintf("Velrod installs containerd 2 from Docker's repository, which has packages for %s, but not for %s.",
-			dockerReleaseNames, name))
+	if n.cluster.ContainerRuntime == clusters.RuntimeContainerd && n.f.glibc != "" && olderGlibc(n.f.glibc, containerdGlibc) {
+		problems = append(problems, fmt.Sprintf("Velrod installs containerd from its project's releases, which need glibc %s or newer, and this server has %s. "+
+			"Debian 12, Ubuntu 22.04 and the releases after them have it.", containerdGlibc, n.f.glibc))
 	}
 	if len(problems) > 0 {
 		return result(id, title, Failed, "%s", strings.Join(problems, " "))
@@ -435,33 +434,26 @@ func (n node) checkExistingKubernetes() Result {
 	return result(id, title, Passed, "None found.")
 }
 
-var majorVersion = regexp.MustCompile(`^(?:\d+:)?(\d+)\.`)
-
 func (n node) checkRuntime() Result {
 	const id, title = "runtime", "Container runtime"
 	f := n.f
 	var warnings []string
 	if n.cluster.ContainerRuntime == clusters.RuntimeContainerd {
-		if _, ok := f.packages["docker.io"]; ok {
-			return result(id, title, Failed, "The distribution's Docker package, docker.io, is installed. It conflicts with containerd 2 from Docker's repository, which Velrod installs, "+
-				"and replacing it would remove Docker. Remove docker.io, or use another server.")
-		}
-		var distro []string
-		for _, pkg := range []string{"containerd", "runc", "podman-docker"} {
+		for _, docker := range [][2]string{{"docker.io", "The distribution's Docker"}, {"docker-ce", "Docker Engine"}} {
+			pkg, what := docker[0], docker[1]
 			if version, ok := f.packages[pkg]; ok {
-				distro = append(distro, pkg+" "+version)
+				return result(id, title, Failed, "%s, %s %s, is installed. Velrod installs containerd and runc from their projects' releases, and removing Docker's "+
+					"would remove Docker with them. Remove Docker, or use another server.", what, pkg, version)
 			}
 		}
-		if len(distro) > 0 {
-			warnings = append(warnings, fmt.Sprintf("Setup removes %s, which conflict with containerd 2 from Docker's repository, as Docker's install guide says.", joinAnd(distro)))
-		}
-		if version, ok := f.packages["containerd.io"]; ok {
-			if m := majorVersion.FindStringSubmatch(version); m != nil && m[1] == "1" {
-				warnings = append(warnings, fmt.Sprintf("containerd.io %s is installed, and setup upgrades it to containerd 2.", version))
+		var packaged []string
+		for _, pkg := range []string{"containerd", "containerd.io", "runc"} {
+			if version, ok := f.packages[pkg]; ok {
+				packaged = append(packaged, pkg+" "+version)
 			}
 		}
-		if _, ok := f.packages["docker-ce"]; ok {
-			warnings = append(warnings, "Docker Engine is installed. Kubernetes will share its containerd, and Docker's containers keep running beside the cluster's.")
+		if len(packaged) > 0 {
+			warnings = append(warnings, fmt.Sprintf("Setup removes %s, and installs containerd and runc from their projects' releases instead.", joinAnd(packaged)))
 		}
 		if slices.Contains(f.sockets, "/var/run/crio/crio.sock") {
 			warnings = append(warnings, "CRI-O is installed too. Setup points kubeadm and the kubelet at containerd.")
@@ -621,11 +613,13 @@ type download struct {
 
 // downloads are the hosts setup fetches packages and images from, on port 443
 func downloads(c clusters.Cluster) []download {
-	list := []download{{"pkgs.k8s.io", "the Kubernetes packages"}, {"registry.k8s.io", "the Kubernetes images"}, {"github.com", "the CNI plugins"}}
+	list := []download{{"pkgs.k8s.io", "the Kubernetes packages and the CNI plugins"}, {"registry.k8s.io", "the Kubernetes images"}}
 	if c.ContainerRuntime == clusters.RuntimeCRIO {
 		list = append(list, download{"download.opensuse.org", "CRI-O"})
 	} else {
-		list = append(list, download{"download.docker.com", "containerd"})
+		// GitHub sends release downloads to the second
+		list = append(list, download{"github.com", "containerd and runc"}, download{"release-assets.githubusercontent.com", "containerd's and runc's downloads"},
+			download{"raw.githubusercontent.com", "containerd's systemd unit"})
 	}
 	if c.CNI == clusters.CNICilium {
 		list = append(list, download{"quay.io", "Cilium"})

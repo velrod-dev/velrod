@@ -93,8 +93,8 @@ func TestGetLatestSetup(t *testing.T) {
 	run := setup.Run{ID: uuid.New(), ClusterID: clusterID, Status: setup.RunFailed, Error: "Setup failed on w.", CreatedAt: started, StartedAt: started,
 		FinishedAt: started.Add(time.Second),
 		Nodes: []setup.NodeStages{{NodeID: nodeID, Stages: []setup.Stage{{
-			ID: setup.StageRuntime, Title: "Container runtime", Status: setup.StageFailed, Error: "Apt failed.", StartedAt: started,
-			Changes: []setup.Change{{Kind: setup.ChangePackage, Name: "containerd.io", Value: "2.4.2-4", Previous: "1.7.28-1"}},
+			ID: setup.StagePackages, Title: "Packages", Status: setup.StageFailed, Error: "Apt failed.", StartedAt: started,
+			Changes: []setup.Change{{Kind: setup.ChangePackage, Name: "cri-o", Value: "1.37.0-1.1", Previous: "1.36.2-1.1"}},
 		}}}},
 	}
 	store := &fakeClusters{list: []clusters.Cluster{{ID: clusterID}, {ID: uuid.New()}}}
@@ -107,7 +107,7 @@ func TestGetLatestSetup(t *testing.T) {
 	// Changes say what they did, and times are in UTC; a stage not finished has no finish time
 	body := rec.Body.String()
 	for _, want := range []string{`"error":"Setup failed on w."`, `"startedAt":"2026-12-03T22:00:00Z"`,
-		`"stages":[{"changes":[{"kind":"package","summary":"Upgraded containerd.io to 2.4.2-4, from 1.7.28-1."}],"error":"Apt failed.","stage":"runtime","startedAt":"2026-12-03T22:00:00Z","status":"failed","title":"Container runtime"}]`} {
+		`"stages":[{"changes":[{"kind":"package","summary":"Upgraded cri-o to 1.37.0-1.1, from 1.36.2-1.1."}],"error":"Apt failed.","stage":"packages","startedAt":"2026-12-03T22:00:00Z","status":"failed","title":"Packages"}]`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %s:\n%s", want, body)
 		}
@@ -129,7 +129,7 @@ func TestStreamSetupLogs(t *testing.T) {
 	at := time.Date(2026, 12, 4, 1, 2, 3, 0, time.UTC)
 	store := &fakeSetups{status: setup.RunDone, lines: []runlog.Line{
 		{ID: 1, Time: at, Level: runlog.Info, Message: "Setting up cp."},
-		{ID: 2, NodeID: nodeID, Time: at, Level: runlog.Success, Message: "Container runtime: ready, with nothing to change."},
+		{ID: 2, NodeID: nodeID, Time: at, Level: runlog.Success, Message: "Packages: ready, with nothing to change."},
 	}}
 	srv := httptest.NewServer(handler(Stores{Setups: store}))
 	defer srv.Close()
@@ -148,7 +148,7 @@ func TestStreamSetupLogs(t *testing.T) {
 	}
 	want := []string{
 		`1 log {"id":1,"level":"info","message":"Setting up cp.","time":"2026-12-04T01:02:03Z"}`,
-		`2 log {"id":2,"level":"success","message":"Container runtime: ready, with nothing to change.","nodeId":"` + nodeID.String() + `","time":"2026-12-04T01:02:03Z"}`,
+		`2 log {"id":2,"level":"success","message":"Packages: ready, with nothing to change.","nodeId":"` + nodeID.String() + `","time":"2026-12-04T01:02:03Z"}`,
 		` status {"status":"done"}`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {

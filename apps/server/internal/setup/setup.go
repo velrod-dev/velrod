@@ -5,6 +5,7 @@ package setup
 
 import (
 	"fmt"
+	"path"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,12 +33,12 @@ const (
 )
 
 // Stages, in the order each node goes through them.
-const StageRuntime = "runtime"
+const StagePackages = "packages"
 
-var stageTitles = map[string]string{StageRuntime: "Container runtime"}
+var stageTitles = map[string]string{StagePackages: "Packages"}
 
 // stages is every stage a node goes through, in order.
-var stages = []string{StageRuntime}
+var stages = []string{StagePackages}
 
 // Run is one pass of setup over a cluster's nodes.
 type Run struct {
@@ -75,8 +76,11 @@ type Change struct {
 	Kind ChangeKind `json:"kind"`
 	// Path is the file a file change wrote
 	Path string `json:"path,omitempty"`
-	// Backup is where a file change kept the file it replaced; empty when it created the file
+	// Backup is where a file change kept the file it replaced, empty when it created the file; for a release, what's
+	// after the names of the files it replaced, where it kept them
 	Backup string `json:"backup,omitempty"`
+	// Files are the files a release installed
+	Files []string `json:"files,omitempty"`
 	// Name is the package or service changed
 	Name string `json:"name,omitempty"`
 	// Value is the version a package change installed, and Previous the version before, or a service's state before
@@ -94,6 +98,11 @@ const (
 	ChangePackage ChangeKind = "package"
 	// ChangePackageRemoved removed a package, at version Previous; undoing it installs that version again
 	ChangePackageRemoved ChangeKind = "package-removed"
+	// ChangePackageHeld held a package at version Value, so upgrades leave it; undoing it releases the hold
+	ChangePackageHeld ChangeKind = "package-held"
+	// ChangeRelease installed Name's release Value from its project, as Files, replacing Previous if there was one;
+	// undoing it removes them, or puts back the ones kept with Backup after their names
+	ChangeRelease ChangeKind = "release"
 	// ChangeService enabled a service at boot, which was Previous before, as systemctl is-enabled says; undoing it disables it
 	ChangeService ChangeKind = "service"
 )
@@ -113,8 +122,36 @@ func (c Change) Summary() string {
 		return fmt.Sprintf("Installed %s %s.", c.Name, c.Value)
 	case ChangePackageRemoved:
 		return fmt.Sprintf("Removed %s %s.", c.Name, c.Previous)
+	case ChangePackageHeld:
+		return fmt.Sprintf("Held %s at %s, so upgrades leave it.", c.Name, c.Value)
+	case ChangeRelease:
+		what := fmt.Sprintf("Installed %s %s", c.Name, c.Value)
+		if c.Previous != "" {
+			what = fmt.Sprintf("Upgraded %s to %s, from %s,", c.Name, c.Value, c.Previous)
+		}
+		summary := fmt.Sprintf("%s from its release on GitHub, as %s.", what, filesList(c.Files))
+		if c.Backup != "" {
+			summary += fmt.Sprintf(" The files it replaced are kept with %s after their names.", c.Backup)
+		}
+		return summary
 	case ChangeService:
-		return fmt.Sprintf("Turned %s on, now and at boot.", c.Name)
+		return fmt.Sprintf("Turned %s on at boot.", c.Name)
 	}
 	return string(c.Kind)
+}
+
+// filesList names files, as "/usr/local/bin/a, b and c" when they share a directory.
+func filesList(files []string) string {
+	if len(files) < 2 {
+		return joinAnd(files)
+	}
+	dir := path.Dir(files[0])
+	names := make([]string, len(files))
+	for i, f := range files {
+		if path.Dir(f) != dir {
+			return joinAnd(files)
+		}
+		names[i] = path.Base(f)
+	}
+	return dir + "/" + joinAnd(names)
 }

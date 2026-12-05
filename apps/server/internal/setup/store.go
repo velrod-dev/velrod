@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -148,7 +149,8 @@ func (s *Store) withStages(ctx context.Context, run Run) (Run, error) {
 	var st Stage
 	var started, finished *time.Time
 	_, err := pgx.ForEachRow(rows, []any{&nodeID, &st.ID, &st.Status, &st.Error, &started, &finished, &st.Changes}, func() error {
-		st.Title, st.StartedAt, st.FinishedAt = stageTitles[st.ID], deref(started), deref(finished)
+		// A stage no longer run, as in a setup from before it was renamed, goes by its ID
+		st.Title, st.StartedAt, st.FinishedAt = cmp.Or(stageTitles[st.ID], st.ID), deref(started), deref(finished)
 		if len(run.Nodes) == 0 || run.Nodes[len(run.Nodes)-1].NodeID != nodeID {
 			run.Nodes = append(run.Nodes, NodeStages{NodeID: nodeID})
 		}

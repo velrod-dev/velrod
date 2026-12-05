@@ -61,8 +61,8 @@ func NewWorker(store *Store, clusters ClusterGetter, keys SignerSource) *Worker 
 
 func runStage(ctx context.Context, n *node, c clusters.Cluster, runID uuid.UUID, stage string) ([]Change, error) {
 	switch stage {
-	case StageRuntime:
-		return installRuntime(ctx, n, c, runID)
+	case StagePackages:
+		return installPackages(ctx, n, c, runID)
 	}
 	return nil, fmt.Errorf("unknown stage %q", stage)
 }

@@ -165,7 +165,9 @@ func (e PrecheckStatus) Valid() bool {
 const (
 	File           SetupChangeKind = "file"
 	Package        SetupChangeKind = "package"
+	PackageHeld    SetupChangeKind = "package-held"
 	PackageRemoved SetupChangeKind = "package-removed"
+	Release        SetupChangeKind = "release"
 	Service        SetupChangeKind = "service"
 )
 
@@ -176,7 +178,11 @@ func (e SetupChangeKind) Valid() bool {
 		return true
 	case Package:
 		return true
+	case PackageHeld:
+		return true
 	case PackageRemoved:
+		return true
+	case Release:
 		return true
 	case Service:
 		return true
@@ -558,16 +564,16 @@ type SSHUser = string
 
 // SetupChange defines model for SetupChange.
 type SetupChange struct {
-	// Kind A file created or replaced, a package installed, upgraded or removed, or a service turned on.
+	// Kind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, or a service turned on at boot.
 	Kind SetupChangeKind `json:"kind"`
 
 	// Summary What the change did, in a sentence.
 	//
-	// Examples: Installed containerd.io 2.4.2-4~debian.13~trixie.
+	// Examples: Installed kubelet 1.37.3-1.1.
 	Summary string `json:"summary"`
 }
 
-// SetupChangeKind A file created or replaced, a package installed, upgraded or removed, or a service turned on.
+// SetupChangeKind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, or a service turned on at boot.
 type SetupChangeKind string
 
 // SetupNode defines model for SetupNode.
@@ -610,12 +616,12 @@ type SetupStage struct {
 
 	// Stage Identifies the stage.
 	//
-	// Examples: runtime
+	// Examples: packages
 	Stage     string           `json:"stage"`
 	StartedAt *time.Time       `json:"startedAt,omitempty"`
 	Status    SetupStageStatus `json:"status"`
 
-	// Title Examples: Container runtime
+	// Title Examples: Packages
 	Title string `json:"title"`
 }
 

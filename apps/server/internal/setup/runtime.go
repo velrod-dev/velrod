@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -16,35 +17,47 @@ import (
 )
 
 const (
-	// Docker's apt repository, where containerd 2 comes from (docs.docker.com/engine/install, checked 2026-12-04)
-	dockerKey     = "/etc/apt/keyrings/docker.asc"
-	dockerSources = "/etc/apt/sources.list.d/docker.sources"
-	// The CRI-O project's apt repository (github.com/cri-o/packaging, checked 2026-12-04). Its key is kept armored, as
-	// Docker's is, which apt reads by the .asc name, so the node needs no gpg to unpack it
+	// The CRI-O project's apt repository (github.com/cri-o/packaging, checked 2026-12-04). Its key is kept armored,
+	// which apt reads by the .asc name, so the node needs no gpg to unpack it
 	crioKey     = "/etc/apt/keyrings/cri-o-apt-keyring.asc"
 	crioSources = "/etc/apt/sources.list.d/cri-o.list"
 
+	// Where containerd's getting-started guide puts the release binaries and the systemd unit
+	// (github.com/containerd/containerd/blob/main/docs/getting-started.md, checked 2026-12-05)
+	containerdBin    = "/usr/local/bin/containerd"
+	containerdUnit   = "/usr/local/lib/systemd/system/containerd.service"
 	containerdConfig = "/etc/containerd/config.toml"
+	runcBin          = "/usr/local/sbin/runc"
 
 	// apt-get without questions: it keeps config files changed on the server, and waits for another apt to finish
 	aptGet = "DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
 )
 
-// The distribution's packages that conflict with containerd 2 from Docker's repository, as Docker's install guide
-// lists them; Ubuntu also has docker-compose-v2
-var dockerConflicts = []string{"docker.io", "docker-compose", "docker-compose-v2", "docker-doc", "docker-buildx", "podman-docker", "containerd", "runc"}
+// The packages that would put a second containerd or runc beside the ones from their projects' releases: the
+// distribution's, and Docker's containerd.io
+var containerdConflicts = []string{"containerd", "containerd.io", "runc"}
 
-// installRuntime installs the cluster's container runtime from its project's apt repository, and sets it up for the
-// kubelet: with its CRI service on, and the systemd cgroup driver. It returns what it changed, including on failure.
-func installRuntime(ctx context.Context, n *node, c clusters.Cluster, runID uuid.UUID) ([]Change, error) {
+// Docker's packages, which need one of those: removing it would remove Docker, so the checks stop setup first
+var dockerEngines = []string{"docker.io", "docker-ce"}
+
+// installPackages installs what kubeadm needs on the node: the cluster's container runtime, set up for the kubelet,
+// then kubelet, kubeadm and kubectl. It returns what it changed, including on failure.
+func installPackages(ctx context.Context, n *node, c clusters.Cluster, runID uuid.UUID) ([]Change, error) {
 	s := &stageChanges{node: n, suffix: ".velrod-" + runID.String()[:8]}
-	var err error
-	if c.ContainerRuntime == clusters.RuntimeCRIO {
-		err = s.installCRIO(ctx, c.KubernetesVersion)
-	} else {
-		err = s.installContainerd(ctx)
+	err := s.installRuntime(ctx, c)
+	if err == nil {
+		err = s.installKubernetes(ctx, c.KubernetesVersion)
 	}
 	return s.changes, err
+}
+
+// installRuntime installs the cluster's container runtime and sets it up for the kubelet: with its CRI service on, and
+// the systemd cgroup driver.
+func (s *stageChanges) installRuntime(ctx context.Context, c clusters.Cluster) error {
+	if c.ContainerRuntime == clusters.RuntimeCRIO {
+		return s.installCRIO(ctx, c.KubernetesVersion)
+	}
+	return s.installContainerd(ctx)
 }
 
 // stageChanges runs a stage's steps on a node and keeps what they change.
@@ -109,23 +122,16 @@ func (n *node) packages(ctx context.Context) (map[string]string, error) {
 	return installed, nil
 }
 
-// release reads the distribution, debian or ubuntu, as Docker's repository names them, its codename, and the
-// package architecture.
-func (n *node) release(ctx context.Context) (distro, codename, arch string, err error) {
-	out, _, err := n.read(ctx, `. /etc/os-release && echo "$ID|$ID_LIKE|${UBUNTU_CODENAME:-$VERSION_CODENAME}" && dpkg --print-architecture`)
+// arch reads the node's package architecture, like amd64, which is what containerd and runc name their binaries by.
+func (n *node) arch(ctx context.Context) (string, error) {
+	out, ok, err := n.read(ctx, "dpkg --print-architecture")
 	if err != nil {
-		return "", "", "", err
+		return "", err
 	}
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	fields := strings.Split(lines[0], "|")
-	if len(lines) != 2 || len(fields) != 3 {
-		return "", "", "", fmt.Errorf("couldn't read the distribution from %q", out)
+	if !ok || strings.TrimSpace(out) == "" {
+		return "", errors.New("couldn't read the server's architecture")
 	}
-	distro = "debian"
-	if fields[0] == "ubuntu" || slices.Contains(strings.Fields(fields[1]), "ubuntu") {
-		distro = "ubuntu"
-	}
-	return distro, fields[2], strings.TrimSpace(lines[1]), nil
+	return strings.TrimSpace(out), nil
 }
 
 // ensure installs those of names that aren't installed.
@@ -162,7 +168,7 @@ func (s *stageChanges) fetch(ctx context.Context, url string) (string, error) {
 	return out, nil
 }
 
-// enable turns service on, now and at boot, recording it unless it was enabled already.
+// enable turns service on at boot, recording it unless it was enabled already.
 func (s *stageChanges) enable(ctx context.Context, service string) error {
 	state, _, err := s.read(ctx, "systemctl is-enabled "+service)
 	if err != nil {
@@ -179,72 +185,87 @@ func (s *stageChanges) enable(ctx context.Context, service string) error {
 	return nil
 }
 
+// installContainerd installs containerd's and runc's latest releases from their projects, as containerd's getting-started
+// guide does, and sets containerd up for the kubelet. The CNI plugins the guide also installs come with the kubelet's
+// package, in the stage after.
 func (s *stageChanges) installContainerd(ctx context.Context) error {
 	installed, err := s.packages(ctx)
 	if err != nil {
 		return err
 	}
+	for _, name := range dockerEngines {
+		if _, ok := installed[name]; ok {
+			return fmt.Errorf("%s is installed, and removing its containerd would remove Docker with it; remove %s, then check the node again", name, name)
+		}
+	}
 	var conflicts []string
-	for _, name := range dockerConflicts {
+	for _, name := range containerdConflicts {
 		if _, ok := installed[name]; ok {
 			conflicts = append(conflicts, name)
 		}
 	}
 	if len(conflicts) > 0 {
-		s.log(runlog.Info, fmt.Sprintf("Removing %s, which conflict with containerd 2 from Docker's repository.", joinAnd(conflicts)))
+		s.log(runlog.Info, fmt.Sprintf("Removing %s, which would put a second containerd or runc beside the ones from their projects' releases.", joinAnd(conflicts)))
 		if err := s.apt(ctx, "remove "+strings.Join(conflicts, " ")); err != nil {
 			return err
 		}
 	}
-
-	// A server with Docker Engine has the repository already, and adding it twice makes apt fail
-	if _, configured, err := s.read(ctx, "grep -rqs download.docker.com /etc/apt/sources.list /etc/apt/sources.list.d"); err != nil {
-		return err
-	} else if configured {
-		s.log(runlog.Info, "Docker's apt repository is set up already.")
-	} else {
-		distro, codename, arch, err := s.release(ctx)
-		if err != nil {
-			return err
-		}
-		if err := s.ensure(ctx, "ca-certificates", "curl"); err != nil {
-			return err
-		}
-		s.log(runlog.Info, "Adding Docker's apt repository.")
-		key, err := s.fetch(ctx, "https://download.docker.com/linux/"+distro+"/gpg")
-		if err != nil {
-			return err
-		}
-		if err := s.change(ctx, "install -m 0755 -d /etc/apt/keyrings", ""); err != nil {
-			return err
-		}
-		if err := s.write(ctx, dockerKey, key, false); err != nil {
-			return err
-		}
-		sources := fmt.Sprintf("Types: deb\nURIs: https://download.docker.com/linux/%s\nSuites: %s\nComponents: stable\nArchitectures: %s\nSigned-By: %s\n",
-			distro, codename, arch, dockerKey)
-		if err := s.write(ctx, dockerSources, sources, true); err != nil {
-			return err
-		}
-	}
-	s.log(runlog.Info, "Installing containerd 2.")
-	if err := s.change(ctx, aptGet+" update", ""); err != nil {
+	arch, err := s.arch(ctx)
+	if err != nil {
 		return err
 	}
-	if err := s.apt(ctx, "install containerd.io"); err != nil {
+	if arch != "amd64" && arch != "arm64" {
+		return fmt.Errorf("containerd and runc publish binaries for amd64 and arm64, and this server is %s", arch)
+	}
+	if err := s.ensure(ctx, "ca-certificates", "curl"); err != nil {
 		return err
 	}
 
-	// Docker's package turns the CRI service off; containerd's own default has it on, so the config starts from that
+	// The downloads go in a directory named for the run, removed however the stage ends
+	dir := "/var/tmp/" + strings.TrimPrefix(s.suffix, ".")
+	if err := s.change(ctx, "install -d -m 0700 "+shellQuote(dir), ""); err != nil {
+		return err
+	}
+	defer func() { _ = s.change(context.WithoutCancel(ctx), "rm -rf "+shellQuote(dir), "") }()
+
+	before := len(s.changes)
+	version, err := s.installContainerdRelease(ctx, dir, arch)
+	if err != nil {
+		return err
+	}
+	if err := s.installRunc(ctx, dir, arch); err != nil {
+		return err
+	}
+
+	// The unit from the same release, which the guide takes from containerd's repository
+	unit, ok, err := s.read(ctx, "curl -fsSL --retry 3 "+shellQuote("https://raw.githubusercontent.com/containerd/containerd/v"+version+"/containerd.service"))
+	if err != nil {
+		return err
+	}
+	if !ok || !strings.Contains(unit, "ExecStart="+containerdBin) {
+		return fmt.Errorf("couldn't download containerd %s's systemd unit", version)
+	}
+	if err := s.change(ctx, "install -d -m 0755 "+path.Dir(containerdUnit)+" "+path.Dir(containerdConfig), ""); err != nil {
+		return err
+	}
+	unitChanges := len(s.changes)
+	if err := s.write(ctx, containerdUnit, unit, false); err != nil {
+		return err
+	}
+	if len(s.changes) > unitChanges {
+		if err := s.change(ctx, "systemctl daemon-reload", ""); err != nil {
+			return err
+		}
+	}
+
 	s.log(runlog.Info, "Setting containerd up for the kubelet: its CRI service on, with the systemd cgroup driver.")
-	def, ok, err := s.read(ctx, "containerd config default")
+	def, ok, err := s.read(ctx, containerdBin+" config default")
 	if err != nil {
 		return err
 	}
 	if !ok || strings.Count(def, "SystemdCgroup = false") != 1 {
 		return errors.New("containerd's default config has no SystemdCgroup setting to turn on")
 	}
-	before := len(s.changes)
 	if err := s.write(ctx, containerdConfig, strings.Replace(def, "SystemdCgroup = false", "SystemdCgroup = true", 1), false); err != nil {
 		return err
 	}
@@ -262,19 +283,174 @@ func (s *stageChanges) installContainerd(ctx context.Context) error {
 	}
 
 	// What the kubelet relies on, read back from containerd rather than assumed
-	plugins, _, err := s.read(ctx, `ctr plugins ls | awk '$1 == "io.containerd.grpc.v1" && $2 == "cri" { print $NF }'`)
+	if running, err := s.installedVersion(ctx, containerdBin+" --version"); err != nil {
+		return err
+	} else if running != version {
+		return fmt.Errorf("containerd should be at %s after installing it, but reports %q", version, running)
+	}
+	plugins, _, err := s.read(ctx, `/usr/local/bin/ctr plugins ls | awk '$1 == "io.containerd.grpc.v1" && $2 == "cri" { print $NF }'`)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(plugins) != "ok" {
 		return errors.New("containerd's CRI service isn't running after the restart; journalctl -u containerd says why")
 	}
-	if dump, _, err := s.read(ctx, "containerd config dump"); err != nil {
+	if dump, _, err := s.read(ctx, containerdBin+" config dump"); err != nil {
 		return err
 	} else if !strings.Contains(dump, "SystemdCgroup = true") {
 		return errors.New("containerd doesn't use the systemd cgroup driver after the restart")
 	}
 	return nil
+}
+
+// installContainerdRelease installs containerd's latest release under /usr/local, unless it's there already, and returns
+// its version.
+func (s *stageChanges) installContainerdRelease(ctx context.Context, dir, arch string) (string, error) {
+	latest, err := s.latestRelease(ctx, "containerd/containerd")
+	if err != nil {
+		return "", err
+	}
+	// The kubelet needs containerd 2.0 or newer
+	if major, _, _ := strings.Cut(latest, "."); major == "0" || major == "1" {
+		return "", fmt.Errorf("containerd's latest release is %s, and the kubelet needs 2.0 or newer", latest)
+	}
+	current, err := s.installedVersion(ctx, containerdBin+" --version")
+	if err != nil {
+		return "", err
+	}
+	if current == latest {
+		s.log(runlog.Info, fmt.Sprintf("containerd %s, its latest release, is installed already.", latest))
+		return latest, nil
+	}
+	s.log(runlog.Info, fmt.Sprintf("Installing containerd %s, its latest release.", latest))
+	name := fmt.Sprintf("containerd-%s-linux-%s.tar.gz", latest, arch)
+	url := fmt.Sprintf("https://github.com/containerd/containerd/releases/download/v%s/%s", latest, name)
+	archive, err := s.download(ctx, dir, url)
+	if err != nil {
+		return "", err
+	}
+	if _, err := s.download(ctx, dir, url+".sha256sum"); err != nil {
+		return "", err
+	}
+	if err := s.change(ctx, "cd "+shellQuote(dir)+" && sha256sum -c --strict "+shellQuote(name+".sha256sum"), ""); err != nil {
+		return "", err
+	}
+	list, ok, err := s.read(ctx, "tar -tzf "+shellQuote(archive))
+	if err != nil {
+		return "", err
+	}
+	var files []string
+	for _, entry := range strings.Fields(list) {
+		if !strings.HasSuffix(entry, "/") {
+			files = append(files, "/usr/local/"+strings.TrimPrefix(entry, "./"))
+		}
+	}
+	if !ok || len(files) == 0 {
+		return "", fmt.Errorf("couldn't read what %s holds", name)
+	}
+	return latest, s.installRelease(ctx, Change{Kind: ChangeRelease, Name: "containerd", Value: latest, Previous: current, Files: files},
+		"tar Cxzvf /usr/local "+shellQuote(archive))
+}
+
+// installRunc installs runc's latest release as /usr/local/sbin/runc, unless it's there already.
+func (s *stageChanges) installRunc(ctx context.Context, dir, arch string) error {
+	latest, err := s.latestRelease(ctx, "opencontainers/runc")
+	if err != nil {
+		return err
+	}
+	current, err := s.installedVersion(ctx, runcBin+" --version")
+	if err != nil {
+		return err
+	}
+	if current == latest {
+		s.log(runlog.Info, fmt.Sprintf("runc %s, its latest release, is installed already.", latest))
+		return nil
+	}
+	s.log(runlog.Info, fmt.Sprintf("Installing runc %s, its latest release.", latest))
+	url := "https://github.com/opencontainers/runc/releases/download/v" + latest + "/"
+	binary, err := s.download(ctx, dir, url+"runc."+arch)
+	if err != nil {
+		return err
+	}
+	if _, err := s.download(ctx, dir, url+"runc.sha256sum"); err != nil {
+		return err
+	}
+	// The sums file is signed, and has every architecture's: the line for this one is the one checked
+	if err := s.change(ctx, "cd "+shellQuote(dir)+" && grep "+shellQuote(" runc."+arch+"$")+" runc.sha256sum | sha256sum -c --strict -", ""); err != nil {
+		return err
+	}
+	return s.installRelease(ctx, Change{Kind: ChangeRelease, Name: "runc", Value: latest, Previous: current, Files: []string{runcBin}},
+		"install -m 755 "+shellQuote(binary)+" "+runcBin)
+}
+
+// installRelease runs install, which puts change's files in place, keeping those it replaces, and records change.
+func (s *stageChanges) installRelease(ctx context.Context, change Change, install string) error {
+	quoted := make([]string, len(change.Files))
+	for i, f := range change.Files {
+		quoted[i] = shellQuote(f)
+	}
+	existing, _, err := s.read(ctx, "for f in "+strings.Join(quoted, " ")+`; do if [ -e "$f" ]; then echo "$f"; fi; done`)
+	if err != nil {
+		return err
+	}
+	for _, f := range strings.Fields(existing) {
+		if err := s.change(ctx, "cp -p "+shellQuote(f)+" "+shellQuote(f+s.suffix), ""); err != nil {
+			return err
+		}
+		change.Backup = s.suffix
+	}
+	err = s.change(ctx, install, "")
+	// Put in place in part, it counts as changed, for undoing
+	s.changes = append(s.changes, change)
+	return err
+}
+
+// latestRelease reads the version of a GitHub project's latest release, without its v, from where github.com sends its
+// latest release page. Unlike GitHub's API, that doesn't limit nodes to 60 lookups an hour.
+func (s *stageChanges) latestRelease(ctx context.Context, repo string) (string, error) {
+	out, ok, err := s.read(ctx, "curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' "+shellQuote("https://github.com/"+repo+"/releases/latest"))
+	if err != nil {
+		return "", err
+	}
+	_, tag, found := strings.Cut(strings.TrimSpace(out), "/releases/tag/v")
+	if !ok || !found || releaseVersion(tag) != tag {
+		return "", fmt.Errorf("couldn't find %s's latest release on github.com", repo)
+	}
+	return tag, nil
+}
+
+// download downloads url into dir on the node, keeping its name, and returns where it put it.
+func (s *stageChanges) download(ctx context.Context, dir, url string) (string, error) {
+	file := dir + "/" + path.Base(url)
+	return file, s.change(ctx, "curl -fsSL --retry 3 -o "+shellQuote(file)+" "+shellQuote(url), "")
+}
+
+// installedVersion is the version a release's binary reports with cmd, without its v, or empty if it isn't there.
+func (s *stageChanges) installedVersion(ctx context.Context, cmd string) (string, error) {
+	out, ok, err := s.read(ctx, cmd)
+	if err != nil || !ok {
+		return "", err
+	}
+	for _, word := range strings.Fields(out) {
+		if v := releaseVersion(strings.TrimPrefix(word, "v")); v != "" {
+			return v, nil
+		}
+	}
+	return "", nil
+}
+
+// releaseVersion is word if it's a version like 2.4.3, or empty.
+func releaseVersion(word string) string {
+	parts := strings.Split(word, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	for _, p := range parts {
+		if p == "" || strings.Trim(p, "0123456789") != "" {
+			return ""
+		}
+	}
+	return word
 }
 
 func (s *stageChanges) installCRIO(ctx context.Context, kubernetesVersion string) error {

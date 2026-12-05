@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,7 +152,7 @@ func TestStartNeedsACleanCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	if run.Status != RunQueued || len(run.Nodes) != 2 || run.Nodes[0].NodeID != cp ||
-		!reflect.DeepEqual(run.Nodes[1].Stages, []Stage{{ID: StageRuntime, Title: "Container runtime", Status: StagePending, Changes: []Change{}}}) {
+		!reflect.DeepEqual(run.Nodes[1].Stages, []Stage{{ID: StagePackages, Title: "Packages", Status: StagePending, Changes: []Change{}}}) {
 		t.Errorf("Start = %+v, want each node's stages pending, control plane first", run)
 	}
 	var kind string
@@ -202,15 +203,26 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 		}
 		return machines[target.Address], nil
 	}
-	// The control plane's stage changes something; worker-1's fails after changing something
+	// A second stage, as the next ones will be, to see a node go through them in order
+	withStages(t, map[string]string{StagePackages: "Packages", "later": "Later"}, StagePackages, "later")
+	// The control plane's stages each change something; worker-1's first fails after changing something
+	cpChanges := map[string]Change{
+		StagePackages: {Kind: ChangePackage, Name: "kubeadm", Value: "1.37.3-1.1"},
+		"later":       {Kind: ChangePackageHeld, Name: "kubeadm", Value: "1.37.3-1.1"},
+	}
+	var mu sync.Mutex
+	var ran []string
 	w.stage = func(_ context.Context, n *node, _ clusters.Cluster, _ uuid.UUID, stage string) ([]Change, error) {
 		if !n.sudo {
 			t.Error("the node logs in as ops, so it needs sudo")
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		if n.s == machines[cp.Address] {
-			return []Change{{Kind: ChangePackage, Name: "containerd.io", Value: "2.4.2-4"}}, nil
+			ran = append(ran, stage)
+			return []Change{cpChanges[stage]}, nil
 		}
-		return []Change{{Kind: ChangeFile, Path: dockerSources}}, errors.New("apt-get install failed")
+		return []Change{{Kind: ChangeFile, Path: containerdUnit}}, errors.New("apt-get install failed")
 	}
 	next := work(t, pool, w)
 
@@ -228,18 +240,30 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 	if latest.ID != run.ID || latest.Status != RunFailed || latest.Error != "Setup failed on worker-1 and worker-2." || latest.FinishedAt.IsZero() {
 		t.Fatalf("Latest = %+v", latest)
 	}
-	got := map[uuid.UUID]Stage{}
+	got, later := map[uuid.UUID]Stage{}, map[uuid.UUID]Stage{}
 	for _, n := range latest.Nodes {
-		got[n.NodeID] = n.Stages[0]
+		got[n.NodeID], later[n.NodeID] = n.Stages[0], n.Stages[1]
 		if st := n.Stages[0]; st.StartedAt.IsZero() || st.FinishedAt.IsZero() {
 			t.Errorf("%s's stage has no times: %+v", n.NodeID, st)
 		}
 	}
-	if st := got[cp.ID]; st.Status != StageDone || st.Error != "" || !reflect.DeepEqual(st.Changes, []Change{{Kind: ChangePackage, Name: "containerd.io", Value: "2.4.2-4"}}) {
-		t.Errorf("control plane: %+v", st)
+	// The control plane goes through its stages in order
+	if !slices.Equal(ran, stages) {
+		t.Errorf("the control plane ran %v", ran)
+	}
+	for _, st := range []Stage{got[cp.ID], later[cp.ID]} {
+		if st.Status != StageDone || st.Error != "" || !reflect.DeepEqual(st.Changes, []Change{cpChanges[st.ID]}) {
+			t.Errorf("control plane: %+v", st)
+		}
+	}
+	// A node whose stage failed goes no further
+	for _, id := range []uuid.UUID{w1.ID, w2.ID} {
+		if st := later[id]; st.Status != StagePending || !st.StartedAt.IsZero() {
+			t.Errorf("%s's stage after the failed one: %+v", id, st)
+		}
 	}
 	// What a failed stage changed is kept, for undoing it
-	if st := got[w1.ID]; st.Status != StageFailed || st.Error != "Apt-get install failed." || len(st.Changes) != 1 || st.Changes[0].Path != dockerSources {
+	if st := got[w1.ID]; st.Status != StageFailed || st.Error != "Apt-get install failed." || len(st.Changes) != 1 || st.Changes[0].Path != containerdUnit {
 		t.Errorf("worker-1: %+v", st)
 	}
 	if st := got[w2.ID]; st.Status != StageFailed || !strings.HasPrefix(st.Error, "Velrod has no host key recorded for this server") || len(st.Changes) != 0 {
@@ -254,8 +278,9 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 	for _, l := range lines {
 		log = append(log, string(l.Level)+" "+l.Message)
 	}
-	for _, line := range []string{"info Setting up cp-1, worker-1 and worker-2.", "success Container runtime: ready, after 1 change.",
-		"info Installed containerd.io 2.4.2-4.", "error Container runtime: Apt-get install failed.", "error Setup failed on worker-1 and worker-2."} {
+	for _, line := range []string{"info Setting up cp-1, worker-1 and worker-2.", "success Packages: ready, after 1 change.",
+		"success Later: ready, after 1 change.", "info Held kubeadm at 1.37.3-1.1, so upgrades leave it.",
+		"info Installed kubeadm 1.37.3-1.1.", "error Packages: Apt-get install failed.", "error Setup failed on worker-1 and worker-2."} {
 		if !slices.Contains(log, line) {
 			t.Errorf("log lacks %q:\n%s", line, strings.Join(log, "\n"))
 		}
@@ -266,11 +291,19 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 
 	// A retry would take up only what's left: the workers' stages, not the control plane's
 	left, err := store.remaining(ctx, run.ID)
-	if err != nil || len(left) != 2 || len(left[cp.ID]) != 0 || !slices.Equal(left[w1.ID], []string{StageRuntime}) {
+	if err != nil || len(left) != 2 || len(left[cp.ID]) != 0 || !slices.Equal(left[w1.ID], stages) || !slices.Equal(left[w2.ID], stages) {
 		t.Errorf("remaining = %v, %v", left, err)
 	}
 	// Once it's over, the nodes can be checked again
 	if _, err := precheck.NewStore(pool, inserter).Start(ctx, c.ID); err != nil {
 		t.Errorf("a check after setup: %v", err)
 	}
+}
+
+// withStages has setup's stages be these, with these titles, for the rest of the test.
+func withStages(t *testing.T, titles map[string]string, ids ...string) {
+	t.Helper()
+	before, beforeTitles := stages, stageTitles
+	stages, stageTitles = ids, titles
+	t.Cleanup(func() { stages, stageTitles = before, beforeTitles })
 }

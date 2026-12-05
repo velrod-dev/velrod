@@ -1,0 +1,140 @@
+package setup
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/darseen/velrod/apps/server/internal/clusters"
+	"github.com/darseen/velrod/apps/server/internal/runlog"
+)
+
+func installKubernetesOn(t *testing.T, m *fakeNode) ([]Change, error, []string) {
+	t.Helper()
+	var log []string
+	s := &stageChanges{node: &node{s: m, sudo: true, log: func(l runlog.Level, msg string) { log = append(log, string(l)+" "+msg) }}, suffix: ".velrod-01a24117"}
+	err := s.installKubernetes(t.Context(), "1.37")
+	return s.changes, err, log
+}
+
+func TestInstallPackages(t *testing.T) {
+	runID := uuid.MustParse("01a24117-0000-7000-8000-000000000000")
+	c := clusters.Cluster{ContainerRuntime: clusters.RuntimeContainerd, KubernetesVersion: "1.37"}
+	m := newFakeNode()
+	changes, err := installPackages(t.Context(), &node{s: m, sudo: true, log: func(runlog.Level, string) {}}, c, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The runtime's changes, then the Kubernetes packages', backups named for the run
+	var kinds []string
+	for _, c := range changes {
+		kinds = append(kinds, c.Name+c.Path)
+	}
+	if want := []string{"runc", "containerd", "runc", containerdUnit, containerdConfig, "containerd", kubernetesKey, kubernetesSources}; !slices.Equal(kinds[:len(want)], want) {
+		t.Errorf("changes = %v", kinds)
+	}
+	if last := changes[len(changes)-1]; last.Kind != ChangePackageHeld || last.Name != "kubectl" {
+		t.Errorf("the last change = %+v, want kubectl held", last)
+	}
+
+	// The runtime failing stops the stage before the Kubernetes packages
+	m = newFakeNode()
+	m.installed["docker-ce"] = "5:29.1.2-1~debian.13~trixie"
+	changes, err = installPackages(t.Context(), &node{s: m, sudo: true, log: func(runlog.Level, string) {}}, c, runID)
+	if err == nil || len(changes) != 0 || m.installed["kubeadm"] != "" {
+		t.Errorf("changes = %+v, err = %v, kubeadm %q", changes, err, m.installed["kubeadm"])
+	}
+}
+
+func TestInstallKubernetes(t *testing.T) {
+	m := newFakeNode()
+	changes, err, log := installKubernetesOn(t, m)
+	if err != nil {
+		t.Fatalf("installKubernetes: %v\n%s", err, strings.Join(log, "\n"))
+	}
+	want := []Change{
+		{Kind: ChangeFile, Path: kubernetesKey},
+		{Kind: ChangeFile, Path: kubernetesSources},
+		// What they need comes with them, and counts, for undoing
+		{Kind: ChangePackage, Name: "cri-tools", Value: "1.37.0-1.1"},
+		{Kind: ChangePackage, Name: "kubeadm", Value: "1.37.3-1.1"},
+		{Kind: ChangePackage, Name: "kubectl", Value: "1.37.3-1.1"},
+		{Kind: ChangePackage, Name: "kubelet", Value: "1.37.3-1.1"},
+		{Kind: ChangePackage, Name: "kubernetes-cni", Value: "1.9.1-1.1"},
+		{Kind: ChangePackageHeld, Name: "kubelet", Value: "1.37.3-1.1"},
+		{Kind: ChangePackageHeld, Name: "kubeadm", Value: "1.37.3-1.1"},
+		{Kind: ChangePackageHeld, Name: "kubectl", Value: "1.37.3-1.1"},
+	}
+	if !reflect.DeepEqual(changes, want) {
+		t.Errorf("changes = %+v\nwant %+v", changes, want)
+	}
+	if got := m.files[kubernetesSources]; got != "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.asc] https://pkgs.k8s.io/core:/stable:/v1.37/deb/ /\n" {
+		t.Errorf("sources = %q", got)
+	}
+	if m.files[kubernetesKey] != kubernetesArmoredKey {
+		t.Errorf("key = %q", m.files[kubernetesKey])
+	}
+	// kubeadm starts the kubelet when it sets the node up; until then it would only restart over and over
+	if m.active["kubelet"] {
+		t.Error("the kubelet was started")
+	}
+	if !slices.Contains(log, "info kubelet, kubeadm and kubectl are at v1.37.3, held there.") {
+		t.Errorf("log:\n%s", strings.Join(log, "\n"))
+	}
+
+	// Again, on the node as it's left: nothing to change
+	m.changed = nil
+	changes, err, _ = installKubernetesOn(t, m)
+	if err != nil || len(changes) != 0 || slices.ContainsFunc(m.changed, func(c string) bool { return strings.HasPrefix(c, "apt-mark hold") }) {
+		t.Errorf("second run: changes %+v, err %v, ran %q", changes, err, m.changed)
+	}
+
+	// Once more, after someone turned the kubelet off at boot: it's turned back on
+	m.services["kubelet"] = "disabled"
+	changes, err, _ = installKubernetesOn(t, m)
+	if want := []Change{{Kind: ChangeService, Name: "kubelet", Previous: "disabled"}}; err != nil || !reflect.DeepEqual(changes, want) {
+		t.Errorf("third run: changes %+v, err %v; want %+v", changes, err, want)
+	}
+}
+
+func TestInstallKubernetesReplacesAnotherVersionsRepository(t *testing.T) {
+	m := newFakeNode()
+	m.files[kubernetesSources] = "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.36/deb/ /\n"
+	changes, err, _ := installKubernetesOn(t, m)
+	if err != nil || len(changes) < 2 || !reflect.DeepEqual(changes[1], Change{Kind: ChangeFile, Path: kubernetesSources, Backup: kubernetesSources + ".velrod-01a24117"}) {
+		t.Errorf("changes = %+v, %v", changes, err)
+	}
+	if !strings.Contains(m.files[kubernetesSources+".velrod-01a24117"], "/v1.36/") || !strings.Contains(m.files[kubernetesSources], "/v1.37/") {
+		t.Errorf("files = %v", m.files)
+	}
+}
+
+func TestInstallKubernetesFailures(t *testing.T) {
+	t.Run("versions that don't match", func(t *testing.T) {
+		m := newFakeNode()
+		m.repo["kubectl"] = repoPackage{version: "1.37.2-1.1", needs: kubernetesSources}
+		changes, err, _ := installKubernetesOn(t, m)
+		if err == nil || err.Error() != "kubelet, kubeadm and kubectl should all be at Kubernetes 1.37, but report v1.37.3, v1.37.3 and v1.37.2" {
+			t.Errorf("err = %v", err)
+		}
+		// What it changed before is kept, for undoing
+		// The key and sources, five packages and three holds
+		if len(changes) != 10 {
+			t.Errorf("changes = %+v", changes)
+		}
+	})
+	t.Run("apt fails", func(t *testing.T) {
+		m := newFakeNode()
+		m.fail[aptGet+" install kubelet kubeadm kubectl"] = "E: Unable to locate package kubelet\n"
+		changes, err, _ := installKubernetesOn(t, m)
+		if err == nil || !strings.Contains(err.Error(), "exited with status 100: E: Unable to locate package kubelet") || len(changes) != 2 {
+			t.Errorf("changes = %+v, err = %v", changes, err)
+		}
+		if len(m.held) != 0 {
+			t.Errorf("held %v after apt failed", m.held)
+		}
+	})
+}

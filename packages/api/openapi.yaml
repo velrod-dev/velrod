@@ -877,10 +877,10 @@ components:
         stage:
           type: string
           description: Identifies the stage.
-          examples: [runtime]
+          examples: [packages]
         title:
           type: string
-          examples: [Container runtime]
+          examples: [Packages]
         status:
           $ref: '#/components/schemas/SetupStageStatus'
         error:
@@ -907,13 +907,13 @@ components:
         kind:
           type: string
           description: >-
-            A file created or replaced, a package installed, upgraded or removed, or a service
-            turned on.
-          enum: [file, package, package-removed, service]
+            A file created or replaced, a package installed, upgraded, removed or held at its
+            version, a project's release installed from GitHub, or a service turned on at boot.
+          enum: [file, package, package-removed, package-held, release, service]
         summary:
           type: string
           description: What the change did, in a sentence.
-          examples: [Installed containerd.io 2.4.2-4~debian.13~trixie.]
+          examples: [Installed kubelet 1.37.3-1.1.]
 
     Problem:
       type: object

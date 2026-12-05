@@ -3,7 +3,7 @@ import { CircleXIcon, RotateCcwIcon, TriangleAlertIcon } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useFixPrecheckIssues, type PrecheckFix, type PrecheckResult, type PrecheckRun } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
-import { CopyButton } from '@/components/copy-button'
+import { CommandBlock } from '@/components/command-block'
 import { FormErrors } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
 import { plural } from '@/lib/clusters'
@@ -278,28 +278,7 @@ function ConfirmNode({ id, name, fixes }: { id: string; name: string; fixes: Pre
   )
 }
 
-// The fix as a block of its own: a caption above, and its commands in a terminal panel, each after a root prompt
-// that copying leaves out. The panel is dark in both themes, so it never reads as part of the message.
+// The fix's commands, indented under the issue they fix
 function FixCommands({ fix, caption, copy = false }: { fix: PrecheckFix; caption: ReactNode; copy?: boolean }) {
-  return (
-    <figure className="overflow-hidden rounded-lg border sm:ml-6">
-      <figcaption className="flex items-center gap-2 border-b bg-muted py-1 pr-1 pl-3">
-        {caption}
-        {copy ? <CopyButton text={fix.commands.join('\n')} label="Copy the commands" /> : null}
-      </figcaption>
-      <pre className="bg-zinc-950 px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap text-zinc-100 wrap-anywhere">
-        <code>
-          {fix.commands.map((command, i) => (
-            // Wrapped lines hang under the command rather than the prompt
-            <span key={i} className="block pl-[2ch] -indent-[2ch]">
-              <span aria-hidden="true" className="text-zinc-500 select-none">
-                #{' '}
-              </span>
-              {command}
-            </span>
-          ))}
-        </code>
-      </pre>
-    </figure>
-  )
+  return <CommandBlock commands={fix.commands} caption={caption} copy={copy} className="sm:ml-6" />
 }

@@ -392,6 +392,32 @@ export interface SetupRun {
   nodes: SetupNode[];
 }
 
+export interface ChecksRollbackRequest {
+  /** Whether to undo the fixes the checks ran, rather than keep them. */
+  undoFixes: boolean;
+}
+
+export interface AppliedFix {
+  runId: string;
+  nodeId: string;
+  /** The check whose result the fix resolved. */
+  check: string;
+  title: string;
+  /** What the fix did, in a sentence. */
+  summary: string;
+  ranAt: string;
+  /** The commands that undo it, in order, each run as root; empty if it can't be undone. */
+  undo: string[];
+  /** Whether the server restarts after the undo commands, to finish putting it back. */
+  undoRestart: boolean;
+  /** Why it can't be undone, when it can't. */
+  irreversible?: string;
+}
+
+export interface AppliedFixList {
+  fixes: AppliedFix[];
+}
+
 /**
  * The step it rolls back.
  */
@@ -399,6 +425,7 @@ export type RollbackStep = typeof RollbackStep[keyof typeof RollbackStep];
 
 
 export const RollbackStep = {
+  RollbackStepChecks: 'checks',
   RollbackStepSetup: 'setup',
 } as const;
 
@@ -407,6 +434,8 @@ export interface Rollback {
   clusterId: string;
   /** The step it rolls back. */
   step: RollbackStep;
+  /** For a rollback of the checks, whether it undoes the fixes they ran too. */
+  undoFixes?: boolean;
   status: SetupRunStatus;
   /** Why a failed rollback failed. */
   error?: string;
@@ -1956,6 +1985,312 @@ export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof g
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getGetLatestPrecheckSuspenseQueryOptions(clusterId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type startChecksRollbackResponse202 = {
+  data: Rollback
+  status: 202
+}
+
+export type startChecksRollbackResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type startChecksRollbackResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startChecksRollbackResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startChecksRollbackResponseSuccess = (startChecksRollbackResponse202) & {
+  headers: Headers;
+};
+export type startChecksRollbackResponseError = (startChecksRollbackResponse400 | startChecksRollbackResponse404 | startChecksRollbackResponse409) & {
+  headers: Headers;
+};
+
+export type startChecksRollbackResponse = (startChecksRollbackResponseSuccess | startChecksRollbackResponseError)
+
+export const getStartChecksRollbackUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/prechecks/rollback`
+}
+
+/**
+ * Queues a rollback of the cluster's checks, which removes every check, as if none ran, so the cluster shows as never checked. With undoFixes, the worker first logs in to each node over SSH and undoes the fixes the checks ran, newest first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. It needs a check to roll back, none waiting or running, and no setup, which is rolled back first.
+ * @summary Roll the cluster's node checks back
+ */
+export const startChecksRollback = async (clusterId: string,
+    checksRollbackRequest: ChecksRollbackRequest, options?: Parameters<typeof apiFetch>[1]): Promise<startChecksRollbackResponse> => {
+
+  return apiFetch<startChecksRollbackResponse>(getStartChecksRollbackUrl(clusterId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(checksRollbackRequest)
+  }
+);}
+
+
+
+
+
+export const getStartChecksRollbackMutationKey = () => ['startChecksRollback'] as const;
+
+export const getStartChecksRollbackMutationOptions = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startChecksRollback>>, TError,StartChecksRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startChecksRollback>>, TError,StartChecksRollbackMutationVariables, TContext> => {
+
+const mutationKey = getStartChecksRollbackMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startChecksRollback>>, StartChecksRollbackMutationVariables> = (props) => {
+          const {clusterId,data} = props ?? {};
+
+          return  startChecksRollback(clusterId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartChecksRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startChecksRollback>>>
+    export type StartChecksRollbackMutationBody = ChecksRollbackRequest
+    export type StartChecksRollbackMutationError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>
+    export type StartChecksRollbackMutationVariables = {clusterId: string;data: ChecksRollbackRequest}
+
+    /**
+ * Queues a rollback of the cluster's checks, which removes every check, as if none ran, so the cluster shows as never checked. With undoFixes, the worker first logs in to each node over SSH and undoes the fixes the checks ran, newest first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. It needs a check to roll back, none waiting or running, and no setup, which is rolled back first.
+ * @summary Roll the cluster's node checks back
+ */
+export const useStartChecksRollback = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startChecksRollback>>, TError,StartChecksRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startChecksRollback>>,
+        TError,
+        StartChecksRollbackMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartChecksRollbackMutationOptions(options), queryClient);
+    }
+
+export type listAppliedFixesResponse200 = {
+  data: AppliedFixList
+  status: 200
+}
+
+export type listAppliedFixesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type listAppliedFixesResponseSuccess = (listAppliedFixesResponse200) & {
+  headers: Headers;
+};
+export type listAppliedFixesResponseError = (listAppliedFixesResponse404) & {
+  headers: Headers;
+};
+
+export type listAppliedFixesResponse = (listAppliedFixesResponseSuccess | listAppliedFixesResponseError)
+
+export const getListAppliedFixesUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/prechecks/applied-fixes`
+}
+
+/**
+ * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes the checks ran
+ */
+export const listAppliedFixes = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<listAppliedFixesResponse> => {
+
+  return apiFetch<listAppliedFixesResponse>(getListAppliedFixesUrl(clusterId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListAppliedFixesQueryKey = (clusterId: string,) => {
+    return [
+    `/api/v1/clusters/${clusterId}/prechecks/applied-fixes`
+    ] as const;
+    }
+
+
+export const getListAppliedFixesQueryOptions = <TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAppliedFixesQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAppliedFixes>>> = ({ signal }) => listAppliedFixes(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListAppliedFixesQueryResult = NonNullable<Awaited<ReturnType<typeof listAppliedFixes>>>
+export type ListAppliedFixesQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes the checks ran
+ */
+export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAppliedFixes>>,
+          TError,
+          Awaited<ReturnType<typeof listAppliedFixes>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes the checks ran
+ */
+export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAppliedFixes>>,
+          TError,
+          Awaited<ReturnType<typeof listAppliedFixes>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes the checks ran
+ */
+export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes the checks ran
+ */
+export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListAppliedFixesQueryOptions(clusterId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListAppliedFixesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAppliedFixesQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAppliedFixes>>> = ({ signal }) => listAppliedFixes(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListAppliedFixesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listAppliedFixes>>>
+export type ListAppliedFixesSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes the checks ran
+ */
+export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes the checks ran
+ */
+export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes the checks ran
+ */
+export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes the checks ran
+ */
+export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListAppliedFixesSuspenseQueryOptions(clusterId,options)
 
   const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

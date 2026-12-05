@@ -22,6 +22,7 @@ import { LoadError } from '@/components/load-error'
 import { LogTable } from '@/components/log-table'
 import { PageBody } from '@/components/page-body'
 import { ResolveIssues } from '@/components/resolve-issues'
+import { RollBackChecks } from '@/components/rollback-checks'
 import { SetupStatus } from '@/components/setup-status'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -68,6 +69,8 @@ function ClusterPage() {
   const { data: setup } = useSuspenseQuery(latestSetupQuery(clusterId))
   const { data: rollback } = useSuspenseQuery(latestRollbackQuery(clusterId))
   const [started, setStarted] = useState<Started>()
+  // Which step a rollback just removed, to say so: the checks' takes their row with it
+  const [rolledBack, setRolledBack] = useState<Rollback['step']>()
 
   // The log takes whatever height the settings and the rows above it leave
   return (
@@ -82,6 +85,7 @@ function ClusterPage() {
           rollback={rollback}
           started={started}
           onStarted={setStarted}
+          onRolledBack={setRolledBack}
         />
       ) : (
         <section aria-labelledby="checks-heading">
@@ -91,6 +95,15 @@ function ClusterPage() {
           <NotChecked cluster={cluster} onStarted={() => setStarted('checks')} />
         </section>
       )}
+      {rolledBack ? (
+        <Announcement
+          message={
+            rolledBack === 'checks'
+              ? 'Rollback finished: the node checks are removed, as if they never ran.'
+              : 'Rollback finished: every node is as it was before setup, and the setup is removed.'
+          }
+        />
+      ) : null}
     </div>
   )
 }
@@ -201,6 +214,7 @@ function Runs({
   rollback: latestRollback,
   started,
   onStarted,
+  onRolledBack,
 }: {
   cluster: Cluster
   run: PrecheckRun
@@ -208,15 +222,13 @@ function Runs({
   rollback: Rollback | null
   started: Started | undefined
   onStarted: (started: Started) => void
+  onRolledBack: (step: Rollback['step']) => void
 }) {
   const queryClient = useQueryClient()
-  const [rolledBack, setRolledBack] = useState(false)
-  // A rollback of the latest setup shows while it waits, runs or has failed; one that's done removed the setup
+  // A rollback shows while it waits, runs or has failed, until its step runs again; one that's done removed its step
+  const since = latestRollback?.step === 'setup' ? setup?.createdAt : run.createdAt
   const rollback =
-    latestRollback &&
-    setup &&
-    latestRollback.status !== 'done' &&
-    Date.parse(latestRollback.createdAt) > Date.parse(setup.createdAt)
+    latestRollback && latestRollback.status !== 'done' && since && Date.parse(latestRollback.createdAt) > Date.parse(since)
       ? latestRollback
       : null
   const checksLog = useRunLog(getStreamPrecheckLogsUrl(run.id), () => {
@@ -226,10 +238,11 @@ function Runs({
     void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
   })
   const rollbackLog = useRunLog(rollback ? getStreamRollbackLogsUrl(rollback.id) : null, (end) => {
-    setRolledBack(end === 'done')
-    // Done, it removed the setup; either way, what's left of it changed
+    if (end === 'done' && rollback) onRolledBack(rollback.step)
+    // Done, it removed its step; either way, what's left of the step changed
     void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
     void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
   })
   const status = displayStatus(run.status, checksLog.status)
   const setupStatus = setup ? displayStatus(setup.status, setupLog.status) : undefined
@@ -241,7 +254,9 @@ function Runs({
   // What the server asks of a setup and a rollback, so their buttons only show when they would start one
   const canSetUp =
     status === 'done' && totals.failed === 0 && cluster.nodes.every((n) => checked.has(n.id)) && !settingUp && !rollingBack
-  const canRollBack = !!setup && isFinished(setupStatus) && isFinished(status) && !rollingBack
+  const canRollBackSetup = !!setup && isFinished(setupStatus) && isFinished(status) && !rollingBack
+  // The checks once nothing rests on them: a setup is rolled back first
+  const canRollBackChecks = !setup && isFinished(status) && !rollingBack
 
   // The latest run's log shows until the person picks another; a new run shows its own
   const times: [LogView, string | undefined][] = [
@@ -252,11 +267,12 @@ function Runs({
   const latest = times.reduce((a, b) => (b[1] && Date.parse(b[1]) > Date.parse(a[1]!) ? b : a))[0]
   const runs = `${run.id}/${setup?.id ?? ''}/${rollback?.id ?? ''}`
   const [picked, setPicked] = useState<{ view: LogView; runs: string }>()
-  const view = setup && picked?.runs === runs ? picked.view : latest
+  const view = picked?.runs === runs ? picked.view : latest
+  const views: LogView[] = [...(rollback ? (['rollback'] as const) : []), ...(setup ? (['setup'] as const) : []), 'checks']
 
   // The latest step's row is open and the other folded, as is a setup not yet started; what the person opens or folds
-  // holds until the step changes. A rollback belongs to the setup's row.
-  const step: Step = latest === 'checks' ? 'checks' : 'setup'
+  // holds until the step changes. A rollback belongs to the row of the step it rolls back.
+  const step: Step = latest === 'rollback' && rollback ? rollback.step : latest === 'setup' ? 'setup' : 'checks'
   const [toggled, setToggled] = useState<{ step: Step; checks?: boolean; setup?: boolean }>({ step })
   const mine = toggled.step === step ? toggled : undefined
   const checksOpen = mine?.checks ?? step === 'checks'
@@ -289,9 +305,12 @@ function Runs({
           settingUp
             ? "The nodes aren't checked or fixed while they're being set up."
             : rollingBack
-              ? "The nodes aren't checked or fixed while setup is rolled back."
+              ? "The nodes aren't checked or fixed while the cluster is rolled back."
               : undefined
         }
+        rollback={rollback?.step === 'checks' ? rollback : null}
+        rollbackStatus={rollback?.step === 'checks' ? rollbackStatus : undefined}
+        canRollBack={canRollBackChecks}
         focus={started === 'checks'}
         onStarted={() => onStarted('checks')}
         open={checksOpen}
@@ -303,10 +322,10 @@ function Runs({
           cluster={cluster}
           run={setup}
           status={setupStatus}
-          rollback={rollback}
-          rollbackStatus={rollbackStatus}
+          rollback={rollback?.step === 'setup' ? rollback : null}
+          rollbackStatus={rollback?.step === 'setup' ? rollbackStatus : undefined}
           canSetUp={canSetUp}
-          canRollBack={canRollBack}
+          canRollBack={canRollBackSetup}
           focus={started === 'setup'}
           onStarted={() => onStarted('setup')}
           open={setupOpen}
@@ -315,11 +334,7 @@ function Runs({
       ) : null}
       <Announcement message={checksMessage(cluster, run, status, totals)} />
       {setup && setupStatus ? <Announcement message={setupMessage(cluster, setup, setupStatus)} /> : null}
-      {rollback && rollbackStatus ? (
-        <Announcement message={rollbackMessage(cluster, rollback, rollbackStatus)} />
-      ) : rolledBack ? (
-        <Announcement message="Rollback finished: every node is as it was before setup, and the setup is removed." />
-      ) : null}
+      {rollback && rollbackStatus ? <Announcement message={rollbackMessage(cluster, rollback, rollbackStatus)} /> : null}
       <LogPanel
         cluster={cluster}
         lines={following.log.lines}
@@ -329,15 +344,7 @@ function Runs({
         label={following.label}
         what={following.what}
         fileName={`${cluster.name}-${{ setup: 'setup', rollback: 'setup-rollback' }[following.what] ?? 'node-checks'}-${following.id.slice(0, 8)}.log`}
-        view={
-          setup
-            ? {
-                current: view,
-                options: rollback ? ['rollback', 'setup', 'checks'] : ['setup', 'checks'],
-                onChange: (v) => setPicked({ view: v, runs }),
-              }
-            : undefined
-        }
+        view={views.length > 1 ? { current: view, options: views, onChange: (v) => setPicked({ view: v, runs }) } : undefined}
       />
     </>
   )
@@ -349,6 +356,9 @@ function RunStatus({
   status,
   totals,
   locked,
+  rollback,
+  rollbackStatus,
+  canRollBack,
   focus,
   onStarted,
   open,
@@ -358,8 +368,13 @@ function RunStatus({
   run: PrecheckRun
   status: RunStatus
   totals: Tally
-  // Why the nodes aren't checked or fixed now, while a setup or a rollback of it runs
+  // Why the nodes aren't checked or fixed now, while a setup or a rollback runs
   locked: string | undefined
+  // A rollback of the checks waiting, running or failed; one that's done removed the checks with it
+  rollback: Rollback | null
+  rollbackStatus: RunStatus | undefined
+  // Nothing rests on the checks, nor runs, so they can be rolled back
+  canRollBack: boolean
   focus: boolean
   onStarted: () => void
   open: boolean
@@ -378,7 +393,21 @@ function RunStatus({
   let icon: ReactNode
   let title: string
   let text: string
-  if (status === 'queued') {
+  if (rollback && rollbackStatus === 'queued') {
+    icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+    title = 'Waiting for the worker'
+    text = "The rollback starts once Velrod's worker picks it up. If it doesn't, make sure velrod worker is running."
+  } else if (rollback && rollbackStatus === 'running') {
+    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
+    title = rollback.undoFixes ? `Undoing the fixes on ${nodes}` : 'Rolling the checks back'
+    text = rollback.undoFixes
+      ? 'Velrod undoes the fixes it ran, newest first, and the log shows each one. Once they are, the checks are removed, as if they never ran.'
+      : 'Velrod removes the checks, as if they never ran, and keeps the fixes it ran.'
+  } else if (rollback && rollbackStatus === 'failed') {
+    icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
+    title = "The checks aren't rolled back"
+    text = `${rollback.error ?? 'Something went wrong.'} The log says which fix couldn't be undone, and why. Fix that, then roll back again: it picks up where it stopped.`
+  } else if (status === 'queued') {
     icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Waiting for the worker'
     text = "The checks start once Velrod's worker picks them up. If they don't, make sure velrod worker is running."
@@ -410,6 +439,8 @@ function RunStatus({
 
   const issues = status === 'done' ? issuesByNode(cluster, run) : []
   const actions = isFinished(status) && !locked
+  const rollBack = canRollBack ? (rollbackStatus === 'failed' ? 'Roll back again' : 'Roll back') : null
+  const buttons = actions ? (issues.length > 0 ? 2 : 1) + (rollBack ? 1 : 0) : 0
 
   // The buttons and any error stay outside the fold, so folding never hides them
   return (
@@ -427,7 +458,7 @@ function RunStatus({
         onOpenChange={onOpenChange}
         summaryRef={summaryRef}
         // Room for the buttons pinned beside it, from sm up
-        summaryClassName={actions ? (issues.length > 0 ? 'sm:pr-64' : 'sm:pr-32') : undefined}
+        summaryClassName={(['', 'sm:pr-32', 'sm:pr-64', 'sm:pr-96'] as const)[buttons] || undefined}
       >
         <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
           <p>{text}</p>
@@ -444,6 +475,7 @@ function RunStatus({
       {actions ? (
         // Pinned to the summary line, so the text below it can use the full width; on phones, in a row below it
         <div className="flex gap-2 px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">
+          {rollBack ? <RollBackChecks cluster={cluster} label={rollBack} onStarted={onStarted} /> : null}
           {issues.length > 0 ? <ResolveIssues clusterId={cluster.id} run={run} nodes={issues} onStarted={onStarted} /> : null}
           <Button type="button" size="sm" variant="outline" onClick={checkNodes} disabled={pending}>
             {pending ? 'Starting…' : 'Check again'}
@@ -477,9 +509,15 @@ function setupMessage(cluster: Cluster, setup: SetupRun, status: RunStatus) {
 
 function rollbackMessage(cluster: Cluster, rollback: Rollback, status: RunStatus) {
   if (status === 'queued') return "Waiting for Velrod's worker to start the rollback."
-  if (status === 'running') return `Rolling setup back on ${plural(cluster.nodes.length, 'node', 'nodes')}.`
+  if (status === 'running') {
+    return rollback.step === 'checks'
+      ? 'Rolling the node checks back.'
+      : `Rolling setup back on ${plural(cluster.nodes.length, 'node', 'nodes')}.`
+  }
   if (status === 'failed') return `Rollback failed. ${rollback.error ?? ''}`
-  return 'Rollback finished: every node is as it was before setup, and the setup is removed.'
+  return rollback.step === 'checks'
+    ? 'Rollback finished: the node checks are removed, as if they never ran.'
+    : 'Rollback finished: every node is as it was before setup, and the setup is removed.'
 }
 
 // Says what happened at each turn of a run, without reading out every line of the log

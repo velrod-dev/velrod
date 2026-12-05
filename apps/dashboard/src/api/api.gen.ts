@@ -316,7 +316,7 @@ export interface LogLine {
 }
 
 /**
- * Where a setup is. It fails when a stage fails on any node.
+ * Where a setup, or a rollback of one, is. It fails when it fails on any node.
  */
 export type SetupRunStatus = typeof SetupRunStatus[keyof typeof SetupRunStatus];
 
@@ -390,6 +390,29 @@ export interface SetupRun {
   finishedAt?: string;
   /** Each node's stages, control planes first. */
   nodes: SetupNode[];
+}
+
+/**
+ * The step it rolls back.
+ */
+export type RollbackStep = typeof RollbackStep[keyof typeof RollbackStep];
+
+
+export const RollbackStep = {
+  RollbackStepSetup: 'setup',
+} as const;
+
+export interface Rollback {
+  id: string;
+  clusterId: string;
+  /** The step it rolls back. */
+  step: RollbackStep;
+  status: SetupRunStatus;
+  /** Why a failed rollback failed. */
+  error?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
 }
 
 export interface FieldError {
@@ -2802,6 +2825,506 @@ export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof str
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getStreamSetupLogsSuspenseQueryOptions(runId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type startSetupRollbackResponse202 = {
+  data: Rollback
+  status: 202
+}
+
+export type startSetupRollbackResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startSetupRollbackResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startSetupRollbackResponseSuccess = (startSetupRollbackResponse202) & {
+  headers: Headers;
+};
+export type startSetupRollbackResponseError = (startSetupRollbackResponse404 | startSetupRollbackResponse409) & {
+  headers: Headers;
+};
+
+export type startSetupRollbackResponse = (startSetupRollbackResponseSuccess | startSetupRollbackResponseError)
+
+export const getStartSetupRollbackUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/setups/rollback`
+}
+
+/**
+ * Queues a rollback of the cluster's setup. The worker logs in to each node over SSH and undoes every change any setup made there, newest first. Once every node is back as it was, the setups are removed, as if they never ran; follow its log with streamRollbackLogs. It needs a setup to roll back, and none waiting or running, nor a check.
+ * @summary Roll the cluster's setup back
+ */
+export const startSetupRollback = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startSetupRollbackResponse> => {
+
+  return apiFetch<startSetupRollbackResponse>(getStartSetupRollbackUrl(clusterId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getStartSetupRollbackMutationKey = () => ['startSetupRollback'] as const;
+
+export const getStartSetupRollbackMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSetupRollback>>, TError,StartSetupRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startSetupRollback>>, TError,StartSetupRollbackMutationVariables, TContext> => {
+
+const mutationKey = getStartSetupRollbackMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startSetupRollback>>, StartSetupRollbackMutationVariables> = (props) => {
+          const {clusterId} = props ?? {};
+
+          return  startSetupRollback(clusterId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartSetupRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startSetupRollback>>>
+
+    export type StartSetupRollbackMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartSetupRollbackMutationVariables = {clusterId: string}
+
+    /**
+ * Queues a rollback of the cluster's setup. The worker logs in to each node over SSH and undoes every change any setup made there, newest first. Once every node is back as it was, the setups are removed, as if they never ran; follow its log with streamRollbackLogs. It needs a setup to roll back, and none waiting or running, nor a check.
+ * @summary Roll the cluster's setup back
+ */
+export const useStartSetupRollback = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSetupRollback>>, TError,StartSetupRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startSetupRollback>>,
+        TError,
+        StartSetupRollbackMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartSetupRollbackMutationOptions(options), queryClient);
+    }
+
+export type getLatestRollbackResponse200 = {
+  data: Rollback
+  status: 200
+}
+
+export type getLatestRollbackResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getLatestRollbackResponseSuccess = (getLatestRollbackResponse200) & {
+  headers: Headers;
+};
+export type getLatestRollbackResponseError = (getLatestRollbackResponse404) & {
+  headers: Headers;
+};
+
+export type getLatestRollbackResponse = (getLatestRollbackResponseSuccess | getLatestRollbackResponseError)
+
+export const getGetLatestRollbackUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/rollbacks/latest`
+}
+
+/**
+ * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster's setup
+ */
+export const getLatestRollback = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getLatestRollbackResponse> => {
+
+  return apiFetch<getLatestRollbackResponse>(getGetLatestRollbackUrl(clusterId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetLatestRollbackQueryKey = (clusterId: string,) => {
+    return [
+    `/api/v1/clusters/${clusterId}/rollbacks/latest`
+    ] as const;
+    }
+
+
+export const getGetLatestRollbackQueryOptions = <TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestRollbackQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestRollback>>> = ({ signal }) => getLatestRollback(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetLatestRollbackQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestRollback>>>
+export type GetLatestRollbackQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster's setup
+ */
+export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestRollback>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestRollback>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster's setup
+ */
+export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestRollback>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestRollback>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster's setup
+ */
+export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster's setup
+ */
+export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestRollbackQueryOptions(clusterId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetLatestRollbackSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestRollbackQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestRollback>>> = ({ signal }) => getLatestRollback(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetLatestRollbackSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestRollback>>>
+export type GetLatestRollbackSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster's setup
+ */
+export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster's setup
+ */
+export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster's setup
+ */
+export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster's setup
+ */
+export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestRollbackSuspenseQueryOptions(clusterId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type streamRollbackLogsResponse200 = {
+  data: string
+  status: 200
+}
+
+export type streamRollbackLogsResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type streamRollbackLogsResponseSuccess = (streamRollbackLogsResponse200) & {
+  headers: Headers;
+};
+export type streamRollbackLogsResponseError = (streamRollbackLogsResponse404) & {
+  headers: Headers;
+};
+
+export type streamRollbackLogsResponse = (streamRollbackLogsResponseSuccess | streamRollbackLogsResponseError)
+
+export const getStreamRollbackLogsUrl = (runId: string,) => {
+
+
+
+
+  return `/api/v1/rollbacks/${runId}/logs`
+}
+
+/**
+ * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a rollback's log live
+ */
+export const streamRollbackLogs = async (runId: string, options?: Parameters<typeof apiFetch>[1]): Promise<streamRollbackLogsResponse> => {
+
+  return apiFetch<streamRollbackLogsResponse>(getStreamRollbackLogsUrl(runId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getStreamRollbackLogsQueryKey = (runId: string,) => {
+    return [
+    `/api/v1/rollbacks/${runId}/logs`
+    ] as const;
+    }
+
+
+export const getStreamRollbackLogsQueryOptions = <TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getStreamRollbackLogsQueryKey(runId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof streamRollbackLogs>>> = ({ signal }) => streamRollbackLogs(runId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: runId !== null && runId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type StreamRollbackLogsQueryResult = NonNullable<Awaited<ReturnType<typeof streamRollbackLogs>>>
+export type StreamRollbackLogsQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a rollback's log live
+ */
+export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof streamRollbackLogs>>,
+          TError,
+          Awaited<ReturnType<typeof streamRollbackLogs>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a rollback's log live
+ */
+export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof streamRollbackLogs>>,
+          TError,
+          Awaited<ReturnType<typeof streamRollbackLogs>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a rollback's log live
+ */
+export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a rollback's log live
+ */
+export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getStreamRollbackLogsQueryOptions(runId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getStreamRollbackLogsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getStreamRollbackLogsQueryKey(runId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof streamRollbackLogs>>> = ({ signal }) => streamRollbackLogs(runId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type StreamRollbackLogsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof streamRollbackLogs>>>
+export type StreamRollbackLogsSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a rollback's log live
+ */
+export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a rollback's log live
+ */
+export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a rollback's log live
+ */
+export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
+ * @summary Follow a rollback's log live
+ */
+export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+ runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getStreamRollbackLogsSuspenseQueryOptions(runId,options)
 
   const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

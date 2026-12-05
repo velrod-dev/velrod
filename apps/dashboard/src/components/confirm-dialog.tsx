@@ -1,0 +1,86 @@
+import { useId, useRef, type ReactNode } from 'react'
+import { FormErrors } from '@/components/form-field'
+import { Button } from '@/components/ui/button'
+
+/**
+ * A button that opens a modal asking to confirm what it starts. Cancel, the safe choice, takes focus; Esc, and clicking
+ * outside where browsers support closedby, cancel too. onConfirm gets a function that closes the dialog, for once what
+ * it starts has started.
+ */
+export function ConfirmDialog({
+  label,
+  variant = 'outline',
+  title,
+  intro,
+  children,
+  confirm,
+  destructive = false,
+  pending,
+  error,
+  errorTitle,
+  onOpen,
+  onConfirm,
+}: {
+  label: string
+  variant?: 'default' | 'outline'
+  title: string
+  intro: ReactNode
+  children: ReactNode
+  confirm: string
+  destructive?: boolean
+  pending: boolean
+  error: string | undefined
+  errorTitle: string
+  onOpen?: () => void
+  onConfirm: (close: () => void) => void
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const titleId = useId()
+
+  const open = () => {
+    onOpen?.()
+    dialogRef.current?.showModal()
+    // React's autoFocus doesn't write the attribute showModal() looks for; Cancel is the safe choice
+    cancelRef.current?.focus()
+  }
+
+  return (
+    <>
+      <Button type="button" size="sm" variant={variant} onClick={open}>
+        {label}
+      </Button>
+      <dialog
+        ref={dialogRef}
+        aria-labelledby={titleId}
+        // Clicking outside closes it too, where browsers support closedby; Esc does everywhere
+        {...({ closedby: 'any' } as object)}
+        className="m-auto max-h-[min(40rem,calc(100dvh-2rem))] w-[min(34rem,calc(100%-2rem))] flex-col rounded-xl bg-popover text-sm text-popover-foreground ring-1 ring-foreground/10 backdrop:bg-black/50 open:flex"
+      >
+        <header className="flex shrink-0 flex-col gap-1 border-b px-5 py-4">
+          <h1 id={titleId} className="text-base font-medium">
+            {title}
+          </h1>
+          <p className="text-muted-foreground">{intro}</p>
+        </header>
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">{children}</div>
+        <footer className="flex shrink-0 flex-col gap-3 border-t px-5 py-3">
+          <FormErrors title={errorTitle} errors={error ? [error] : []} />
+          <form method="dialog" className="flex flex-wrap justify-end gap-2">
+            <Button ref={cancelRef} type="submit" variant="outline" disabled={pending}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant={destructive ? 'destructive' : 'default'}
+              onClick={() => onConfirm(() => dialogRef.current?.close())}
+              disabled={pending}
+            >
+              {pending ? 'Starting…' : confirm}
+            </Button>
+          </form>
+        </footer>
+      </dialog>
+    </>
+  )
+}

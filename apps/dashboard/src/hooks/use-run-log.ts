@@ -13,7 +13,7 @@ type State = { url: string | null; lines: LogLine[]; status?: RunStatus; connect
  * status. onEnd runs once the run is done or failed, when the stream ends. A null URL follows nothing; a new URL
  * starts from nothing rather than showing the last run's lines.
  */
-export function useRunLog(url: string | null, onEnd: () => void) {
+export function useRunLog(url: string | null, onEnd: (status: 'done' | 'failed') => void) {
   const [state, setState] = useState<State>({ url, lines: [], connection: 'connecting' })
   if (state.url !== url) setState({ url, lines: [], connection: 'connecting' })
   const ended = useEffectEvent(onEnd)
@@ -45,7 +45,7 @@ export function useRunLog(url: string | null, onEnd: () => void) {
         // Before the API ends the stream, so the browser doesn't reconnect
         source.close()
         update((s) => ({ ...s, connection: 'ended' }))
-        ended()
+        ended(next)
       }
     })
     // After a dropped connection the browser retries by itself, resuming after the last line it got

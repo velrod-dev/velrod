@@ -1,15 +1,15 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { CircleCheckIcon, CircleDashedIcon, CircleXIcon, ClockIcon, LoaderCircleIcon } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { useStartSetup, type Cluster, type SetupRun, type SetupStage } from '@/api/api.gen'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useStartSetup, useStartSetupRollback, type Cluster, type Rollback, type SetupRun, type SetupStage } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Fold } from '@/components/fold'
-import { FormErrors } from '@/components/form-field'
-import { Button } from '@/components/ui/button'
 import type { RunStatus } from '@/hooks/use-run-log'
 import { plural } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
 import { latestPrecheckQuery } from '@/lib/prechecks'
+import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestSetupQuery } from '@/lib/setups'
 
 // What each stage does on each node, as the server does it: the same for every node of a cluster
@@ -41,13 +41,16 @@ function setupStages(cluster: Cluster) {
 
 /**
  * The Setup row: where the cluster's setup is, each node's stages, and what they changed. It starts a setup, or another
- * after one failed, once a dialog that says what changes on every node is confirmed.
+ * after one failed, and rolls setup back, each once a dialog that says what changes on every node is confirmed.
  */
 export function SetupStatus({
   cluster,
   run,
   status,
+  rollback,
+  rollbackStatus,
   canSetUp,
+  canRollBack,
   focus,
   onStarted,
   open,
@@ -57,8 +60,13 @@ export function SetupStatus({
   // The latest setup, or null before the first
   run: SetupRun | null
   status: RunStatus | undefined
+  // A rollback of it waiting, running or failed; one that's done removed the setup with it
+  rollback: Rollback | null
+  rollbackStatus: RunStatus | undefined
   // The checks allow a setup now: they passed, cover every node, and nothing runs
   canSetUp: boolean
+  // The setup has finished, and nothing runs, so it can be rolled back
+  canRollBack: boolean
   focus: boolean
   onStarted: () => void
   open: boolean
@@ -76,7 +84,19 @@ export function SetupStatus({
   let icon: ReactNode
   let title: string
   let text: string
-  if (!run || !status) {
+  if (rollback && rollbackStatus === 'queued') {
+    icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+    title = 'Waiting for the worker'
+    text = "The rollback starts once Velrod's worker picks it up. If it doesn't, make sure velrod worker is running."
+  } else if (rollback && rollbackStatus === 'running') {
+    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
+    title = `Rolling setup back on ${nodes}`
+    text = 'Velrod undoes every change setup made on each node, newest first, and the log shows each one. Once every node is as it was, the setup is removed, as if it never ran.'
+  } else if (rollback && rollbackStatus === 'failed') {
+    icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
+    title = "Setup isn't rolled back"
+    text = `${rollback.error ?? 'Something went wrong.'} The table shows what's left to undo, and the log why it stopped. Fix that, then roll back again: it picks up where it stopped.`
+  } else if (!run || !status) {
     icon = <CircleDashedIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Ready to set up'
     text = "Every node passed its checks. Setup installs each node's container runtime, then kubelet, kubeadm and kubectl; creating the cluster with kubeadm comes next."
@@ -104,6 +124,7 @@ export function SetupStatus({
   const finished = run && (status === 'done' || status === 'failed') && run.startedAt && run.finishedAt
   // A new setup starts once the checks allow it, before the first or after one that failed
   const action = canSetUp && (!run || status === 'failed') ? (run ? 'Try again' : 'Set up cluster') : null
+  const rollBack = canRollBack ? (rollbackStatus === 'failed' ? 'Roll back again' : 'Roll back') : null
 
   return (
     <div className="relative shrink-0 border-b">
@@ -119,8 +140,8 @@ export function SetupStatus({
         open={open}
         onOpenChange={onOpenChange}
         summaryRef={summaryRef}
-        // Room for the button pinned beside it, from sm up
-        summaryClassName={action ? 'sm:pr-40' : undefined}
+        // Room for the buttons pinned beside it, from sm up
+        summaryClassName={action && rollBack ? 'sm:pr-72' : action || rollBack ? 'sm:pr-40' : undefined}
       >
         <div className="flex flex-col gap-3 text-sm">
           <div className="flex flex-col gap-0.5 text-muted-foreground">
@@ -133,13 +154,14 @@ export function SetupStatus({
               </p>
             ) : null}
           </div>
-          {run ? <StageTable run={run} names={names} /> : null}
+          {run ? <StageTable run={run} names={names} undoing={!!rollback} /> : null}
         </div>
       </Fold>
-      {action ? (
+      {action || rollBack ? (
         // Pinned to the summary line, so the text below it can use the full width; on phones, in a row below it
         <div className="flex gap-2 px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">
-          <StartSetup cluster={cluster} label={action} primary={!run} onStarted={onStarted} />
+          {rollBack ? <RollBackSetup cluster={cluster} label={rollBack} onStarted={onStarted} /> : null}
+          {action ? <StartSetup cluster={cluster} label={action} primary={!run} onStarted={onStarted} /> : null}
         </div>
       ) : null}
     </div>
@@ -155,9 +177,9 @@ const stageIcons: Record<SetupStage['status'], ReactNode> = {
   failed: <CircleXIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />,
 }
 
-// Each node down the side, each stage across the top, in columns of one width: where it is, and what it changed. Where
-// that's too narrow, each node's stages stack under its name instead, each with its title.
-function StageTable({ run, names }: { run: SetupRun; names: Map<string, string> }) {
+// Each node down the side, each stage across the top, in columns of one width: where it is, and what it changed, or
+// during a rollback, what's left to undo. Where that's too narrow, each node's stages stack under its name instead.
+function StageTable({ run, names, undoing }: { run: SetupRun; names: Map<string, string>; undoing: boolean }) {
   const stages = run.nodes[0]?.stages ?? []
   return (
     <div className="@container">
@@ -188,7 +210,7 @@ function StageTable({ run, names }: { run: SetupRun; names: Map<string, string> 
                 <td key={s.stage} className="border-b py-2 pr-4 align-top @max-xl:block @max-xl:border-0 @max-xl:pt-1.5 @max-xl:pb-0">
                   {/* The column's title, which the stacked layout has no header row for */}
                   <p className="hidden text-muted-foreground @max-xl:block">{s.title}</p>
-                  <StageCell stage={s} />
+                  <StageCell stage={s} undoing={undoing} />
                 </td>
               ))}
             </tr>
@@ -199,7 +221,7 @@ function StageTable({ run, names }: { run: SetupRun; names: Map<string, string> 
   )
 }
 
-function StageCell({ stage }: { stage: SetupStage }) {
+function StageCell({ stage, undoing }: { stage: SetupStage; undoing: boolean }) {
   const changes = stage.changes.length
   return (
     <div className="flex items-start gap-1.5">
@@ -207,13 +229,19 @@ function StageCell({ stage }: { stage: SetupStage }) {
       <div className="flex min-w-0 flex-col gap-1">
         <p>
           {stageStatusLabels[stage.status]}
-          {stage.status === 'done' && changes === 0 ? <span className="text-muted-foreground">, nothing needed changing</span> : null}
+          {changes === 0 && (undoing || stage.status === 'done') ? (
+            <span className="text-muted-foreground">{undoing ? ', nothing left to undo' : ', nothing needed changing'}</span>
+          ) : null}
         </p>
         {stage.error ? <p className="text-destructive wrap-anywhere">{stage.error}</p> : null}
         {changes > 0 ? (
           <details className="group/changes">
             <summary className="w-fit cursor-pointer text-muted-foreground underline-offset-4 hover:underline">
-              {stage.status === 'failed' ? `${plural(changes, 'change', 'changes')} before it stopped` : plural(changes, 'change', 'changes')}
+              {undoing
+                ? `${plural(changes, 'change', 'changes')} left to undo`
+                : stage.status === 'failed'
+                  ? `${plural(changes, 'change', 'changes')} before it stopped`
+                  : plural(changes, 'change', 'changes')}
             </summary>
             <ul className="mt-1 flex list-disc flex-col gap-0.5 pl-5 text-muted-foreground">
               {stage.changes.map((c, i) => (
@@ -242,20 +270,11 @@ function StartSetup({
   onStarted: () => void
 }) {
   const queryClient = useQueryClient()
-  const dialogRef = useRef<HTMLDialogElement>(null)
-  const cancelRef = useRef<HTMLButtonElement>(null)
-  const titleId = useId()
   const start = useStartSetup()
   const [error, setError] = useState<string>()
+  const nodes = plural(cluster.nodes.length, 'node', 'nodes')
 
-  const open = () => {
-    setError(undefined)
-    dialogRef.current?.showModal()
-    // React's autoFocus doesn't write the attribute showModal() looks for; Cancel is the safe choice
-    cancelRef.current?.focus()
-  }
-
-  const confirm = () => {
+  const confirm = (close: () => void) => {
     setError(undefined)
     start.mutate(
       { clusterId: cluster.id },
@@ -263,13 +282,14 @@ function StartSetup({
         onSuccess: (res) => {
           onStarted()
           queryClient.setQueryData(latestSetupQuery(cluster.id).queryKey, successData(res))
-          dialogRef.current?.close()
+          close()
         },
         onError: (err) => {
           // The checks or a setup moved on since the page loaded: it catches up, and the dialog says why
           if (err instanceof ApiError && err.status === 409) {
             void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
             void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
+            void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
           }
           setError(err.problem?.detail ?? err.message)
         },
@@ -278,53 +298,93 @@ function StartSetup({
   }
 
   return (
-    <>
-      <Button type="button" size="sm" variant={primary ? 'default' : 'outline'} onClick={open}>
-        {label}
-      </Button>
-      <dialog
-        ref={dialogRef}
-        aria-labelledby={titleId}
-        // Clicking outside closes it too, where browsers support closedby; Esc does everywhere
-        {...({ closedby: 'any' } as object)}
-        className="m-auto max-h-[min(40rem,calc(100dvh-2rem))] w-[min(34rem,calc(100%-2rem))] flex-col rounded-xl bg-popover text-sm text-popover-foreground ring-1 ring-foreground/10 backdrop:bg-black/50 open:flex"
-      >
-        <header className="flex shrink-0 flex-col gap-1 border-b px-5 py-4">
-          <h1 id={titleId} className="text-base font-medium">
-            Set up {cluster.name}?
-          </h1>
-          <p className="text-muted-foreground">
-            Velrod logs in to {plural(cluster.nodes.length, 'node', 'nodes')} over SSH and does this on each one, as root:
-          </p>
-        </header>
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">
-          {setupStages(cluster).map((stage) => (
-            <section key={stage.title} className="flex flex-col gap-1">
-              <h2 className="font-medium">{stage.title}</h2>
-              <ul className="flex list-disc flex-col gap-1 pl-5">
-                {stage.steps.map((step) => (
-                  <li key={step}>{step}</li>
-                ))}
-              </ul>
-            </section>
-          ))}
-          <p className="text-muted-foreground">
-            It keeps a copy of any file it changes and records every package it installs, upgrades, removes or holds, so
-            setup can be undone. Creating the cluster with kubeadm comes next.
-          </p>
-        </div>
-        <footer className="flex shrink-0 flex-col gap-3 border-t px-5 py-3">
-          <FormErrors title="Setup didn't start." errors={error ? [error] : []} />
-          <form method="dialog" className="flex flex-wrap justify-end gap-2">
-            <Button ref={cancelRef} type="submit" variant="outline" disabled={start.isPending}>
-              Cancel
-            </Button>
-            <Button type="button" onClick={confirm} disabled={start.isPending}>
-              {start.isPending ? 'Starting…' : `Set up ${plural(cluster.nodes.length, 'node', 'nodes')}`}
-            </Button>
-          </form>
-        </footer>
-      </dialog>
-    </>
+    <ConfirmDialog
+      label={label}
+      variant={primary ? 'default' : 'outline'}
+      title={`Set up ${cluster.name}?`}
+      intro={`Velrod logs in to ${nodes} over SSH and does this on each one, as root:`}
+      confirm={`Set up ${nodes}`}
+      pending={start.isPending}
+      error={error}
+      errorTitle="Setup didn't start."
+      onOpen={() => setError(undefined)}
+      onConfirm={confirm}
+    >
+      {setupStages(cluster).map((stage) => (
+        <section key={stage.title} className="flex flex-col gap-1">
+          <h2 className="font-medium">{stage.title}</h2>
+          <ul className="flex list-disc flex-col gap-1 pl-5">
+            {stage.steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ul>
+        </section>
+      ))}
+      <p className="text-muted-foreground">
+        It keeps a copy of any file it changes and records every package it installs, upgrades, removes or holds, so setup
+        can be undone. Creating the cluster with kubeadm comes next.
+      </p>
+    </ConfirmDialog>
+  )
+}
+
+// The button that rolls setup back, and the dialog that says what that undoes first
+function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label: string; onStarted: () => void }) {
+  const queryClient = useQueryClient()
+  const start = useStartSetupRollback()
+  const [error, setError] = useState<string>()
+  const nodes = plural(cluster.nodes.length, 'node', 'nodes')
+
+  const confirm = (close: () => void) => {
+    setError(undefined)
+    start.mutate(
+      { clusterId: cluster.id },
+      {
+        onSuccess: (res) => {
+          onStarted()
+          queryClient.setQueryData(latestRollbackQuery(cluster.id).queryKey, successData(res))
+          close()
+        },
+        onError: (err) => {
+          if (err instanceof ApiError && err.status === 409) {
+            void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
+            void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
+            void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
+          }
+          setError(err.problem?.detail ?? err.message)
+        },
+      },
+    )
+  }
+
+  return (
+    <ConfirmDialog
+      label={label}
+      title={`Roll back setup on ${cluster.name}?`}
+      intro={`Velrod logs in to ${nodes} over SSH and, as root, undoes every change setup made on each one, newest first:`}
+      confirm={`Roll back ${nodes}`}
+      destructive
+      pending={start.isPending}
+      error={error}
+      errorTitle="The rollback didn't start."
+      onOpen={() => setError(undefined)}
+      onConfirm={confirm}
+    >
+      <ul className="flex list-disc flex-col gap-1 pl-5">
+        <li>
+          Purges the packages setup installed, once apt confirms nothing else on the node needs them, and reinstalls the
+          ones it removed, at the versions they were.
+        </li>
+        <li>Releases the holds setup placed, and turns off the services it turned on.</li>
+        <li>
+          Puts back the files setup replaced, from the copies it kept, and removes the files it created, containerd's
+          and runc's among them.
+        </li>
+      </ul>
+      <p className="text-muted-foreground">
+        Once every node is as it was, the setup is removed, as if it never ran, and the cluster is ready to set up again.
+        If a node can't be rolled back, what's left stays recorded, and rolling back again picks up from there.
+      </p>
+    </ConfirmDialog>
   )
 }

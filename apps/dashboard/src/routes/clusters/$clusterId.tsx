@@ -5,11 +5,13 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   getGetClusterSuspenseQueryOptions,
   getStreamPrecheckLogsUrl,
+  getStreamRollbackLogsUrl,
   getStreamSetupLogsUrl,
   useStartPrecheck,
   type Cluster,
   type LogLine,
   type PrecheckRun,
+  type Rollback,
   type SetupRun,
 } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
@@ -28,6 +30,7 @@ import { cniLabels, nodeSummary, plural, runtimeLabels } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
 import { downloadText, formatOffset, logsAsText, matchesFilter, type LogRow } from '@/lib/logs'
 import { isFinished, issuesByNode, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
+import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestSetupQuery } from '@/lib/setups'
 
 export const Route = createFileRoute('/clusters/$clusterId')({
@@ -40,6 +43,7 @@ export const Route = createFileRoute('/clusters/$clusterId')({
       }),
       queryClient.query(latestPrecheckQuery(clusterId)),
       queryClient.query(latestSetupQuery(clusterId)),
+      queryClient.query(latestRollbackQuery(clusterId)),
     ])
     // The page's h1, which the root layout reads
     return { title: successData(res).name }
@@ -62,6 +66,7 @@ function ClusterPage() {
   const { data: cluster } = useSuspenseQuery({ ...getGetClusterSuspenseQueryOptions(clusterId), select: successData })
   const { data: run } = useSuspenseQuery(latestPrecheckQuery(clusterId))
   const { data: setup } = useSuspenseQuery(latestSetupQuery(clusterId))
+  const { data: rollback } = useSuspenseQuery(latestRollbackQuery(clusterId))
   const [started, setStarted] = useState<Started>()
 
   // The log takes whatever height the settings and the rows above it leave
@@ -69,7 +74,15 @@ function ClusterPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <Settings cluster={cluster} />
       {run ? (
-        <Runs key={cluster.id} cluster={cluster} run={run} setup={setup} started={started} onStarted={setStarted} />
+        <Runs
+          key={cluster.id}
+          cluster={cluster}
+          run={run}
+          setup={setup}
+          rollback={rollback}
+          started={started}
+          onStarted={setStarted}
+        />
       ) : (
         <section aria-labelledby="checks-heading">
           <h2 id="checks-heading" className="px-4 pt-3 text-sm font-medium">
@@ -177,55 +190,92 @@ function displayStatus(fetched: RunStatus, streamed: RunStatus | undefined): Run
   return isFinished(streamed) ? 'running' : streamed
 }
 
-type LogView = 'checks' | 'setup'
+type LogView = 'checks' | 'setup' | 'rollback'
+type Step = 'checks' | 'setup'
 
 // The latest check and setup, each with its row, and the log of whichever the person follows
 function Runs({
   cluster,
   run,
   setup,
+  rollback: latestRollback,
   started,
   onStarted,
 }: {
   cluster: Cluster
   run: PrecheckRun
   setup: SetupRun | null
+  rollback: Rollback | null
   started: Started | undefined
   onStarted: (started: Started) => void
 }) {
   const queryClient = useQueryClient()
+  const [rolledBack, setRolledBack] = useState(false)
+  // A rollback of the latest setup shows while it waits, runs or has failed; one that's done removed the setup
+  const rollback =
+    latestRollback &&
+    setup &&
+    latestRollback.status !== 'done' &&
+    Date.parse(latestRollback.createdAt) > Date.parse(setup.createdAt)
+      ? latestRollback
+      : null
   const checksLog = useRunLog(getStreamPrecheckLogsUrl(run.id), () => {
     void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
   })
   const setupLog = useRunLog(setup ? getStreamSetupLogsUrl(setup.id) : null, () => {
     void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
   })
+  const rollbackLog = useRunLog(rollback ? getStreamRollbackLogsUrl(rollback.id) : null, (end) => {
+    setRolledBack(end === 'done')
+    // Done, it removed the setup; either way, what's left of it changed
+    void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
+  })
   const status = displayStatus(run.status, checksLog.status)
   const setupStatus = setup ? displayStatus(setup.status, setupLog.status) : undefined
+  const rollbackStatus = rollback ? displayStatus(rollback.status, rollbackLog.status) : undefined
   const settingUp = setupStatus === 'queued' || setupStatus === 'running'
+  const rollingBack = rollbackStatus === 'queued' || rollbackStatus === 'running'
   const totals = tally(run.nodes.flatMap((n) => n.results))
   const checked = new Set(run.nodes.map((n) => n.nodeId))
-  // What the server asks of a setup, so the button only shows when it would start one
-  const canSetUp = status === 'done' && totals.failed === 0 && cluster.nodes.every((n) => checked.has(n.id)) && !settingUp
+  // What the server asks of a setup and a rollback, so their buttons only show when they would start one
+  const canSetUp =
+    status === 'done' && totals.failed === 0 && cluster.nodes.every((n) => checked.has(n.id)) && !settingUp && !rollingBack
+  const canRollBack = !!setup && isFinished(setupStatus) && isFinished(status) && !rollingBack
 
-  // The latest run's log shows until the person picks the other; a new run shows its own
-  const latest: LogView = setup && Date.parse(setup.createdAt) > Date.parse(run.createdAt) ? 'setup' : 'checks'
-  const runs = `${run.id}/${setup?.id ?? ''}`
+  // The latest run's log shows until the person picks another; a new run shows its own
+  const times: [LogView, string | undefined][] = [
+    ['checks', run.createdAt],
+    ['setup', setup?.createdAt],
+    ['rollback', rollback?.createdAt],
+  ]
+  const latest = times.reduce((a, b) => (b[1] && Date.parse(b[1]) > Date.parse(a[1]!) ? b : a))[0]
+  const runs = `${run.id}/${setup?.id ?? ''}/${rollback?.id ?? ''}`
   const [picked, setPicked] = useState<{ view: LogView; runs: string }>()
   const view = setup && picked?.runs === runs ? picked.view : latest
 
   // The latest step's row is open and the other folded, as is a setup not yet started; what the person opens or folds
-  // holds until the step changes
-  const [toggled, setToggled] = useState<{ step: LogView; checks?: boolean; setup?: boolean }>({ step: latest })
-  const mine = toggled.step === latest ? toggled : undefined
-  const checksOpen = mine?.checks ?? latest === 'checks'
-  const setupOpen = mine?.setup ?? (latest === 'setup' || !setup)
-  const toggle = (row: LogView) => (open: boolean) =>
-    setToggled((t) => ({ ...(t.step === latest ? t : undefined), step: latest, [row]: open }))
+  // holds until the step changes. A rollback belongs to the setup's row.
+  const step: Step = latest === 'checks' ? 'checks' : 'setup'
+  const [toggled, setToggled] = useState<{ step: Step; checks?: boolean; setup?: boolean }>({ step })
+  const mine = toggled.step === step ? toggled : undefined
+  const checksOpen = mine?.checks ?? step === 'checks'
+  const setupOpen = mine?.setup ?? (step === 'setup' || !setup)
+  const toggle = (row: Step) => (open: boolean) =>
+    setToggled((t) => ({ ...(t.step === step ? t : undefined), step, [row]: open }))
   const following =
-    view === 'setup' && setup
-      ? { log: setupLog, status: setupStatus!, label: 'Setup log', what: 'setup', start: setup.startedAt ?? setup.createdAt, id: setup.id }
-      : { log: checksLog, status, label: 'Node checks log', what: 'checks', start: run.startedAt ?? run.createdAt, id: run.id }
+    view === 'rollback' && rollback
+      ? {
+          log: rollbackLog,
+          status: rollbackStatus!,
+          label: 'Rollback log',
+          what: 'rollback',
+          start: rollback.startedAt ?? rollback.createdAt,
+          id: rollback.id,
+        }
+      : view === 'setup' && setup
+        ? { log: setupLog, status: setupStatus!, label: 'Setup log', what: 'setup', start: setup.startedAt ?? setup.createdAt, id: setup.id }
+        : { log: checksLog, status, label: 'Node checks log', what: 'checks', start: run.startedAt ?? run.createdAt, id: run.id }
 
   return (
     <>
@@ -235,7 +285,13 @@ function Runs({
         run={run}
         status={status}
         totals={totals}
-        locked={settingUp}
+        locked={
+          settingUp
+            ? "The nodes aren't checked or fixed while they're being set up."
+            : rollingBack
+              ? "The nodes aren't checked or fixed while setup is rolled back."
+              : undefined
+        }
         focus={started === 'checks'}
         onStarted={() => onStarted('checks')}
         open={checksOpen}
@@ -247,7 +303,10 @@ function Runs({
           cluster={cluster}
           run={setup}
           status={setupStatus}
+          rollback={rollback}
+          rollbackStatus={rollbackStatus}
           canSetUp={canSetUp}
+          canRollBack={canRollBack}
           focus={started === 'setup'}
           onStarted={() => onStarted('setup')}
           open={setupOpen}
@@ -256,6 +315,11 @@ function Runs({
       ) : null}
       <Announcement message={checksMessage(cluster, run, status, totals)} />
       {setup && setupStatus ? <Announcement message={setupMessage(cluster, setup, setupStatus)} /> : null}
+      {rollback && rollbackStatus ? (
+        <Announcement message={rollbackMessage(cluster, rollback, rollbackStatus)} />
+      ) : rolledBack ? (
+        <Announcement message="Rollback finished: every node is as it was before setup, and the setup is removed." />
+      ) : null}
       <LogPanel
         cluster={cluster}
         lines={following.log.lines}
@@ -264,8 +328,16 @@ function Runs({
         start={following.start}
         label={following.label}
         what={following.what}
-        fileName={`${cluster.name}-${following.what === 'setup' ? 'setup' : 'node-checks'}-${following.id.slice(0, 8)}.log`}
-        view={setup ? { current: view, onChange: (v) => setPicked({ view: v, runs }) } : undefined}
+        fileName={`${cluster.name}-${{ setup: 'setup', rollback: 'setup-rollback' }[following.what] ?? 'node-checks'}-${following.id.slice(0, 8)}.log`}
+        view={
+          setup
+            ? {
+                current: view,
+                options: rollback ? ['rollback', 'setup', 'checks'] : ['setup', 'checks'],
+                onChange: (v) => setPicked({ view: v, runs }),
+              }
+            : undefined
+        }
       />
     </>
   )
@@ -286,8 +358,8 @@ function RunStatus({
   run: PrecheckRun
   status: RunStatus
   totals: Tally
-  // A setup runs, and the nodes aren't checked or fixed meanwhile
-  locked: boolean
+  // Why the nodes aren't checked or fixed now, while a setup or a rollback of it runs
+  locked: string | undefined
   focus: boolean
   onStarted: () => void
   open: boolean
@@ -366,7 +438,7 @@ function RunStatus({
               {duration(run.startedAt, run.finishedAt)}.
             </p>
           ) : null}
-          {locked ? <p>The nodes aren't checked or fixed while they're being set up.</p> : null}
+          {locked ? <p>{locked}</p> : null}
         </div>
       </Fold>
       {actions ? (
@@ -403,6 +475,13 @@ function setupMessage(cluster: Cluster, setup: SetupRun, status: RunStatus) {
   return 'Setup finished: every node is ready for kubeadm.'
 }
 
+function rollbackMessage(cluster: Cluster, rollback: Rollback, status: RunStatus) {
+  if (status === 'queued') return "Waiting for Velrod's worker to start the rollback."
+  if (status === 'running') return `Rolling setup back on ${plural(cluster.nodes.length, 'node', 'nodes')}.`
+  if (status === 'failed') return `Rollback failed. ${rollback.error ?? ''}`
+  return 'Rollback finished: every node is as it was before setup, and the setup is removed.'
+}
+
 // Says what happened at each turn of a run, without reading out every line of the log
 function Announcement({ message }: { message: string }) {
   const ref = useRef<HTMLParagraphElement>(null)
@@ -413,8 +492,10 @@ function Announcement({ message }: { message: string }) {
   return <p ref={ref} role="status" className="sr-only" />
 }
 
-// A run's log as a table, which can be filtered, then copied or downloaded as shown. With a setup, it can show either
-// the setup's log or the checks'.
+const logViewLabels: Record<LogView, string> = { rollback: 'Rollback', setup: 'Setup', checks: 'Checks' }
+
+// A run's log as a table, which can be filtered, then copied or downloaded as shown. With a setup, it can show the
+// setup's log, the checks', or a rollback's.
 function LogPanel({
   cluster,
   lines,
@@ -433,10 +514,10 @@ function LogPanel({
   // Times count from here, the start of the run, as in a build log
   start: string
   label: string
-  // What runs, for the empty log: "checks" or "setup"
+  // What runs, for the empty log: "checks", "setup" or "rollback"
   what: string
   fileName: string
-  view?: { current: LogView; onChange: (view: LogView) => void }
+  view?: { current: LogView; options: LogView[]; onChange: (view: LogView) => void }
 }) {
   const [query, setQuery] = useState('')
   const [wrap, setWrap] = useState(true)
@@ -467,7 +548,7 @@ function LogPanel({
         {view ? (
           // One pressed at a time: which run's log shows
           <div role="group" aria-label="Which log" className="flex shrink-0 gap-0.5 rounded-lg border p-0.5">
-            {(['setup', 'checks'] as const).map((v) => (
+            {view.options.map((v) => (
               <button
                 key={v}
                 type="button"
@@ -475,7 +556,7 @@ function LogPanel({
                 onClick={() => view.onChange(v)}
                 className="rounded-md px-2.5 py-1 text-sm text-muted-foreground outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted aria-pressed:font-medium aria-pressed:text-foreground"
               >
-                {v === 'setup' ? 'Setup' : 'Checks'}
+                {logViewLabels[v]}
               </button>
             ))}
           </div>

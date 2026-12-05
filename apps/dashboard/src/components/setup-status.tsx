@@ -12,9 +12,11 @@ import { latestPrecheckQuery } from '@/lib/prechecks'
 import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestSetupQuery } from '@/lib/setups'
 
-// What each stage does on each node, as the server does it: the same for every node of a cluster
+// What each stage does, as the server does it, and on which nodes: every node gets its packages, then the control
+// plane creates the cluster
 function setupStages(cluster: Cluster) {
   const version = cluster.kubernetesVersion
+  const controlPlane = cluster.nodes.find((n) => n.role === 'control-plane')
   const runtime =
     cluster.containerRuntime === 'cri-o'
       ? [
@@ -26,14 +28,27 @@ function setupStages(cluster: Cluster) {
           "Downloads the latest releases of containerd and runc from their projects on GitHub, checks them against their published SHA-256 sums, and installs them under /usr/local, as containerd's guide does.",
           "Writes containerd's default config, with its CRI service on and the systemd cgroup driver, and starts it with the systemd unit from its release, now and at boot.",
         ]
+  const networks = `the Pod network ${cluster.podNetworkCidr}, the Service network ${cluster.serviceCidr} and the DNS domain ${cluster.dnsDomain}`
   return [
     {
-      title: 'Packages',
+      title: 'Packages, on every node',
       steps: [
         ...runtime,
         `Adds the Kubernetes project's apt repository for ${version}, unless it's there already.`,
-        `Installs kubelet, kubeadm and kubectl ${version} from it, and holds them at that version, so upgrades leave them to kubeadm.`,
+        `Installs kubelet, kubeadm and kubectl ${version} from it, with crictl, and holds the three at that version, so upgrades leave them to kubeadm.`,
         'Makes sure the kubelet starts at boot. It stays stopped until kubeadm sets the node up.',
+      ],
+    },
+    {
+      title: `Control plane, on ${controlPlane?.name ?? 'the control plane'}`,
+      steps: [
+        `Pulls the control plane's images, then creates the cluster with kubeadm init, from a config Velrod writes: the node's name and runtime, Kubernetes ${version}, ${networks}${cluster.controlPlaneEndpoint ? `, and ${cluster.controlPlaneEndpoint} as the control plane endpoint` : ''}.`,
+        `Advertises the API server on ${controlPlane?.internalIp ?? "the address of the node's default route"}. Its certificate also names ${controlPlane?.address ?? 'the node'}, the address Velrod reaches the node at.`,
+        cluster.scheduleOnControlPlane
+          ? "Leaves off kubeadm's taint, so workloads run on the control plane too."
+          : "Keeps kubeadm's taint, so workloads stay off the control plane.",
+        'Keeps the join token kubeadm prints out of the log, since anyone holding it could join a node.',
+        'Waits for etcd, the API server, the controller manager and the scheduler to be ready. Until a Pod network is installed, the node shows as NotReady.',
       ],
     },
   ]
@@ -99,7 +114,7 @@ export function SetupStatus({
   } else if (!run || !status) {
     icon = <CircleDashedIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Ready to set up'
-    text = "Every node passed its checks. Setup installs each node's container runtime, then kubelet, kubeadm and kubectl; creating the cluster with kubeadm comes next."
+    text = "Every node passed its checks. Setup installs each node's container runtime, kubelet, kubeadm and kubectl, then creates the cluster on the control plane with kubeadm init."
   } else if (status === 'queued') {
     icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Waiting for the worker'
@@ -114,12 +129,13 @@ export function SetupStatus({
     text = `${run.error ?? 'Something went wrong.'} The table says where each node stopped, and the log why. Fix that, then try again: each stage only changes what still needs changing.`
   } else {
     icon = <CircleCheckIcon aria-hidden="true" className="size-4 text-success" />
-    title = 'Every node is ready for kubeadm'
+    title = 'The control plane is up'
     const runtime =
       cluster.containerRuntime === 'cri-o'
         ? `CRI-O ${cluster.kubernetesVersion} runs on every node, with the systemd cgroup driver`
         : "containerd and runc from their projects' latest releases run on every node, with containerd's CRI service on and the systemd cgroup driver"
-    text = `${runtime}, beside kubelet, kubeadm and kubectl ${cluster.kubernetesVersion}, held at that version. Creating the cluster with kubeadm comes next.`
+    const controlPlane = cluster.nodes.find((n) => n.role === 'control-plane')?.name ?? 'the control plane'
+    text = `${runtime}, beside kubelet, kubeadm and kubectl ${cluster.kubernetesVersion}, held at that version. kubeadm init created the cluster on ${controlPlane}, and its control plane is ready. Installing the Pod network comes next.`
   }
   const finished = run && (status === 'done' || status === 'failed') && run.startedAt && run.finishedAt
   // A new setup starts once the checks allow it, before the first or after one that failed
@@ -154,7 +170,7 @@ export function SetupStatus({
               </p>
             ) : null}
           </div>
-          {run ? <StageTable run={run} names={names} undoing={!!rollback} /> : null}
+          {run ? <StageTable run={run} nodes={cluster.nodes} undoing={!!rollback} /> : null}
         </div>
       </Fold>
       {action || rollBack ? (
@@ -178,9 +194,11 @@ const stageIcons: Record<SetupStage['status'], ReactNode> = {
 }
 
 // Each node down the side, each stage across the top, in columns of one width: where it is, and what it changed, or
-// during a rollback, what's left to undo. Where that's too narrow, each node's stages stack under its name instead.
-function StageTable({ run, names, undoing }: { run: SetupRun; names: Map<string, string>; undoing: boolean }) {
-  const stages = run.nodes[0]?.stages ?? []
+// during a rollback, what's left to undo. A stage a node's role doesn't go through says so. Where that's too narrow,
+// each node's stages stack under its name instead.
+function StageTable({ run, nodes, undoing }: { run: SetupRun; nodes: Cluster['nodes']; undoing: boolean }) {
+  // Every stage any node goes through, in order: the control plane's come first
+  const stages = run.nodes.flatMap((n) => n.stages).filter((s, i, all) => all.findIndex((t) => t.stage === s.stage) === i)
   return (
     <div className="@container">
       <table className="w-full max-w-4xl table-fixed border-separate border-spacing-0 text-sm @max-xl:block">
@@ -198,23 +216,34 @@ function StageTable({ run, names, undoing }: { run: SetupRun; names: Map<string,
           </tr>
         </thead>
         <tbody className="@max-xl:block">
-          {run.nodes.map((n) => (
-            <tr key={n.nodeId} className="@max-xl:block @max-xl:border-b @max-xl:py-2">
-              <th
-                scope="row"
-                className="border-b py-2 pr-4 text-left align-top font-normal @max-xl:block @max-xl:border-0 @max-xl:p-0 @max-xl:font-medium"
-              >
-                {names.get(n.nodeId) ?? 'node'}
-              </th>
-              {n.stages.map((s) => (
-                <td key={s.stage} className="border-b py-2 pr-4 align-top @max-xl:block @max-xl:border-0 @max-xl:pt-1.5 @max-xl:pb-0">
-                  {/* The column's title, which the stacked layout has no header row for */}
-                  <p className="hidden text-muted-foreground @max-xl:block">{s.title}</p>
-                  <StageCell stage={s} undoing={undoing} />
-                </td>
-              ))}
-            </tr>
-          ))}
+          {run.nodes.map((n) => {
+            const node = nodes.find((c) => c.id === n.nodeId)
+            return (
+              <tr key={n.nodeId} className="@max-xl:block @max-xl:border-b @max-xl:py-2">
+                <th
+                  scope="row"
+                  className="border-b py-2 pr-4 text-left align-top font-normal @max-xl:block @max-xl:border-0 @max-xl:p-0 @max-xl:font-medium"
+                >
+                  {node?.name ?? 'node'}
+                </th>
+                {stages.map((column) => {
+                  const s = n.stages.find((st) => st.stage === column.stage)
+                  // Stacked, a node lists only its own stages
+                  return s ? (
+                    <td key={column.stage} className="border-b py-2 pr-4 align-top @max-xl:block @max-xl:border-0 @max-xl:pt-1.5 @max-xl:pb-0">
+                      {/* The column's title, which the stacked layout has no header row for */}
+                      <p className="hidden text-muted-foreground @max-xl:block">{s.title}</p>
+                      <StageCell stage={s} undoing={undoing} />
+                    </td>
+                  ) : (
+                    <td key={column.stage} className="border-b py-2 pr-4 align-top text-muted-foreground @max-xl:hidden">
+                      {node?.role === 'worker' ? 'Not on workers' : 'Not on the control plane'}
+                    </td>
+                  )
+                })}
+              </tr>
+            )
+          })}
         </tbody>
       </table>
     </div>
@@ -302,7 +331,7 @@ function StartSetup({
       label={label}
       variant={primary ? 'default' : 'outline'}
       title={`Set up ${cluster.name}?`}
-      intro={`Velrod logs in to ${nodes} over SSH and does this on each one, as root:`}
+      intro={`Velrod logs in to ${nodes} over SSH and does this, as root:`}
       confirm={`Set up ${nodes}`}
       pending={start.isPending}
       error={error}
@@ -321,8 +350,8 @@ function StartSetup({
         </section>
       ))}
       <p className="text-muted-foreground">
-        It keeps a copy of any file it changes and records every package it installs, upgrades, removes or holds, so setup
-        can be undone. Creating the cluster with kubeadm comes next.
+        It keeps a copy of any file it changes, and records every package it installs, upgrades, removes or holds, and
+        what kubeadm init changes, so setup can be undone. Installing the Pod network comes next.
       </p>
     </ConfirmDialog>
   )
@@ -371,6 +400,11 @@ function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label:
       onConfirm={confirm}
     >
       <ul className="flex list-disc flex-col gap-1 pl-5">
+        <li>
+          Resets the control plane with kubeadm reset, if setup created it, then removes what that leaves: kube-proxy's
+          and the kubelet's iptables rules, and the cluster's images and directories. It puts back the kernel settings
+          they changed.
+        </li>
         <li>
           Purges the packages setup installed, once apt confirms nothing else on the node needs them, and reinstalls the
           ones it removed, at the versions they were.

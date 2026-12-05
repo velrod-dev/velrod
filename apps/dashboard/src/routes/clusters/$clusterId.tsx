@@ -400,7 +400,7 @@ function setupMessage(cluster: Cluster, setup: SetupRun, status: RunStatus) {
   if (status === 'queued') return "Waiting for Velrod's worker to start the setup."
   if (status === 'running') return `Setting up ${plural(cluster.nodes.length, 'node', 'nodes')}.`
   if (status === 'failed') return `Setup failed. ${setup.error ?? ''}`
-  return "Setup finished: every node's container runtime is ready."
+  return 'Setup finished: every node is ready for kubeadm.'
 }
 
 // Says what happened at each turn of a run, without reading out every line of the log

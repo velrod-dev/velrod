@@ -12,18 +12,30 @@ import { duration, finishedFormat, nameList } from '@/lib/format'
 import { latestPrecheckQuery } from '@/lib/prechecks'
 import { latestSetupQuery } from '@/lib/setups'
 
-// What the runtime stage does on each node, as the server does it: the same for every node of a cluster
-function runtimeSteps(cluster: Cluster) {
-  if (cluster.containerRuntime === 'cri-o') {
-    return [
-      `Adds the CRI-O project's apt repository for Kubernetes ${cluster.kubernetesVersion}, unless it's there already.`,
-      `Installs CRI-O ${cluster.kubernetesVersion} from it, which uses the systemd cgroup driver as it comes, and turns it on, now and at boot.`,
-    ]
-  }
+// What each stage does on each node, as the server does it: the same for every node of a cluster
+function setupStages(cluster: Cluster) {
+  const version = cluster.kubernetesVersion
+  const runtime =
+    cluster.containerRuntime === 'cri-o'
+      ? [
+          `Adds the CRI-O project's apt repository for Kubernetes ${version}, unless it's there already.`,
+          `Installs CRI-O ${version} from it, which uses the systemd cgroup driver as it comes, and turns it on, now and at boot.`,
+        ]
+      : [
+          "Removes the distribution's containerd and runc, and Docker's containerd.io, where they're installed.",
+          "Downloads the latest releases of containerd and runc from their projects on GitHub, checks them against their published SHA-256 sums, and installs them under /usr/local, as containerd's guide does.",
+          "Writes containerd's default config, with its CRI service on and the systemd cgroup driver, and starts it with the systemd unit from its release, now and at boot.",
+        ]
   return [
-    "Removes the distribution's containerd, runc and other packages that conflict with Docker's, where they're installed.",
-    "Adds Docker's apt repository, unless it's there already, and installs containerd 2 from it.",
-    "Writes containerd's default config, with its CRI service on and the systemd cgroup driver, then restarts it.",
+    {
+      title: 'Packages',
+      steps: [
+        ...runtime,
+        `Adds the Kubernetes project's apt repository for ${version}, unless it's there already.`,
+        `Installs kubelet, kubeadm and kubectl ${version} from it, and holds them at that version, so upgrades leave them to kubeadm.`,
+        'Makes sure the kubelet starts at boot. It stays stopped until kubeadm sets the node up.',
+      ],
+    },
   ]
 }
 
@@ -67,7 +79,7 @@ export function SetupStatus({
   if (!run || !status) {
     icon = <CircleDashedIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Ready to set up'
-    text = "Every node passed its checks. Setup starts with each node's container runtime; installing kubelet, kubeadm and kubectl comes next."
+    text = "Every node passed its checks. Setup installs each node's container runtime, then kubelet, kubeadm and kubectl; creating the cluster with kubeadm comes next."
   } else if (status === 'queued') {
     icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Waiting for the worker'
@@ -75,18 +87,19 @@ export function SetupStatus({
   } else if (status === 'running') {
     icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
     title = `Setting up ${nodes}`
-    text = 'Each node goes through its stages at the same time. The table shows where each one is, and the log each command it runs.'
+    text = 'The nodes are set up at the same time. The table shows where each one is, and the log each command it runs.'
   } else if (status === 'failed') {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = failedNodes.length > 0 ? `${nameList(failedNodes)} ${failedNodes.length === 1 ? "isn't" : "aren't"} set up` : "Setup couldn't run"
     text = `${run.error ?? 'Something went wrong.'} The table says where each node stopped, and the log why. Fix that, then try again: each stage only changes what still needs changing.`
   } else {
     icon = <CircleCheckIcon aria-hidden="true" className="size-4 text-success" />
-    title = "Every node's container runtime is ready"
-    text =
+    title = 'Every node is ready for kubeadm'
+    const runtime =
       cluster.containerRuntime === 'cri-o'
-        ? `CRI-O ${cluster.kubernetesVersion} runs on every node, with the systemd cgroup driver, and starts at boot. Installing kubelet, kubeadm and kubectl comes next.`
-        : 'containerd 2 runs on every node, with its CRI service on and the systemd cgroup driver, and starts at boot. Installing kubelet, kubeadm and kubectl comes next.'
+        ? `CRI-O ${cluster.kubernetesVersion} runs on every node, with the systemd cgroup driver`
+        : "containerd and runc from their projects' latest releases run on every node, with containerd's CRI service on and the systemd cgroup driver"
+    text = `${runtime}, beside kubelet, kubeadm and kubectl ${cluster.kubernetesVersion}, held at that version. Creating the cluster with kubeadm comes next.`
   }
   const finished = run && (status === 'done' || status === 'failed') && run.startedAt && run.finishedAt
   // A new setup starts once the checks allow it, before the first or after one that failed
@@ -142,39 +155,47 @@ const stageIcons: Record<SetupStage['status'], ReactNode> = {
   failed: <CircleXIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />,
 }
 
-// Each node down the side, each stage across the top: where it is, and what it changed
+// Each node down the side, each stage across the top, in columns of one width: where it is, and what it changed. Where
+// that's too narrow, each node's stages stack under its name instead, each with its title.
 function StageTable({ run, names }: { run: SetupRun; names: Map<string, string> }) {
   const stages = run.nodes[0]?.stages ?? []
   return (
-    <table className="w-full max-w-4xl border-separate border-spacing-0 text-sm">
-      <caption className="sr-only">Each node's setup stages</caption>
-      <thead>
-        <tr>
-          <th scope="col" className="w-40 border-b pr-4 pb-1.5 text-left font-medium text-muted-foreground">
-            Node
-          </th>
-          {stages.map((s) => (
-            <th key={s.stage} scope="col" className="border-b pb-1.5 text-left font-medium text-muted-foreground">
-              {s.title}
+    <div className="@container">
+      <table className="w-full max-w-4xl table-fixed border-separate border-spacing-0 text-sm @max-xl:block">
+        <caption className="sr-only">Each node's setup stages</caption>
+        <thead className="@max-xl:hidden">
+          <tr>
+            <th scope="col" className="w-40 border-b pr-4 pb-1.5 text-left font-medium text-muted-foreground">
+              Node
             </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {run.nodes.map((n) => (
-          <tr key={n.nodeId}>
-            <th scope="row" className="border-b py-2 pr-4 text-left align-top font-normal">
-              {names.get(n.nodeId) ?? 'node'}
-            </th>
-            {n.stages.map((s) => (
-              <td key={s.stage} className="border-b py-2 align-top">
-                <StageCell stage={s} />
-              </td>
+            {stages.map((s) => (
+              <th key={s.stage} scope="col" className="border-b pb-1.5 text-left font-medium text-muted-foreground">
+                {s.title}
+              </th>
             ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody className="@max-xl:block">
+          {run.nodes.map((n) => (
+            <tr key={n.nodeId} className="@max-xl:block @max-xl:border-b @max-xl:py-2">
+              <th
+                scope="row"
+                className="border-b py-2 pr-4 text-left align-top font-normal @max-xl:block @max-xl:border-0 @max-xl:p-0 @max-xl:font-medium"
+              >
+                {names.get(n.nodeId) ?? 'node'}
+              </th>
+              {n.stages.map((s) => (
+                <td key={s.stage} className="border-b py-2 pr-4 align-top @max-xl:block @max-xl:border-0 @max-xl:pt-1.5 @max-xl:pb-0">
+                  {/* The column's title, which the stacked layout has no header row for */}
+                  <p className="hidden text-muted-foreground @max-xl:block">{s.title}</p>
+                  <StageCell stage={s} />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }
 
@@ -273,18 +294,23 @@ function StartSetup({
             Set up {cluster.name}?
           </h1>
           <p className="text-muted-foreground">
-            Velrod logs in to {plural(cluster.nodes.length, 'node', 'nodes')} over SSH and installs each one's container runtime, as root:
+            Velrod logs in to {plural(cluster.nodes.length, 'node', 'nodes')} over SSH and does this on each one, as root:
           </p>
         </header>
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">
-          <ul className="flex list-disc flex-col gap-1 pl-5">
-            {runtimeSteps(cluster).map((step) => (
-              <li key={step}>{step}</li>
-            ))}
-          </ul>
+          {setupStages(cluster).map((stage) => (
+            <section key={stage.title} className="flex flex-col gap-1">
+              <h2 className="font-medium">{stage.title}</h2>
+              <ul className="flex list-disc flex-col gap-1 pl-5">
+                {stage.steps.map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ul>
+            </section>
+          ))}
           <p className="text-muted-foreground">
-            It keeps a copy of any file it changes and records every package it installs, upgrades or removes, so setup can
-            be undone. Installing kubelet, kubeadm and kubectl comes next.
+            It keeps a copy of any file it changes and records every package it installs, upgrades, removes or holds, so
+            setup can be undone. Creating the cluster with kubeadm comes next.
           </p>
         </div>
         <footer className="flex shrink-0 flex-col gap-3 border-t px-5 py-3">

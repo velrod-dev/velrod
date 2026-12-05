@@ -339,7 +339,7 @@ export const SetupStageStatus = {
 } as const;
 
 /**
- * A file created or replaced, a package installed, upgraded or removed, or a service turned on.
+ * A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, or a service turned on at boot.
  */
 export type SetupChangeKind = typeof SetupChangeKind[keyof typeof SetupChangeKind];
 
@@ -348,11 +348,13 @@ export const SetupChangeKind = {
   file: 'file',
   package: 'package',
   'package-removed': 'package-removed',
+  'package-held': 'package-held',
+  release: 'release',
   service: 'service',
 } as const;
 
 export interface SetupChange {
-  /** A file created or replaced, a package installed, upgraded or removed, or a service turned on. */
+  /** A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, or a service turned on at boot. */
   kind: SetupChangeKind;
   /** What the change did, in a sentence. */
   summary: string;

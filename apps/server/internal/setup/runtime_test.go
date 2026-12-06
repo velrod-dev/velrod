@@ -66,10 +66,12 @@ type fakeNode struct {
 	// helmValues are the --set flags Helm last rendered Cilium's chart with
 	helmValues string
 	// joinConfig is the config kubeadm join was last given, tokens the join tokens on a control plane, and spread
-	// whether CoreDNS was spread over the nodes
+	// whether CoreDNS was spread over the nodes; tainted is how many more times the node, once joined, reports Cilium's
+	// taint, or -1 for ever
 	joinConfig string
 	tokens     []string
 	spread     bool
+	tainted    int
 }
 
 // The join command a fake control plane prints for a token it creates
@@ -435,6 +437,11 @@ func (m *fakeNode) read(c string) remote.Output {
 	case strings.HasPrefix(c, "kubectl --kubeconfig "+kubeletConf+" --cache-dir /dev/null --request-timeout 10s get --raw "):
 		if m.joinConfig == "" || !m.active["kubelet"] {
 			return failed
+		}
+		if m.tainted != 0 {
+			m.tainted--
+			return ok(`{"spec":{"taints":[{"key":"node.cilium.io/agent-not-ready","effect":"NoSchedule"},{"key":"example.com/prefer","effect":"PreferNoSchedule"}]},` +
+				`"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
 		}
 		return ok(`{"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
 	case c == "ip -4 rule", c == "ip -6 rule":

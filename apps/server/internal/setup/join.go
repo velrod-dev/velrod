@@ -188,11 +188,11 @@ func (s *stageChanges) joinCluster(ctx context.Context, c clusters.Cluster, n no
 	}
 	s.changes[recorded].Partial = false
 
-	s.log(runlog.Info, fmt.Sprintf("Waiting for %s to be Ready on the Pod network.", n.Name))
+	s.log(runlog.Info, fmt.Sprintf("Waiting for %s to be Ready, with no taint keeping Pods off it.", n.Name))
 	if err := waitFor(ctx, networkTimeout, func() (string, error) { return s.nodeNotReady(ctx, n.Name) }); err != nil {
-		return fmt.Errorf("the node wasn't Ready in time after kubeadm join: %w; journalctl -u kubelet on it says why", err)
+		return fmt.Errorf("the node wasn't ready for Pods in time after kubeadm join: %w; journalctl -u kubelet on it, or kubectl describe node %s on the control plane, says why", err, n.Name)
 	}
-	s.log(runlog.Info, fmt.Sprintf("%s is Ready.", n.Name))
+	s.log(runlog.Info, fmt.Sprintf("%s is Ready, with no taint keeping Pods off it.", n.Name))
 	return nil
 }
 
@@ -210,7 +210,9 @@ func joinConfig(n nodes.Node, socket string, join joinCommand) string {
 	return b.String()
 }
 
-// nodeNotReady says whether the node isn't Ready yet, as the API server reports it to the node's own kubelet.
+// nodeNotReady says what keeps the node from running Pods yet, as the API server reports it to the node's own kubelet:
+// not being Ready, then a taint that keeps Pods off it, such as Cilium's until its agent on the node is ready, which
+// would leave CoreDNS's Pods where they are when it's rebalanced.
 func (s *stageChanges) nodeNotReady(ctx context.Context, name string) (string, error) {
 	out, ok, err := s.read(ctx, "kubectl --kubeconfig "+kubeletConf+" --cache-dir /dev/null --request-timeout 10s get --raw "+shellQuote("/api/v1/nodes/"+name))
 	if err != nil {
@@ -219,12 +221,32 @@ func (s *stageChanges) nodeNotReady(ctx context.Context, name string) (string, e
 	if !ok {
 		return "the API server doesn't answer the node", nil
 	}
-	var node podStatus
+	var node struct {
+		podStatus
+		Spec struct {
+			Taints []struct {
+				Key    string `json:"key"`
+				Effect string `json:"effect"`
+			} `json:"taints"`
+		} `json:"spec"`
+	}
 	if err := json.Unmarshal([]byte(out), &node); err != nil {
 		return "", fmt.Errorf("couldn't read %s from the API server: %w", name, err)
 	}
 	if !node.ready() {
 		return name + " isn't Ready", nil
 	}
-	return "", nil
+	var taints []string
+	for _, t := range node.Spec.Taints {
+		if t.Effect == "NoSchedule" || t.Effect == "NoExecute" {
+			taints = append(taints, t.Key)
+		}
+	}
+	switch len(taints) {
+	case 0:
+		return "", nil
+	case 1:
+		return fmt.Sprintf("%s is Ready, but its taint %s keeps Pods off it", name, taints[0]), nil
+	}
+	return fmt.Sprintf("%s is Ready, but its taints %s keep Pods off it", name, joinAnd(taints)), nil
 }

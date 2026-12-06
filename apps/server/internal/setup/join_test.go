@@ -78,9 +78,14 @@ func TestJoinCluster(t *testing.T) {
 	cp := readyControlPlane(t, machine)
 	m := newFakeNode()
 	setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+	// Ready, it keeps Cilium's taint a while, which the join waits out
+	m.tainted = 2
 	changes, err, log := joinOn(t, m, cp)
 	if err != nil {
 		t.Fatalf("joinCluster: %v\n%s", err, strings.Join(log, "\n"))
+	}
+	if m.tainted != 0 {
+		t.Errorf("it stopped waiting with the node tainted %d more times", m.tainted)
 	}
 	if len(changes) != 1 || changes[0].Kind != ChangeJoin || changes[0].Name != "10.0.0.1:6443" || changes[0].Value != "v1.37.3" || changes[0].Partial ||
 		changes[0].Links == nil || changes[0].Settings["kernel.panic"] != "0" {
@@ -100,6 +105,20 @@ func TestJoinCluster(t *testing.T) {
 	cp.finish(t.Context(), true)
 	if len(machine.tokens) != 0 || !machine.spread {
 		t.Errorf("after finish: tokens %q, CoreDNS spread %v", machine.tokens, machine.spread)
+	}
+}
+
+func TestJoinClusterTainted(t *testing.T) {
+	quickNetwork(t, 0)
+	cp := readyControlPlane(t, newFakeNode())
+	m := newFakeNode()
+	setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+	m.tainted = -1
+	_, err, _ := joinOn(t, m, cp)
+	want := "the node wasn't ready for Pods in time after kubeadm join: worker-1 is Ready, but its taint node.cilium.io/agent-not-ready keeps Pods off it; " +
+		"journalctl -u kubelet on it, or kubectl describe node worker-1 on the control plane, says why"
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v", err)
 	}
 }
 

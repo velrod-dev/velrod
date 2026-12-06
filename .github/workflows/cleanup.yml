@@ -1,0 +1,40 @@
+name: Image cleanup
+
+on:
+  schedule:
+    # Mondays at 03:17 UTC, away from the top of the hour, when scheduled runs pile up
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: List what would be deleted, and delete nothing
+        type: boolean
+        default: true
+      older-than:
+        description: Only edge builds older than this, like 1 week
+        type: string
+        default: 1 week
+
+permissions: {}
+
+# The action isn't safe to run twice at once against the same package
+concurrency:
+  group: image-cleanup
+
+jobs:
+  cleanup:
+    name: Old edge builds
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      packages: write # delete package versions
+    steps:
+      # An untagged image is an edge build a newer push to main replaced; releases keep their tags, so they stay. Each
+      # image goes with its platform images and attestations, and attestations left without their image go too.
+      - uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
+        with:
+          delete-untagged: true
+          delete-orphaned-images: true
+          older-than: ${{ inputs.older-than || '1 week' }}
+          dry-run: ${{ inputs.dry-run == true }}
+          validate: true

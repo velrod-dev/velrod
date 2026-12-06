@@ -41,7 +41,9 @@ type Rollback struct {
 	Step      Step
 	// UndoFixes is whether a rollback of the checks undoes the fixes they ran too, rather than keep them
 	UndoFixes bool
-	Status    Status
+	// ThenDelete is whether the cluster goes once it's done: a setup's rolls the checks back next, the checks' deletes it
+	ThenDelete bool
+	Status     Status
 	// Error says why a failed rollback failed
 	Error string
 	// StartedAt and FinishedAt are zero until the rollback gets that far
@@ -62,12 +64,12 @@ var (
 // LogTable holds rollbacks' logs.
 const LogTable runlog.Table = "rollback_logs"
 
-const columns = `id, cluster_id, step, undo_fixes, status, coalesce(error, ''), created_at, started_at, finished_at`
+const columns = `id, cluster_id, step, undo_fixes, then_delete, status, coalesce(error, ''), created_at, started_at, finished_at`
 
 func scan(row pgx.CollectableRow) (Rollback, error) {
 	var r Rollback
 	var started, finished *time.Time
-	err := row.Scan(&r.ID, &r.ClusterID, &r.Step, &r.UndoFixes, &r.Status, &r.Error, &r.CreatedAt, &started, &finished)
+	err := row.Scan(&r.ID, &r.ClusterID, &r.Step, &r.UndoFixes, &r.ThenDelete, &r.Status, &r.Error, &r.CreatedAt, &started, &finished)
 	if started != nil {
 		r.StartedAt = *started
 	}
@@ -78,8 +80,9 @@ func scan(row pgx.CollectableRow) (Rollback, error) {
 }
 
 // Insert queues a rollback of the step in tx, which the caller has locked the cluster in, or returns ErrActive.
-func Insert(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, step Step, undoFixes bool) (Rollback, error) {
-	rows, _ := tx.Query(ctx, `INSERT INTO rollbacks (cluster_id, step, undo_fixes) VALUES ($1, $2, $3) RETURNING `+columns, clusterID, step, undoFixes)
+func Insert(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, step Step, undoFixes, thenDelete bool) (Rollback, error) {
+	rows, _ := tx.Query(ctx, `INSERT INTO rollbacks (cluster_id, step, undo_fixes, then_delete) VALUES ($1, $2, $3, $4) RETURNING `+columns,
+		clusterID, step, undoFixes, thenDelete)
 	r, err := pgx.CollectExactlyOneRow(rows, scan)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "rollbacks_one_active" {
 		return Rollback{}, ErrActive

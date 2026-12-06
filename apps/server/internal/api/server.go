@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/deletion"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
@@ -71,6 +72,11 @@ type SetupStore interface {
 	StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error)
 }
 
+// DeletionStore deletes clusters, rolling back what Velrod changed on their nodes first if asked.
+type DeletionStore interface {
+	Delete(ctx context.Context, clusterID uuid.UUID, rollBack bool) (*rollback.Rollback, error)
+}
+
 // RollbackStore reads rollbacks of any step, and their logs.
 type RollbackStore interface {
 	Latest(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error)
@@ -87,6 +93,7 @@ type Stores struct {
 	Prechecks PrecheckStore
 	Setups    SetupStore
 	Rollbacks RollbackStore
+	Deletions DeletionStore
 }
 
 // server implements the operations of the OpenAPI contract.
@@ -199,6 +206,30 @@ func (s *server) GetCluster(ctx context.Context, req GetClusterRequestObject) (G
 	return GetCluster200JSONResponse(toAPICluster(c)), nil
 }
 
+// DeleteCluster deletes the cluster, or queues the rollbacks that delete it once they've undone what Velrod changed
+// on its nodes.
+func (s *server) DeleteCluster(ctx context.Context, req DeleteClusterRequestObject) (DeleteClusterResponseObject, error) {
+	r, err := s.Deletions.Delete(ctx, req.ClusterID, req.Params.RollBack != nil && *req.Params.RollBack)
+	conflict := func(title, detail string) DeleteClusterResponseObject {
+		return DeleteCluster409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, title, detail))}
+	}
+	switch {
+	case errors.Is(err, deletion.ErrClusterNotFound):
+		return DeleteCluster404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
+	case errors.Is(err, deletion.ErrChecking):
+		return conflict("Checking", "The cluster's nodes are being checked. Delete it once that's over."), nil
+	case errors.Is(err, deletion.ErrSettingUp):
+		return conflict("Setting up", "The cluster is being set up. Delete it once that's over."), nil
+	case errors.Is(err, deletion.ErrRollingBack):
+		return conflict("Rolling back", "The cluster is being rolled back. Delete it once that's over, unless the rollback deletes it already."), nil
+	case err != nil:
+		return nil, err
+	case r == nil:
+		return DeleteCluster204Response{}, nil
+	}
+	return DeleteCluster202JSONResponse(toAPIRollback(*r)), nil
+}
+
 func clusterNotFound() NotFoundApplicationProblemPlusJSONResponse {
 	return NotFoundApplicationProblemPlusJSONResponse(problem(http.StatusNotFound, "Cluster not found", "No cluster has this ID."))
 }
@@ -309,6 +340,7 @@ func toAPICluster(c clusters.Cluster) Cluster {
 		DNSDomain:              c.DNSDomain,
 		ScheduleOnControlPlane: c.ScheduleOnControlPlane,
 		CreatedAt:              c.CreatedAt.UTC(),
+		Deleting:               c.Deleting,
 		Nodes:                  make([]Node, len(c.Nodes)),
 	}
 	if c.ControlPlaneEndpoint != "" {

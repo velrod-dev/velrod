@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/deletion"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
@@ -36,6 +37,8 @@ type fakeRollbacks struct {
 	latest *rollback.Rollback
 	status rollback.Status
 	lines  []runlog.Line
+	// goneAfter is how many times it answers with status before the rollback goes, with its cluster; 0 for never
+	goneAfter, asked int
 }
 
 func (f *fakeRollbacks) Latest(_ context.Context, clusterID uuid.UUID) (rollback.Rollback, error) {
@@ -46,7 +49,8 @@ func (f *fakeRollbacks) Latest(_ context.Context, clusterID uuid.UUID) (rollback
 }
 
 func (f *fakeRollbacks) Status(context.Context, uuid.UUID) (rollback.Status, error) {
-	if f.status == "" {
+	f.asked++
+	if f.status == "" || f.goneAfter > 0 && f.asked > f.goneAfter {
 		return "", rollback.ErrNotFound
 	}
 	return f.status, nil
@@ -235,6 +239,62 @@ func TestStartSetupRollback(t *testing.T) {
 	}
 }
 
+type fakeDeletions struct {
+	err      error
+	rollBack bool
+}
+
+func (f *fakeDeletions) Delete(_ context.Context, clusterID uuid.UUID, rollBack bool) (*rollback.Rollback, error) {
+	f.rollBack = rollBack
+	if f.err != nil || !rollBack {
+		return nil, f.err
+	}
+	return &rollback.Rollback{ID: uuid.New(), ClusterID: clusterID, Step: rollback.StepSetup, ThenDelete: true, Status: rollback.Queued}, nil
+}
+
+func TestDeleteCluster(t *testing.T) {
+	clusterID := uuid.New()
+	tests := []struct {
+		query      string
+		err        error
+		rollBack   bool
+		wantStatus int
+		wantTitle  string
+	}{
+		{"", nil, false, http.StatusNoContent, ""},
+		{"?rollBack=false", nil, false, http.StatusNoContent, ""},
+		{"?rollBack=true", nil, true, http.StatusAccepted, ""},
+		{"", deletion.ErrClusterNotFound, false, http.StatusNotFound, "Cluster not found"},
+		{"?rollBack=true", deletion.ErrChecking, true, http.StatusConflict, "Checking"},
+		{"?rollBack=true", deletion.ErrSettingUp, true, http.StatusConflict, "Setting up"},
+		{"", deletion.ErrRollingBack, false, http.StatusConflict, "Rolling back"},
+	}
+	for _, tt := range tests {
+		store := &fakeDeletions{err: tt.err}
+		rec := do(t, handler(Stores{Deletions: store}), http.MethodDelete, "/api/v1/clusters/"+clusterID.String()+tt.query, "")
+		if rec.Code != tt.wantStatus || store.rollBack != tt.rollBack {
+			t.Errorf("%q, %v: status = %d, rollBack %v; want %d, %v", tt.query, tt.err, rec.Code, store.rollBack, tt.wantStatus, tt.rollBack)
+			continue
+		}
+		switch {
+		case tt.wantTitle != "":
+			if p := decodeProblem(t, rec); p.Title != tt.wantTitle {
+				t.Errorf("%v: title = %q, want %q", tt.err, p.Title, tt.wantTitle)
+			}
+		case rec.Code == http.StatusAccepted:
+			var r Rollback
+			if err := json.Unmarshal(rec.Body.Bytes(), &r); err != nil || r.ClusterID != clusterID || !r.ThenDelete || r.Step != RollbackStepSetup {
+				t.Errorf("rollback = %+v, %v", r, err)
+			}
+		case rec.Body.Len() != 0:
+			t.Errorf("a 204 with a body: %q", rec.Body.String())
+		}
+	}
+	if rec := do(t, handler(Stores{Deletions: &fakeDeletions{}}), http.MethodDelete, "/api/v1/clusters/"+clusterID.String()+"?rollBack=maybe", ""); rec.Code != http.StatusBadRequest {
+		t.Errorf("rollBack=maybe: status = %d", rec.Code)
+	}
+}
+
 func TestGetLatestRollback(t *testing.T) {
 	clusterID := uuid.New()
 	started := time.Date(2026, 12, 5, 1, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
@@ -287,5 +347,21 @@ func TestStreamRollbackLogs(t *testing.T) {
 	rec := do(t, handler(Stores{Rollbacks: &fakeRollbacks{}}), http.MethodGet, "/api/v1/rollbacks/"+uuid.NewString()+"/logs", "")
 	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Rollback not found" {
 		t.Errorf("unknown rollback: %d %+v", rec.Code, p)
+	}
+
+	// One that deletes its cluster goes with it as it finishes, which ends the stream as done
+	srv = httptest.NewServer(handler(Stores{Rollbacks: &fakeRollbacks{status: rollback.Running, goneAfter: 2}}))
+	defer srv.Close()
+	resp, err = http.Get(srv.URL + "/api/v1/rollbacks/" + uuid.NewString() + "/logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got = nil
+	for _, e := range readEvents(t, resp.Body) {
+		got = append(got, e.name+" "+e.data)
+	}
+	if want := []string{`status {"status":"running"}`, `status {"status":"done"}`}; strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("events of a rollback that went:\n%s", strings.Join(got, "\n"))
 	}
 }

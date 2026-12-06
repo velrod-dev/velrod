@@ -167,6 +167,39 @@ paths:
                 $ref: '#/components/schemas/Cluster'
         '404':
           $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteCluster
+      tags: [clusters]
+      summary: Delete a cluster
+      description: >-
+        Deletes the cluster from Velrod, with its nodes, checks and setups, and changes nothing
+        on the nodes. With rollBack, it first undoes what Velrod changed on them: it queues a
+        rollback of the cluster's setup, which queues one of its checks when it's done, undoing
+        the fixes they ran, and that one deletes the cluster as it finishes. Follow them with
+        getLatestRollback; the cluster shows as deleting meanwhile. If a rollback fails, the
+        cluster stays, and deleting it again carries on from where it stopped. It needs nothing
+        waiting or running on the cluster's nodes.
+      parameters:
+        - name: rollBack
+          in: query
+          description: Whether to undo what Velrod changed on the nodes before deleting the cluster.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '202':
+          description: >-
+            The first rollback is queued, and the cluster goes once the rollbacks are done.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rollback'
+        '204':
+          description: The cluster is deleted, with nothing to roll back first.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/clusters/{clusterId}/prechecks:
     parameters:
@@ -720,6 +753,7 @@ components:
         - dnsDomain
         - scheduleOnControlPlane
         - createdAt
+        - deleting
         - nodes
       properties:
         id:
@@ -746,6 +780,10 @@ components:
         createdAt:
           type: string
           format: date-time
+        deleting:
+          type: boolean
+          description: >-
+            Whether a rollback that deletes the cluster once it's done waits or runs.
         nodes:
           type: array
           description: Control planes first, then workers, each in the order they were added.
@@ -1041,7 +1079,7 @@ components:
 
     Rollback:
       type: object
-      required: [id, clusterId, step, status, createdAt]
+      required: [id, clusterId, step, thenDelete, status, createdAt]
       properties:
         id:
           type: string
@@ -1057,6 +1095,11 @@ components:
         undoFixes:
           type: boolean
           description: For a rollback of the checks, whether it undoes the fixes they ran too.
+        thenDelete:
+          type: boolean
+          description: >-
+            Whether the cluster goes once it's done: a rollback of the setup rolls the checks
+            back next, and one of the checks deletes the cluster.
         status:
           $ref: '#/components/schemas/SetupRunStatus'
         error:

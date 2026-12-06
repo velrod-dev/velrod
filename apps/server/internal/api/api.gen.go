@@ -8,6 +8,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -314,11 +315,14 @@ type Cluster struct {
 	Cni CNI `json:"cni"`
 
 	// ContainerRuntime The container runtime every node of the cluster runs.
-	ContainerRuntime     ContainerRuntime   `json:"containerRuntime"`
-	ControlPlaneEndpoint *string            `json:"controlPlaneEndpoint,omitempty"`
-	CreatedAt            time.Time          `json:"createdAt"`
-	DNSDomain            string             `json:"dnsDomain"`
-	ID                   openapi_types.UUID `json:"id"`
+	ContainerRuntime     ContainerRuntime `json:"containerRuntime"`
+	ControlPlaneEndpoint *string          `json:"controlPlaneEndpoint,omitempty"`
+	CreatedAt            time.Time        `json:"createdAt"`
+
+	// Deleting Whether a rollback that deletes the cluster once it's done waits or runs.
+	Deleting  bool               `json:"deleting"`
+	DNSDomain string             `json:"dnsDomain"`
+	ID        openapi_types.UUID `json:"id"`
 
 	// KubernetesVersion A Kubernetes minor version: one of the three the Kubernetes project maintains. Each node gets the latest patch release of it from pkgs.k8s.io.
 	KubernetesVersion KubernetesVersion `json:"kubernetesVersion"`
@@ -622,6 +626,9 @@ type Rollback struct {
 	// Step The step it rolls back.
 	Step RollbackStep `json:"step"`
 
+	// ThenDelete Whether the cluster goes once it's done: a rollback of the setup rolls the checks back next, and one of the checks deletes the cluster.
+	ThenDelete bool `json:"thenDelete"`
+
 	// UndoFixes For a rollback of the checks, whether it undoes the fixes they ran too.
 	UndoFixes *bool `json:"undoFixes,omitempty"`
 }
@@ -730,6 +737,12 @@ type Conflict = Problem
 // NotFound An error, as RFC 9457 problem details.
 type NotFound = Problem
 
+// DeleteClusterParams defines parameters for DeleteCluster.
+type DeleteClusterParams struct {
+	// RollBack Whether to undo what Velrod changed on the nodes before deleting the cluster.
+	RollBack *bool `form:"rollBack,omitempty" json:"rollBack,omitempty"`
+}
+
 // StreamPrecheckLogsParams defines parameters for StreamPrecheckLogs.
 type StreamPrecheckLogsParams struct {
 	// LastEventID The id of the last line received. An EventSource sends it when it reconnects, and the stream resumes after that line.
@@ -768,6 +781,9 @@ type ServerInterface interface {
 	// CreateCluster Create a cluster
 	// (POST /api/v1/clusters)
 	CreateCluster(w http.ResponseWriter, r *http.Request)
+	// DeleteCluster Delete a cluster
+	// (DELETE /api/v1/clusters/{clusterId})
+	DeleteCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID, params DeleteClusterParams)
 	// GetCluster Get a cluster
 	// (GET /api/v1/clusters/{clusterId})
 	GetCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
@@ -852,6 +868,48 @@ func (siw *ServerInterfaceWrapper) CreateCluster(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateCluster(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteCluster operation middleware
+func (siw *ServerInterfaceWrapper) DeleteCluster(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "clusterId" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "clusterId", r.PathValue("clusterId"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "clusterId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteClusterParams
+
+	// ------------- Optional query parameter "rollBack" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "rollBack", r.URL.Query(), &params.RollBack, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "rollBack"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "rollBack", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteCluster(w, r, clusterID, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1467,6 +1525,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters", wrapper.CreateCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes", wrapper.ListNodes)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes", wrapper.CreateNode)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/clusters/{clusterId}", wrapper.DeleteCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}", wrapper.GetCluster)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/prechecks", wrapper.StartPrecheck)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/prechecks/latest", wrapper.GetLatestPrecheck)
@@ -1555,6 +1614,69 @@ type CreateCluster409ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response CreateCluster409ApplicationProblemPlusJSONResponse) VisitCreateClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteClusterRequestObject struct {
+	ClusterID ClusterID `json:"clusterId"`
+	Params    DeleteClusterParams
+}
+
+type DeleteClusterResponseObject interface {
+	VisitDeleteClusterResponse(w http.ResponseWriter) error
+}
+
+type DeleteCluster202JSONResponse Rollback
+
+func (response DeleteCluster202JSONResponse) VisitDeleteClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteCluster204Response struct {
+}
+
+func (response DeleteCluster204Response) VisitDeleteClusterResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteCluster404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteCluster404ApplicationProblemPlusJSONResponse) VisitDeleteClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteCluster409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteCluster409ApplicationProblemPlusJSONResponse) VisitDeleteClusterResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
@@ -2415,6 +2537,9 @@ type StrictServerInterface interface {
 	// CreateCluster Create a cluster
 	// (POST /api/v1/clusters)
 	CreateCluster(ctx context.Context, request CreateClusterRequestObject) (CreateClusterResponseObject, error)
+	// DeleteCluster Delete a cluster
+	// (DELETE /api/v1/clusters/{clusterId})
+	DeleteCluster(ctx context.Context, request DeleteClusterRequestObject) (DeleteClusterResponseObject, error)
 	// GetCluster Get a cluster
 	// (GET /api/v1/clusters/{clusterId})
 	GetCluster(ctx context.Context, request GetClusterRequestObject) (GetClusterResponseObject, error)
@@ -2561,6 +2686,33 @@ func (sh *strictHandler) CreateCluster(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CreateClusterResponseObject); ok {
 		if err := validResponse.VisitCreateClusterResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteCluster operation middleware
+func (sh *strictHandler) DeleteCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID, params DeleteClusterParams) {
+	var request DeleteClusterRequestObject
+
+	request.ClusterID = clusterID
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteCluster(ctx, request.(DeleteClusterRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteCluster")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteClusterResponseObject); ok {
+		if err := validResponse.VisitDeleteClusterResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

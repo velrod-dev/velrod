@@ -21,6 +21,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
@@ -58,7 +59,7 @@ func (s *Store) StartRollback(ctx context.Context, clusterID uuid.UUID) (rollbac
 	case !setUp:
 		return rollback.Rollback{}, ErrNoRun
 	}
-	r, err := rollback.Insert(ctx, tx, clusterID, rollback.StepSetup, false)
+	r, err := rollback.Insert(ctx, tx, clusterID, rollback.StepSetup, false, false)
 	if errors.Is(err, rollback.ErrActive) {
 		return rollback.Rollback{}, ErrRollingBack
 	}
@@ -105,15 +106,16 @@ func (s *Store) dropUndone(ctx context.Context, nodeID uuid.UUID, r recorded) er
 }
 
 // finishRollback marks the rollback done, removing the cluster's setups, or failed with failure, and completes its
-// job, in one transaction.
-func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs], clusterID uuid.UUID, failure string) error {
+// job, in one transaction. A rollback done on the way to deleting the cluster queues the rollback of its checks next,
+// undoing their fixes, which deletes it once it's done; or deletes it now, when it has no checks.
+func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs], r rollback.Rollback, failure string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if failure == "" {
-		if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE cluster_id = $1`, clusterID); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE cluster_id = $1`, r.ClusterID); err != nil {
 			return err
 		}
 	}
@@ -122,6 +124,30 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 	}
 	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
 		return err
+	}
+	if failure == "" && r.ThenDelete {
+		var checked bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = $1)`, r.ClusterID).Scan(&checked); err != nil {
+			return err
+		}
+		if !checked {
+			if _, err := tx.Exec(ctx, `DELETE FROM clusters WHERE id = $1`, r.ClusterID); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}
+		next, err := rollback.Insert(ctx, tx, r.ClusterID, rollback.StepChecks, true, true)
+		if err != nil {
+			return err
+		}
+		// The client working this job queues the next: the worker's store has none, as it's made before the client
+		jobs, err := river.ClientFromContextSafely[pgx.Tx](ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := jobs.InsertTx(ctx, tx, precheck.RollbackArgs{RollbackID: next.ID}, nil); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -230,10 +256,16 @@ func (w *RollbackWorker) Work(ctx context.Context, job *river.Job[RollbackArgs])
 	if len(failed) > 0 {
 		failure = fmt.Sprintf("Rollback failed on %s.", joinAnd(inOrder(c, failed)))
 		log(uuid.Nil, runlog.Error, failure)
+		if r.ThenDelete {
+			log(uuid.Nil, runlog.Info, "The cluster stays. Deleting it again carries on from where this stopped.")
+		}
 	} else {
 		log(uuid.Nil, runlog.Success, "Finished: every node is as it was before setup, and the setup is removed.")
+		if r.ThenDelete {
+			log(uuid.Nil, runlog.Info, "Deleting the cluster next: first its node checks roll back, undoing the fixes they ran.")
+		}
 	}
-	if err := w.store.finishRollback(ctx, job, c.ID, failure); err != nil {
+	if err := w.store.finishRollback(ctx, job, r, failure); err != nil {
 		return w.retryOrFail(ctx, job, err)
 	}
 	slog.Info("rolled setup back", "cluster", c.Name, "rollback", job.Args.RollbackID, "failed", len(failed))

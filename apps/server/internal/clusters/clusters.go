@@ -54,6 +54,8 @@ type Cluster struct {
 	ControlPlaneEndpoint   string
 	ScheduleOnControlPlane bool
 	CreatedAt              time.Time
+	// Deleting is whether a rollback that deletes the cluster once it's done waits or runs
+	Deleting bool
 	// Nodes lists control planes first, then workers, each in the order they were added
 	Nodes []nodes.Node
 }

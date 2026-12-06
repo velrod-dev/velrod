@@ -42,12 +42,13 @@ func NewStore(pool *pgxpool.Pool) *Store {
 }
 
 const clusterColumns = `id, name, kubernetes_version, container_runtime, cni, pod_network_cidr, service_cidr,
-	dns_domain, coalesce(control_plane_endpoint, ''), schedule_on_control_plane, created_at`
+	dns_domain, coalesce(control_plane_endpoint, ''), schedule_on_control_plane, created_at,
+	EXISTS (SELECT 1 FROM rollbacks r WHERE r.cluster_id = clusters.id AND r.then_delete AND r.status IN ('queued', 'running'))`
 
 func scanCluster(row pgx.CollectableRow) (Cluster, error) {
 	var c Cluster
 	err := row.Scan(&c.ID, &c.Name, &c.KubernetesVersion, &c.ContainerRuntime, &c.CNI, &c.PodNetworkCIDR,
-		&c.ServiceCIDR, &c.DNSDomain, &c.ControlPlaneEndpoint, &c.ScheduleOnControlPlane, &c.CreatedAt)
+		&c.ServiceCIDR, &c.DNSDomain, &c.ControlPlaneEndpoint, &c.ScheduleOnControlPlane, &c.CreatedAt, &c.Deleting)
 	return c, err
 }
 

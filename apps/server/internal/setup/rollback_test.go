@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"golang.org/x/crypto/ssh"
 
@@ -226,6 +228,110 @@ func TestUndone(t *testing.T) {
 }
 
 // workBoth starts a River client running a setup worker and a rollback worker.
+// startDeleting queues a rollback of the cluster's setup that deletes it once it's done, as deleting a cluster does.
+func startDeleting(t *testing.T, pool *pgxpool.Pool, inserter *river.Client[pgx.Tx], clusterID uuid.UUID) rollback.Rollback {
+	t.Helper()
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	r, err := rollback.Insert(t.Context(), tx, clusterID, rollback.StepSetup, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inserter.InsertTx(t.Context(), tx, RollbackArgs{RollbackID: r.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestRollbackThatDeletesTheCluster(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	cs := clusters.NewStore(pool)
+	c := createCluster(t, pool, "doomed", 1)
+	cp, w1 := c.Nodes[0], c.Nodes[1]
+	key := newSigner(t).PublicKey()
+	for _, n := range c.Nodes {
+		if err := nodes.RecordHostKey(ctx, pool, n.ID, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checked(t, pool, c, "done", "passed", cp.ID, w1.ID)
+
+	machines := map[string]*fakeNode{cp.Address: newFakeNode(), w1.Address: newFakeNode()}
+	before := map[string]snapshot{cp.Address: snap(machines[cp.Address]), w1.Address: snap(machines[w1.Address])}
+	signer := newSigner(t)
+	keys := signerFunc(func() (ssh.Signer, error) { return signer, nil })
+	dial := func(_ context.Context, target remote.Target, _ ssh.Signer, _ ssh.PublicKey) (session, error) {
+		return machines[target.Address], nil
+	}
+	// As velrod worker makes them, with no client of their own to queue jobs with
+	w := NewWorker(NewStore(pool, nil), cs, keys)
+	rw := NewRollbackWorker(NewStore(pool, nil), cs, keys)
+	w.dial, rw.dial = dial, dial
+	next := work(t, pool, func(workers *river.Workers) {
+		river.AddWorker(workers, w)
+		river.AddWorker(workers, rw)
+		river.AddWorker(workers, precheck.NewRollbackWorker(precheck.NewStore(pool, nil), cs, keys))
+	})
+	if _, err := store.Start(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("setup ended as %s", kind)
+	}
+
+	// The worker's packages can't be purged, so the rollback fails, and the cluster stays, no longer deleting
+	worker := machines[w1.Address]
+	purge := aptGet + " purge kubernetes-cni kubelet kubectl kubeadm cri-tools"
+	worker.fail[purge] = "E: Sub-process /usr/bin/dpkg returned an error code (1)\n"
+	rollbacks := rollback.NewStore(pool)
+	first := startDeleting(t, pool, inserter, c.ID)
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("rollback ended as %s", kind)
+	}
+	if latest, err := rollbacks.Latest(ctx, c.ID); err != nil || latest.ID != first.ID || latest.Status != rollback.Failed {
+		t.Fatalf("LatestRollback = %+v, %v", latest, err)
+	}
+	if got, err := cs.Get(ctx, c.ID); err != nil || got.Deleting {
+		t.Fatalf("after the failed rollback: %+v, %v", got, err)
+	}
+	lines, err := rollbacks.Logs(ctx, first.ID, 0, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := lines[len(lines)-1]; last.Message != "The cluster stays. Deleting it again carries on from where this stopped." {
+		t.Errorf("the log ends with %q", last.Message)
+	}
+
+	// Deleting it again undoes what's left of setup, then the checks roll back, which deletes the cluster
+	delete(worker.fail, purge)
+	startDeleting(t, pool, inserter, c.ID)
+	for _, step := range []string{"setup", "checks"} {
+		if kind := next(); kind != river.EventKindJobCompleted {
+			t.Fatalf("the rollback of the %s ended as %s", step, kind)
+		}
+	}
+	if _, err := cs.Get(ctx, c.ID); err != clusters.ErrNotFound {
+		t.Errorf("the cluster is still there: %v", err)
+	}
+	for addr, m := range machines {
+		if after := snap(m); !reflect.DeepEqual(after, before[addr]) {
+			t.Errorf("%s after the rollback:\n%+v\nwant:\n%+v", addr, after, before[addr])
+		}
+	}
+}
+
 func workBoth(t *testing.T, w *Worker, rw *RollbackWorker) func() river.EventKind {
 	t.Helper()
 	return work(t, w.store.pool, func(workers *river.Workers) {

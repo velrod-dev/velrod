@@ -416,7 +416,7 @@ func TestListClusters(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := got.Items[0]
-	if c["podNetworkCidr"] != "10.244.0.0/16" || c["createdAt"] != "2026-12-03T07:00:00Z" || c["cni"] != "flannel" {
+	if c["podNetworkCidr"] != "10.244.0.0/16" || c["createdAt"] != "2026-12-03T07:00:00Z" || c["cni"] != "flannel" || c["deleting"] != false {
 		t.Fatalf("cluster = %v", c)
 	}
 	// An unset endpoint is left out rather than sent as an empty string

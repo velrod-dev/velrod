@@ -115,6 +115,10 @@ func (s *server) StreamRollbackLogs(ctx context.Context, req StreamRollbackLogsR
 	}
 	status := func(ctx context.Context) (string, error) {
 		st, err := s.Rollbacks.Status(ctx, req.RunID)
+		// Only a rollback that deletes its cluster as it finishes goes while it's followed, so gone means done
+		if errors.Is(err, rollback.ErrNotFound) {
+			return string(rollback.Done), nil
+		}
 		return string(st), err
 	}
 	logs := func(ctx context.Context, after int64, limit int) ([]runlog.Line, error) {
@@ -128,6 +132,7 @@ func toAPIRollback(r rollback.Rollback) Rollback {
 		ID:         r.ID,
 		ClusterID:  r.ClusterID,
 		Step:       RollbackStep(r.Step),
+		ThenDelete: r.ThenDelete,
 		Status:     SetupRunStatus(r.Status),
 		CreatedAt:  r.CreatedAt.UTC(),
 		StartedAt:  optionalTime(r.StartedAt),

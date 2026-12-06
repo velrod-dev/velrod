@@ -54,7 +54,7 @@ func (s *Store) StartRollback(ctx context.Context, clusterID uuid.UUID, undoFixe
 	case !checked:
 		return rollback.Rollback{}, ErrNoRun
 	}
-	r, err := rollback.Insert(ctx, tx, clusterID, rollback.StepChecks, undoFixes)
+	r, err := rollback.Insert(ctx, tx, clusterID, rollback.StepChecks, undoFixes, false)
 	if errors.Is(err, rollback.ErrActive) {
 		return rollback.Rollback{}, ErrRollingBack
 	}
@@ -124,15 +124,16 @@ func (s *Store) markUndone(ctx context.Context, a AppliedFix) error {
 }
 
 // finishRollback marks the rollback done, removing the cluster's checks, or failed with failure, and completes its
-// job, in one transaction.
-func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs], clusterID uuid.UUID, failure string) error {
+// job, in one transaction. A rollback done on the way to deleting the cluster deletes it too, which takes the
+// rollback and its log with it.
+func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs], r rollback.Rollback, failure string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if failure == "" {
-		if _, err := tx.Exec(ctx, `DELETE FROM precheck_runs WHERE cluster_id = $1`, clusterID); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM precheck_runs WHERE cluster_id = $1`, r.ClusterID); err != nil {
 			return err
 		}
 	}
@@ -141,6 +142,11 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 	}
 	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
 		return err
+	}
+	if failure == "" && r.ThenDelete {
+		if _, err := tx.Exec(ctx, `DELETE FROM clusters WHERE id = $1`, r.ClusterID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -210,15 +216,24 @@ func (w *RollbackWorker) Work(ctx context.Context, job *river.Job[RollbackArgs])
 	} else {
 		log(uuid.Nil, LevelInfo, "Keeping the fixes Velrod ran on the nodes, as asked.")
 	}
-	if failure != "" {
+	switch {
+	case failure != "":
 		log(uuid.Nil, LevelError, failure)
-	} else {
+		if r.ThenDelete {
+			log(uuid.Nil, LevelInfo, "The cluster stays. Deleting it again carries on from where this stopped.")
+		}
+	case r.ThenDelete:
+		log(uuid.Nil, LevelSuccess, "Finished: the node checks are rolled back too, so Velrod deletes the cluster.")
+	default:
 		log(uuid.Nil, LevelSuccess, "Finished: the node checks are removed, as if they never ran.")
 	}
-	if err := w.store.finishRollback(ctx, job, c.ID, failure); err != nil {
+	if err := w.store.finishRollback(ctx, job, r, failure); err != nil {
 		return w.retryOrFail(ctx, job, err)
 	}
 	slog.Info("rolled checks back", "cluster", c.Name, "rollback", job.Args.RollbackID, "undo fixes", r.UndoFixes, "failed", failure != "")
+	if failure == "" && r.ThenDelete {
+		slog.Info("deleted cluster", "cluster", c.Name, "rolled back", true)
+	}
 	return nil
 }
 

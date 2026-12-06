@@ -8,6 +8,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/api"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/database"
+	"github.com/velrod-dev/velrod/apps/server/internal/deletion"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
@@ -65,6 +66,7 @@ func newAPICmd() *cobra.Command {
 				Prechecks: precheck.NewStore(pool, jobClient),
 				Setups:    setup.NewStore(pool, jobClient),
 				Rollbacks: rollback.NewStore(pool),
+				Deletions: deletion.NewStore(pool, jobClient),
 			})
 		},
 	}

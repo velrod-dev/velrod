@@ -51,7 +51,25 @@ function setupStages(cluster: Cluster) {
         'Waits for etcd, the API server, the controller manager and the scheduler to be ready. Until a Pod network is installed, the node shows as NotReady.',
       ],
     },
+    // Cilium comes next, so a Cilium cluster's setup stops before its Pod network
+    ...(cluster.cni === 'flannel'
+      ? [
+          {
+            title: `Pod network, on ${controlPlane?.name ?? 'the control plane'}`,
+            steps: [
+              `Downloads the manifest of Flannel's latest release from GitHub, sets its network to the cluster's Pod network, ${cluster.podNetworkCidr}, and applies it with kubectl.`,
+              `Waits for ${controlPlane?.name ?? 'the control plane'} to be Ready, and CoreDNS with it.`,
+            ],
+          },
+        ]
+      : []),
   ]
+}
+
+// What setup does after this one, once it's done
+function nextStep(cluster: Cluster) {
+  if (cluster.cni !== 'flannel') return 'Installing Cilium as the Pod network comes next.'
+  return cluster.nodes.some((n) => n.role === 'worker') ? 'Joining the workers comes next.' : ''
 }
 
 /**
@@ -114,7 +132,7 @@ export function SetupStatus({
   } else if (!run || !status) {
     icon = <CircleDashedIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Ready to set up'
-    text = "Every node passed its checks. Setup installs each node's container runtime, kubelet, kubeadm and kubectl, then creates the cluster on the control plane with kubeadm init."
+    text = `Every node passed its checks. Setup installs each node's container runtime, kubelet, kubeadm and kubectl, then creates the cluster on the control plane with kubeadm init${cluster.cni === 'flannel' ? ', and installs Flannel as its Pod network' : ''}.`
   } else if (status === 'queued') {
     icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Waiting for the worker'
@@ -129,13 +147,14 @@ export function SetupStatus({
     text = `${run.error ?? 'Something went wrong.'} The table says where each node stopped, and the log why. Fix that, then try again: each stage only changes what still needs changing.`
   } else {
     icon = <CircleCheckIcon aria-hidden="true" className="size-4 text-success" />
-    title = 'The control plane is up'
+    title = cluster.cni === 'flannel' ? 'The cluster is up' : 'The control plane is up'
     const runtime =
       cluster.containerRuntime === 'cri-o'
         ? `CRI-O ${cluster.kubernetesVersion} runs on every node, with the systemd cgroup driver`
         : "containerd and runc from their projects' latest releases run on every node, with containerd's CRI service on and the systemd cgroup driver"
     const controlPlane = cluster.nodes.find((n) => n.role === 'control-plane')?.name ?? 'the control plane'
-    text = `${runtime}, beside kubelet, kubeadm and kubectl ${cluster.kubernetesVersion}, held at that version. kubeadm init created the cluster on ${controlPlane}, and its control plane is ready. Installing the Pod network comes next.`
+    const network = cluster.cni === 'flannel' ? `, and Flannel connects its Pods: ${controlPlane} is Ready, and so is CoreDNS` : ', and its control plane is ready'
+    text = `${runtime}, beside kubelet, kubeadm and kubectl ${cluster.kubernetesVersion}, held at that version. kubeadm init created the cluster on ${controlPlane}${network}. ${nextStep(cluster)}`.trim()
   }
   const finished = run && (status === 'done' || status === 'failed') && run.startedAt && run.finishedAt
   // A new setup starts once the checks allow it, before the first or after one that failed
@@ -351,7 +370,7 @@ function StartSetup({
       ))}
       <p className="text-muted-foreground">
         It keeps a copy of any file it changes, and records every package it installs, upgrades, removes or holds, every
-        directory it makes, and what kubeadm init changes, so setup can be undone. Installing the Pod network comes next.
+        directory it makes, and what kubeadm init and the Pod network change, so setup can be undone. {nextStep(cluster)}
       </p>
     </ConfirmDialog>
   )
@@ -401,9 +420,10 @@ function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label:
     >
       <ul className="flex list-disc flex-col gap-1 pl-5">
         <li>
-          Resets the control plane with kubeadm reset, if setup created it, then removes what that leaves: kube-proxy's
-          and the kubelet's iptables rules, and the cluster's images and directories. It puts back the kernel settings
-          they changed.
+          Deletes the Pod network from the cluster, if setup installed one, then resets the control plane with kubeadm
+          reset, if setup created it, and removes what that leaves: the iptables rules of kube-proxy, the kubelet and the
+          Pod network, its network links and CNI files, and the cluster's images and directories. It puts back the
+          kernel settings they changed.
         </li>
         <li>
           Purges the packages setup installed, once apt confirms nothing else on the node needs them, and reinstalls the

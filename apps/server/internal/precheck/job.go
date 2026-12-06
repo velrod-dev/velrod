@@ -12,6 +12,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 )
 
@@ -61,8 +62,19 @@ func (w *Worker) Timeout(job *river.Job[Args]) time.Duration {
 	return nodeTimeout + time.Minute
 }
 
-// Work applies the run's fixes, if it has any, checks the run's cluster and stores the results.
-func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
+// Work applies the run's fixes, if it has any, checks the run's cluster and stores the results. A bug in it fails the run as an error would, rather than leave it unfinished.
+func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) (err error) {
+	var bug error
+	defer func() {
+		if bug != nil {
+			err = w.retryOrFail(ctx, job, bug)
+		}
+	}()
+	defer jobs.Recover(&bug)
+	return w.work(ctx, job)
+}
+
+func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 	clusterID, fixes, err := w.store.begin(ctx, job.Args.RunID)
 	if errors.Is(err, errRunGone) {
 		return nil

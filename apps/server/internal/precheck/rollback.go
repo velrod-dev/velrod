@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 )
@@ -181,8 +182,19 @@ func (w *RollbackWorker) Timeout(*river.Job[RollbackArgs]) time.Duration {
 	return fixTimeout + time.Minute
 }
 
-// Work undoes the fixes left to undo, if the rollback asks, and removes the checks once they're all undone.
-func (w *RollbackWorker) Work(ctx context.Context, job *river.Job[RollbackArgs]) error {
+// Work undoes the fixes left to undo, if the rollback asks, and removes the checks once they're all undone. A bug in it fails the run as an error would, rather than leave it unfinished.
+func (w *RollbackWorker) Work(ctx context.Context, job *river.Job[RollbackArgs]) (err error) {
+	var bug error
+	defer func() {
+		if bug != nil {
+			err = w.retryOrFail(ctx, job, bug)
+		}
+	}()
+	defer jobs.Recover(&bug)
+	return w.work(ctx, job)
+}
+
+func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs]) error {
 	r, err := rollback.Begin(ctx, w.store.pool, job.Args.RollbackID)
 	if errors.Is(err, rollback.ErrGone) {
 		return nil

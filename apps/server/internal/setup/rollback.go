@@ -20,6 +20,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
@@ -182,8 +183,19 @@ func (w *RollbackWorker) Timeout(*river.Job[RollbackArgs]) time.Duration {
 	return nodeTimeout + time.Minute
 }
 
-// Work undoes the changes left on each node, and records how it went.
-func (w *RollbackWorker) Work(ctx context.Context, job *river.Job[RollbackArgs]) error {
+// Work undoes the changes left on each node, and records how it went. A bug in it fails the run as an error would, rather than leave it unfinished.
+func (w *RollbackWorker) Work(ctx context.Context, job *river.Job[RollbackArgs]) (err error) {
+	var bug error
+	defer func() {
+		if bug != nil {
+			err = w.retryOrFail(ctx, job, bug)
+		}
+	}()
+	defer jobs.Recover(&bug)
+	return w.work(ctx, job)
+}
+
+func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs]) error {
 	r, err := rollback.Begin(ctx, w.store.pool, job.Args.RollbackID)
 	if errors.Is(err, rollback.ErrGone) {
 		return nil
@@ -231,7 +243,8 @@ func (w *RollbackWorker) Work(ctx context.Context, job *river.Job[RollbackArgs])
 	var mu sync.Mutex
 	var failed []string
 	var storeErr error
-	var wg sync.WaitGroup
+	// A bug on one node fails the job, rather than crash the worker
+	var wg jobs.Group
 	for _, n := range c.Nodes {
 		if len(undo[n.ID]) == 0 {
 			continue
@@ -247,8 +260,8 @@ func (w *RollbackWorker) Work(ctx context.Context, job *river.Job[RollbackArgs])
 			}
 		})
 	}
-	wg.Wait()
-	if err := firstErr(ctx.Err(), storeErr); err != nil {
+	bug := wg.Wait()
+	if err := firstErr(ctx.Err(), storeErr, bug); err != nil {
 		return w.retryOrFail(ctx, job, err)
 	}
 

@@ -397,6 +397,36 @@ func TestWorkerFailsRunOnLastAttempt(t *testing.T) {
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestWorkerFailsRunOnABug(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	run, err := store.Start(ctx, createCluster(t, pool, "prod").ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return newSigner(t), nil }))
+	w.check = func(context.Context, ssh.Signer, clusters.Cluster, map[uuid.UUID]ssh.PublicKey, Logger) []NodeReport {
+		var results map[string]Result
+		results["memory"] = Result{}
+		return nil
+	}
+	// The last attempt fails the run, rather than leave it running
+	err = w.Work(ctx, &river.Job[Args]{JobRow: &rivertype.JobRow{Attempt: 3, MaxAttempts: 3}, Args: Args{RunID: run.ID}})
+	if _, ok := errors.AsType[*river.JobCancelError](err); !ok {
+		t.Errorf("err = %v, want the job cancelled", err)
+	}
+	latest, err := store.Latest(ctx, run.ClusterID)
+	if err != nil || latest.Status != RunFailed || latest.Error != "Velrod couldn't finish the checks: a bug stopped it (assignment to entry in nil map)." {
+		t.Errorf("Latest = %+v, %v", latest, err)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestFixesRunFromTheLatestResults(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	ctx := t.Context()

@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
@@ -94,8 +95,19 @@ func (w *Worker) Timeout(*river.Job[Args]) time.Duration {
 	return time.Duration(len(stages[nodes.RoleControlPlane])+1)*stageTimeout + spreadTimeout + time.Minute
 }
 
-// Work takes the run's nodes through their stages and records how it went.
-func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
+// Work takes the run's nodes through their stages and records how it went. A bug in it fails the run as an error would, rather than leave it unfinished.
+func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) (err error) {
+	var bug error
+	defer func() {
+		if bug != nil {
+			err = w.retryOrFail(ctx, job, bug)
+		}
+	}()
+	defer jobs.Recover(&bug)
+	return w.work(ctx, job)
+}
+
+func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 	clusterID, err := w.store.begin(ctx, job.Args.RunID)
 	if errors.Is(err, errRunGone) {
 		return nil
@@ -149,7 +161,8 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 	var mu sync.Mutex
 	var failed, joined []string
 	var storeErr error
-	var wg sync.WaitGroup
+	// A bug on one node fails the job, rather than crash the worker
+	var wg jobs.Group
 	for _, n := range c.Nodes {
 		if len(left[n.ID]) == 0 {
 			continue
@@ -170,7 +183,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 			}
 		})
 	}
-	wg.Wait()
+	bug := wg.Wait()
 	// The token the workers joined with goes, and CoreDNS rebalances across the nodes, with those that joined on an
 	// earlier try
 	inCluster := 1 + len(joined)
@@ -180,8 +193,9 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 		}
 	}
 	cp.finish(context.WithoutCancel(ctx), inCluster)
-	// Stopped part way, as when the worker shuts down, or the database failed: try again from where it stopped
-	if err := firstErr(ctx.Err(), storeErr); err != nil {
+	// Stopped part way, as when the worker shuts down, the database failed or a node hit a bug: try again from where it
+	// stopped
+	if err := firstErr(ctx.Err(), storeErr, bug); err != nil {
 		return w.retryOrFail(ctx, job, err)
 	}
 

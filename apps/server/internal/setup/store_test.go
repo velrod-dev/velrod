@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
@@ -313,6 +314,78 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 }
 
 // withStages has setup's stages be these, with these titles, for the rest of the test.
+func TestWorkerFailsTheRunOnABug(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "buggy", 1)
+	cp, w1 := c.Nodes[0], c.Nodes[1]
+	key := newSigner(t).PublicKey()
+	for _, n := range c.Nodes {
+		if err := nodes.RecordHostKey(ctx, pool, n.ID, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checked(t, pool, c, "done", "passed", cp.ID, w1.ID)
+	machines := map[string]*fakeNode{cp.Address: newFakeNode(), w1.Address: newFakeNode()}
+	signer := newSigner(t)
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	w.dial = func(_ context.Context, target remote.Target, _ ssh.Signer, _ ssh.PublicKey) (session, error) {
+		return machines[target.Address], nil
+	}
+	withStages(t, map[string]string{StagePackages: "Packages"}, map[nodes.Role][]string{
+		nodes.RoleControlPlane: {StagePackages}, nodes.RoleWorker: {StagePackages},
+	})
+	// The worker's stage hits a bug, in the goroutine that sets the worker up
+	w.stage = func(_ context.Context, r stageRun, _ string) ([]Change, error) {
+		if r.node.ID == w1.ID {
+			var changes map[string]Change
+			changes["oops"] = Change{}
+		}
+		return nil, nil
+	}
+	run, err := store.Start(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := func(n int) error {
+		return w.Work(ctx, &river.Job[Args]{JobRow: &rivertype.JobRow{Attempt: n, MaxAttempts: 3}, Args: Args{RunID: run.ID}})
+	}
+	stages := func() map[uuid.UUID]StageStatus {
+		latest, err := store.Latest(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[uuid.UUID]StageStatus{}
+		for _, n := range latest.Nodes {
+			out[n.NodeID] = n.Stages[0].Status
+		}
+		return out
+	}
+
+	// River tries again, with the worker's stage where it stopped
+	const bug = "a bug stopped it (assignment to entry in nil map)"
+	if err := attempt(1); err == nil || err.Error() != bug {
+		t.Fatalf("first attempt: err = %v", err)
+	}
+	if latest, _ := store.Latest(ctx, c.ID); latest.Status != RunRunning || stages()[cp.ID] != StageDone {
+		t.Errorf("after the first attempt: %+v, stages %v", latest, stages())
+	}
+	// The last fails the run, and the stage it left running, which trying again picks up
+	var cancel *river.JobCancelError
+	if err := attempt(3); !errors.As(err, &cancel) {
+		t.Fatalf("last attempt: err = %v", err)
+	}
+	latest, err := store.Latest(ctx, c.ID)
+	if err != nil || latest.Status != RunFailed || latest.Error != "Velrod couldn't finish the setup: "+bug+"." || stages()[w1.ID] != StageFailed {
+		t.Errorf("after the last attempt: %+v, %v, stages %v", latest, err, stages())
+	}
+}
+
 func withStages(t *testing.T, titles map[string]string, byRole map[nodes.Role][]string) {
 	t.Helper()
 	before, beforeTitles := stages, stageTitles

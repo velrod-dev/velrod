@@ -255,8 +255,11 @@ func (s *Store) finish(ctx context.Context, job *river.Job[Args], failure string
 	return tx.Commit(ctx)
 }
 
-// fail marks the run failed, with what stopped it.
+// fail marks the run failed, with what stopped it, and so a stage it left running, which trying again picks up.
 func (s *Store) fail(ctx context.Context, runID uuid.UUID, message string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE setup_runs SET status = 'failed', error = $2, finished_at = now() WHERE id = $1`, runID, message)
+	_, err := s.pool.Exec(ctx, `WITH stages AS (
+			UPDATE setup_stages SET status = 'failed', error = $2, finished_at = now() WHERE run_id = $1 AND status = 'running'
+		)
+		UPDATE setup_runs SET status = 'failed', error = $2, finished_at = now() WHERE id = $1`, runID, message)
 	return err
 }

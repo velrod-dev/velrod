@@ -304,6 +304,34 @@ func TestApplyFixesRecordsNewHostKeys(t *testing.T) {
 		}
 	})
 
+	t.Run("recorded when a bug stops another node's fixes", func(t *testing.T) {
+		s := server()
+		b := nodes.Node{ID: uuid.New(), Name: "b", Address: "10.0.0.3", SSHPort: 22, SSHUser: "ops"}
+		var mu sync.Mutex
+		var log []logged
+		f := fixer{dial: func(ctx context.Context, target remote.Target, signer ssh.Signer, key ssh.PublicKey) (session, error) {
+			if target.Address == b.Address {
+				var conn session
+				conn.Close()
+			}
+			return s.dial(ctx, target, signer, key)
+		}, log: func(n uuid.UUID, l Level, m string) {
+			mu.Lock()
+			defer mu.Unlock()
+			log = append(log, logged{n, l, m})
+		}, every: time.Millisecond}
+		both := clusters.Cluster{Nodes: []nodes.Node{w, b}}
+		bKnown := map[uuid.UUID]ssh.PublicKey{w.ID: oldEd, b.ID: newSigner(t).PublicKey()}
+		packages := RunFix{NodeID: b.ID, Check: "packages", Title: "Package manager", Fix: Fix{Summary: "Finishes it.", Commands: []string{"dpkg --configure -a"}}}
+		applied := f.apply(t.Context(), both, bKnown, []RunFix{hostKeys, packages})
+		if !sameKey(applied.Renewed[w.ID], newEd) || !slices.Equal(applied.Done, []int{0}) {
+			t.Errorf("applied = %+v", applied)
+		}
+		if got := messages(log); !strings.Contains(got, "error A bug stopped the fixes on a node (runtime error: invalid memory address or nil pointer dereference), so what they ran there isn't recorded.") {
+			t.Errorf("log:\n%s", got)
+		}
+	})
+
 	t.Run("nothing when the keys didn't change", func(t *testing.T) {
 		s := server()
 		s.fail = map[string]int{"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub": 1}

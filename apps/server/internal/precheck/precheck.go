@@ -12,7 +12,6 @@ import (
 	"net"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
@@ -71,13 +71,17 @@ func CheckNodes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, know
 	}
 	reports := make([]NodeReport, len(c.Nodes))
 	probed := make([]*facts, len(c.Nodes))
-	var wg sync.WaitGroup
+	// A bug on one node fails the job, rather than crash the worker
+	var wg jobs.Group
 	for i, n := range c.Nodes {
 		wg.Go(func() {
 			reports[i], probed[i] = checkNode(ctx, signer, c, n, known[n.ID], log)
 		})
 	}
-	wg.Wait()
+	// Checks change nothing, so a bug fails the job, which tries again
+	if err := wg.Wait(); err != nil {
+		panic(err)
+	}
 	hostKeys := make([][]string, len(c.Nodes))
 	for i, f := range probed {
 		if f != nil {

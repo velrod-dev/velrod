@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
@@ -90,7 +91,8 @@ type indexedFix struct {
 }
 
 func (f fixer) apply(ctx context.Context, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix) Applied {
-	var wg sync.WaitGroup
+	// A bug on one node fails the job, rather than crash the worker
+	var wg jobs.Group
 	var mu sync.Mutex
 	applied := Applied{Renewed: map[uuid.UUID]ssh.PublicKey{}}
 	for _, n := range c.Nodes {
@@ -124,7 +126,12 @@ func (f fixer) apply(ctx context.Context, c clusters.Cluster, known map[uuid.UUI
 	if gone > 0 {
 		f.log(uuid.Nil, LevelWarning, fmt.Sprintf("Left out %s for nodes removed from the cluster.", plural(gone, "fix", "fixes")))
 	}
-	wg.Wait()
+	// What the other nodes' fixes did is kept, so it's recorded: a host key put back that isn't would lock Velrod out
+	if err := wg.Wait(); err != nil {
+		var b *jobs.BugError
+		errors.As(err, &b)
+		f.log(uuid.Nil, LevelError, fmt.Sprintf("A bug stopped the fixes on a node (%v), so what they ran there isn't recorded. The checks that follow show where it is.", b.Value))
+	}
 	slices.Sort(applied.Ran)
 	slices.Sort(applied.Done)
 	return applied

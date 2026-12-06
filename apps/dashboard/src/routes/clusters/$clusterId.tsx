@@ -1,8 +1,9 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { createFileRoute, notFound } from '@tanstack/react-router'
+import { createFileRoute, notFound, useNavigate } from '@tanstack/react-router'
 import { CircleCheckIcon, CircleXIcon, ClockIcon, DownloadIcon, LoaderCircleIcon, SearchIcon, TriangleAlertIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
+  getCluster,
   getGetClusterSuspenseQueryOptions,
   getStreamPrecheckLogsUrl,
   getStreamRollbackLogsUrl,
@@ -225,6 +226,7 @@ function Runs({
   onRolledBack: (step: Rollback['step']) => void
 }) {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   // A rollback shows while it waits, runs or has failed, until its step runs again; one that's done removed its step
   const since = latestRollback?.step === 'setup' ? setup?.createdAt : run.createdAt
   const rollback =
@@ -240,9 +242,17 @@ function Runs({
   const rollbackLog = useRunLog(rollback ? getStreamRollbackLogsUrl(rollback.id) : null, (end) => {
     if (end === 'done' && rollback) onRolledBack(rollback.step)
     // Done, it removed its step; either way, what's left of the step changed
-    void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
-    void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
-    void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
+    const refresh = () => {
+      void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
+      void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
+      void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
+    }
+    if (end !== 'done' || !rollback?.thenDelete) return refresh()
+    // On the way to deleting the cluster: the last rollback takes it with it, one before that queues the next
+    getCluster(cluster.id).then(refresh, (err: unknown) => {
+      if (err instanceof ApiError && err.status === 404) void navigate({ to: '/clusters', search: { deleted: cluster.name } })
+      else refresh()
+    })
   })
   const status = displayStatus(run.status, checksLog.status)
   const setupStatus = setup ? displayStatus(setup.status, setupLog.status) : undefined
@@ -400,13 +410,15 @@ function RunStatus({
   } else if (rollback && rollbackStatus === 'running') {
     icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
     title = rollback.undoFixes ? `Undoing the fixes on ${nodes}` : 'Rolling the checks back'
-    text = rollback.undoFixes
-      ? 'Velrod undoes the fixes it ran, newest first, and the log shows each one. Once they are, the checks are removed, as if they never ran.'
-      : 'Velrod removes the checks, as if they never ran, and keeps the fixes it ran.'
+    text = rollback.thenDelete
+      ? `Velrod undoes the fixes it ran, newest first, and the log shows each one. Once they are, it deletes ${cluster.name}.`
+      : rollback.undoFixes
+        ? 'Velrod undoes the fixes it ran, newest first, and the log shows each one. Once they are, the checks are removed, as if they never ran.'
+        : 'Velrod removes the checks, as if they never ran, and keeps the fixes it ran.'
   } else if (rollback && rollbackStatus === 'failed') {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = "The checks aren't rolled back"
-    text = `${rollback.error ?? 'Something went wrong.'} The log says which fix couldn't be undone, and why. Fix that, then roll back again: it picks up where it stopped.`
+    text = `${rollback.error ?? 'Something went wrong.'} The log says which fix couldn't be undone, and why. Fix that, then ${rollback.thenDelete ? `delete ${cluster.name} again from the clusters list, which` : 'roll back again: it'} picks up where it stopped.`
   } else if (status === 'queued') {
     icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Waiting for the worker'
@@ -510,9 +522,10 @@ function setupMessage(cluster: Cluster, setup: SetupRun, status: RunStatus) {
 function rollbackMessage(cluster: Cluster, rollback: Rollback, status: RunStatus) {
   if (status === 'queued') return "Waiting for Velrod's worker to start the rollback."
   if (status === 'running') {
+    const then = rollback.thenDelete ? `, to delete ${cluster.name}` : ''
     return rollback.step === 'checks'
-      ? 'Rolling the node checks back.'
-      : `Rolling setup back on ${plural(cluster.nodes.length, 'node', 'nodes')}.`
+      ? `Rolling the node checks back${then}.`
+      : `Rolling setup back on ${plural(cluster.nodes.length, 'node', 'nodes')}${then}.`
   }
   if (status === 'failed') return `Rollback failed. ${rollback.error ?? ''}`
   return rollback.step === 'checks'

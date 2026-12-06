@@ -8,7 +8,7 @@
 
 </div>
 
-**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it saves clusters, checks their nodes over SSH, fixes the problems it can, installs each node's container runtime and Kubernetes packages, creates the cluster's control plane with kubeadm, installs Flannel or Cilium as its Pod network and joins the workers, all of which it can roll back.
+**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it saves clusters, checks their nodes over SSH, fixes the problems it can, installs each node's container runtime and Kubernetes packages, creates the cluster's control plane with kubeadm, installs Flannel or Cilium as its Pod network and joins the workers, all of which it can roll back, and deletes clusters, rolling their nodes back first if you choose.
 
 ## Features
 
@@ -22,6 +22,7 @@
 - **Workers join**: Once the control plane and its Pod network are up, each worker joins with kubeadm join, from a config with a join token the control plane creates for them, which stays out of the log, lasts an hour at most and is deleted once they've joined, and the control plane's CA pinned. Setup waits for each worker to be Ready, with no taint keeping Pods off it, then rebalances CoreDNS across the nodes, moving its Pods one at a time. Flannel talks between nodes over the network of the control plane's internal IP, when it has one.
 - **Setup rollback**: A finished or failed setup can be rolled back, after you confirm what that undoes. Velrod undoes every change any setup made on each node, newest first: it deletes the Pod network from the cluster, resets the control plane and the workers with kubeadm reset and removes what that leaves, from the iptables rules of kube-proxy and the Pod network to its network links, routing rules, CNI files, mounts and the cluster's images, and puts back the kernel settings the cluster changed, but for any the kernel keeps until the node restarts; it purges the packages setup installed, once apt confirms nothing else needs them, reinstalls the ones it removed at the versions they were, releases its holds, turns off the services it turned on, puts back the files it replaced from the copies it kept, removes the directories it made and the data the container runtime keeps, unless they were there before, and keeps the directories that were. Once every node is as it was, the setup is removed, as if it never ran, and the cluster is ready to set up again. A node that can't be rolled back keeps what's left recorded, and rolling back again picks up from there.
 - **Node checks rollback**: Once no setup rests on them, the node checks can be rolled back too, so the cluster shows as never checked. A box in the confirmation says whether the fixes Velrod ran are undone as well, newest first, from what each check found before: it shows each fix's undo commands before anything runs, and which fixes can't be undone, such as finishing an interrupted package install. Velrod even puts back a node's old SSH host keys and goes on recognizing it by them.
+- **Deleting clusters**: Each cluster's row on the list has a menu whose Delete deletes it, once nothing runs on its nodes. Choose whether Velrod rolls the nodes back first: it rolls the setup back, then the node checks with the fixes they ran, as their own rollbacks do, and deletes the cluster once every node is back as it was, while the row shows it deleting and the cluster's page follows each rollback. If a node can't be rolled back, the cluster stays, and deleting it again picks up from there. Or delete it from Velrod only, and the cluster keeps running on your nodes.
 - **Nodes across clusters**: See every node with its cluster and role, and add a worker to an existing cluster in three steps, with a review before it's saved.
 - **Its own SSH key**: Velrod creates an Ed25519 key on first start and stores it encrypted. The dashboard shows the one command that authorizes it on a server, for root or a user with passwordless sudo.
 - **API**: Everything the dashboard does goes through a REST API described by an OpenAPI contract.
@@ -30,7 +31,8 @@
 
 <div align="center">
   <h3> Clusters </h3>
-  <img src="./.github/images/clusters.png" alt="Three clusters with their Kubernetes version, container runtime, CNI and nodes" width="100%"/>
+  <img src="./.github/images/clusters.png" alt="Three clusters with their Kubernetes version, container runtime, CNI and nodes, and a menu button on each row" width="100%"/>
+  <img src="./.github/images/delete-cluster.png" alt="The dialog that deletes a cluster, asking whether to roll its nodes back first or delete it from Velrod only" width="100%"/>
 </div>
 
 <div align="center">

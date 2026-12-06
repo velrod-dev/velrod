@@ -183,6 +183,8 @@ export interface Cluster {
   controlPlaneEndpoint?: string;
   scheduleOnControlPlane: boolean;
   createdAt: string;
+  /** Whether a rollback that deletes the cluster once it's done waits or runs. */
+  deleting: boolean;
   /** Control planes first, then workers, each in the order they were added. */
   nodes: Node[];
 }
@@ -441,6 +443,8 @@ export interface Rollback {
   step: RollbackStep;
   /** For a rollback of the checks, whether it undoes the fixes they ran too. */
   undoFixes?: boolean;
+  /** Whether the cluster goes once it's done: a rollback of the setup rolls the checks back next, and one of the checks deletes the cluster. */
+  thenDelete: boolean;
   status: SetupRunStatus;
   /** Why a failed rollback failed. */
   error?: string;
@@ -483,6 +487,11 @@ export type BadRequestResponse = Problem;
  * It clashes with something that already exists.
  */
 export type ConflictResponse = Problem;
+
+export type DeleteClusterParams = {
+  /** Whether to undo what Velrod changed on the nodes before deleting the cluster. */
+  rollBack?: boolean;
+};
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
 
@@ -1701,6 +1710,120 @@ export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getClust
 
 
 
+
+export type deleteClusterResponse202 = {
+  data: Rollback
+  status: 202
+}
+
+export type deleteClusterResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteClusterResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type deleteClusterResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type deleteClusterResponseSuccess = (deleteClusterResponse202 | deleteClusterResponse204) & {
+  headers: Headers;
+};
+export type deleteClusterResponseError = (deleteClusterResponse404 | deleteClusterResponse409) & {
+  headers: Headers;
+};
+
+export type deleteClusterResponse = (deleteClusterResponseSuccess | deleteClusterResponseError)
+
+export const getDeleteClusterUrl = (clusterId: string,
+    params?: DeleteClusterParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/clusters/${clusterId}?${stringifiedParams}` : `/api/v1/clusters/${clusterId}`
+}
+
+/**
+ * Deletes the cluster from Velrod, with its nodes, checks and setups, and changes nothing on the nodes. With rollBack, it first undoes what Velrod changed on them: it queues a rollback of the cluster's setup, which queues one of its checks when it's done, undoing the fixes they ran, and that one deletes the cluster as it finishes. Follow them with getLatestRollback; the cluster shows as deleting meanwhile. If a rollback fails, the cluster stays, and deleting it again carries on from where it stopped. It needs nothing waiting or running on the cluster's nodes.
+ * @summary Delete a cluster
+ */
+export const deleteCluster = async (clusterId: string,
+    params?: DeleteClusterParams, options?: Parameters<typeof apiFetch>[1]): Promise<deleteClusterResponse> => {
+
+  return apiFetch<deleteClusterResponse>(getDeleteClusterUrl(clusterId,params),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteClusterMutationKey = () => ['deleteCluster'] as const;
+
+export const getDeleteClusterMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteCluster>>, TError,DeleteClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteCluster>>, TError,DeleteClusterMutationVariables, TContext> => {
+
+const mutationKey = getDeleteClusterMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteCluster>>, DeleteClusterMutationVariables> = (props) => {
+          const {clusterId,params} = props ?? {};
+
+          return  deleteCluster(clusterId,params,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteClusterMutationResult = NonNullable<Awaited<ReturnType<typeof deleteCluster>>>
+
+    export type DeleteClusterMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type DeleteClusterMutationVariables = {clusterId: string;params?: DeleteClusterParams}
+
+    /**
+ * Deletes the cluster from Velrod, with its nodes, checks and setups, and changes nothing on the nodes. With rollBack, it first undoes what Velrod changed on them: it queues a rollback of the cluster's setup, which queues one of its checks when it's done, undoing the fixes they ran, and that one deletes the cluster as it finishes. Follow them with getLatestRollback; the cluster shows as deleting meanwhile. If a rollback fails, the cluster stays, and deleting it again carries on from where it stopped. It needs nothing waiting or running on the cluster's nodes.
+ * @summary Delete a cluster
+ */
+export const useDeleteCluster = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteCluster>>, TError,DeleteClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteCluster>>,
+        TError,
+        DeleteClusterMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeleteClusterMutationOptions(options), queryClient);
+    }
 
 export type startPrecheckResponse202 = {
   data: PrecheckRun

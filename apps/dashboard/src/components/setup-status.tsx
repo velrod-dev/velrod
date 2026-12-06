@@ -137,11 +137,13 @@ export function SetupStatus({
   } else if (rollback && rollbackStatus === 'running') {
     icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
     title = `Rolling setup back on ${nodes}`
-    text = 'Velrod undoes every change setup made on each node, newest first, and the log shows each one. Once every node is as it was, the setup is removed, as if it never ran.'
+    text = rollback.thenDelete
+      ? `Velrod undoes every change setup made on each node, newest first, and the log shows each one. Then it rolls the node checks back, undoing the fixes they ran, and deletes ${cluster.name}.`
+      : 'Velrod undoes every change setup made on each node, newest first, and the log shows each one. Once every node is as it was, the setup is removed, as if it never ran.'
   } else if (rollback && rollbackStatus === 'failed') {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = "Setup isn't rolled back"
-    text = `${rollback.error ?? 'Something went wrong.'} The table shows what's left to undo, and the log why it stopped. Fix that, then roll back again: it picks up where it stopped.`
+    text = `${rollback.error ?? 'Something went wrong.'} The table shows what's left to undo, and the log why it stopped. Fix that, then ${rollback.thenDelete ? `delete ${cluster.name} again from the clusters list, which` : 'roll back again: it'} picks up where it stopped.`
   } else if (!run || !status) {
     icon = <CircleDashedIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Ready to set up'

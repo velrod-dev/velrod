@@ -1,5 +1,6 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
-import { NetworkIcon, PlugIcon, PlusIcon } from 'lucide-react'
+import { LoaderCircleIcon, NetworkIcon, PlugIcon, PlusIcon } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { getListClustersSuspenseQueryOptions, useListClustersSuspense, type Cluster } from '@/api/api.gen'
 import {
   DataTable,
@@ -9,6 +10,7 @@ import {
   DataTableRow,
   DataTableRowHeader,
 } from '@/components/data-table'
+import { ClusterMenu } from '@/components/cluster-menu'
 import { LoadError } from '@/components/load-error'
 import { buttonVariants } from '@/components/ui/button'
 import {
@@ -26,6 +28,10 @@ import { cn } from '@/lib/utils'
 export const Route = createFileRoute('/clusters/')({
   staticData: { title: 'Clusters' },
   head: () => ({ meta: [{ title: 'Clusters | Velrod' }] }),
+  // Set when a cluster's page sees it deleted, to confirm it on the list
+  validateSearch: (search: Record<string, unknown>): { deleted?: string } => ({
+    deleted: typeof search.deleted === 'string' ? search.deleted : undefined,
+  }),
   loader: ({ context }) =>
     context.queryClient.query({ ...getListClustersSuspenseQueryOptions(), staleTime: 'static' }),
   errorComponent: ({ error }) => <LoadError title="Couldn't load the clusters." error={error} />,
@@ -34,9 +40,46 @@ export const Route = createFileRoute('/clusters/')({
 
 const createdFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
+// How often the list asks again while a cluster is being deleted
+const deletingPoll = 3000
+
 function ClustersPage() {
-  const { data: clusters } = useListClustersSuspense({ query: { select: (res) => res.data.items } })
-  return clusters.length === 0 ? <EmptyClusters /> : <ClusterList clusters={clusters} />
+  const { deleted } = Route.useSearch()
+  const { data: clusters } = useListClustersSuspense({
+    query: {
+      select: (res) => res.data.items,
+      refetchInterval: (query) => (query.state.data?.data.items.some((c) => c.deleting) ? deletingPoll : false),
+    },
+  })
+  const [notice, setNotice] = useState(deleted ? `Deleted ${deleted}.` : '')
+
+  // A cluster that was deleting has gone, or stayed because its rollback failed
+  const deleting = useRef(new Map(clusters.filter((c) => c.deleting).map((c) => [c.id, c.name])))
+  useEffect(() => {
+    for (const [id, name] of deleting.current) {
+      const now = clusters.find((c) => c.id === id)
+      if (!now) setNotice(`Deleted ${name}.`)
+      else if (!now.deleting) setNotice(`${name} isn't deleted: rolling its nodes back failed. Its page says why.`)
+    }
+    deleting.current = new Map(clusters.filter((c) => c.deleting).map((c) => [c.id, c.name]))
+  }, [clusters])
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Notice message={notice} />
+      {clusters.length === 0 ? <EmptyClusters /> : <ClusterList clusters={clusters} onDeleted={setNotice} />}
+    </div>
+  )
+}
+
+// A live region that appears with text already in it isn't announced reliably, so it fills in after mounting
+function Notice({ message }: { message: string }) {
+  const ref = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (ref.current) ref.current.textContent = message
+  }, [message])
+  // Visually hidden while empty so it takes no space
+  return <p ref={ref} role="status" className="text-sm empty:sr-only" />
 }
 
 // Secondary first, so the primary action sits at the end of the row, as in dialogs
@@ -77,7 +120,7 @@ function EmptyClusters() {
   )
 }
 
-function ClusterList({ clusters }: { clusters: Cluster[] }) {
+function ClusterList({ clusters, onDeleted }: { clusters: Cluster[]; onDeleted: (message: string) => void }) {
   return (
     <div className="flex flex-col gap-4">
       <ClusterActions className="justify-end" />
@@ -90,7 +133,10 @@ function ClusterList({ clusters }: { clusters: Cluster[] }) {
             <TableHead scope="col">Container runtime</TableHead>
             <TableHead scope="col">CNI</TableHead>
             <TableHead scope="col">Nodes</TableHead>
-            <TableHead scope="col" className="px-4">Created</TableHead>
+            <TableHead scope="col">Created</TableHead>
+            <TableHead scope="col" className="px-4">
+              <span className="sr-only">Actions</span>
+            </TableHead>
           </TableRow>
         </DataTableHeader>
         <DataTableBody>
@@ -104,6 +150,12 @@ function ClusterList({ clusters }: { clusters: Cluster[] }) {
                 >
                   {cluster.name}
                 </Link>
+                {cluster.deleting ? (
+                  <span className="ms-2 inline-flex items-center gap-1 text-xs font-normal text-muted-foreground">
+                    <LoaderCircleIcon aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+                    Deleting
+                  </span>
+                ) : null}
               </DataTableRowHeader>
               <DataTableCell label="Kubernetes" className="tabular-nums">
                 {cluster.kubernetesVersion}
@@ -111,8 +163,11 @@ function ClusterList({ clusters }: { clusters: Cluster[] }) {
               <DataTableCell label="Container runtime">{runtimeLabels[cluster.containerRuntime]}</DataTableCell>
               <DataTableCell label="CNI">{cniLabels[cluster.cni]}</DataTableCell>
               <DataTableCell label="Nodes">{nodeSummary(cluster.nodes)}</DataTableCell>
-              <DataTableCell label="Created" className="px-4">
+              <DataTableCell label="Created">
                 <time dateTime={cluster.createdAt}>{createdFormat.format(new Date(cluster.createdAt))}</time>
+              </DataTableCell>
+              <DataTableCell label="Actions" className="px-4 py-1 text-end @max-xl:py-1">
+                {cluster.deleting ? null : <ClusterMenu cluster={cluster} onDeleted={onDeleted} />}
               </DataTableCell>
             </DataTableRow>
           ))}

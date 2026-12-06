@@ -33,9 +33,14 @@ func readyControlPlane(t *testing.T, m *fakeNode) *controlPlane {
 
 func joinOn(t *testing.T, m *fakeNode, cp *controlPlane) ([]Change, error, []string) {
 	t.Helper()
+	return joinClusterOn(t, m, cp, testCluster)
+}
+
+func joinClusterOn(t *testing.T, m *fakeNode, cp *controlPlane, c clusters.Cluster) ([]Change, error, []string) {
+	t.Helper()
 	var log []string
 	conn := &node{s: m, sudo: true, log: func(l runlog.Level, msg string) { log = append(log, string(l)+" "+msg) }}
-	changes, err := joinCluster(t.Context(), stageRun{conn: conn, cluster: testCluster, node: testWorker, runID: uuid.MustParse("01a24117-0000-7000-8000-000000000000"), controlPlane: cp})
+	changes, err := joinCluster(t.Context(), stageRun{conn: conn, cluster: c, node: testWorker, runID: uuid.MustParse("01a24117-0000-7000-8000-000000000000"), controlPlane: cp})
 	return changes, err, log
 }
 
@@ -214,19 +219,25 @@ func TestControlPlaneWait(t *testing.T) {
 
 func TestRollBackTheWorker(t *testing.T) {
 	quickNetwork(t, time.Minute)
-	cp := readyControlPlane(t, newFakeNode())
-	m := newFakeNode()
-	before := snap(m)
-	packages := setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
-	join, err, _ := joinOn(t, m, cp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if log, err := rollBackOn(t, m, slices.Concat(packages, join)); err != nil {
-		t.Fatalf("rollback: %v\n%s", err, strings.Join(log, "\n"))
-	}
-	if got := snap(m); !reflect.DeepEqual(got, before) {
-		t.Errorf("after the rollback:\n%+v\nwant, as before setup:\n%+v", got, before)
+	for _, runtime := range []clusters.Runtime{clusters.RuntimeContainerd, clusters.RuntimeCRIO} {
+		t.Run(string(runtime), func(t *testing.T) {
+			cp := readyControlPlane(t, newFakeNode())
+			m := newFakeNode()
+			before := snap(m)
+			c := testCluster
+			c.ContainerRuntime = runtime
+			packages := setUpOn(t, m, runtime, "01a24117-0000-7000-8000-000000000000")
+			join, err, _ := joinClusterOn(t, m, cp, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if log, err := rollBackOn(t, m, slices.Concat(packages, join)); err != nil {
+				t.Fatalf("rollback: %v\n%s", err, strings.Join(log, "\n"))
+			}
+			if got := snap(m); !reflect.DeepEqual(got, before) {
+				t.Errorf("after the rollback:\n%+v\nwant, as before setup:\n%+v", got, before)
+			}
+		})
 	}
 }
 

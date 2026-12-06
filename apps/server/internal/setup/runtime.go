@@ -44,9 +44,10 @@ var containerdData = []string{"/var/lib/containerd", "/run/containerd", "/opt/co
 
 // What CRI-O makes as it first starts, as measured with CRI-O 1.37 on Debian 13: its image storage and its run root,
 // its state, its Pods' logs and hooks directory, the directory for CNI plugins, the auth and policies directories in
-// its package's /etc/crio, and the files that say it shut down cleanly, in its package's /var/lib/crio
+// its package's /etc/crio, the files that say it shut down cleanly, in its package's /var/lib/crio, and the directory
+// for its Pods' network namespaces
 var crioData = []string{"/var/lib/containers", "/run/containers", "/run/crio", "/var/log/crio", "/usr/share/containers", "/opt/cni",
-	"/etc/crio/auth", "/etc/crio/policies", "/var/lib/crio/clean.shutdown", "/var/lib/crio/clean.shutdown.supported"}
+	"/etc/crio/auth", "/etc/crio/policies", "/var/lib/crio/clean.shutdown", "/var/lib/crio/clean.shutdown.supported", "/run/netns"}
 
 // The packages that would put a second containerd or runc beside the ones from their projects' releases: the
 // distribution's, and Docker's containerd.io

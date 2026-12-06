@@ -669,6 +669,7 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		m.joinConfig = stdin
 		m.files[kubeletConf], m.files["/etc/kubernetes/pki/ca.crt"], m.files["/var/lib/kubelet/config.yaml"] = "kubeadm", "kubeadm", "kubeadm"
 		m.dirs["/var/log/pods"], m.dirs["/var/lib/cni"] = true, true
+		m.runContainers()
 		m.active["kubelet"], m.active["kubepods.slice"] = true, true
 		m.sysctl["kernel.panic"], m.sysctl["vm.overcommit_memory"], m.sysctl["net.ipv4.conf.all.route_localnet"] = "10", "1", "1"
 		m.rules = append(m.rules, ":KUBE-SERVICES - [0:0]")
@@ -703,6 +704,7 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		for _, dir := range controlPlanePaths[:6] {
 			m.files[dir] = "directory"
 		}
+		m.runContainers()
 		m.active["kubelet"], m.active["kubepods.slice"] = true, true
 		for key, value := range map[string]string{"kernel.panic": "10", "kernel.panic_on_oops": "1", "vm.overcommit_memory": "1", "net.ipv4.conf.all.route_localnet": "1"} {
 			m.sysctl[key] = value
@@ -843,13 +845,20 @@ func (m *fakeNode) install(name string) bool {
 	return true
 }
 
+// runContainers is what running the first containers makes: with CRI-O, crun's BPF pins.
+func (m *fakeNode) runContainers() {
+	if m.active["crio"] {
+		m.dirs["/sys/fs/bpf/crun"] = true
+	}
+}
+
 // start starts a service; a runtime makes the directories it keeps its data in, unless they're there
 func (m *fakeNode) start(service string) {
 	m.active[service] = true
 	if service == "crio" && !m.dirs["/var/lib/containers"] {
 		for _, d := range []string{"/var/lib/containers", "/var/lib/containers/storage", "/run/containers", "/run/containers/storage", "/run/crio",
 			"/var/log/crio", "/var/log/crio/pods", "/usr/share/containers", "/usr/share/containers/oci", "/usr/share/containers/oci/hooks.d",
-			"/opt/cni", "/opt/cni/bin", "/etc/crio/auth", "/etc/crio/policies"} {
+			"/opt/cni", "/opt/cni/bin", "/etc/crio/auth", "/etc/crio/policies", "/run/netns"} {
 			m.dirs[d] = true
 		}
 		m.files["/var/lib/crio/clean.shutdown.supported"] = ""

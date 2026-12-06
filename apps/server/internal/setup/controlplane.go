@@ -44,10 +44,11 @@ var controlPlaneSettings = []string{
 
 // The directories kubeadm init and the kubelet make, which kubeadm reset empties or leaves, and what the Pod network
 // keeps its state in: the CNI plugins' state, Flannel's subnet lease, the Pods' network namespaces, and Cilium's sysctl
-// override, its state, with the cgroup2 mount it makes there, and its BPF pins
+// override, its state, with the cgroup2 mount it makes there, and its BPF pins; and the BPF pins of crun, CRI-O's
+// runtime, made as it runs the first container
 var controlPlanePaths = []string{"/etc/kubernetes/pki", "/etc/kubernetes/tmp", "/var/lib/etcd", "/var/log/pods", "/var/log/containers",
 	"/usr/libexec/kubernetes", "/var/lib/cni", "/run/flannel", "/run/netns", "/etc/sysctl.d/99-zzz-override_cilium.conf", "/run/cilium",
-	"/sys/fs/bpf/cilium", "/sys/fs/bpf/tc"}
+	"/sys/fs/bpf/cilium", "/sys/fs/bpf/tc", "/sys/fs/bpf/crun"}
 
 // The control plane's components, which kubeadm runs as static Pods
 var controlPlaneComponents = []string{"etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler"}

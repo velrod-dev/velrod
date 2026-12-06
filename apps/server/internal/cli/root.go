@@ -16,8 +16,10 @@ func newRootCmd() *cobra.Command {
 		Short: "Velrod is a self-hosted platform for creating and managing Kubernetes clusters and running apps on them",
 		// Print usage only for usage mistakes, not for runtime failures
 		SilenceUsage: true,
+		Version:      Version(),
 	}
-	root.AddCommand(newAPICmd(), newWorkerCmd(), newMigrateCmd())
+	root.SetVersionTemplate("velrod {{.Version}}\n")
+	root.AddCommand(newAPICmd(), newWorkerCmd(), newMigrateCmd(), newVersionCmd())
 	return root
 }
 

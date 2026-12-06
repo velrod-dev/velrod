@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -385,11 +386,11 @@ func writeProblem(w http.ResponseWriter, p Problem) {
 }
 
 // NewHandler returns the HTTP handler with every operation of the contract registered.
-func NewHandler(stores Stores) http.Handler {
-	return newHandler(&server{stores})
+func NewHandler(stores Stores, dashboard http.Handler) http.Handler {
+	return newHandler(&server{stores}, dashboard)
 }
 
-func newHandler(impl StrictServerInterface) http.Handler {
+func newHandler(impl StrictServerInterface, dashboard http.Handler) http.Handler {
 	strict := NewStrictHandlerWithOptions(impl, nil, StrictHTTPServerOptions{
 		// Malformed requests, such as a body that isn't JSON; the message describes the client's input
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
@@ -401,16 +402,53 @@ func newHandler(impl StrictServerInterface) http.Handler {
 			writeProblem(w, problem(http.StatusInternalServerError, "Internal server error", "Something went wrong on the server."))
 		},
 	})
-	return Handler(strict)
+	mux := http.NewServeMux()
+	// An API path no operation has is a problem like any other, never the dashboard's page
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeProblem(w, problem(http.StatusNotFound, "Not found", "No API operation has this path and method."))
+	})
+	if dashboard != nil {
+		mux.Handle("/", dashboard)
+	}
+	return protect(HandlerWithOptions(strict, StdHTTPServerOptions{BaseRouter: mux}))
 }
 
-// Serve listens on addr and serves the API until ctx is cancelled, then shuts down gracefully.
-func Serve(ctx context.Context, addr string, stores Stores) error {
+// protect refuses API requests a browser says another site made, other than following a link, so no other page the
+// operator opens can make Velrod act. Clients that aren't browsers don't say, and pass.
+func protect(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Add("Vary", "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest")
+			if !sameOriginOrLink(r) {
+				writeProblem(w, problem(http.StatusForbidden, "Cross-site request refused", "Velrod's API only takes requests from its own dashboard."))
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// sameOriginOrLink is whether a request came from Velrod's own pages, was typed in, or followed a link to an API URL.
+func sameOriginOrLink(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+		return true
+	}
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
+		dest != "object" && dest != "embed"
+}
+
+// Serve listens on addr and serves handler until ctx is cancelled, then shuts down gracefully.
+func Serve(ctx context.Context, addr string, handler http.Handler) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	return serve(ctx, ln, NewHandler(stores))
+	return serve(ctx, ln, handler)
 }
 
 func serve(ctx context.Context, ln net.Listener, handler http.Handler) error {

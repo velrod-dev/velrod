@@ -39,6 +39,16 @@
       "dependsOn": ["serve", "worker"],
       "metadata": { "description": "Run the API and the worker, with the database they need" }
     },
+    "embed-dashboard": {
+      "command": "find internal/web/dashboard -mindepth 1 ! -name .gitkeep -delete && cp -R ../dashboard/dist/. internal/web/dashboard/",
+      "options": { "cwd": "{projectRoot}" },
+      "dependsOn": [{ "projects": ["@velrod/dashboard"], "target": "build" }],
+      "metadata": { "description": "Copy the dashboard's production build in, for the binary to embed" }
+    },
+    "build": {
+      "dependsOn": ["generate", "embed-dashboard"],
+      "inputs": ["goSource", "^goSource", "{projectRoot}/internal/web/dashboard/**/*"]
+    },
     "generate": {
       "inputs": [
         "goSource",

@@ -7,6 +7,9 @@ node_modules/
 
 # Build output
 dist/
+# The dashboard's build, copied in for the server binary to embed
+apps/server/internal/web/dashboard/*
+!apps/server/internal/web/dashboard/.gitkeep
 build/
 out/
 bin/

@@ -84,7 +84,7 @@ func handler(s Stores) http.Handler {
 	if s.Prechecks == nil {
 		s.Prechecks = &fakePrechecks{}
 	}
-	return NewHandler(s)
+	return NewHandler(s, nil)
 }
 
 type fakeKeys struct {
@@ -168,7 +168,7 @@ func (*failingServer) GetLiveness(context.Context, GetLivenessRequestObject) (Ge
 }
 
 func TestHandlerErrorsDoNotReachClients(t *testing.T) {
-	rec := do(t, newHandler(&failingServer{}), http.MethodGet, "/healthz", "")
+	rec := do(t, newHandler(&failingServer{}, nil), http.MethodGet, "/healthz", "")
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
@@ -497,5 +497,70 @@ func TestServeShutsDownWhenContextIsCancelled(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve did not return after the context was cancelled")
+	}
+}
+
+func TestRoutingBesideTheDashboard(t *testing.T) {
+	s := Stores{DB: fakePinger{}, Clusters: &fakeClusters{}, Nodes: &fakeNodes{}, SSHKeys: fakeKeys{}, Prechecks: &fakePrechecks{}}
+	dashboard := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "dashboard") })
+	h := NewHandler(s, dashboard)
+
+	for _, path := range []string{"/", "/clusters/01a24c86-9f71-703b-a8d7-02651f045d8f", "/assets/index-Kmvvoj1b.js"} {
+		if rec := do(t, h, http.MethodGet, path, ""); rec.Body.String() != "dashboard" {
+			t.Errorf("%s: status %d, body %q", path, rec.Code, rec.Body.String())
+		}
+	}
+	for _, path := range []string{"/api/v1/clusters", "/healthz"} {
+		if rec := do(t, h, http.MethodGet, path, ""); rec.Code != http.StatusOK || rec.Body.String() == "dashboard" {
+			t.Errorf("%s: status %d, body %q", path, rec.Code, rec.Body.String())
+		}
+	}
+	// An API path no operation has is a problem, never the dashboard's page
+	rec := do(t, h, http.MethodGet, "/api/v1/nope", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Not found" {
+		t.Errorf("status %d, problem %+v", rec.Code, p)
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" {
+		t.Errorf("headers %v", rec.Header())
+	}
+}
+
+func TestCrossSiteRequestsAreRefused(t *testing.T) {
+	h := handler(Stores{})
+	for _, c := range []struct {
+		name, method, site, mode, dest string
+		refused                        bool
+	}{
+		{"from the dashboard", http.MethodPost, "same-origin", "cors", "empty", false},
+		{"typed in or bookmarked", http.MethodGet, "none", "navigate", "document", false},
+		{"from a client that isn't a browser", http.MethodPost, "", "", "", false},
+		{"a link to an API URL on another site", http.MethodGet, "cross-site", "navigate", "document", false},
+		{"a form another site posts", http.MethodPost, "cross-site", "navigate", "document", true},
+		{"a fetch from another site", http.MethodPost, "cross-site", "no-cors", "empty", true},
+		{"a read from another site", http.MethodGet, "cross-site", "cors", "empty", true},
+		{"a fetch from a sibling subdomain", http.MethodPost, "same-site", "cors", "empty", true},
+		{"an embed on another site", http.MethodGet, "cross-site", "navigate", "embed", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			req := httptest.NewRequest(c.method, "/api/v1/clusters", strings.NewReader(""))
+			for k, v := range map[string]string{"Sec-Fetch-Site": c.site, "Sec-Fetch-Mode": c.mode, "Sec-Fetch-Dest": c.dest} {
+				if v != "" {
+					req.Header.Set(k, v)
+				}
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if refused := rec.Code == http.StatusForbidden; refused != c.refused {
+				t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
+			}
+			if c.refused {
+				if p := decodeProblem(t, rec); p.Title != "Cross-site request refused" {
+					t.Errorf("problem %+v", p)
+				}
+			}
+			if rec.Header().Get("Vary") != "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest" {
+				t.Errorf("Vary = %q", rec.Header().Get("Vary"))
+			}
+		})
 	}
 }

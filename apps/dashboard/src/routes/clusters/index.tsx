@@ -52,6 +52,11 @@ function ClustersPage() {
     },
   })
   const [notice, setNotice] = useState(deleted ? `Deleted ${deleted}.` : '')
+  // The notice leaves the URL once shown, so reloading the page doesn't say it again
+  const navigate = Route.useNavigate()
+  useEffect(() => {
+    if (deleted) void navigate({ search: {}, replace: true })
+  }, [deleted, navigate])
 
   // A cluster that was deleting has gone, or stayed because its rollback failed
   const deleting = useRef(new Map(clusters.filter((c) => c.deleting).map((c) => [c.id, c.name])))

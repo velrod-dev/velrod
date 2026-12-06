@@ -1,6 +1,6 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { PlusIcon, ServerIcon } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getListNodesSuspenseQueryOptions, useListNodesSuspense, type Node, type NodeRole } from '@/api/api.gen'
 import {
   DataTable,
@@ -44,13 +44,19 @@ function NodesPage() {
   return nodes.length === 0 ? <EmptyNodes /> : <NodeList nodes={nodes} />
 }
 
-// A live region that appears with text already in it isn't announced reliably, so it fills in after mounting
+// A live region that appears with text already in it isn't announced reliably, so it fills in after mounting. The
+// notice leaves the URL once shown, so reloading the page doesn't say it again.
 function AddedStatus() {
   const { added } = Route.useSearch()
+  const navigate = Route.useNavigate()
+  const [message] = useState(added ? `Added ${added}.` : '')
   const ref = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
-    if (ref.current) ref.current.textContent = added ? `Added ${added}.` : ''
-  }, [added])
+    if (ref.current) ref.current.textContent = message
+  }, [message])
+  useEffect(() => {
+    if (added) void navigate({ search: {}, replace: true })
+  }, [added, navigate])
   // Visually hidden while empty so it takes no space
   return <p ref={ref} role="status" className="text-sm empty:sr-only" />
 }

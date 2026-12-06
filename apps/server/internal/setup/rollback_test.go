@@ -220,6 +220,10 @@ func TestUndone(t *testing.T) {
 		{Change{Kind: ChangePodNetwork, Name: "Flannel", Value: "0.28.11"}, "Deleted Flannel from the cluster; resetting the control plane removes what it left on the node."},
 		{Change{Kind: ChangeJoin, Name: "10.0.0.1:6443", Value: "v1.37.3"}, "Reset the node with kubeadm reset, then removed what that leaves: iptables rules, " +
 			"images, network links and routing rules, CNI files, mounts and directories, and put back the kernel settings the cluster changed."},
+		{Change{Kind: ChangeKubeconfig, Name: "ops", Path: "/home/ops/.kube/config", Files: []string{"/home/ops/.kube"}},
+			"Removed ops's copy of the cluster's admin kubeconfig, /home/ops/.kube/config."},
+		{Change{Kind: ChangeKubeconfig, Name: "ops", Path: "/home/ops/.kube/config", Backup: "/home/ops/.kube/config.velrod-1"},
+			"Put back the kubeconfig ops had at /home/ops/.kube/config."},
 	} {
 		if got := c.change.Undone(); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.change, got, c.want)

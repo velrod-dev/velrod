@@ -53,7 +53,10 @@ type Cluster struct {
 	// ControlPlaneEndpoint is kubeadm's --control-plane-endpoint, or empty when unset
 	ControlPlaneEndpoint   string
 	ScheduleOnControlPlane bool
-	CreatedAt              time.Time
+	// KubectlForSSHUser is whether setup copies the admin kubeconfig to the control plane's SSH user, so it can run
+	// kubectl as root can
+	KubectlForSSHUser bool
+	CreatedAt         time.Time
 	// Deleting is whether a rollback that deletes the cluster once it's done waits or runs
 	Deleting bool
 	// Nodes lists control planes first, then workers, each in the order they were added
@@ -72,6 +75,7 @@ type New struct {
 	DNSDomain              string
 	ControlPlaneEndpoint   string
 	ScheduleOnControlPlane bool
+	KubectlForSSHUser      bool
 	Nodes                  []nodes.New
 }
 

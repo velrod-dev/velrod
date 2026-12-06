@@ -42,13 +42,13 @@ func NewStore(pool *pgxpool.Pool) *Store {
 }
 
 const clusterColumns = `id, name, kubernetes_version, container_runtime, cni, pod_network_cidr, service_cidr,
-	dns_domain, coalesce(control_plane_endpoint, ''), schedule_on_control_plane, created_at,
+	dns_domain, coalesce(control_plane_endpoint, ''), schedule_on_control_plane, kubectl_for_ssh_user, created_at,
 	EXISTS (SELECT 1 FROM rollbacks r WHERE r.cluster_id = clusters.id AND r.then_delete AND r.status IN ('queued', 'running'))`
 
 func scanCluster(row pgx.CollectableRow) (Cluster, error) {
 	var c Cluster
 	err := row.Scan(&c.ID, &c.Name, &c.KubernetesVersion, &c.ContainerRuntime, &c.CNI, &c.PodNetworkCIDR,
-		&c.ServiceCIDR, &c.DNSDomain, &c.ControlPlaneEndpoint, &c.ScheduleOnControlPlane, &c.CreatedAt, &c.Deleting)
+		&c.ServiceCIDR, &c.DNSDomain, &c.ControlPlaneEndpoint, &c.ScheduleOnControlPlane, &c.KubectlForSSHUser, &c.CreatedAt, &c.Deleting)
 	return c, err
 }
 
@@ -70,11 +70,11 @@ func (s *Store) Create(ctx context.Context, n New) (Cluster, error) {
 
 	rows, _ := tx.Query(ctx,
 		`INSERT INTO clusters (name, kubernetes_version, container_runtime, cni, pod_network_cidr, service_cidr,
-			dns_domain, control_plane_endpoint, schedule_on_control_plane)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9)
+			dns_domain, control_plane_endpoint, schedule_on_control_plane, kubectl_for_ssh_user)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9, $10)
 		 RETURNING `+clusterColumns,
 		v.Name, v.KubernetesVersion, v.ContainerRuntime, v.CNI, v.podNetwork, v.services,
-		v.DNSDomain, v.ControlPlaneEndpoint, v.ScheduleOnControlPlane)
+		v.DNSDomain, v.ControlPlaneEndpoint, v.ScheduleOnControlPlane, v.KubectlForSSHUser)
 	c, err := pgx.CollectExactlyOneRow(rows, scanCluster)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "clusters_name_key" {
 		return Cluster{}, ErrNameTaken

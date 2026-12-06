@@ -68,8 +68,10 @@ type fakeNode struct {
 	// joinConfig is the config kubeadm join was last given, tokens the join tokens on a control plane, and tainted how
 	// many more times the node, once joined, reports Cilium's taint, or -1 for ever
 	joinConfig string
-	tokens     []string
-	tainted    int
+	// owners are who the files and directories given to a user belong to, as user:group
+	owners  map[string]string
+	tokens  []string
+	tainted int
 	// dns is CoreDNS's Pods, each name@node, and dnsTo the nodes a deleted one's replacement goes to in turn, then
 	// worker-1; the replacement shows up a listing late
 	dns     []string
@@ -143,6 +145,7 @@ func newFakeNode() *fakeNode {
 		// The server's own firewall rule, which outlasts the cluster
 		rules: []string{"-A INPUT -p tcp --dport 22 -j ACCEPT"},
 		// Debian's, which setup writes in or under
+		owners: map[string]string{},
 		dirs: map[string]bool{"/etc": true, "/etc/apt": true, "/etc/apt/keyrings": true, "/etc/apt/sources.list.d": true, "/usr": true,
 			"/usr/local": true, "/usr/local/bin": true, "/usr/local/sbin": true, "/usr/local/lib": true, "/var": true, "/var/lib": true,
 			"/var/tmp": true, "/opt": true, "/run": true},
@@ -208,7 +211,15 @@ var (
 	markRe     = regexp.MustCompile(`^for f in (.+); do if \[ -d "\$\{f%/\*\}" \]; then touch "\$f"; fi; done$`)
 	crictlRe   = regexp.MustCompile(`^crictl --config /dev/null --runtime-endpoint (\S+) (.+)$`)
 	resetRe    = regexp.MustCompile(`^kubeadm reset --force --cri-socket (\S+) --cleanup-tmp-dir$`)
+	accountRe  = regexp.MustCompile(`^getent passwd '([^']*)' \| cut -d: -f6 && id -gn '[^']*'$`)
+	cmpRe      = regexp.MustCompile(`^cmp -s ` + regexp.QuoteMeta(adminConf) + ` ('[^']*')$`)
+	giveRe     = regexp.MustCompile(`^(?:install -d -m 0700 -o '(\w+)' -g '(\w+)' ('[^']*') && )?install -m 0600 -o '(\w+)' -g '(\w+)' ` +
+		regexp.QuoteMeta(adminConf) + ` ('[^']*')$`)
+	cacheRe = regexp.MustCompile(`^rm -rf '([^']*)/cache' && if \[ -d '[^']*' \]; then rmdir --ignore-fail-on-non-empty '[^']*'; fi$`)
 )
+
+// homes are the users the fake node has, with their home directories; each one's group has its name
+var homes = map[string]string{"root": "/root", "ops": "/home/ops"}
 
 // What kubeadm init makes: the files reset removes, and the directories it leaves
 var (
@@ -372,6 +383,15 @@ func (m *fakeNode) read(c string) remote.Output {
 			fmt.Fprintf(&out, "Purg %s [%s]\n", name, m.installed[name])
 		}
 		return ok(out.String())
+	case accountRe.MatchString(c):
+		user := accountRe.FindStringSubmatch(c)[1]
+		if home, found := homes[user]; found {
+			return ok(home + "\n" + user + "\n")
+		}
+		return failed
+	case cmpRe.MatchString(c):
+		copied, exists := m.files[unquote(cmpRe.FindStringSubmatch(c)[1])]
+		return when(exists && copied == m.files[adminConf])
 	case strings.HasPrefix(c, "test -e "):
 		_, exists := m.files[unquote(strings.TrimPrefix(c, "test -e "))]
 		return when(exists)
@@ -552,6 +572,14 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		return remote.Output{Stdout: []byte(file + ": OK\n")}
 	}
 	switch {
+	case giveRe.MatchString(c):
+		sub := giveRe.FindStringSubmatch(c)
+		if sub[3] != "" {
+			m.dirs[unquote(sub[3])] = true
+			m.owners[unquote(sub[3])] = sub[1] + ":" + sub[2]
+		}
+		m.files[unquote(sub[6])] = m.files[adminConf]
+		m.owners[unquote(sub[6])] = sub[4] + ":" + sub[5]
 	case strings.HasPrefix(c, "install -d "), c == "systemctl daemon-reload":
 		// install -d -m <mode> <dirs>
 		if args, ok := strings.CutPrefix(c, "install -d "); ok {
@@ -629,6 +657,16 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 	case installRe.MatchString(c):
 		sub := installRe.FindStringSubmatch(c)
 		m.files[sub[2]] = m.files[sub[1]]
+	case cacheRe.MatchString(c):
+		dir := cacheRe.FindStringSubmatch(c)[1]
+		for p := range m.files {
+			if strings.HasPrefix(p, dir+"/cache/") {
+				delete(m.files, p)
+			}
+		}
+		if m.dirs[dir] && len(m.under(dir)) == 0 {
+			delete(m.dirs, dir)
+		}
 	case strings.HasPrefix(c, "rm -rf "):
 		for _, dir := range strings.Fields(strings.TrimPrefix(c, "rm -rf ")) {
 			dir = unquote(dir)
@@ -1165,6 +1203,10 @@ func TestChangeSummaries(t *testing.T) {
 		{Change{Kind: ChangeJoin, Name: "10.0.0.1:6443", Value: "v1.37.3"}, "Joined the cluster at 10.0.0.1:6443 with kubeadm join, at Kubernetes v1.37.3."},
 		{Change{Kind: ChangeJoin, Name: "10.0.0.1:6443", Value: "v1.37.3", Partial: true}, "Began joining the cluster at 10.0.0.1:6443, at Kubernetes v1.37.3, and stopped part way."},
 		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3", Partial: true}, "Began creating the cluster's control plane, at Kubernetes v1.37.3, and stopped part way."},
+		{Change{Kind: ChangeKubeconfig, Name: "ops", Path: "/home/ops/.kube/config", Files: []string{"/home/ops/.kube"}},
+			"Gave ops a copy of the cluster's admin kubeconfig, as /home/ops/.kube/config, so it can run kubectl."},
+		{Change{Kind: ChangeKubeconfig, Name: "ops", Path: "/home/ops/.kube/config", Backup: "/home/ops/.kube/config.velrod-1"},
+			"Gave ops a copy of the cluster's admin kubeconfig, as /home/ops/.kube/config, so it can run kubectl. The one it had there is kept as /home/ops/.kube/config.velrod-1."},
 	} {
 		if got := c.change.Summary(); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.change, got, c.want)

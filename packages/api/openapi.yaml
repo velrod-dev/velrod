@@ -733,6 +733,12 @@ components:
           type: boolean
           description: Whether workloads may run on control plane nodes, which kubeadm taints by default.
           default: false
+        kubectlForSshUser:
+          type: boolean
+          description: >-
+            Whether setup copies the cluster's admin kubeconfig to the control plane's SSH user, in ~/.kube/config, so
+            it can run kubectl. Otherwise only root can, with KUBECONFIG=/etc/kubernetes/admin.conf.
+          default: false
         nodes:
           type: array
           description: Exactly one control plane node, and any number of workers.
@@ -752,6 +758,7 @@ components:
         - serviceCidr
         - dnsDomain
         - scheduleOnControlPlane
+        - kubectlForSshUser
         - createdAt
         - deleting
         - nodes
@@ -776,6 +783,8 @@ components:
         controlPlaneEndpoint:
           type: string
         scheduleOnControlPlane:
+          type: boolean
+        kubectlForSshUser:
           type: boolean
         createdAt:
           type: string

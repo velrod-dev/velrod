@@ -349,7 +349,7 @@ func TestCreateClusterAppliesTheContractDefaults(t *testing.T) {
 	got := store.created
 	if got.KubernetesVersion != "1.37" || got.ContainerRuntime != clusters.RuntimeContainerd || got.CNI != clusters.CNICilium ||
 		got.PodNetworkCIDR != "10.244.0.0/16" || got.ServiceCIDR != "10.96.0.0/12" || got.DNSDomain != "cluster.local" ||
-		got.ControlPlaneEndpoint != "" || got.ScheduleOnControlPlane {
+		got.ControlPlaneEndpoint != "" || got.ScheduleOnControlPlane || got.KubectlForSSHUser {
 		t.Fatalf("stored %+v, want the contract's defaults", got)
 	}
 	if len(got.Nodes) != 2 || got.Nodes[0].Role != nodes.RoleControlPlane || got.Nodes[0].SSHPort != 22 ||
@@ -416,7 +416,8 @@ func TestListClusters(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := got.Items[0]
-	if c["podNetworkCidr"] != "10.244.0.0/16" || c["createdAt"] != "2026-12-03T07:00:00Z" || c["cni"] != "flannel" || c["deleting"] != false {
+	if c["podNetworkCidr"] != "10.244.0.0/16" || c["createdAt"] != "2026-12-03T07:00:00Z" || c["cni"] != "flannel" || c["deleting"] != false ||
+		c["kubectlForSshUser"] != false {
 		t.Fatalf("cluster = %v", c)
 	}
 	// An unset endpoint is left out rather than sent as an empty string

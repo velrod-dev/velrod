@@ -18,6 +18,7 @@ func TestStoreCreateAndList(t *testing.T) {
 
 	n := validNew()
 	n.ControlPlaneEndpoint = "k8s.example.com:6443"
+	n.KubectlForSSHUser = true
 	// Submitted worker first: the stored cluster still lists its control plane first
 	n.Nodes = []nodes.New{
 		{Role: nodes.RoleWorker, Name: "worker-1", Address: "10.0.0.2", SSHPort: 22, SSHUser: "root"},
@@ -28,7 +29,8 @@ func TestStoreCreateAndList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.ID.Version() != 7 || created.PodNetworkCIDR.String() != "10.244.0.0/16" || created.ControlPlaneEndpoint != "k8s.example.com:6443" {
+	if created.ID.Version() != 7 || created.PodNetworkCIDR.String() != "10.244.0.0/16" || created.ControlPlaneEndpoint != "k8s.example.com:6443" ||
+		!created.KubectlForSSHUser {
 		t.Fatalf("created %+v", created)
 	}
 	var names []string
@@ -55,7 +57,8 @@ func TestStoreCreateAndList(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(list) != 2 || list[0].ID != created.ID || len(list[0].Nodes) != 3 || list[0].Nodes[0].Name != "cp-1" ||
-		list[0].Nodes[0].InternalIP.String() != "192.168.1.10" || list[1].Name != "solo" || len(list[1].Nodes) != 1 {
+		list[0].Nodes[0].InternalIP.String() != "192.168.1.10" || !list[0].KubectlForSSHUser || list[1].Name != "solo" || len(list[1].Nodes) != 1 ||
+		list[1].KubectlForSSHUser {
 		t.Fatalf("list = %+v", list)
 	}
 }

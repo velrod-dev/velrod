@@ -163,6 +163,7 @@ func (s *server) CreateCluster(ctx context.Context, req CreateClusterRequestObje
 		DNSDomain:              valueOr(b.DNSDomain, defaultDNSDomain),
 		ControlPlaneEndpoint:   valueOr(b.ControlPlaneEndpoint, ""),
 		ScheduleOnControlPlane: valueOr(b.ScheduleOnControlPlane, false),
+		KubectlForSSHUser:      valueOr(b.KubectlForSSHUser, false),
 	}
 	for _, node := range b.Nodes {
 		n.Nodes = append(n.Nodes, nodes.New{
@@ -339,6 +340,7 @@ func toAPICluster(c clusters.Cluster) Cluster {
 		ServiceCidr:            c.ServiceCIDR.String(),
 		DNSDomain:              c.DNSDomain,
 		ScheduleOnControlPlane: c.ScheduleOnControlPlane,
+		KubectlForSSHUser:      c.KubectlForSSHUser,
 		CreatedAt:              c.CreatedAt.UTC(),
 		Deleting:               c.Deleting,
 		Nodes:                  make([]Node, len(c.Nodes)),

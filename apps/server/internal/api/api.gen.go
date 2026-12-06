@@ -320,9 +320,10 @@ type Cluster struct {
 	CreatedAt            time.Time        `json:"createdAt"`
 
 	// Deleting Whether a rollback that deletes the cluster once it's done waits or runs.
-	Deleting  bool               `json:"deleting"`
-	DNSDomain string             `json:"dnsDomain"`
-	ID        openapi_types.UUID `json:"id"`
+	Deleting          bool               `json:"deleting"`
+	DNSDomain         string             `json:"dnsDomain"`
+	ID                openapi_types.UUID `json:"id"`
+	KubectlForSSHUser bool               `json:"kubectlForSshUser"`
 
 	// KubernetesVersion A Kubernetes minor version: one of the three the Kubernetes project maintains. Each node gets the latest patch release of it from pkgs.k8s.io.
 	KubernetesVersion KubernetesVersion `json:"kubernetesVersion"`
@@ -401,7 +402,10 @@ type NewCluster struct {
 	ControlPlaneEndpoint *string `json:"controlPlaneEndpoint,omitempty"`
 
 	// DNSDomain The DNS domain of Services (kubeadm's --service-dns-domain).
-	DNSDomain         *string            `json:"dnsDomain,omitempty"`
+	DNSDomain *string `json:"dnsDomain,omitempty"`
+
+	// KubectlForSSHUser Whether setup copies the cluster's admin kubeconfig to the control plane's SSH user, in ~/.kube/config, so it can run kubectl. Otherwise only root can, with KUBECONFIG=/etc/kubernetes/admin.conf.
+	KubectlForSSHUser *bool              `json:"kubectlForSshUser,omitempty"`
 	KubernetesVersion *KubernetesVersion `json:"kubernetesVersion,omitempty"`
 
 	// Name Letters, digits, hyphens, underscores and dots, starting and ending with a letter or digit. It keeps its case, but must be unique ignoring case. kubeadm uses it in the kubeconfig, as the cluster and the kubernetes-admin@<name> context.

@@ -85,15 +85,15 @@ type Stage struct {
 // Change is one thing a stage changed on a node, with enough of what was there before to undo it.
 type Change struct {
 	Kind ChangeKind `json:"kind"`
-	// Path is the file a file change wrote, the directory a directory change made, or the socket of the runtime a
-	// control plane was created on
+	// Path is the file a file change wrote, the directory a directory change made, the kubeconfig a kubeconfig change
+	// gave a user, or the socket of the runtime a control plane was created on
 	Path string `json:"path,omitempty"`
 	// Backup is where a file change kept the file it replaced, empty when it created the file; for a release, what's
 	// after the names of the files it replaced, where it kept them
 	Backup string `json:"backup,omitempty"`
 	// Files are the files a release installed, the directories a runtime made for its data, those creating a control
-	// plane made, which kubeadm reset leaves, or those an installed package shares with the node from before it, which
-	// purging it must keep
+	// plane made, which kubeadm reset leaves, those an installed package shares with the node from before it, which
+	// purging it must keep, or the ~/.kube a kubeconfig change made
 	Files []string `json:"files,omitempty"`
 	// Images are the images the runtime held before a control plane was created, which undoing it keeps
 	Images []string `json:"images,omitempty"`
@@ -110,7 +110,7 @@ type Change struct {
 	Manifest string `json:"manifest,omitempty"`
 	// Partial is a control plane that stopped before kubeadm init finished creating it
 	Partial bool `json:"partial,omitempty"`
-	// Name is the package or service changed
+	// Name is the package or service changed, or the user given a kubeconfig
 	Name string `json:"name,omitempty"`
 	// Value is the version a package change installed, and Previous the version before, or a service's state before
 	Value    string `json:"value,omitempty"`
@@ -148,6 +148,10 @@ const (
 	// ChangePodNetwork installed Name's release Value as the cluster's Pod network, applying Manifest; undoing it deletes
 	// that from the cluster, and undoing the control plane after it removes what the network left on the node
 	ChangePodNetwork ChangeKind = "pod-network"
+	// ChangeKubeconfig gave the user Name a copy of the cluster's admin kubeconfig at Path, keeping the one it replaced
+	// as Backup, and made Files, its ~/.kube, if it had none; undoing it removes the copy, or puts the backup back, and
+	// removes a ~/.kube it made, with what kubectl cached there, unless something else has been put in it
+	ChangeKubeconfig ChangeKind = "kubeconfig"
 )
 
 // Summary says what the change did, in a sentence.
@@ -195,6 +199,12 @@ func (c Change) Summary() string {
 			return fmt.Sprintf("Began joining the cluster at %s, at Kubernetes %s, and stopped part way.", c.Name, c.Value)
 		}
 		return fmt.Sprintf("Joined the cluster at %s with kubeadm join, at Kubernetes %s.", c.Name, c.Value)
+	case ChangeKubeconfig:
+		summary := fmt.Sprintf("Gave %s a copy of the cluster's admin kubeconfig, as %s, so it can run kubectl.", c.Name, c.Path)
+		if c.Backup != "" {
+			summary += fmt.Sprintf(" The one it had there is kept as %s.", c.Backup)
+		}
+		return summary
 	}
 	return string(c.Kind)
 }

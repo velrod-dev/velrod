@@ -139,6 +139,118 @@ func TestCreateControlPlane(t *testing.T) {
 	}
 }
 
+// createWithKubectlFor creates the control plane with the setting that gives its SSH user, user, a kubeconfig.
+func createWithKubectlFor(t *testing.T, m *fakeNode, user string) ([]Change, error, []string) {
+	t.Helper()
+	var log []string
+	n := &node{s: m, sudo: true, log: func(l runlog.Level, msg string) { log = append(log, string(l)+" "+msg) }}
+	c, cp := testCluster, testControlPlane
+	c.KubectlForSSHUser, cp.SSHUser = true, user
+	changes, err := createControlPlane(t.Context(), n, c, cp, uuid.MustParse("01a24117-0000-7000-8000-000000000000"))
+	return changes, err, log
+}
+
+func TestGiveKubeconfig(t *testing.T) {
+	const config = "/home/ops/.kube/config"
+	setUp := func(t *testing.T, m *fakeNode) ([]Change, Change, []string) {
+		t.Helper()
+		quickPolls(t, time.Minute)
+		packages := setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+		changes, err, log := createWithKubectlFor(t, m, "ops")
+		if err != nil {
+			t.Fatalf("createControlPlane: %v\n%s", err, strings.Join(log, "\n"))
+		}
+		if changes[len(changes)-1].Kind != ChangeKubeconfig {
+			t.Fatalf("changes = %+v", changes)
+		}
+		return slices.Concat(packages, changes), changes[len(changes)-1], log
+	}
+
+	t.Run("a user without a ~/.kube", func(t *testing.T) {
+		m := newFakeNode()
+		before := snap(m)
+		changes, given, _ := setUp(t, m)
+		if want := (Change{Kind: ChangeKubeconfig, Name: "ops", Path: config, Files: []string{"/home/ops/.kube"}}); !reflect.DeepEqual(given, want) {
+			t.Errorf("change = %+v, want %+v", given, want)
+		}
+		if m.files[config] != m.files[adminConf] || m.owners[config] != "ops:ops" || m.owners["/home/ops/.kube"] != "ops:ops" {
+			t.Errorf("config %q, owners %q", m.files[config], m.owners)
+		}
+		// What kubectl cached as the user ran it goes with the rest
+		m.files["/home/ops/.kube/cache/discovery/10.0.0.1_6443/servergroups.json"] = "{}"
+		if log, err := rollBackOn(t, m, changes); err != nil {
+			t.Fatalf("rollback: %v\n%s", err, strings.Join(log, "\n"))
+		}
+		if after := snap(m); !reflect.DeepEqual(after, before) {
+			t.Errorf("after the rollback:\n%+v\nwant, as before setup:\n%+v", after, before)
+		}
+	})
+
+	t.Run("a user with a kubeconfig of its own", func(t *testing.T) {
+		m := newFakeNode()
+		m.files[config] = "another cluster's"
+		before := snap(m)
+		changes, given, log := setUp(t, m)
+		if want := (Change{Kind: ChangeKubeconfig, Name: "ops", Path: config, Backup: config + ".velrod-01a24117"}); !reflect.DeepEqual(given, want) {
+			t.Errorf("change = %+v, want %+v", given, want)
+		}
+		if m.files[given.Backup] != "another cluster's" || m.files[config] != m.files[adminConf] {
+			t.Errorf("files %q", m.files)
+		}
+		if line := "info The kubeconfig ops had there is kept as " + given.Backup + ", and comes back when the setup is rolled back."; !slices.Contains(log, line) {
+			t.Errorf("log lacks %q:\n%s", line, strings.Join(log, "\n"))
+		}
+		if _, err := rollBackOn(t, m, changes); err != nil {
+			t.Fatal(err)
+		}
+		if after := snap(m); !reflect.DeepEqual(after, before) {
+			t.Errorf("after the rollback:\n%+v\nwant, as before setup:\n%+v", after, before)
+		}
+	})
+
+	t.Run("what the user put in a ~/.kube setup made stays", func(t *testing.T) {
+		m := newFakeNode()
+		changes, _, _ := setUp(t, m)
+		m.files["/home/ops/.kube/notes"] = "mine"
+		if _, err := rollBackOn(t, m, changes); err != nil {
+			t.Fatal(err)
+		}
+		if _, there := m.files[config]; there || m.files["/home/ops/.kube/notes"] != "mine" {
+			t.Errorf("files %q", m.files)
+		}
+	})
+
+	t.Run("an earlier try's copy that's still the same stays", func(t *testing.T) {
+		m := newFakeNode()
+		setUp(t, m)
+		m.changed = nil
+		s := &stageChanges{node: &node{s: m, sudo: true, log: func(runlog.Level, string) {}}, suffix: ".velrod-01a24117"}
+		if err := s.giveKubeconfig(t.Context(), "ops"); err != nil || len(s.changes) != 0 || len(m.changed) != 0 {
+			t.Errorf("err %v, changes %+v, ran %q", err, s.changes, m.changed)
+		}
+	})
+
+	t.Run("root", func(t *testing.T) {
+		quickPolls(t, time.Minute)
+		m := newFakeNode()
+		setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+		changes, err, _ := createWithKubectlFor(t, m, "root")
+		if err != nil || changes[len(changes)-1].Path != "/root/.kube/config" || m.owners["/root/.kube/config"] != "root:root" {
+			t.Errorf("err %v, changes %+v", err, changes)
+		}
+	})
+
+	t.Run("a user the node doesn't have", func(t *testing.T) {
+		quickPolls(t, time.Minute)
+		m := newFakeNode()
+		setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+		_, err, _ := createWithKubectlFor(t, m, "ghost")
+		if err == nil || err.Error() != "couldn't find the home directory and group of ghost, to give it a kubeconfig" {
+			t.Errorf("err = %v", err)
+		}
+	})
+}
+
 func TestCreateControlPlaneAfterAnEarlierTry(t *testing.T) {
 	quickPolls(t, time.Minute)
 	m := newFakeNode()

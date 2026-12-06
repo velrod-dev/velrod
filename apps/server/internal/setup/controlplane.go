@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -112,7 +113,57 @@ func (s *stageChanges) createControlPlane(ctx context.Context, c clusters.Cluste
 	if err := s.waitForControlPlane(ctx, n.Name); err != nil {
 		return err
 	}
-	return s.deleteJoinTokens(ctx)
+	if err := s.deleteJoinTokens(ctx); err != nil {
+		return err
+	}
+	if !c.KubectlForSSHUser {
+		return nil
+	}
+	return s.giveKubeconfig(ctx, n.SSHUser)
+}
+
+// giveKubeconfig copies the cluster's admin kubeconfig to user's ~/.kube/config, as kubeadm's guide does, so it can run
+// kubectl without sudo. One it had there is kept beside it, and one from an earlier try that's still the same stays.
+func (s *stageChanges) giveKubeconfig(ctx context.Context, user string) error {
+	out, ok, err := s.read(ctx, "getent passwd "+shellQuote(user)+" | cut -d: -f6 && id -gn "+shellQuote(user))
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if !ok || len(lines) != 2 || lines[0] == "" {
+		return fmt.Errorf("couldn't find the home directory and group of %s, to give it a kubeconfig", user)
+	}
+	home, group := lines[0], lines[1]
+	dir := path.Join(home, ".kube")
+	change := Change{Kind: ChangeKubeconfig, Name: user, Path: path.Join(dir, "config")}
+
+	existing, err := s.existing(ctx, []string{dir, change.Path})
+	if err != nil {
+		return err
+	}
+	if slices.Contains(existing, change.Path) {
+		if _, same, err := s.read(ctx, "cmp -s "+adminConf+" "+shellQuote(change.Path)); err != nil || same {
+			return err
+		}
+		change.Backup = change.Path + s.suffix
+		if err := s.change(ctx, "cp -p "+shellQuote(change.Path)+" "+shellQuote(change.Backup), ""); err != nil {
+			return err
+		}
+	}
+	owner := "-o " + shellQuote(user) + " -g " + shellQuote(group)
+	cmd := "install -m 0600 " + owner + " " + adminConf + " " + shellQuote(change.Path)
+	if !slices.Contains(existing, dir) {
+		change.Files = []string{dir}
+		cmd = "install -d -m 0700 " + owner + " " + shellQuote(dir) + " && " + cmd
+	}
+	s.log(runlog.Info, fmt.Sprintf("Giving %s a copy of the cluster's admin kubeconfig, as %s, so it can run kubectl.", user, change.Path))
+	if change.Backup != "" {
+		s.log(runlog.Info, fmt.Sprintf("The kubeconfig %s had there is kept as %s, and comes back when the setup is rolled back.", user, change.Backup))
+	}
+	err = s.change(ctx, cmd, "")
+	// Made in part, it counts as made, for undoing
+	s.changes = append(s.changes, change)
+	return err
 }
 
 // deleteJoinTokens deletes the join token kubeadm init makes, which would let anyone holding it join a node for a day:

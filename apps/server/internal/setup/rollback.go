@@ -404,19 +404,8 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 
 	switch c := batch[0].change; c.Kind {
 	case ChangeFile:
-		if c.Backup == "" {
-			if err := u.change(ctx, "rm -f "+shellQuote(c.Path), ""); err != nil {
-				return err
-			}
-		} else {
-			if _, kept, err := u.read(ctx, "test -e "+shellQuote(c.Backup)); err != nil {
-				return err
-			} else if !kept {
-				return fmt.Errorf("the copy of %s setup kept, %s, is gone, so it can't be put back", c.Path, c.Backup)
-			}
-			if err := u.change(ctx, "mv -f "+shellQuote(c.Backup)+" "+shellQuote(c.Path), ""); err != nil {
-				return err
-			}
+		if err := u.removeOrPutBack(ctx, c.Path, c.Backup); err != nil {
+			return err
 		}
 		if slices.Contains(unitDirs, path.Dir(c.Path)) {
 			return u.change(ctx, "systemctl daemon-reload", "")
@@ -450,6 +439,18 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 			return fmt.Errorf("%s isn't empty: setup made it, and %s has been put in it since; move that out, then roll back again", c.Path, left)
 		}
 		return u.change(ctx, "rmdir "+shellQuote(c.Path), "")
+	case ChangeKubeconfig:
+		if err := u.removeOrPutBack(ctx, c.Path, c.Backup); err != nil {
+			return err
+		}
+		// kubectl caches what it learns of the cluster there; anything else is someone else's, and keeps the directory
+		for _, dir := range c.Files {
+			cmd := "rm -rf " + shellQuote(dir+"/cache") + " && if [ -d " + shellQuote(dir) + " ]; then rmdir --ignore-fail-on-non-empty " + shellQuote(dir) + "; fi"
+			if err := u.change(ctx, cmd, ""); err != nil {
+				return err
+			}
+		}
+		return nil
 	case ChangeRuntimeData:
 		return u.removeRuntimeData(ctx, c)
 	case ChangeControlPlane, ChangeJoin:
@@ -669,6 +670,19 @@ func splitRule(r string) (family, priority, spec, table string) {
 	return family, priority, spec, table
 }
 
+// removeOrPutBack removes the file setup wrote at path, or puts back the one it replaced, kept at backup.
+func (u *undoer) removeOrPutBack(ctx context.Context, path, backup string) error {
+	if backup == "" {
+		return u.change(ctx, "rm -f "+shellQuote(path), "")
+	}
+	if _, kept, err := u.read(ctx, "test -e "+shellQuote(backup)); err != nil {
+		return err
+	} else if !kept {
+		return fmt.Errorf("the copy of %s setup kept, %s, is gone, so it can't be put back", path, backup)
+	}
+	return u.change(ctx, "mv -f "+shellQuote(backup)+" "+shellQuote(path), "")
+}
+
 // removePaths removes what the cluster made at paths, none of which were there before it, after unmounting whatever it
 // mounted under them, deepest first, as Cilium does its cgroup2 at /run/cilium/cgroupv2.
 func (u *undoer) removePaths(ctx context.Context, paths []string) error {
@@ -786,6 +800,11 @@ func (c Change) Undone() string {
 	case ChangeJoin:
 		return "Reset the node with kubeadm reset, then removed what that leaves: iptables rules, images, network links and routing rules, " +
 			"CNI files, mounts and directories, and put back the kernel settings the cluster changed."
+	case ChangeKubeconfig:
+		if c.Backup != "" {
+			return fmt.Sprintf("Put back the kubeconfig %s had at %s.", c.Name, c.Path)
+		}
+		return fmt.Sprintf("Removed %s's copy of the cluster's admin kubeconfig, %s.", c.Name, c.Path)
 	}
 	return string(c.Kind)
 }

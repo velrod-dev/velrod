@@ -339,7 +339,7 @@ export const SetupStageStatus = {
 } as const;
 
 /**
- * A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, or its Pod network installed.
+ * A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, or a worker joined to it with kubeadm join.
  */
 export type SetupChangeKind = typeof SetupChangeKind[keyof typeof SetupChangeKind];
 
@@ -355,10 +355,11 @@ export const SetupChangeKind = {
   RuntimeData: 'runtime-data',
   SetupChangeKindControlPlane: 'control-plane',
   PodNetwork: 'pod-network',
+  Join: 'join',
 } as const;
 
 export interface SetupChange {
-  /** A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, or its Pod network installed. */
+  /** A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, or a worker joined to it with kubeadm join. */
   kind: SetupChangeKind;
   /** What the change did, in a sentence. */
   summary: string;

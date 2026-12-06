@@ -17,6 +17,7 @@ import { latestSetupQuery } from '@/lib/setups'
 function setupStages(cluster: Cluster) {
   const version = cluster.kubernetesVersion
   const controlPlane = cluster.nodes.find((n) => n.role === 'control-plane')
+  const workers = cluster.nodes.filter((n) => n.role === 'worker')
   const runtime =
     cluster.containerRuntime === 'cri-o'
       ? [
@@ -47,7 +48,7 @@ function setupStages(cluster: Cluster) {
         cluster.scheduleOnControlPlane
           ? "Leaves off kubeadm's taint, so workloads run on the control plane too."
           : "Keeps kubeadm's taint, so workloads stay off the control plane.",
-        'Keeps the join token kubeadm prints out of the log, since anyone holding it could join a node.',
+        "Keeps the join token kubeadm init makes out of the log, and deletes it once the control plane is ready, since anyone holding it could join a node. Velrod makes one for the workers when they join.",
         'Waits for etcd, the API server, the controller manager and the scheduler to be ready. Until a Pod network is installed, the node shows as NotReady.',
       ],
     },
@@ -66,16 +67,23 @@ function setupStages(cluster: Cluster) {
         `Waits for ${controlPlane?.name ?? 'the control plane'} to be Ready, and CoreDNS with it.`,
       ],
     },
+    ...(workers.length > 0
+      ? [
+          {
+            title: `Join, on ${nameList(workers.map((n) => n.name))}`,
+            steps: [
+              `Waits for the control plane, then has it create a join token, which lasts an hour at most and goes once ${workers.length === 1 ? 'the worker has' : 'the workers have'} joined.`,
+              "Joins with kubeadm join, from a config with the token in it, which stays out of the log, and the control plane's CA pinned.",
+              `Waits for ${workers.length === 1 ? 'the worker' : 'each worker'} to be Ready, then rebalances CoreDNS across the nodes, as kubeadm's docs suggest.`,
+            ],
+          },
+        ]
+      : []),
   ]
 }
 
 // The cluster's Pod network, by name
 const networkNames: Record<Cluster['cni'], string> = { flannel: 'Flannel', cilium: 'Cilium' }
-
-// What setup does after this one, once it's done
-function nextStep(cluster: Cluster) {
-  return cluster.nodes.some((n) => n.role === 'worker') ? 'Joining the workers comes next.' : ''
-}
 
 /**
  * The Setup row: where the cluster's setup is, each node's stages, and what they changed. It starts a setup, or another
@@ -137,7 +145,7 @@ export function SetupStatus({
   } else if (!run || !status) {
     icon = <CircleDashedIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Ready to set up'
-    text = `Every node passed its checks. Setup installs each node's container runtime, kubelet, kubeadm and kubectl, then creates the cluster on the control plane with kubeadm init, and installs ${networkNames[cluster.cni]} as its Pod network.`
+    text = `Every node passed its checks. Setup installs each node's container runtime, kubelet, kubeadm and kubectl, then creates the cluster on the control plane with kubeadm init, installs ${networkNames[cluster.cni]} as its Pod network${cluster.nodes.length > 1 ? ', and joins the workers' : ''}.`
   } else if (status === 'queued') {
     icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Waiting for the worker'
@@ -158,8 +166,9 @@ export function SetupStatus({
         ? `CRI-O ${cluster.kubernetesVersion} runs on every node, with the systemd cgroup driver`
         : "containerd and runc from their projects' latest releases run on every node, with containerd's CRI service on and the systemd cgroup driver"
     const controlPlane = cluster.nodes.find((n) => n.role === 'control-plane')?.name ?? 'the control plane'
-    const network = `, and ${networkNames[cluster.cni]} connects its Pods: ${controlPlane} is Ready, and so is CoreDNS`
-    text = `${runtime}, beside kubelet, kubeadm and kubectl ${cluster.kubernetesVersion}, held at that version. kubeadm init created the cluster on ${controlPlane}${network}. ${nextStep(cluster)}`.trim()
+    const workers = cluster.nodes.filter((n) => n.role === 'worker').map((n) => n.name)
+    const ready = workers.length > 0 ? `${nameList([controlPlane, ...workers])} are Ready, and so is CoreDNS` : `${controlPlane} is Ready, and so is CoreDNS`
+    text = `${runtime}, beside kubelet, kubeadm and kubectl ${cluster.kubernetesVersion}, held at that version. kubeadm init created the cluster on ${controlPlane}, and ${networkNames[cluster.cni]} connects its Pods: ${ready}.`
   }
   const finished = run && (status === 'done' || status === 'failed') && run.startedAt && run.finishedAt
   // A new setup starts once the checks allow it, before the first or after one that failed
@@ -375,7 +384,7 @@ function StartSetup({
       ))}
       <p className="text-muted-foreground">
         It keeps a copy of any file it changes, and records every package it installs, upgrades, removes or holds, every
-        directory it makes, and what kubeadm init and the Pod network change, so setup can be undone. {nextStep(cluster)}
+        directory it makes, and what kubeadm init, kubeadm join and the Pod network change, so setup can be undone.
       </p>
     </ConfirmDialog>
   )
@@ -425,10 +434,11 @@ function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label:
     >
       <ul className="flex list-disc flex-col gap-1 pl-5">
         <li>
-          Deletes the Pod network from the cluster, if setup installed one, then resets the control plane with kubeadm
-          reset, if setup created it, and removes what that leaves: the iptables rules of kube-proxy, the kubelet and the
-          Pod network, its network links, routing rules, CNI files and mounts, and the cluster's images and directories.
-          It puts back the kernel settings they changed, but for any the kernel keeps until the node restarts.
+          Deletes the Pod network from the cluster, if setup installed one, then resets the control plane and the
+          workers with kubeadm reset, where setup created or joined them, and removes what that leaves: the iptables rules
+          of kube-proxy, the kubelet and the Pod network, its network links, routing rules, CNI files and mounts, and the
+          cluster's images and directories. It puts back the kernel settings they changed, but for any the kernel keeps
+          until the node restarts.
         </li>
         <li>
           Purges the packages setup installed, once apt confirms nothing else on the node needs them, and reinstalls the

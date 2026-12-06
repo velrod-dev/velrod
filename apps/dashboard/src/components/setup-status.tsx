@@ -350,8 +350,8 @@ function StartSetup({
         </section>
       ))}
       <p className="text-muted-foreground">
-        It keeps a copy of any file it changes, and records every package it installs, upgrades, removes or holds, and
-        what kubeadm init changes, so setup can be undone. Installing the Pod network comes next.
+        It keeps a copy of any file it changes, and records every package it installs, upgrades, removes or holds, every
+        directory it makes, and what kubeadm init changes, so setup can be undone. Installing the Pod network comes next.
       </p>
     </ConfirmDialog>
   )
@@ -412,7 +412,11 @@ function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label:
         <li>Releases the holds setup placed, and turns off the services it turned on.</li>
         <li>
           Puts back the files setup replaced, from the copies it kept, and removes the files it created, containerd's
-          and runc's among them.
+          and runc's among them, then the directories it made, once they're empty again.
+        </li>
+        <li>
+          Stops {cluster.containerRuntime === 'cri-o' ? 'CRI-O' : 'containerd'} and removes the data it keeps, unless it
+          was there before setup. Directories that were there before stay, even those its packages used.
         </li>
       </ul>
       <p className="text-muted-foreground">

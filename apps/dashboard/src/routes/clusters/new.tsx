@@ -147,6 +147,7 @@ function toNewCluster(values: Map<string, string>): NewCluster {
     dnsDomain: text('dnsDomain'),
     controlPlaneEndpoint: optional('controlPlaneEndpoint'),
     scheduleOnControlPlane: values.has('scheduleOnControlPlane'),
+    kubectlForSshUser: values.has('kubectlForSshUser'),
     nodes: [
       { role: 'control-plane', ...node(controlPlane) },
       ...Array.from({ length: Math.max(workerCount, 0) }, (_, i) => ({ role: 'worker' as const, ...node(workerPrefix(i)) })),
@@ -324,6 +325,12 @@ function NewClusterPage() {
           name="scheduleOnControlPlane"
           label="Run workloads on the control plane"
           hint="kubeadm keeps regular Pods off control plane nodes. Allow them for a single-node cluster, or to use the control plane's spare capacity."
+        />
+        <CheckboxField
+          id="cluster-kubectlForSshUser"
+          name="kubectlForSshUser"
+          label="Let the SSH user run kubectl"
+          hint="Root can run kubectl on the control plane, with KUBECONFIG=/etc/kubernetes/admin.conf. Allow this to let the SSH user run it too: setup gives it a copy of that admin kubeconfig, in ~/.kube/config, which grants full control of the cluster."
         />
       </Step>
 
@@ -622,6 +629,17 @@ function Review({ draft, onEdit }: { draft: NewCluster; onEdit: (step: number) =
             term: 'Workloads',
             value: draft.scheduleOnControlPlane ? 'Allowed on the control plane' : 'Kept off the control plane',
           },
+          {
+            term: 'kubectl',
+            value:
+              draft.kubectlForSshUser && node.sshUser !== 'root' ? (
+                <>
+                  Root and <Mono>{node.sshUser}</Mono>
+                </>
+              ) : (
+                'Root only'
+              ),
+          },
         ]}
       />
       <ReviewSection
@@ -650,30 +668,31 @@ function Review({ draft, onEdit }: { draft: NewCluster; onEdit: (step: number) =
   )
 }
 
-// A native checkbox drawn by hand, so it follows the theme everywhere; forced colors get the system one back
+// A native checkbox drawn by hand, so it follows the theme everywhere; forced colors get the system one back. The box
+// and its label are one target, tall enough for a finger on touch screens.
 function CheckboxField({ id, name, label, hint }: { id: string; name: string; label: string; hint: string }) {
   return (
-    <div className="flex items-start gap-3">
-      <span className="relative mt-0.5 flex size-4 shrink-0">
-        <input
-          type="checkbox"
-          id={id}
-          name={name}
-          aria-describedby={`${id}-hint`}
-          className="peer size-4 appearance-none rounded-[4px] border border-input bg-background outline-hidden checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto"
-        />
-        <CheckIcon
-          aria-hidden="true"
-          strokeWidth={3}
-          className="pointer-events-none absolute inset-0 m-auto hidden size-3 text-primary-foreground peer-checked:block forced-colors:hidden"
-        />
-      </span>
-      <div className="flex flex-col gap-1">
-        <Label htmlFor={id}>{label}</Label>
-        <p id={`${id}-hint`} className="text-sm text-muted-foreground">
-          {hint}
-        </p>
-      </div>
+    <div className="flex flex-col gap-1">
+      <Label htmlFor={id} className="min-h-6 cursor-pointer gap-3 pointer-coarse:min-h-11">
+        <span className="relative flex size-4 shrink-0">
+          <input
+            type="checkbox"
+            id={id}
+            name={name}
+            aria-describedby={`${id}-hint`}
+            className="peer size-4 appearance-none rounded-[4px] border border-input bg-background outline-hidden checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto"
+          />
+          <CheckIcon
+            aria-hidden="true"
+            strokeWidth={3}
+            className="pointer-events-none absolute inset-0 m-auto hidden size-3 text-primary-foreground peer-checked:block forced-colors:hidden"
+          />
+        </span>
+        {label}
+      </Label>
+      <p id={`${id}-hint`} className="ps-7 text-sm text-muted-foreground">
+        {hint}
+      </p>
     </div>
   )
 }

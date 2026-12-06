@@ -133,6 +133,7 @@ function Settings({ cluster }: { cluster: Cluster }) {
       term: 'Workloads',
       value: cluster.scheduleOnControlPlane ? 'Allowed on the control plane' : 'Kept off the control plane',
     },
+    { term: 'kubectl', value: kubectlUsers(cluster) },
   ]
   const summary = [
     `Kubernetes ${cluster.kubernetesVersion}`,
@@ -155,6 +156,12 @@ function Settings({ cluster }: { cluster: Cluster }) {
       </Fold>
     </div>
   )
+}
+
+// Who can run kubectl on the control plane: root, and its SSH user if the cluster lets it
+function kubectlUsers(cluster: Cluster) {
+  const user = cluster.nodes.find((n) => n.role === 'control-plane')?.sshUser
+  return cluster.kubectlForSshUser && user && user !== 'root' ? `Root and ${user}` : 'Root only'
 }
 
 const Mono = ({ children }: { children: ReactNode }) => (

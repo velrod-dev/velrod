@@ -12,6 +12,19 @@ import { latestPrecheckQuery } from '@/lib/prechecks'
 import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestSetupQuery } from '@/lib/setups'
 
+// The kubeconfig kubeadm init writes for the cluster's admin, which only root can read
+const adminConf = '/etc/kubernetes/admin.conf'
+
+// Who runs kubectl on the control plane now it's set up, and how
+function kubectlAccess(cluster: Cluster) {
+  const controlPlane = cluster.nodes.find((n) => n.role === 'control-plane')
+  const name = controlPlane?.name ?? 'the control plane'
+  const user = controlPlane?.sshUser
+  if (cluster.kubectlForSshUser && user === 'root') return `On ${name}, root runs kubectl with its own copy of the admin kubeconfig, in ~/.kube/config.`
+  const root = `On ${name}, root runs kubectl with KUBECONFIG=${adminConf}`
+  return cluster.kubectlForSshUser && user ? `${root}, and ${user} can run it too, with its own copy in ~/.kube/config.` : `${root}.`
+}
+
 // What each stage does, as the server does it, and on which nodes: every node gets its packages, then the control
 // plane creates the cluster
 function setupStages(cluster: Cluster) {
@@ -50,6 +63,9 @@ function setupStages(cluster: Cluster) {
           : "Keeps kubeadm's taint, so workloads stay off the control plane.",
         "Keeps the join token kubeadm init makes out of the log, and deletes it once the control plane is ready, since anyone holding it could join a node. Velrod makes one for the workers when they join.",
         'Waits for etcd, the API server, the controller manager and the scheduler to be ready. Until a Pod network is installed, the node shows as NotReady.',
+        cluster.kubectlForSshUser && controlPlane
+          ? `Gives ${controlPlane.sshUser} a copy of the admin kubeconfig, in ~/.kube/config, readable by it alone, so it can run kubectl. One it had there is kept beside it, and put back on rollback.`
+          : `Leaves kubectl to root, which runs it with KUBECONFIG=${adminConf}, as the cluster's settings ask.`,
       ],
     },
     {
@@ -170,7 +186,7 @@ export function SetupStatus({
     const controlPlane = cluster.nodes.find((n) => n.role === 'control-plane')?.name ?? 'the control plane'
     const workers = cluster.nodes.filter((n) => n.role === 'worker').map((n) => n.name)
     const ready = workers.length > 0 ? `${nameList([controlPlane, ...workers])} are Ready, and so is CoreDNS` : `${controlPlane} is Ready, and so is CoreDNS`
-    text = `${runtime}, beside kubelet, kubeadm and kubectl ${cluster.kubernetesVersion}, held at that version. kubeadm init created the cluster on ${controlPlane}, and ${networkNames[cluster.cni]} connects its Pods: ${ready}.`
+    text = `${runtime}, beside kubelet, kubeadm and kubectl ${cluster.kubernetesVersion}, held at that version. kubeadm init created the cluster on ${controlPlane}, and ${networkNames[cluster.cni]} connects its Pods: ${ready}. ${kubectlAccess(cluster)}`
   }
   const finished = run && (status === 'done' || status === 'failed') && run.startedAt && run.finishedAt
   // A new setup starts once the checks allow it, before the first or after one that failed

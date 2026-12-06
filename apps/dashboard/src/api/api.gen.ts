@@ -164,6 +164,8 @@ export interface NewCluster {
   controlPlaneEndpoint?: string;
   /** Whether workloads may run on control plane nodes, which kubeadm taints by default. */
   scheduleOnControlPlane?: boolean;
+  /** Whether setup copies the cluster's admin kubeconfig to the control plane's SSH user, in ~/.kube/config, so it can run kubectl. Otherwise only root can, with KUBECONFIG=/etc/kubernetes/admin.conf. */
+  kubectlForSshUser?: boolean;
   /**
      * Exactly one control plane node, and any number of workers.
      * @minItems 1
@@ -182,6 +184,7 @@ export interface Cluster {
   dnsDomain: string;
   controlPlaneEndpoint?: string;
   scheduleOnControlPlane: boolean;
+  kubectlForSshUser: boolean;
   createdAt: string;
   /** Whether a rollback that deletes the cluster once it's done waits or runs. */
   deleting: boolean;

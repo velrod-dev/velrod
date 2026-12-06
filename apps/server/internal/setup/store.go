@@ -13,7 +13,6 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
-	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -82,7 +81,6 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 
 	// Locks the cluster, as starting a check or a rollback does, so none of them can start together
 	var checking, rollingBack, checked, failed bool
-	var cni clusters.CNI
 	err = tx.QueryRow(ctx, `WITH latest AS (
 			SELECT id, status FROM precheck_runs WHERE cluster_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1
 		)
@@ -92,9 +90,8 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 			EXISTS (SELECT 1 FROM latest WHERE status = 'done') AND NOT EXISTS (
 				SELECT 1 FROM nodes n WHERE n.cluster_id = c.id
 					AND NOT EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.node_id = n.id)),
-			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed'),
-			c.cni
-		FROM clusters c WHERE c.id = $1 FOR UPDATE OF c`, clusterID).Scan(&checking, &rollingBack, &checked, &failed, &cni)
+			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed')
+		FROM clusters c WHERE c.id = $1 FOR UPDATE OF c`, clusterID).Scan(&checking, &rollingBack, &checked, &failed)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Run{}, ErrClusterNotFound
@@ -122,7 +119,7 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	if _, err := tx.Exec(ctx, `INSERT INTO setup_stages (run_id, node_id, stage, position)
 		SELECT $1, n.id, s.stage, s.position - 1 FROM nodes n,
 			unnest(CASE n.role WHEN 'control-plane' THEN $3::text[] ELSE $4::text[] END) WITH ORDINALITY AS s (stage, position)
-		WHERE n.cluster_id = $2`, run.ID, clusterID, nodeStages(nodes.RoleControlPlane, cni), nodeStages(nodes.RoleWorker, cni)); err != nil {
+		WHERE n.cluster_id = $2`, run.ID, clusterID, stages[nodes.RoleControlPlane], stages[nodes.RoleWorker]); err != nil {
 		return Run{}, err
 	}
 	// In the same transaction, so a run is never left without the job that works it

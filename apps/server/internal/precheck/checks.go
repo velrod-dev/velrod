@@ -658,17 +658,32 @@ type download struct {
 // downloads are the hosts setup fetches packages and images from, on port 443
 func downloads(c clusters.Cluster) []download {
 	list := []download{{"pkgs.k8s.io", "the Kubernetes packages and the CNI plugins"}, {"registry.k8s.io", "the Kubernetes images"}}
-	if c.ContainerRuntime == clusters.RuntimeCRIO {
+	containerd := c.ContainerRuntime != clusters.RuntimeCRIO
+	if !containerd {
 		list = append(list, download{"download.opensuse.org", "CRI-O"})
-	} else {
-		// GitHub sends release downloads to the second
-		list = append(list, download{"github.com", "containerd and runc"}, download{"release-assets.githubusercontent.com", "containerd's and runc's downloads"},
-			download{"raw.githubusercontent.com", "containerd's systemd unit"})
+	}
+	// Setup looks up the latest releases on GitHub, which sends their downloads to release-assets
+	var releases []string
+	if containerd {
+		releases = append(releases, "containerd and runc")
 	}
 	if c.CNI == clusters.CNICilium {
-		list = append(list, download{"quay.io", "Cilium"})
+		list = append(list, download{"github.com", joinAnd(append(releases, "Cilium's latest version"))})
+		if containerd {
+			list = append(list, download{"release-assets.githubusercontent.com", "containerd's and runc's downloads"})
+		}
 	} else {
-		list = append(list, download{"ghcr.io", "Flannel"})
+		list = append(list, download{"github.com", joinAnd(append(releases, "Flannel"))},
+			download{"release-assets.githubusercontent.com", joinAnd(append(releases, "Flannel's manifest"))})
+	}
+	if containerd {
+		list = append(list, download{"raw.githubusercontent.com", "containerd's systemd unit"})
+	}
+	if c.CNI == clusters.CNICilium {
+		list = append(list, download{"get.helm.sh", "Helm, which renders Cilium's chart"}, download{"helm.cilium.io", "Cilium's chart"},
+			download{"quay.io", "Cilium's images"})
+	} else {
+		list = append(list, download{"ghcr.io", "Flannel's images"})
 	}
 	return list
 }

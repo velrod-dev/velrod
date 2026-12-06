@@ -145,18 +145,94 @@ func TestRollBackThePodNetworkWithoutTheAPIServer(t *testing.T) {
 	}
 }
 
-func TestNodeStages(t *testing.T) {
-	if got := nodeStages(nodes.RoleControlPlane, clusters.CNIFlannel); !slices.Equal(got, []string{StagePackages, StageControlPlane, StagePodNetwork}) {
-		t.Errorf("a Flannel cluster's control plane: %v", got)
+func TestInstallCilium(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	c := testCluster
+	c.CNI = clusters.CNICilium
+	for name, nodeCount := range map[string]int{"a cluster of two nodes": 2, "a cluster of one": 1} {
+		t.Run(name, func(t *testing.T) {
+			m := newFakeNode()
+			withControlPlane(t, m)
+			c.Nodes = slices.Repeat([]nodes.Node{testControlPlane}, nodeCount)
+			changes, err, log := installPodNetworkOn(t, m, c)
+			if err != nil {
+				t.Fatalf("installPodNetwork: %v\n%s", err, strings.Join(log, "\n"))
+			}
+			if want := []Change{{Kind: ChangePodNetwork, Name: "Cilium", Value: "1.20.5", Manifest: fakeCiliumManifest}}; !reflect.DeepEqual(changes, want) {
+				t.Errorf("changes = %+v\nwant %+v", changes, want)
+			}
+			values := "--set 'ipam.mode=kubernetes' --set 'hubble.tls.auto.method=cronJob' --set 'certgen.tolerations[0].operator=Exists'"
+			if nodeCount == 1 {
+				values += " --set 'operator.replicas=1'"
+			}
+			if m.helmValues != values || m.applied != fakeCiliumManifest {
+				t.Errorf("Helm rendered with %s, and applied %q", m.helmValues, m.applied)
+			}
+			// Helm was checked against its sum, and goes with its directory
+			if !slices.Contains(log, "info   helm-v4.3.2-linux-amd64.tar.gz: OK") {
+				t.Errorf("log:\n%s", strings.Join(log, "\n"))
+			}
+			for f := range m.files {
+				if strings.HasPrefix(f, "/var/tmp/") {
+					t.Errorf("%s is left behind", f)
+				}
+			}
+		})
 	}
-	// Cilium comes next, so its cluster stops before the Pod network
-	if got := nodeStages(nodes.RoleControlPlane, clusters.CNICilium); !slices.Equal(got, []string{StagePackages, StageControlPlane}) {
-		t.Errorf("a Cilium cluster's control plane: %v", got)
+}
+
+func TestInstallCiliumWhenHelmCantRender(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	c := testCluster
+	c.CNI = clusters.CNICilium
+	m := newFakeNode()
+	withControlPlane(t, m)
+	m.urls["https://github.com/cilium/cilium/releases/latest"] = "https://github.com/cilium/cilium/releases/tag/v9.9.9"
+	changes, err, _ := installPodNetworkOn(t, m, c)
+	if err == nil || err.Error() != `Helm couldn't render Cilium 9.9.9's chart: Error: chart "cilium" version "9.9.9" not found in https://helm.cilium.io repository` ||
+		len(changes) != 0 || m.applied != "" {
+		t.Errorf("changes = %+v, err = %v", changes, err)
 	}
-	if got := nodeStages(nodes.RoleWorker, clusters.CNIFlannel); !slices.Equal(got, []string{StagePackages}) {
-		t.Errorf("a worker: %v", got)
+}
+
+func TestRollBackCilium(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	c := testCluster
+	c.CNI = clusters.CNICilium
+	m := newFakeNode()
+	// Another CNI config, which Cilium sets aside, and which comes back
+	m.dirs[cniConfigs] = true
+	m.files[cniConfigs+"/87-podman-bridge.conflist"] = "podman's"
+	before := snap(m)
+	setUp := withControlPlane(t, m)
+	podNetwork, err, _ := installPodNetworkOn(t, m, c)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Contains(stages[nodes.RoleControlPlane], StagePodNetwork) {
-		t.Error("removing the Pod network from a Cilium cluster's stages changed every cluster's")
+	log, err := rollBackOn(t, m, setUp, podNetwork)
+	if err != nil {
+		t.Fatalf("rollback: %v\n%s", err, strings.Join(log, "\n"))
+	}
+	// The kernel keeps one setting until the node restarts, which the log says
+	after := snap(m)
+	if after.sysctl["kernel.unprivileged_bpf_disabled"] != "1" ||
+		!slices.Contains(log, "info kernel.unprivileged_bpf_disabled stays 1 until the node restarts: the kernel doesn't let it go back to 2.") {
+		t.Errorf("kernel.unprivileged_bpf_disabled = %s\n%s", after.sysctl["kernel.unprivileged_bpf_disabled"], strings.Join(log, "\n"))
+	}
+	after.sysctl["kernel.unprivileged_bpf_disabled"] = "2"
+	if !reflect.DeepEqual(after, before) {
+		t.Errorf("after the rollback:\n%+v\nwant, as before setup:\n%+v", after, before)
+	}
+}
+
+func TestRollBackLeavesRulesARecordDoesntHave(t *testing.T) {
+	m := newFakeNode()
+	// Recorded before the rules were, as the control planes created with Flannel's first release were
+	c := Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3", Links: []string{"lo"}, CNI: []string{}}
+	m.installed["kubeadm"], m.installed["cri-tools"] = "1.37.3-1.1", "1.37.0-1.1"
+	m.ipRules["-4"] = []string{"9:\tfrom all fwmark 0x200/0xf00 lookup 2004", "100:\tfrom all lookup local", "32766:\tfrom all lookup main"}
+	rules := slices.Clone(m.ipRules["-4"])
+	if log, err := rollBackOn(t, m, []Change{c}); err != nil || !slices.Equal(m.ipRules["-4"], rules) {
+		t.Errorf("err = %v, rules %q\n%s", err, m.ipRules["-4"], strings.Join(log, "\n"))
 	}
 }

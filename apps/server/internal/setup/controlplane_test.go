@@ -107,9 +107,12 @@ func TestCreateControlPlane(t *testing.T) {
 	}
 	// What kubeadm reset leaves, as it was before: the kernel settings, no images, and none of the directories
 	// and the virtual links and CNI files, which the Pod network adds to
-	want := []Change{{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3", Files: controlPlaneDirs, Images: []string{}, Links: []string{"lo"}, CNI: []string{},
+	want := []Change{{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3", Files: controlPlanePaths, Images: []string{}, Links: []string{"lo"}, CNI: []string{},
+		Rules: []string{"-4 0:\tfrom all lookup local", "-4 32766:\tfrom all lookup main", "-4 32767:\tfrom all lookup default",
+			"-6 0:\tfrom all lookup local", "-6 32766:\tfrom all lookup main"},
 		Settings: map[string]string{"kernel.keys.root_maxbytes": "25000000", "kernel.keys.root_maxkeys": "1000000", "kernel.panic": "0",
-			"kernel.panic_on_oops": "0", "vm.overcommit_memory": "0", "vm.panic_on_oom": "0", "net.ipv4.conf.all.route_localnet": "0"}}}
+			"kernel.panic_on_oops": "0", "vm.overcommit_memory": "0", "vm.panic_on_oom": "0", "net.ipv4.conf.all.route_localnet": "0",
+			"kernel.timer_migration": "1", "kernel.unprivileged_bpf_disabled": "2"}}}
 	if !reflect.DeepEqual(changes, want) {
 		t.Errorf("changes = %+v\nwant %+v", changes, want)
 	}
@@ -151,7 +154,8 @@ func TestCreateControlPlaneAfterAnEarlierTry(t *testing.T) {
 		t.Errorf("ran %q", m.changed)
 	}
 	// The second try finds the first one's images, settings and directories, which undoing the first puts right
-	if len(second) != 1 || len(second[0].Files) != 0 || len(second[0].Images) != len(controlPlaneImages) || second[0].Settings["kernel.panic"] != "10" {
+	// kubeadm's directories are there; the Pod network's aren't yet
+	if len(second) != 1 || !slices.Equal(second[0].Files, controlPlanePaths[6:]) || len(second[0].Images) != len(controlPlaneImages) || second[0].Settings["kernel.panic"] != "10" {
 		t.Errorf("second try's changes = %+v", second)
 	}
 	if _, err := rollBackOn(t, m, slices.Concat(packages, first), second); err != nil {

@@ -20,20 +20,32 @@ const (
 	flannelRepo = "flannel-io/flannel"
 	// The Pod network in the manifest's net-conf.json, which the cluster's replaces, as the README says to
 	flannelNetwork = `"Network": "10.244.0.0/16"`
+
+	// Cilium's project, whose latest release names the version of its chart in its Helm repository, and Helm's, whose
+	// releases come from get.helm.sh with their SHA-256 sums (docs.cilium.io/en/stable/installation/k8s-install-helm,
+	// helm.sh/docs/intro/install, checked 2026-12-06)
+	ciliumRepo  = "cilium/cilium"
+	ciliumChart = "https://helm.cilium.io"
+	helmRepo    = "helm/helm"
 )
 
 // networkTimeout is how long the node and CoreDNS have to turn ready once the Pod network is applied, which takes
 // pulling its images; a test shortens it
-var networkTimeout = 5 * time.Minute
+var networkTimeout = 10 * time.Minute
 
 // installPodNetwork installs the cluster's Pod network from the control plane, and waits for the node and CoreDNS to
 // be ready on it. It returns what it changed, including on failure.
 func installPodNetwork(ctx context.Context, conn *node, c clusters.Cluster, n nodes.Node, runID uuid.UUID) ([]Change, error) {
 	s := &stageChanges{node: conn, suffix: ".velrod-" + runID.String()[:8]}
-	if c.CNI != clusters.CNIFlannel {
-		return nil, fmt.Errorf("Velrod can't install %s yet", c.CNI)
+	var err error
+	switch c.CNI {
+	case clusters.CNIFlannel:
+		err = s.installFlannel(ctx, c, n)
+	case clusters.CNICilium:
+		err = s.installCilium(ctx, c, n)
+	default:
+		err = fmt.Errorf("Velrod doesn't know the Pod network %q", c.CNI)
 	}
-	err := s.installFlannel(ctx, c, n)
 	return s.changes, err
 }
 
@@ -55,18 +67,103 @@ func (s *stageChanges) installFlannel(ctx context.Context, c clusters.Cluster, n
 	manifest = strings.Replace(manifest, flannelNetwork, network, 1)
 
 	s.log(runlog.Info, fmt.Sprintf("Installing Flannel %s, its latest release, from its manifest, with the cluster's Pod network: %s.", version, network))
-	// Recorded first, so whatever it applies is deleted with it
-	s.changes = append(s.changes, Change{Kind: ChangePodNetwork, Name: "Flannel", Value: version, Manifest: manifest})
-	if err := s.change(ctx, kubectl+" apply -f -", manifest); err != nil {
+	return s.applyPodNetwork(ctx, n, Change{Kind: ChangePodNetwork, Name: "Flannel", Value: version, Manifest: manifest}, "kubectl -n kube-flannel logs ds/kube-flannel-ds")
+}
+
+// applyPodNetwork applies the Pod network's manifest, recording it first so whatever it applies is deleted with it,
+// and waits for the node and CoreDNS to be ready on it. logs says how to see why they aren't.
+func (s *stageChanges) applyPodNetwork(ctx context.Context, n nodes.Node, change Change, logs string) error {
+	s.changes = append(s.changes, change)
+	if err := s.change(ctx, kubectl+" apply -f -", change.Manifest); err != nil {
 		return err
 	}
-
 	s.log(runlog.Info, fmt.Sprintf("Waiting for %s and CoreDNS to be ready on the Pod network.", n.Name))
 	if err := waitFor(ctx, networkTimeout, func() (string, error) { return s.networkNotReady(ctx, n.Name) }); err != nil {
-		return fmt.Errorf("the Pod network wasn't ready in time: %w; kubectl -n kube-flannel logs ds/kube-flannel-ds on the node says why", err)
+		return fmt.Errorf("the Pod network wasn't ready in time: %w; %s on the node says why", err, logs)
 	}
 	s.log(runlog.Info, fmt.Sprintf("%s is Ready, and so is CoreDNS, on the Pod network.", n.Name))
 	return nil
+}
+
+// installCilium renders the chart of Cilium's latest release with Helm's, downloaded for it and removed after, and
+// applies what it renders, as Flannel's manifest is. Its values take the Pod network from the cluster and keep private
+// keys out of the manifest, which is recorded.
+func (s *stageChanges) installCilium(ctx context.Context, c clusters.Cluster, n nodes.Node) error {
+	version, err := s.latestRelease(ctx, ciliumRepo)
+	if err != nil {
+		return err
+	}
+	helmVersion, err := s.latestRelease(ctx, helmRepo)
+	if err != nil {
+		return err
+	}
+	arch, err := s.arch(ctx)
+	if err != nil {
+		return err
+	}
+	out, _, err := s.read(ctx, "kubeadm version -o short")
+	if err != nil {
+		return err
+	}
+	kubernetes := versionIn(out)
+	if kubernetes == "nothing" {
+		return fmt.Errorf("kubeadm didn't say its version: %q", strings.TrimSpace(out))
+	}
+
+	// Helm goes in a directory named for the run, removed however the stage ends, with its cache and config in it
+	dir := "/var/tmp/" + strings.TrimPrefix(s.suffix, ".")
+	if err := s.change(ctx, "install -d -m 0700 "+shellQuote(dir), ""); err != nil {
+		return err
+	}
+	defer func() { _ = s.change(context.WithoutCancel(ctx), "rm -rf "+shellQuote(dir), "") }()
+	s.log(runlog.Info, fmt.Sprintf("Downloading Helm %s, its latest release, to render Cilium's chart.", helmVersion))
+	name := fmt.Sprintf("helm-v%s-linux-%s.tar.gz", helmVersion, arch)
+	archive, err := s.download(ctx, dir, "https://get.helm.sh/"+name)
+	if err != nil {
+		return err
+	}
+	if _, err := s.download(ctx, dir, "https://get.helm.sh/"+name+".sha256sum"); err != nil {
+		return err
+	}
+	if err := s.change(ctx, "cd "+shellQuote(dir)+" && sha256sum -c --strict "+shellQuote(name+".sha256sum"), ""); err != nil {
+		return err
+	}
+	if err := s.change(ctx, "tar -xzf "+shellQuote(archive)+" -C "+shellQuote(dir)+" linux-"+arch+"/helm", ""); err != nil {
+		return err
+	}
+
+	values := ciliumValues(c)
+	s.log(runlog.Info, fmt.Sprintf("Installing Cilium %s, its latest release, from its chart, with %s.", version, joinAnd(values)))
+	var sets []string
+	for _, v := range values {
+		sets = append(sets, "--set "+shellQuote(v))
+	}
+	helm := fmt.Sprintf("HELM_CACHE_HOME=%[1]s/cache HELM_CONFIG_HOME=%[1]s/config HELM_DATA_HOME=%[1]s/data %[1]s/linux-%[2]s/helm", dir, arch)
+	manifest, ok, err := s.read(ctx, fmt.Sprintf("%s template cilium cilium --repo %s --version %s --namespace kube-system --kube-version %s %s 2>%s",
+		helm, ciliumChart, version, kubernetes, strings.Join(sets, " "), shellQuote(dir+"/helm.log")))
+	if err != nil {
+		return err
+	}
+	if !ok || !strings.Contains(manifest, "kind: DaemonSet") {
+		why, _, _ := s.read(ctx, "tail -n 1 "+shellQuote(dir+"/helm.log"))
+		return fmt.Errorf("Helm couldn't render Cilium %s's chart: %s", version, strings.TrimSpace(why))
+	}
+	if strings.Contains(manifest, "PRIVATE KEY") {
+		return fmt.Errorf("Cilium %s's chart put a private key in its manifest, which Velrod would record", version)
+	}
+	return s.applyPodNetwork(ctx, n, Change{Kind: ChangePodNetwork, Name: "Cilium", Value: version, Manifest: manifest}, "kubectl -n kube-system logs ds/cilium")
+}
+
+// ciliumValues are the chart's values Velrod sets: IPAM from the Pod network each node gets, as the cluster's settings
+// promise; Hubble's certificates made in the cluster, rather than by Helm into the manifest; the job that makes them
+// allowed on the control plane, as Cilium's own Pods are; and one operator on a cluster of one node, which can't hold
+// two apart (docs.cilium.io/en/stable/network/concepts/ipam/kubernetes, checked 2026-12-06).
+func ciliumValues(c clusters.Cluster) []string {
+	values := []string{"ipam.mode=kubernetes", "hubble.tls.auto.method=cronJob", "certgen.tolerations[0].operator=Exists"}
+	if len(c.Nodes) == 1 {
+		values = append(values, "operator.replicas=1")
+	}
+	return values
 }
 
 // networkNotReady says what isn't ready on the Pod network yet: the node, then CoreDNS, or nothing once both are.

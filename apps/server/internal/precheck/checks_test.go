@@ -232,7 +232,7 @@ func TestChecks(t *testing.T) {
 		}, Failed, "overlaps 10.0.0.0/8 on a route"},
 		{"download blocked", "downloads", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.reach["registry.k8s.io"], f.reach["ghcr.io"] = "dns", "tcp"
-		}, Failed, "registry.k8s.io, for the Kubernetes images, doesn't resolve; ghcr.io, for Flannel, doesn't answer on port 443"},
+		}, Failed, "registry.k8s.io, for the Kubernetes images, doesn't resolve; ghcr.io, for Flannel's images, doesn't answer on port 443"},
 		{"slow lookups", "downloads", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.lookup["pkgs.k8s.io"], f.lookup["github.com"], f.lookup["ghcr.io"] = 5080*time.Millisecond, 1900*time.Millisecond, 10*time.Second
 		}, Warning, "but looking up pkgs.k8s.io and ghcr.io took up to 10 seconds"},
@@ -569,5 +569,30 @@ func TestKernelOptionsPatternIsPlain(t *testing.T) {
 func TestShellQuote(t *testing.T) {
 	if got, want := shellQuote(`it's "x" $HOME`), `'it'\''s "x" $HOME'`; got != want {
 		t.Errorf("shellQuote = %s, want %s", got, want)
+	}
+}
+
+func TestDownloads(t *testing.T) {
+	for _, c := range []struct {
+		runtime clusters.Runtime
+		cni     clusters.CNI
+		want    []string
+	}{
+		{clusters.RuntimeContainerd, clusters.CNIFlannel, []string{"pkgs.k8s.io", "registry.k8s.io", "github.com", "release-assets.githubusercontent.com",
+			"raw.githubusercontent.com", "ghcr.io"}},
+		// Flannel's manifest comes from its release on GitHub, whatever the runtime
+		{clusters.RuntimeCRIO, clusters.CNIFlannel, []string{"pkgs.k8s.io", "registry.k8s.io", "download.opensuse.org", "github.com",
+			"release-assets.githubusercontent.com", "ghcr.io"}},
+		// Cilium's chart, rendered with Helm, comes from its own servers
+		{clusters.RuntimeCRIO, clusters.CNICilium, []string{"pkgs.k8s.io", "registry.k8s.io", "download.opensuse.org", "github.com", "get.helm.sh",
+			"helm.cilium.io", "quay.io"}},
+	} {
+		var hosts []string
+		for _, d := range downloads(clusters.Cluster{ContainerRuntime: c.runtime, CNI: c.cni}) {
+			hosts = append(hosts, d.host)
+		}
+		if !slices.Equal(hosts, c.want) {
+			t.Errorf("%s with %s: %v, want %v", c.runtime, c.cni, hosts, c.want)
+		}
 	}
 }

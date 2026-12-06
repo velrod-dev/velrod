@@ -469,72 +469,188 @@ func (u *undoer) removeRuntimeData(ctx context.Context, c Change) error {
 // resetControlPlane undoes kubeadm init with kubeadm reset, then cleans up what reset leaves, as its docs say
 // (kubernetes.io/docs/reference/setup-tools/kubeadm/kubeadm-reset, checked 2026-12-05): the iptables rules kube-proxy,
 // the kubelet and the Pod network added, the kernel settings they changed, the images the cluster pulled, the Pod
-// network's CNI files and links, the directories they made, and the kubelet's slices for Pods. The Pods are gone by
-// then, so nothing needs their network any more.
+// network's CNI files, links and routing rules, what they made and mounted, and the kubelet's slices for Pods. The Pods
+// are gone by then, so nothing needs their network any more.
 func (u *undoer) resetControlPlane(ctx context.Context, c Change) error {
 	if err := u.change(ctx, "kubeadm reset --force --cri-socket "+c.Path+" --cleanup-tmp-dir", ""); err != nil {
 		return err
 	}
-	// Their chains are named KUBE-, FLANNEL- and CNI-, as are the rules that lead to them; the rest stay
-	if err := u.change(ctx, `for t in iptables ip6tables; do if command -v "$t-save" >/dev/null; then "$t-save" | grep -v -e KUBE- -e FLANNEL- -e CNI- | "$t-restore"; fi; done`, ""); err != nil {
+	// Their chains are named KUBE-, FLANNEL-, CNI- and CILIUM_, as are the rules that lead to them; the rest stay
+	if err := u.change(ctx, `for t in iptables ip6tables; do if command -v "$t-save" >/dev/null; then "$t-save" | grep -v -e KUBE- -e FLANNEL- -e CNI- -e CILIUM_ | "$t-restore"; fi; done`, ""); err != nil {
 		return err
 	}
-	if len(c.Settings) > 0 {
-		var settings []string
-		for _, key := range slices.Sorted(maps.Keys(c.Settings)) {
-			settings = append(settings, key+"="+c.Settings[key])
-		}
-		if err := u.change(ctx, "sysctl -q -e -w "+quoteAll(settings), ""); err != nil {
-			return err
-		}
-	}
-	held, err := u.images(ctx, c.Path)
-	if err != nil {
+	if err := u.restoreSettings(ctx, c.Settings); err != nil {
 		return err
 	}
-	var pulled []string
-	for _, id := range held {
-		if !slices.Contains(c.Images, id) {
-			pulled = append(pulled, id)
-		}
+	if err := u.removeImages(ctx, c.Path, c.Images); err != nil {
+		return err
 	}
-	if len(pulled) > 0 {
-		if err := u.change(ctx, crictl(c.Path)+" rmi "+strings.Join(pulled, " "), ""); err != nil {
-			return err
-		}
-	}
-	// Records from before these were kept have neither, and leave them be. Links always has lo, while CNI may be
-	// empty, which the record doesn't tell from missing
+	// Records from before these were kept have none, and leave them be. Links always has lo, while CNI may be empty,
+	// which the record doesn't tell from missing
 	if c.Links != nil {
-		now, err := u.cniFiles(ctx)
-		if err != nil {
+		if err := u.restoreNetwork(ctx, c); err != nil {
 			return err
-		}
-		if added := without(now, c.CNI); len(added) > 0 {
-			if err := u.change(ctx, "rm -rf "+quoteAll(added), ""); err != nil {
-				return err
-			}
-		}
-		now, err = u.virtualLinks(ctx)
-		if err != nil {
-			return err
-		}
-		// Deleting one end of a veth takes the other with it
-		if added := without(now, c.Links); len(added) > 0 {
-			if err := u.change(ctx, "for l in "+quoteAll(added)+`; do if [ -e "/sys/class/net/$l" ]; then ip link delete "$l"; fi; done`, ""); err != nil {
-				return err
-			}
 		}
 	}
-	if len(c.Files) > 0 {
-		if err := u.change(ctx, "rm -rf "+quoteAll(c.Files), ""); err != nil {
-			return err
-		}
+	if err := u.removePaths(ctx, c.Files); err != nil {
+		return err
 	}
 	if _, active, err := u.read(ctx, "systemctl is-active --quiet kubepods.slice"); err != nil || !active {
 		return err
 	}
 	return u.change(ctx, "systemctl stop kubepods.slice", "")
+}
+
+// restoreSettings puts the kernel settings back, one by one. The kernel lets some go only one way until it restarts,
+// as kernel.unprivileged_bpf_disabled, so one that stays is said, rather than stopping the rollback.
+func (u *undoer) restoreSettings(ctx context.Context, settings map[string]string) error {
+	if len(settings) == 0 {
+		return nil
+	}
+	var assignments []string
+	for _, key := range slices.Sorted(maps.Keys(settings)) {
+		assignments = append(assignments, key+"="+settings[key])
+	}
+	if err := u.change(ctx, "for s in "+quoteAll(assignments)+`; do sysctl -q -e -w "$s" || true; done`, ""); err != nil {
+		return err
+	}
+	now, err := u.settings(ctx)
+	if err != nil {
+		return err
+	}
+	for _, key := range slices.Sorted(maps.Keys(settings)) {
+		if value, ok := now[key]; ok && value != settings[key] {
+			u.log(runlog.Info, fmt.Sprintf("%s stays %s until the node restarts: the kernel doesn't let it go back to %s.", key, value, settings[key]))
+		}
+	}
+	return nil
+}
+
+// removeImages removes the images the runtime at socket holds that weren't there before, which are the cluster's.
+func (u *undoer) removeImages(ctx context.Context, socket string, before []string) error {
+	held, err := u.images(ctx, socket)
+	if err != nil {
+		return err
+	}
+	if pulled := without(held, before); len(pulled) > 0 {
+		return u.change(ctx, crictl(socket)+" rmi "+strings.Join(pulled, " "), "")
+	}
+	return nil
+}
+
+// Routing tables a Pod network looks up through rules of its own: Cilium's for its proxy, IPsec and VTEP, as its docs
+// list them (docs.cilium.io, system requirements, 1.20), and the local table, whose rule Cilium moves
+var networkTables = []string{"local", "200", "202", "2004", "2005"}
+
+// restoreNetwork removes the CNI files, virtual links and routing rules the Pod network added, and puts back the CNI
+// configs and rules it moved: Cilium sets other CNI configs aside as .cilium_bak, and moves the local table's rule.
+func (u *undoer) restoreNetwork(ctx context.Context, c Change) error {
+	now, err := u.cniFiles(ctx)
+	if err != nil {
+		return err
+	}
+	var added []string
+	for _, f := range without(now, c.CNI) {
+		if kept, ok := strings.CutSuffix(f, ".cilium_bak"); ok && slices.Contains(c.CNI, kept) && !slices.Contains(now, kept) {
+			if err := u.change(ctx, "mv -f "+shellQuote(f)+" "+shellQuote(kept), ""); err != nil {
+				return err
+			}
+			continue
+		}
+		added = append(added, f)
+	}
+	if len(added) > 0 {
+		if err := u.change(ctx, "rm -rf "+quoteAll(added), ""); err != nil {
+			return err
+		}
+	}
+
+	links, err := u.virtualLinks(ctx)
+	if err != nil {
+		return err
+	}
+	// Deleting one end of a veth takes the other with it
+	if added := without(links, c.Links); len(added) > 0 {
+		if err := u.change(ctx, "for l in "+quoteAll(added)+`; do if [ -e "/sys/class/net/$l" ]; then ip link delete "$l"; fi; done`, ""); err != nil {
+			return err
+		}
+	}
+
+	// A node always has rules, so a record without them is from before they were kept, and leaves them be
+	if c.Rules == nil {
+		return nil
+	}
+	rules, err := u.routingRules(ctx)
+	if err != nil {
+		return err
+	}
+	// The rules it moved come back before those it added go, so lookups never lose the local table
+	for _, r := range without(c.Rules, rules) {
+		if family, priority, spec, table := splitRule(r); table == "local" {
+			if err := u.change(ctx, "ip "+family+" rule add priority "+priority+" "+spec, ""); err != nil {
+				return err
+			}
+		}
+	}
+	for _, r := range without(rules, c.Rules) {
+		family, priority, spec, table := splitRule(r)
+		if !slices.Contains(networkTables, table) {
+			continue
+		}
+		if err := u.change(ctx, "ip "+family+" rule del priority "+priority+" "+spec, ""); err != nil {
+			return err
+		}
+		if table != "local" {
+			if err := u.change(ctx, "ip "+family+" route flush table "+table, ""); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// splitRule splits a rule as routingRules lists it, such as "-4 9:\tfrom all fwmark 0x200/0xf00 lookup 2004", into its
+// family's flag, its priority, what it says, and the table it looks up.
+func splitRule(r string) (family, priority, spec, table string) {
+	family, rest, _ := strings.Cut(r, " ")
+	priority, spec, _ = strings.Cut(rest, ":")
+	spec = strings.TrimSpace(spec)
+	fields := strings.Fields(spec)
+	if i := slices.Index(fields, "lookup"); i >= 0 && i+1 < len(fields) {
+		table = fields[i+1]
+	}
+	return family, priority, spec, table
+}
+
+// removePaths removes what the cluster made at paths, none of which were there before it, after unmounting whatever it
+// mounted under them, deepest first, as Cilium does its cgroup2 at /run/cilium/cgroupv2.
+func (u *undoer) removePaths(ctx context.Context, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	out, ok, err := u.read(ctx, "cat /proc/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("couldn't read what's mounted on the node")
+	}
+	var mounts []string
+	for line := range strings.SplitSeq(out, "\n") {
+		// The mount point is the fifth field; escaping its spaces leaves the paths it's under as they are
+		if fields := strings.Fields(line); len(fields) >= 5 && slices.ContainsFunc(paths, func(p string) bool {
+			return fields[4] == p || strings.HasPrefix(fields[4], p+"/")
+		}) {
+			mounts = append(mounts, fields[4])
+		}
+	}
+	if len(mounts) > 0 {
+		slices.SortFunc(mounts, func(a, b string) int { return len(b) - len(a) })
+		if err := u.change(ctx, "umount "+quoteAll(mounts), ""); err != nil {
+			return err
+		}
+	}
+	return u.change(ctx, "rm -rf "+quoteAll(paths), "")
 }
 
 // purge purges packages setup installed. apt would also remove whatever depends on them, so it's asked first, and
@@ -616,8 +732,8 @@ func (c Change) Undone() string {
 	case ChangeRuntimeData:
 		return fmt.Sprintf("Removed %s's data: %s.", c.Name, joinAnd(c.Files))
 	case ChangeControlPlane:
-		return "Reset the control plane with kubeadm reset, removed the iptables rules, images, network links, CNI files and directories it leaves, " +
-			"and put back the kernel settings the kubelet and kube-proxy changed."
+		return "Reset the control plane with kubeadm reset, then removed what that leaves: iptables rules, images, network links and routing rules, " +
+			"CNI files, mounts and directories, and put back the kernel settings the cluster changed."
 	case ChangePodNetwork:
 		return fmt.Sprintf("Deleted %s from the cluster; resetting the control plane removes what it left on the node.", c.Name)
 	}

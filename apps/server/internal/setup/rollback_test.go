@@ -37,6 +37,8 @@ type snapshot struct {
 	dirs      []string
 	links     []string
 	applied   string
+	ipRules   map[string][]string
+	mounts    []string
 }
 
 func snap(m *fakeNode) snapshot {
@@ -50,7 +52,7 @@ func snap(m *fakeNode) snapshot {
 	return snapshot{maps.Clone(m.installed), slices.Sorted(maps.Keys(m.held)), maps.Clone(m.files), maps.Clone(m.services), running,
 		// Copied onto nil, so none is the same as an emptied list
 		maps.Clone(m.sysctl), append([]string(nil), m.images...), append([]string(nil), m.rules...), slices.Sorted(maps.Keys(m.dirs)),
-		append([]string(nil), m.links...), m.applied}
+		append([]string(nil), m.links...), m.applied, maps.Clone(m.ipRules), append([]string(nil), m.mounts...)}
 }
 
 func setUpOn(t *testing.T, m *fakeNode, runtime clusters.Runtime, runID string) []Change {
@@ -211,8 +213,8 @@ func TestUndone(t *testing.T) {
 		{Change{Kind: ChangeDirectory, Path: "/etc/containerd"}, "Removed the directory /etc/containerd."},
 		{Change{Kind: ChangeRuntimeData, Name: "containerd", Files: []string{"/var/lib/containerd", "/run/containerd"}},
 			"Removed containerd's data: /var/lib/containerd and /run/containerd."},
-		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3"}, "Reset the control plane with kubeadm reset, " +
-			"removed the iptables rules, images, network links, CNI files and directories it leaves, and put back the kernel settings the kubelet and kube-proxy changed."},
+		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3"}, "Reset the control plane with kubeadm reset, then removed what that leaves: " +
+			"iptables rules, images, network links and routing rules, CNI files, mounts and directories, and put back the kernel settings the cluster changed."},
 		{Change{Kind: ChangePodNetwork, Name: "Flannel", Value: "0.28.11"}, "Deleted Flannel from the cluster; resetting the control plane removes what it left on the node."},
 	} {
 		if got := c.change.Undone(); got != c.want {

@@ -60,7 +60,15 @@ type fakeNode struct {
 	links           []string
 	applied         string
 	networkNotReady int
+	// ipRules are its routing rules by family, as ip rule lists them, and oneWay the kernel settings it won't put back
+	ipRules map[string][]string
+	oneWay  map[string]bool
+	// helmValues are the --set flags Helm last rendered Cilium's chart with
+	helmValues string
 }
+
+// The manifest of Cilium's chart, as the fake's Helm renders it
+const fakeCiliumManifest = "kind: DaemonSet\nmetadata:\n  name: cilium\n"
 
 // The manifest of Flannel's release, as the fake serves it
 const fakeFlannelManifest = "kind: ConfigMap\ndata:\n  net-conf.json: |\n    {\n      \"Network\": \"10.244.0.0/16\",\n      \"Backend\": {\"Type\": \"vxlan\"}\n    }\n"
@@ -107,6 +115,8 @@ func newFakeNode() *fakeNode {
 			"https://github.com/opencontainers/runc/releases/latest":                               "https://github.com/opencontainers/runc/releases/tag/v1.6.0",
 			"https://github.com/flannel-io/flannel/releases/latest":                                "https://github.com/flannel-io/flannel/releases/tag/v0.28.11",
 			"https://github.com/flannel-io/flannel/releases/download/v0.28.11/kube-flannel.yml":    fakeFlannelManifest,
+			"https://github.com/cilium/cilium/releases/latest":                                     "https://github.com/cilium/cilium/releases/tag/v1.20.5",
+			"https://github.com/helm/helm/releases/latest":                                         "https://github.com/helm/helm/releases/tag/v4.3.2",
 		},
 		services: map[string]string{},
 		active:   map[string]bool{},
@@ -114,7 +124,7 @@ func newFakeNode() *fakeNode {
 		fail:     map[string]string{},
 		sysctl: map[string]string{"kernel.keys.root_maxbytes": "25000000", "kernel.keys.root_maxkeys": "1000000", "kernel.panic": "0",
 			"kernel.panic_on_oops": "0", "vm.overcommit_memory": "0", "vm.panic_on_oom": "0", "net.ipv4.conf.all.route_localnet": "0",
-			"net.ipv4.ip_forward": "1"},
+			"net.ipv4.ip_forward": "1", "kernel.timer_migration": "1", "kernel.unprivileged_bpf_disabled": "2"},
 		// The server's own firewall rule, which outlasts the cluster
 		rules: []string{"-A INPUT -p tcp --dport 22 -j ACCEPT"},
 		// Debian's, which setup writes in or under
@@ -125,7 +135,14 @@ func newFakeNode() *fakeNode {
 		clock:  1796000000,
 		birth:  map[string]int64{},
 		links:  []string{"lo"},
+		ipRules: map[string][]string{
+			"-4": {"0:\tfrom all lookup local", "32766:\tfrom all lookup main", "32767:\tfrom all lookup default"},
+			"-6": {"0:\tfrom all lookup local", "32766:\tfrom all lookup main"},
+		},
+		oneWay: map[string]bool{},
 	}
+	m.urls["https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz"] = "helm 4.3.2"
+	m.urls["https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz.sha256sum"] = fmt.Sprintf("%x  helm-v4.3.2-linux-amd64.tar.gz\n", sha256.Sum256([]byte("helm 4.3.2")))
 	m.release("containerd", "2.4.3")
 	m.release("containerd", "2.4.4")
 	m.release("runc", "1.6.0")
@@ -170,6 +187,8 @@ var (
 	mvRe       = regexp.MustCompile(`^mv -f ('[^']*') ('[^']*')$`)
 	simulateRe = regexp.MustCompile(`^apt-get -s -q purge (.+)$`)
 	findRe     = regexp.MustCompile(`^find ('[^']*') -mindepth 1 -maxdepth 1 -print -quit$`)
+	helmRe     = regexp.MustCompile(`^HELM_CACHE_HOME=\S+ HELM_CONFIG_HOME=\S+ HELM_DATA_HOME=\S+ (\S+)/linux-amd64/helm template cilium cilium --repo https://helm.cilium.io --version (\S+) --namespace kube-system --kube-version (\S+) (.*) 2>'[^']*'$`)
+	ruleRe     = regexp.MustCompile(`^ip (-[46]) rule (add|del) priority (\d+) (.+)$`)
 	keptRe     = regexp.MustCompile(`^start=(\d+); for p in (.+?); do dpkg-query -L`)
 	markRe     = regexp.MustCompile(`^for f in (.+); do if \[ -d "\$\{f%/\*\}" \]; then touch "\$f"; fi; done$`)
 	crictlRe   = regexp.MustCompile(`^crictl --config /dev/null --runtime-endpoint (\S+) (.+)$`)
@@ -392,6 +411,17 @@ func (m *fakeNode) read(c string) remote.Output {
 			return ok(`{"items":[{` + conditions(dns) + `},{` + conditions(dns) + `}]}`)
 		}
 		return remote.Output{ExitCode: 1, Stdout: []byte("not found: " + c)}
+	case c == "ip -4 rule", c == "ip -6 rule":
+		return ok(strings.Join(m.ipRules[strings.Fields(c)[1]], "\n") + "\n")
+	case helmRe.MatchString(c):
+		sub := helmRe.FindStringSubmatch(c)
+		if m.files[sub[1]+"/linux-amd64/helm"] == "" || sub[2] != "1.20.5" {
+			return failed
+		}
+		m.helmValues = sub[4]
+		return ok(fakeCiliumManifest)
+	case strings.HasPrefix(c, "tail -n 1 ") && strings.HasSuffix(c, "/helm.log'"):
+		return ok("Error: chart \"cilium\" version \"9.9.9\" not found in https://helm.cilium.io repository\n")
 	case c == "ls /sys/devices/virtual/net":
 		return ok(strings.Join(m.links, "\n") + "\n")
 	case c == "find "+cniConfigs+" "+cniPlugins+" -mindepth 1 -maxdepth 1 2>/dev/null":
@@ -591,7 +621,7 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		for _, f := range kubeadmFiles {
 			m.files[f] = "kubeadm"
 		}
-		for _, dir := range controlPlaneDirs {
+		for _, dir := range controlPlanePaths[:6] {
 			m.files[dir] = "directory"
 		}
 		m.active["kubelet"], m.active["kubepods.slice"] = true, true
@@ -606,7 +636,29 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 			delete(m.files, f)
 		}
 		m.active["kubelet"] = false
-		m.links = slices.DeleteFunc(m.links, func(l string) bool { return strings.HasPrefix(l, "veth") })
+		m.links = slices.DeleteFunc(m.links, func(l string) bool { return strings.HasPrefix(l, "veth") || strings.HasPrefix(l, "lxc") })
+	case c == kubectl+" apply -f -" && stdin == fakeCiliumManifest:
+		// Cilium's DaemonSet sets other CNI configs aside, puts its own and its plugin on the node, moves the local
+		// table's rule, mounts cgroup2 and pins its programs, and changes kernel settings, one for good
+		m.applied = stdin
+		for _, f := range m.under(cniConfigs) {
+			if strings.HasSuffix(f, ".conflist") {
+				m.files[f+".cilium_bak"] = m.files[f]
+				delete(m.files, f)
+			}
+		}
+		m.files[cniConfigs+"/05-cilium.conflist"], m.files[cniPlugins+"/cilium-cni"] = "cilium's", "cilium-cni"
+		m.files["/etc/sysctl.d/99-zzz-override_cilium.conf"] = "net.ipv4.conf.all.rp_filter = 0\n"
+		for _, d := range []string{"/var/lib/cni", "/run/netns", "/run/cilium", "/run/cilium/cgroupv2", "/sys/fs/bpf/cilium", "/sys/fs/bpf/tc", "/sys/fs/bpf/tc/globals"} {
+			m.dirs[d] = true
+		}
+		m.mounts = append(m.mounts, "622 26 0:27 / /run/cilium/cgroupv2 rw,relatime shared:9 - cgroup2 none rw")
+		m.links = append(m.links, "cilium_net", "cilium_host", "cilium_vxlan", "lxc1a2b3c4d")
+		m.ipRules["-4"] = []string{"9:\tfrom all fwmark 0x200/0xf00 lookup 2004", "100:\tfrom all lookup local", "32766:\tfrom all lookup main", "32767:\tfrom all lookup default"}
+		m.rules = append(m.rules, ":CILIUM_INPUT - [0:0]", "-A INPUT -m comment --comment \"cilium-feeder: CILIUM_INPUT\" -j CILIUM_INPUT")
+		m.sysctl["kernel.timer_migration"], m.sysctl["kernel.unprivileged_bpf_disabled"] = "0", "1"
+		m.oneWay["kernel.unprivileged_bpf_disabled"] = true
+		m.images = append(m.images, "sha256:cilium", "sha256:cilium-operator", "sha256:cilium-envoy")
 	case c == kubectl+" apply -f -":
 		// Flannel's DaemonSet puts its CNI config and plugin on the node, and its links, rules and state
 		m.applied = stdin
@@ -626,13 +678,37 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		}
 	case strings.HasPrefix(c, "for t in iptables ip6tables; do "):
 		m.rules = slices.DeleteFunc(m.rules, func(r string) bool {
-			return strings.Contains(r, "KUBE-") || strings.Contains(r, "FLANNEL-") || strings.Contains(r, "CNI-")
+			return strings.Contains(r, "KUBE-") || strings.Contains(r, "FLANNEL-") || strings.Contains(r, "CNI-") || strings.Contains(r, "CILIUM_")
 		})
-	case strings.HasPrefix(c, "sysctl -q -e -w "):
-		for _, setting := range strings.Fields(strings.TrimPrefix(c, "sysctl -q -e -w ")) {
+	case strings.HasPrefix(c, "for s in "):
+		// One by one, as the kernel won't put some back
+		for _, setting := range strings.Fields(strings.TrimSuffix(strings.TrimPrefix(c, "for s in "), `; do sysctl -q -e -w "$s" || true; done`)) {
 			key, value, _ := strings.Cut(unquote(setting), "=")
-			m.sysctl[key] = value
+			if !m.oneWay[key] {
+				m.sysctl[key] = value
+			}
 		}
+	case ruleRe.MatchString(c):
+		sub := ruleRe.FindStringSubmatch(c)
+		rule := sub[3] + ":\t" + sub[4]
+		if sub[2] == "add" {
+			m.ipRules[sub[1]] = append(m.ipRules[sub[1]], rule)
+			slices.SortStableFunc(m.ipRules[sub[1]], func(a, b string) int {
+				pa, _ := strconv.Atoi(strings.Split(a, ":")[0])
+				pb, _ := strconv.Atoi(strings.Split(b, ":")[0])
+				return pa - pb
+			})
+		} else {
+			m.ipRules[sub[1]] = slices.DeleteFunc(m.ipRules[sub[1]], func(r string) bool { return r == rule })
+		}
+	case strings.HasPrefix(c, "ip -4 route flush table "), strings.HasPrefix(c, "ip -6 route flush table "):
+	case strings.HasPrefix(c, "umount "):
+		for _, target := range strings.Fields(strings.TrimPrefix(c, "umount ")) {
+			m.mounts = slices.DeleteFunc(m.mounts, func(line string) bool { return strings.Fields(line)[4] == unquote(target) })
+		}
+	case strings.HasPrefix(c, "tar -xzf ") && strings.HasSuffix(c, " linux-amd64/helm"):
+		fields := strings.Fields(c)
+		m.files[unquote(fields[4])+"/linux-amd64/helm"] = m.files[unquote(fields[2])]
 	case crictlRe.MatchString(c) && strings.HasPrefix(crictlRe.FindStringSubmatch(c)[2], "rmi "):
 		for _, id := range strings.Fields(strings.TrimPrefix(crictlRe.FindStringSubmatch(c)[2], "rmi ")) {
 			m.images = slices.DeleteFunc(m.images, func(image string) bool { return image == id })
@@ -702,7 +778,9 @@ func (m *fakeNode) start(service string) {
 	if service == "containerd" && !m.dirs["/var/lib/containerd"] {
 		for _, d := range []string{"/var/lib/containerd", "/var/lib/containerd/io.containerd.metadata.v1.bolt", "/run/containerd", "/opt/containerd",
 			"/opt/containerd/bin", "/opt/containerd/lib", "/etc/cni", "/etc/cni/net.d"} {
-			m.dirs[d] = true
+			if !m.isDir(d) {
+				m.dirs[d] = true
+			}
 		}
 		m.files["/var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db"] = "containerd's"
 	}

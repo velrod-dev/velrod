@@ -6,12 +6,10 @@ package setup
 import (
 	"fmt"
 	"path"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 )
 
@@ -50,15 +48,6 @@ var stageTitles = map[string]string{StagePackages: "Packages", StageControlPlane
 var stages = map[nodes.Role][]string{
 	nodes.RoleControlPlane: {StagePackages, StageControlPlane, StagePodNetwork},
 	nodes.RoleWorker:       {StagePackages},
-}
-
-// nodeStages is the stages a node of the role goes through in a cluster with the cni. Velrod installs Flannel, and
-// Cilium comes next, so a Cilium cluster stops before its Pod network.
-func nodeStages(role nodes.Role, cni clusters.CNI) []string {
-	if cni == clusters.CNIFlannel {
-		return stages[role]
-	}
-	return slices.DeleteFunc(slices.Clone(stages[role]), func(s string) bool { return s == StagePodNetwork })
 }
 
 // Run is one pass of setup over a cluster's nodes.
@@ -113,6 +102,9 @@ type Change struct {
 	// plugin directories, before a control plane was created, which undoing it keeps
 	Links []string `json:"links,omitempty"`
 	CNI   []string `json:"cni,omitempty"`
+	// Rules are the node's routing rules before a control plane was created, as ip -4 rule and ip -6 rule list them,
+	// each after its family's flag, such as "-4 0:\tfrom all lookup local"
+	Rules []string `json:"rules,omitempty"`
 	// Manifest is what a Pod network change applied to the cluster
 	Manifest string `json:"manifest,omitempty"`
 	// Partial is a control plane that stopped before kubeadm init finished creating it

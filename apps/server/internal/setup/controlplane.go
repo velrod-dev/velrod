@@ -32,18 +32,22 @@ const (
 	cniPlugins = "/opt/cni/bin"
 )
 
-// The kernel settings the kubelet changes as it starts, and kube-proxy as it sets up its rules, which kubeadm reset
-// leaves as they are (the kubelet's kernel tunables and kube-proxy's conntrack and route_localnet, checked at v1.37.3)
+// The kernel settings the kubelet changes as it starts, kube-proxy as it sets up its rules, and Cilium, which kubeadm
+// reset leaves as they are (the kubelet's kernel tunables, kube-proxy's conntrack and route_localnet, checked at
+// v1.37.3, and those Cilium 1.20 changed on Debian 13)
 var controlPlaneSettings = []string{
 	"kernel.keys.root_maxbytes", "kernel.keys.root_maxkeys", "kernel.panic", "kernel.panic_on_oops", "vm.overcommit_memory", "vm.panic_on_oom",
 	"net.ipv4.conf.all.route_localnet", "net.netfilter.nf_conntrack_max", "net.netfilter.nf_conntrack_tcp_timeout_close_wait",
-	"net.netfilter.nf_conntrack_tcp_timeout_established",
+	"net.netfilter.nf_conntrack_tcp_timeout_established", "kernel.timer_migration", "kernel.unprivileged_bpf_disabled",
+	"net.ipv4.fib_multipath_use_neigh", "net.ipv4.conf.all.rp_filter", "net.core.bpf_jit_enable",
 }
 
-// The directories kubeadm init and the kubelet make, which kubeadm reset empties or leaves, and those the Pod network
-// keeps its state in: the CNI plugins', Flannel's subnet lease, and the Pods' network namespaces
-var controlPlaneDirs = []string{"/etc/kubernetes/pki", "/etc/kubernetes/tmp", "/var/lib/etcd", "/var/log/pods", "/var/log/containers",
-	"/usr/libexec/kubernetes", "/var/lib/cni", "/run/flannel", "/run/netns"}
+// The directories kubeadm init and the kubelet make, which kubeadm reset empties or leaves, and what the Pod network
+// keeps its state in: the CNI plugins' state, Flannel's subnet lease, the Pods' network namespaces, and Cilium's sysctl
+// override, its state, with the cgroup2 mount it makes there, and its BPF pins
+var controlPlanePaths = []string{"/etc/kubernetes/pki", "/etc/kubernetes/tmp", "/var/lib/etcd", "/var/log/pods", "/var/log/containers",
+	"/usr/libexec/kubernetes", "/var/lib/cni", "/run/flannel", "/run/netns", "/etc/sysctl.d/99-zzz-override_cilium.conf", "/run/cilium",
+	"/sys/fs/bpf/cilium", "/sys/fs/bpf/tc"}
 
 // The control plane's components, which kubeadm runs as static Pods
 var controlPlaneComponents = []string{"etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler"}
@@ -101,13 +105,16 @@ func (s *stageChanges) createControlPlane(ctx context.Context, c clusters.Cluste
 	if change.CNI, err = s.cniFiles(ctx); err != nil {
 		return err
 	}
-	existing, err := s.existing(ctx, controlPlaneDirs)
+	if change.Rules, err = s.routingRules(ctx); err != nil {
+		return err
+	}
+	existing, err := s.existing(ctx, controlPlanePaths)
 	if err != nil {
 		return err
 	}
-	for _, dir := range controlPlaneDirs {
-		if !slices.Contains(existing, dir) {
-			change.Files = append(change.Files, dir)
+	for _, p := range controlPlanePaths {
+		if !slices.Contains(existing, p) {
+			change.Files = append(change.Files, p)
 		}
 	}
 	s.changes = append(s.changes, change)
@@ -197,6 +204,26 @@ func (n *node) cniFiles(ctx context.Context) ([]string, error) {
 	}
 	// Recorded even when there are none, so undoing knows it was looked at
 	return append([]string{}, strings.Fields(out)...), nil
+}
+
+// routingRules lists the node's routing rules, IPv4's then IPv6's, each after its family's flag.
+func (n *node) routingRules(ctx context.Context) ([]string, error) {
+	var rules []string
+	for _, family := range []string{"-4", "-6"} {
+		out, ok, err := n.read(ctx, "ip "+family+" rule")
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("couldn't list the server's %s routing rules", map[string]string{"-4": "IPv4", "-6": "IPv6"}[family])
+		}
+		for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+			if line != "" {
+				rules = append(rules, family+" "+line)
+			}
+		}
+	}
+	return rules, nil
 }
 
 // crictl talks to the runtime at socket, with no config file to look for.

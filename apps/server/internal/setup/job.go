@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,7 +56,17 @@ type Worker struct {
 	keys     SignerSource
 	dial     dialFunc
 	// stage runs one stage on a node; a test replaces it
-	stage func(ctx context.Context, conn *node, c clusters.Cluster, n nodes.Node, runID uuid.UUID, stage string) ([]Change, error)
+	stage func(ctx context.Context, r stageRun, stage string) ([]Change, error)
+}
+
+// stageRun is what a stage runs with: the login to its node, the cluster and the node, the run, and the cluster's
+// control plane, which the workers wait for and join through.
+type stageRun struct {
+	conn         *node
+	cluster      clusters.Cluster
+	node         nodes.Node
+	runID        uuid.UUID
+	controlPlane *controlPlane
 }
 
 // NewWorker returns a Worker that records runs in store.
@@ -63,25 +74,24 @@ func NewWorker(store *Store, clusters ClusterGetter, keys SignerSource) *Worker 
 	return &Worker{store: store, clusters: clusters, keys: keys, dial: dialSSH, stage: runStage}
 }
 
-func runStage(ctx context.Context, conn *node, c clusters.Cluster, n nodes.Node, runID uuid.UUID, stage string) ([]Change, error) {
+func runStage(ctx context.Context, r stageRun, stage string) ([]Change, error) {
 	switch stage {
 	case StagePackages:
-		return installPackages(ctx, conn, c, runID)
+		return installPackages(ctx, r.conn, r.cluster, r.runID)
 	case StageControlPlane:
-		return createControlPlane(ctx, conn, c, n, runID)
+		return createControlPlane(ctx, r.conn, r.cluster, r.node, r.runID)
 	case StagePodNetwork:
-		return installPodNetwork(ctx, conn, c, n, runID)
+		return installPodNetwork(ctx, r.conn, r.cluster, r.node, r.runID)
+	case StageJoin:
+		return joinCluster(ctx, r)
 	}
 	return nil, fmt.Errorf("unknown stage %q", stage)
 }
 
-// Timeout leaves a minute beyond the limits of the node with the most stages, since the nodes run in parallel.
+// Timeout leaves a minute beyond the longest the nodes take, in parallel: the control plane's stages, then a worker's
+// joining once they're done, and rebalancing CoreDNS after.
 func (w *Worker) Timeout(*river.Job[Args]) time.Duration {
-	most := 0
-	for _, ids := range stages {
-		most = max(most, len(ids))
-	}
-	return time.Duration(most)*stageTimeout + time.Minute
+	return time.Duration(len(stages[nodes.RoleControlPlane])+1)*stageTimeout + spreadTimeout + time.Minute
 }
 
 // Work takes the run's nodes through their stages and records how it went.
@@ -127,8 +137,17 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 		}
 	}
 	log(uuid.Nil, runlog.Info, fmt.Sprintf("Setting up %s.", joinAnd(names)))
+	// The cluster has one control plane, listed first; set up on an earlier try, it's ready for the workers already
+	first := c.Nodes[0]
+	cp := newControlPlane(first, func(ctx context.Context) (*node, error) {
+		return connect(ctx, w.dial, remote.Target{Address: first.Address, Port: first.SSHPort, User: first.SSHUser}, signer, known[first.ID],
+			func(level runlog.Level, message string) { log(first.ID, level, message) })
+	})
+	if len(left[first.ID]) == 0 {
+		cp.done(true)
+	}
 	var mu sync.Mutex
-	var failed []string
+	var failed, joined []string
 	var storeErr error
 	var wg sync.WaitGroup
 	for _, n := range c.Nodes {
@@ -136,17 +155,24 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 			continue
 		}
 		wg.Go(func() {
-			ok, err := w.setUpNode(ctx, job.Args.RunID, c, n, signer, known[n.ID], left[n.ID], log)
+			ok, err := w.setUpNode(ctx, job.Args.RunID, c, n, signer, known[n.ID], left[n.ID], cp, log)
+			if n.ID == first.ID {
+				cp.done(ok && err == nil)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
 				storeErr = err
 			} else if !ok {
 				failed = append(failed, n.Name)
+			} else if slices.Contains(left[n.ID], StageJoin) {
+				joined = append(joined, n.Name)
 			}
 		})
 	}
 	wg.Wait()
+	// The token the workers joined with goes, and CoreDNS rebalances across them, as kubeadm's docs suggest
+	cp.finish(context.WithoutCancel(ctx), len(joined) > 0)
 	// Stopped part way, as when the worker shuts down, or the database failed: try again from where it stopped
 	if err := firstErr(ctx.Err(), storeErr); err != nil {
 		return w.retryOrFail(ctx, job, err)
@@ -170,7 +196,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 // setUpNode takes the node through its stages, in order, until one fails. It reports whether they all succeeded, and
 // an error only when it couldn't record how they went.
 func (w *Worker) setUpNode(ctx context.Context, runID uuid.UUID, c clusters.Cluster, n nodes.Node, signer ssh.Signer, known ssh.PublicKey,
-	left []string, log runlog.Logger) (bool, error) {
+	left []string, cp *controlPlane, log runlog.Logger) (bool, error) {
 	nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
 	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
 
@@ -189,12 +215,24 @@ func (w *Worker) setUpNode(ctx context.Context, runID uuid.UUID, c clusters.Clus
 
 	for _, stage := range left {
 		title := stageTitles[stage]
+		// Joining waits for the control plane, which its time limit doesn't count
+		if stage == StageJoin {
+			nodeLog(runlog.Info, title+": waiting for the control plane to be set up.")
+			if err := cp.wait(ctx); err != nil {
+				message := sentence(err)
+				nodeLog(runlog.Error, title+": "+message)
+				if err := w.store.startStage(ctx, runID, n.ID, stage); err != nil {
+					return false, err
+				}
+				return false, w.store.finishStage(context.WithoutCancel(ctx), runID, n.ID, stage, nil, message)
+			}
+		}
 		if err := w.store.startStage(ctx, runID, n.ID, stage); err != nil {
 			return false, err
 		}
 		nodeLog(runlog.Info, title+": starting.")
 		stageCtx, cancel := context.WithTimeout(ctx, stageTimeout)
-		changes, err := w.stage(stageCtx, conn, c, n, runID, stage)
+		changes, err := w.stage(stageCtx, stageRun{conn: conn, cluster: c, node: n, runID: runID, controlPlane: cp}, stage)
 		cancel()
 		for _, change := range changes {
 			nodeLog(runlog.Info, change.Summary())

@@ -156,8 +156,9 @@ func TestStartNeedsACleanCheck(t *testing.T) {
 	packages := Stage{ID: StagePackages, Title: "Packages", Status: StagePending, Changes: []Change{}}
 	controlPlane := Stage{ID: StageControlPlane, Title: "Control plane", Status: StagePending, Changes: []Change{}}
 	podNetwork := Stage{ID: StagePodNetwork, Title: "Pod network", Status: StagePending, Changes: []Change{}}
+	join := Stage{ID: StageJoin, Title: "Join", Status: StagePending, Changes: []Change{}}
 	if run.Status != RunQueued || len(run.Nodes) != 2 || run.Nodes[0].NodeID != cp ||
-		!reflect.DeepEqual(run.Nodes[0].Stages, []Stage{packages, controlPlane, podNetwork}) || !reflect.DeepEqual(run.Nodes[1].Stages, []Stage{packages}) {
+		!reflect.DeepEqual(run.Nodes[0].Stages, []Stage{packages, controlPlane, podNetwork}) || !reflect.DeepEqual(run.Nodes[1].Stages, []Stage{packages, join}) {
 		t.Errorf("Start = %+v, want each node's stages pending, control plane first", run)
 	}
 	var kind string
@@ -219,7 +220,8 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var ran []string
-	w.stage = func(_ context.Context, conn *node, _ clusters.Cluster, n nodes.Node, _ uuid.UUID, stage string) ([]Change, error) {
+	w.stage = func(_ context.Context, r stageRun, stage string) ([]Change, error) {
+		conn, n := r.conn, r.node
 		if !conn.sudo {
 			t.Error("the node logs in as ops, so it needs sudo")
 		}
@@ -316,4 +318,54 @@ func withStages(t *testing.T, titles map[string]string, byRole map[nodes.Role][]
 	before, beforeTitles := stages, stageTitles
 	stages, stageTitles = byRole, titles
 	t.Cleanup(func() { stages, stageTitles = before, beforeTitles })
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestWorkersWaitForTheControlPlane(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod", 1)
+	cp, w1 := c.Nodes[0], c.Nodes[1]
+	key := newSigner(t).PublicKey()
+	for _, n := range c.Nodes {
+		if err := nodes.RecordHostKey(ctx, pool, n.ID, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checked(t, pool, c, "done", "passed", cp.ID, w1.ID)
+	// kubeadm init fails on the control plane, so there's no cluster to join
+	machines := map[string]*fakeNode{cp.Address: newFakeNode(), w1.Address: newFakeNode()}
+	machines[cp.Address].fail["kubeadm init --config /dev/stdin --skip-token-print"] = "[ERROR Port-6443]: Port 6443 is in use\n"
+	signer := newSigner(t)
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	w.dial = func(_ context.Context, target remote.Target, _ ssh.Signer, _ ssh.PublicKey) (session, error) {
+		return machines[target.Address], nil
+	}
+	next := work(t, pool, func(workers *river.Workers) { river.AddWorker(workers, w) })
+
+	run, err := store.Start(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("job ended as %s", kind)
+	}
+	latest, err := store.Latest(ctx, c.ID)
+	if err != nil || latest.ID != run.ID || latest.Error != "Setup failed on cp-1 and worker-1." {
+		t.Fatalf("Latest = %+v, %v", latest, err)
+	}
+	// The worker's packages went in alongside, and its join waited, then failed, saying why
+	worker := latest.Nodes[1].Stages
+	if worker[0].Status != StageDone || worker[1].Status != StageFailed || worker[1].Error != "The control plane, cp-1, isn't set up, so this node can't join the cluster." {
+		t.Errorf("worker-1's stages: %+v", worker)
+	}
+	if machines[w1.Address].joinConfig != "" || len(machines[cp.Address].tokens) != 0 {
+		t.Errorf("worker joined with %q; tokens %q", machines[w1.Address].joinConfig, machines[cp.Address].tokens)
+	}
 }

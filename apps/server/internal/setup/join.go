@@ -1,0 +1,230 @@
+package setup
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+)
+
+const (
+	// The kubeconfig the kubelet joins with, which lets kubectl read the node's own object on a worker
+	kubeletConf = "/etc/kubernetes/kubelet.conf"
+
+	// A join token lasts this long, past which it can't add a node, should Velrod not get to delete it
+	joinTokenTTL = "1h"
+)
+
+// spreadTimeout is how long CoreDNS has to spread over the nodes once workers join
+const spreadTimeout = 5 * time.Minute
+
+// controlPlane is a run's control plane, as its workers see it: they wait for its stages to be done, then join the
+// cluster through it, with a bootstrap token it creates for them (kubernetes.io/docs/reference/setup-tools/kubeadm/
+// kubeadm-token, checked 2026-12-06).
+type controlPlane struct {
+	node    nodes.Node
+	connect func(ctx context.Context) (*node, error)
+	ready   chan struct{}
+	// up says whether the control plane got through its stages, once ready is closed
+	up bool
+
+	mu   sync.Mutex
+	conn *node
+	join *joinCommand
+}
+
+func newControlPlane(n nodes.Node, connect func(ctx context.Context) (*node, error)) *controlPlane {
+	return &controlPlane{node: n, connect: connect, ready: make(chan struct{})}
+}
+
+// done says the control plane's stages are over, and whether it got through them.
+func (cp *controlPlane) done(up bool) {
+	cp.up = up
+	close(cp.ready)
+}
+
+// wait waits for the control plane's stages, and returns an error if it didn't get through them.
+func (cp *controlPlane) wait(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-cp.ready:
+	}
+	if !cp.up {
+		return fmt.Errorf("the control plane, %s, isn't set up, so this node can't join the cluster", cp.node.Name)
+	}
+	return nil
+}
+
+// joinCommand is what joining the cluster takes: its API server, a bootstrap token, and the hash of its CA's public
+// key, which pins the control plane the node joins.
+type joinCommand struct {
+	endpoint, token, caCertHash string
+}
+
+// command creates the workers' bootstrap token on the control plane the first time it's asked, and returns what
+// joining with it takes. The token stays out of the log: anyone holding it could join a node.
+func (cp *controlPlane) command(ctx context.Context) (joinCommand, error) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	if cp.join != nil {
+		return *cp.join, nil
+	}
+	if cp.conn == nil {
+		conn, err := cp.connect(ctx)
+		if err != nil {
+			return joinCommand{}, fmt.Errorf("couldn't log in to %s for a join token: %w", cp.node.Name, err)
+		}
+		cp.conn = conn
+	}
+	out, ok, err := cp.conn.read(ctx, "kubeadm token create --ttl "+joinTokenTTL+" --description 'Velrod joins the workers with it' --print-join-command")
+	if err != nil {
+		return joinCommand{}, err
+	}
+	join, parsed := parseJoinCommand(out)
+	if !ok || !parsed {
+		return joinCommand{}, fmt.Errorf("couldn't create a join token on %s", cp.node.Name)
+	}
+	cp.conn.log(runlog.Info, fmt.Sprintf("Created a join token for the workers, which lasts %s at most: Velrod deletes it once they've joined.", joinTokenTTL))
+	cp.join = &join
+	return join, nil
+}
+
+// parseJoinCommand reads what kubeadm token create --print-join-command prints, as
+// "kubeadm join 10.0.0.1:6443 --token abcdef.0123456789abcdef --discovery-token-ca-cert-hash sha256:...".
+func parseJoinCommand(out string) (joinCommand, bool) {
+	fields := strings.Fields(out)
+	if len(fields) < 3 || fields[0] != "kubeadm" || fields[1] != "join" {
+		return joinCommand{}, false
+	}
+	j := joinCommand{endpoint: fields[2]}
+	for i := 3; i+1 < len(fields); i++ {
+		switch fields[i] {
+		case "--token":
+			j.token = fields[i+1]
+		case "--discovery-token-ca-cert-hash":
+			j.caCertHash = fields[i+1]
+		}
+	}
+	return j, j.token != "" && strings.HasPrefix(j.caCertHash, "sha256:")
+}
+
+// finish deletes the join token, once the workers no longer need it, and rebalances CoreDNS across the nodes if any
+// joined, since its Pods all start on the control plane (kubernetes.io/docs/tasks/administer-cluster/kubeadm/
+// adding-linux-nodes, checked 2026-12-06). Rebalancing is a nicety: if it fails, the log says so, and setup goes on.
+func (cp *controlPlane) finish(ctx context.Context, joined bool) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	if cp.conn == nil {
+		return
+	}
+	defer cp.conn.close()
+	if cp.join != nil {
+		id, _, _ := strings.Cut(cp.join.token, ".")
+		if err := cp.conn.change(ctx, "kubeadm token delete "+id, ""); err != nil {
+			cp.conn.log(runlog.Warning, fmt.Sprintf("Velrod couldn't delete the workers' join token, which expires in %s anyway: %s", joinTokenTTL, sentence(err)))
+		}
+	}
+	if !joined {
+		return
+	}
+	cp.conn.log(runlog.Info, "Rebalancing CoreDNS across the nodes, now that workers have joined.")
+	spread := kubectl + " -n kube-system rollout restart deployment coredns && " +
+		kubectl + " -n kube-system rollout status deployment coredns --timeout " + spreadTimeout.String()
+	if err := cp.conn.change(ctx, spread, ""); err != nil {
+		cp.conn.log(runlog.Warning, "CoreDNS didn't rebalance across the nodes, and keeps running where it was: "+sentence(err))
+	}
+}
+
+// joinCluster joins the node to the cluster with kubeadm join, and waits for it to be Ready. It returns what it
+// changed, including on failure.
+func joinCluster(ctx context.Context, r stageRun) ([]Change, error) {
+	s := &stageChanges{node: r.conn, suffix: ".velrod-" + r.runID.String()[:8]}
+	err := s.joinCluster(ctx, r.cluster, r.node, r.controlPlane)
+	return s.changes, err
+}
+
+func (s *stageChanges) joinCluster(ctx context.Context, c clusters.Cluster, n nodes.Node, cp *controlPlane) error {
+	socket := criSocket(c)
+	// The checks found no Kubernetes here before setup, so anything kubeadm left is from an earlier try of this stage
+	if left, err := s.existing(ctx, []string{kubeletConf, "/etc/kubernetes/pki/ca.crt"}); err != nil {
+		return err
+	} else if len(left) > 0 {
+		s.log(runlog.Info, "kubeadm join ran here on an earlier try that didn't finish, so Velrod resets the node and runs it again.")
+		if err := s.change(ctx, "kubeadm reset --force --cri-socket "+socket+" --cleanup-tmp-dir", ""); err != nil {
+			return err
+		}
+	}
+	version, err := s.kubeadmVersion(ctx)
+	if err != nil {
+		return err
+	}
+	join, err := cp.command(ctx)
+	if err != nil {
+		return err
+	}
+
+	change, err := s.baseline(ctx, ChangeJoin, socket, version)
+	if err != nil {
+		return err
+	}
+	change.Name = join.endpoint
+	s.changes = append(s.changes, change)
+	recorded := len(s.changes) - 1
+
+	config := joinConfig(n, socket, join)
+	s.log(runlog.Info, fmt.Sprintf("Joining the cluster at %s with kubeadm join, at Kubernetes %s, from this config:", join.endpoint, version))
+	for line := range strings.SplitSeq(strings.TrimRight(strings.Replace(config, join.token, "<withheld>", 1), "\n"), "\n") {
+		s.log(runlog.Info, "  "+line)
+	}
+	if err := s.change(ctx, "kubeadm join --config /dev/stdin", config); err != nil {
+		return err
+	}
+	s.changes[recorded].Partial = false
+
+	s.log(runlog.Info, fmt.Sprintf("Waiting for %s to be Ready on the Pod network.", n.Name))
+	if err := waitFor(ctx, networkTimeout, func() (string, error) { return s.nodeNotReady(ctx, n.Name) }); err != nil {
+		return fmt.Errorf("the node wasn't Ready in time after kubeadm join: %w; journalctl -u kubelet on it says why", err)
+	}
+	s.log(runlog.Info, fmt.Sprintf("%s is Ready.", n.Name))
+	return nil
+}
+
+// joinConfig is kubeadm join's config for the node, in kubeadm's v1beta4 API, with the token in it rather than on the
+// command line, which the log shows (kubernetes.io/docs/reference/config-api/kubeadm-config.v1beta4, checked
+// 2026-12-06).
+func joinConfig(n nodes.Node, socket string, join joinCommand) string {
+	var b strings.Builder
+	b.WriteString("apiVersion: kubeadm.k8s.io/v1beta4\nkind: JoinConfiguration\ndiscovery:\n  bootstrapToken:\n")
+	fmt.Fprintf(&b, "    apiServerEndpoint: %q\n    token: %q\n    caCertHashes:\n      - %q\n", join.endpoint, join.token, join.caCertHash)
+	fmt.Fprintf(&b, "nodeRegistration:\n  name: %q\n  criSocket: %q\n", n.Name, socket)
+	if n.InternalIP.IsValid() {
+		fmt.Fprintf(&b, "  kubeletExtraArgs:\n    - name: node-ip\n      value: %q\n", n.InternalIP)
+	}
+	return b.String()
+}
+
+// nodeNotReady says whether the node isn't Ready yet, as the API server reports it to the node's own kubelet.
+func (s *stageChanges) nodeNotReady(ctx context.Context, name string) (string, error) {
+	out, ok, err := s.read(ctx, "kubectl --kubeconfig "+kubeletConf+" --cache-dir /dev/null --request-timeout 10s get --raw "+shellQuote("/api/v1/nodes/"+name))
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "the API server doesn't answer the node", nil
+	}
+	var node podStatus
+	if err := json.Unmarshal([]byte(out), &node); err != nil {
+		return "", fmt.Errorf("couldn't read %s from the API server: %w", name, err)
+	}
+	if !node.ready() {
+		return name + " isn't Ready", nil
+	}
+	return "", nil
+}

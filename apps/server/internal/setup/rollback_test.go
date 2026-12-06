@@ -216,6 +216,8 @@ func TestUndone(t *testing.T) {
 		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3"}, "Reset the control plane with kubeadm reset, then removed what that leaves: " +
 			"iptables rules, images, network links and routing rules, CNI files, mounts and directories, and put back the kernel settings the cluster changed."},
 		{Change{Kind: ChangePodNetwork, Name: "Flannel", Value: "0.28.11"}, "Deleted Flannel from the cluster; resetting the control plane removes what it left on the node."},
+		{Change{Kind: ChangeJoin, Name: "10.0.0.1:6443", Value: "v1.37.3"}, "Reset the node with kubeadm reset, then removed what that leaves: iptables rules, " +
+			"images, network links and routing rules, CNI files, mounts and directories, and put back the kernel settings the cluster changed."},
 	} {
 		if got := c.change.Undone(); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.change, got, c.want)
@@ -313,7 +315,7 @@ func TestRollbackWorker(t *testing.T) {
 	for _, l := range lines {
 		log = append(log, string(l.Level)+" "+l.Message)
 	}
-	for _, line := range []string{"info Rolling setup back on cp-1 and worker-1.", "info Undoing 20 changes, newest first.", "info Released the hold on kubectl.",
+	for _, line := range []string{"info Rolling setup back on cp-1 and worker-1.", "info Undoing 21 changes, newest first.", "info Released the hold on kubectl.",
 		"success Rolled back: the node is as it was before setup.", "error Rollback failed on worker-1."} {
 		if !slices.Contains(log, line) {
 			t.Errorf("log lacks %q:\n%s", line, strings.Join(log, "\n"))

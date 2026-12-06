@@ -65,13 +65,22 @@ type fakeNode struct {
 	oneWay  map[string]bool
 	// helmValues are the --set flags Helm last rendered Cilium's chart with
 	helmValues string
+	// joinConfig is the config kubeadm join was last given, tokens the join tokens on a control plane, and spread
+	// whether CoreDNS was spread over the nodes
+	joinConfig string
+	tokens     []string
+	spread     bool
 }
+
+// The join command a fake control plane prints for a token it creates
+const fakeJoinCommand = "kubeadm join 10.0.0.1:6443 --token abcdef.0123456789abcdef --discovery-token-ca-cert-hash sha256:1a2b3c\n"
 
 // The manifest of Cilium's chart, as the fake's Helm renders it
 const fakeCiliumManifest = "kind: DaemonSet\nmetadata:\n  name: cilium\n"
 
 // The manifest of Flannel's release, as the fake serves it
-const fakeFlannelManifest = "kind: ConfigMap\ndata:\n  net-conf.json: |\n    {\n      \"Network\": \"10.244.0.0/16\",\n      \"Backend\": {\"Type\": \"vxlan\"}\n    }\n"
+const fakeFlannelManifest = "kind: ConfigMap\ndata:\n  net-conf.json: |\n    {\n      \"Network\": \"10.244.0.0/16\",\n      \"Backend\": {\"Type\": \"vxlan\"}\n    }\n" +
+	"---\nkind: DaemonSet\nspec:\n  template:\n    spec:\n      containers:\n      - args:\n        - --ip-masq\n        - --kube-subnet-mgr\n        command:\n        - /opt/bin/flanneld\n"
 
 type repoPackage struct {
 	version string
@@ -411,6 +420,23 @@ func (m *fakeNode) read(c string) remote.Output {
 			return ok(`{"items":[{` + conditions(dns) + `},{` + conditions(dns) + `}]}`)
 		}
 		return remote.Output{ExitCode: 1, Stdout: []byte("not found: " + c)}
+	case c == `kubeadm token list -o jsonpath='{.token}{"\n"}'`:
+		var out strings.Builder
+		for _, id := range m.tokens {
+			out.WriteString(id + ".0123456789abcdef\n")
+		}
+		return ok(out.String())
+	case c == "kubeadm token create --ttl 1h --description 'Velrod joins the workers with it' --print-join-command":
+		if _, up := m.files[adminConf]; !up {
+			return failed
+		}
+		m.tokens = append(m.tokens, "abcdef")
+		return ok(fakeJoinCommand)
+	case strings.HasPrefix(c, "kubectl --kubeconfig "+kubeletConf+" --cache-dir /dev/null --request-timeout 10s get --raw "):
+		if m.joinConfig == "" || !m.active["kubelet"] {
+			return failed
+		}
+		return ok(`{"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
 	case c == "ip -4 rule", c == "ip -6 rule":
 		return ok(strings.Join(m.ipRules[strings.Fields(c)[1]], "\n") + "\n")
 	case helmRe.MatchString(c):
@@ -613,11 +639,32 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 				m.images = append(m.images, image)
 			}
 		}
+	case c == "kubeadm join --config /dev/stdin":
+		if _, there := m.files[kubeletConf]; there {
+			return remote.Output{Stdout: []byte("[ERROR FileAvailable--etc-kubernetes-kubelet.conf]: /etc/kubernetes/kubelet.conf already exists\n"), ExitCode: 1}
+		}
+		// The kubelet starts with the cluster's credentials, and kube-proxy with its rules and settings
+		m.joinConfig = stdin
+		m.files[kubeletConf], m.files["/etc/kubernetes/pki/ca.crt"], m.files["/var/lib/kubelet/config.yaml"] = "kubeadm", "kubeadm", "kubeadm"
+		m.dirs["/var/log/pods"], m.dirs["/var/lib/cni"] = true, true
+		m.active["kubelet"], m.active["kubepods.slice"] = true, true
+		m.sysctl["kernel.panic"], m.sysctl["vm.overcommit_memory"], m.sysctl["net.ipv4.conf.all.route_localnet"] = "10", "1", "1"
+		m.rules = append(m.rules, ":KUBE-SERVICES - [0:0]")
+		m.images = append(m.images, "sha256:proxy", "sha256:pause")
+		m.links = append(m.links, "flannel.1")
+		return remote.Output{Stdout: []byte("This node has joined the cluster:\n")}
+	case strings.HasPrefix(c, "kubeadm token delete "):
+		ids := strings.Fields(strings.TrimPrefix(c, "kubeadm token delete "))
+		m.tokens = slices.DeleteFunc(m.tokens, func(t string) bool { return slices.Contains(ids, t) })
+	case strings.HasPrefix(c, kubectl+" -n kube-system rollout restart deployment coredns && "):
+		m.spread = true
 	case c == "kubeadm init --config /dev/stdin --skip-token-print":
 		if _, there := m.files[adminConf]; there {
 			return remote.Output{Stdout: []byte("[ERROR FileAvailable--etc-kubernetes-admin.conf]: /etc/kubernetes/admin.conf already exists\n"), ExitCode: 1}
 		}
 		m.kubeadmConfig = stdin
+		// It makes a join token of its own, good for a day
+		m.tokens = append(m.tokens, "initok")
 		for _, f := range kubeadmFiles {
 			m.files[f] = "kubeadm"
 		}
@@ -668,7 +715,7 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		m.links = append(m.links, "flannel.1", "cni0", "veth91db92b3", "veth1e225f63")
 		m.rules = append(m.rules, ":FLANNEL-FWD - [0:0]", "-A FORWARD -m comment --comment \"flanneld forward\" -j FLANNEL-FWD")
 		m.images = append(m.images, "sha256:flannel", "sha256:flannel-cni-plugin")
-	case c == kubectl+" delete --ignore-not-found --wait --timeout 2m -f -":
+	case c == kubectl+" delete --ignore-not-found --wait=false -f -":
 		if stdin == m.applied {
 			m.applied = ""
 		}
@@ -1074,6 +1121,8 @@ func TestChangeSummaries(t *testing.T) {
 			"Started containerd for the first time, which made /var/lib/containerd and /run/containerd for its data."},
 		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3"}, "Created the cluster's control plane with kubeadm init, at Kubernetes v1.37.3."},
 		{Change{Kind: ChangePodNetwork, Name: "Flannel", Value: "0.28.11"}, "Installed Flannel 0.28.11 as the cluster's Pod network."},
+		{Change{Kind: ChangeJoin, Name: "10.0.0.1:6443", Value: "v1.37.3"}, "Joined the cluster at 10.0.0.1:6443 with kubeadm join, at Kubernetes v1.37.3."},
+		{Change{Kind: ChangeJoin, Name: "10.0.0.1:6443", Value: "v1.37.3", Partial: true}, "Began joining the cluster at 10.0.0.1:6443, at Kubernetes v1.37.3, and stopped part way."},
 		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3", Partial: true}, "Began creating the cluster's control plane, at Kubernetes v1.37.3, and stopped part way."},
 	} {
 		if got := c.change.Summary(); got != c.want {

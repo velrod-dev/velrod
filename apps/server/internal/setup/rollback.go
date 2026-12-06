@@ -407,8 +407,8 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 		return u.change(ctx, "rmdir "+shellQuote(c.Path), "")
 	case ChangeRuntimeData:
 		return u.removeRuntimeData(ctx, c)
-	case ChangeControlPlane:
-		return u.resetControlPlane(ctx, c)
+	case ChangeControlPlane, ChangeJoin:
+		return u.resetNode(ctx, c)
 	case ChangePodNetwork:
 		// The cluster's data goes when the control plane is reset next, so while the API server doesn't answer, so be it
 		if _, up, err := u.read(ctx, kubectl+" get --raw /readyz"); err != nil || !up {
@@ -417,7 +417,9 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 			}
 			return err
 		}
-		return u.change(ctx, kubectl+" delete --ignore-not-found --wait --timeout 2m -f -", c.Manifest)
+		// Without waiting: the workers roll back at the same time, and a Pod on one whose kubelet is reset would never
+		// say it stopped, and the reset next clears the cluster's data anyway
+		return u.change(ctx, kubectl+" delete --ignore-not-found --wait=false -f -", c.Manifest)
 	}
 	return fmt.Errorf("Velrod doesn't know how to undo a change of kind %q", batch[0].change.Kind)
 }
@@ -466,12 +468,12 @@ func (u *undoer) removeRuntimeData(ctx context.Context, c Change) error {
 	return u.change(ctx, "rm -rf "+quoteAll(c.Files), "")
 }
 
-// resetControlPlane undoes kubeadm init with kubeadm reset, then cleans up what reset leaves, as its docs say
+// resetNode undoes kubeadm init or join with kubeadm reset, then cleans up what reset leaves, as its docs say
 // (kubernetes.io/docs/reference/setup-tools/kubeadm/kubeadm-reset, checked 2026-12-05): the iptables rules kube-proxy,
 // the kubelet and the Pod network added, the kernel settings they changed, the images the cluster pulled, the Pod
 // network's CNI files, links and routing rules, what they made and mounted, and the kubelet's slices for Pods. The Pods
 // are gone by then, so nothing needs their network any more.
-func (u *undoer) resetControlPlane(ctx context.Context, c Change) error {
+func (u *undoer) resetNode(ctx context.Context, c Change) error {
 	if err := u.change(ctx, "kubeadm reset --force --cri-socket "+c.Path+" --cleanup-tmp-dir", ""); err != nil {
 		return err
 	}
@@ -736,6 +738,9 @@ func (c Change) Undone() string {
 			"CNI files, mounts and directories, and put back the kernel settings the cluster changed."
 	case ChangePodNetwork:
 		return fmt.Sprintf("Deleted %s from the cluster; resetting the control plane removes what it left on the node.", c.Name)
+	case ChangeJoin:
+		return "Reset the node with kubeadm reset, then removed what that leaves: iptables rules, images, network links and routing rules, " +
+			"CNI files, mounts and directories, and put back the kernel settings the cluster changed."
 	}
 	return string(c.Kind)
 }

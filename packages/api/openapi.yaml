@@ -1125,9 +1125,10 @@ components:
             A file created or replaced, a package installed, upgraded, removed or held at its
             version, a project's release installed from GitHub, a service turned on at boot, a
             directory made, the directories a runtime made for its data as it first started, the
-            cluster's control plane created with kubeadm init, or its Pod network installed.
-          enum: [file, package, package-removed, package-held, release, service, directory, runtime-data, control-plane, pod-network]
-          x-enum-varnames: [File, Package, PackageRemoved, PackageHeld, Release, Service, Directory, RuntimeData, SetupChangeKindControlPlane, PodNetwork]
+            cluster's control plane created with kubeadm init, its Pod network installed, or a
+            worker joined to it with kubeadm join.
+          enum: [file, package, package-removed, package-held, release, service, directory, runtime-data, control-plane, pod-network, join]
+          x-enum-varnames: [File, Package, PackageRemoved, PackageHeld, Release, Service, Directory, RuntimeData, SetupChangeKindControlPlane, PodNetwork, Join]
         summary:
           type: string
           description: What the change did, in a sentence.

@@ -133,6 +133,10 @@ func TestCreateControlPlane(t *testing.T) {
 	if m.notReady != 0 {
 		t.Errorf("it stopped waiting with the Pods not ready %d more times", m.notReady)
 	}
+	// kubeadm init's join token goes, by its ID, so its secret stays out of the log
+	if len(m.tokens) != 0 || !slices.Contains(m.changed, "kubeadm token delete initok") {
+		t.Errorf("tokens %q, ran %q", m.tokens, m.changed)
+	}
 }
 
 func TestCreateControlPlaneAfterAnEarlierTry(t *testing.T) {

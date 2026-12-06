@@ -39,15 +39,16 @@ const (
 	StagePackages     = "packages"
 	StageControlPlane = "control-plane"
 	StagePodNetwork   = "pod-network"
+	StageJoin         = "join"
 )
 
-var stageTitles = map[string]string{StagePackages: "Packages", StageControlPlane: "Control plane", StagePodNetwork: "Pod network"}
+var stageTitles = map[string]string{StagePackages: "Packages", StageControlPlane: "Control plane", StagePodNetwork: "Pod network", StageJoin: "Join"}
 
-// stages is every stage a node goes through, in order, by its role: only the control plane creates the cluster and
-// installs its Pod network.
+// stages is every stage a node goes through, in order, by its role: the control plane creates the cluster and installs
+// its Pod network, and the workers join it once it has.
 var stages = map[nodes.Role][]string{
 	nodes.RoleControlPlane: {StagePackages, StageControlPlane, StagePodNetwork},
-	nodes.RoleWorker:       {StagePackages},
+	nodes.RoleWorker:       {StagePackages, StageJoin},
 }
 
 // Run is one pass of setup over a cluster's nodes.
@@ -141,6 +142,9 @@ const (
 	// ChangeControlPlane created the cluster's control plane, at Kubernetes version Value, with kubeadm init; undoing it
 	// resets the node with kubeadm reset, and cleans up what that leaves
 	ChangeControlPlane ChangeKind = "control-plane"
+	// ChangeJoin joined the node to the cluster whose API server is at Name, at Kubernetes version Value, with kubeadm
+	// join; undoing it resets the node, as undoing a control plane does
+	ChangeJoin ChangeKind = "join"
 	// ChangePodNetwork installed Name's release Value as the cluster's Pod network, applying Manifest; undoing it deletes
 	// that from the cluster, and undoing the control plane after it removes what the network left on the node
 	ChangePodNetwork ChangeKind = "pod-network"
@@ -186,6 +190,11 @@ func (c Change) Summary() string {
 		return fmt.Sprintf("Created the cluster's control plane with kubeadm init, at Kubernetes %s.", c.Value)
 	case ChangePodNetwork:
 		return fmt.Sprintf("Installed %s %s as the cluster's Pod network.", c.Name, c.Value)
+	case ChangeJoin:
+		if c.Partial {
+			return fmt.Sprintf("Began joining the cluster at %s, at Kubernetes %s, and stopped part way.", c.Name, c.Value)
+		}
+		return fmt.Sprintf("Joined the cluster at %s with kubeadm join, at Kubernetes %s.", c.Name, c.Value)
 	}
 	return string(c.Kind)
 }

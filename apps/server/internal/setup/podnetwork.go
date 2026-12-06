@@ -18,8 +18,11 @@ const (
 	// Flannel's project, whose releases each carry the manifest its README applies
 	// (github.com/flannel-io/flannel, checked 2026-12-06)
 	flannelRepo = "flannel-io/flannel"
-	// The Pod network in the manifest's net-conf.json, which the cluster's replaces, as the README says to
-	flannelNetwork = `"Network": "10.244.0.0/16"`
+	// The Pod network in the manifest's net-conf.json, which the cluster's replaces, as the README says to, and the last
+	// of flanneld's arguments, after which one more picks its interface
+	// (github.com/flannel-io/flannel/blob/master/Documentation/configuration.md, checked 2026-12-06)
+	flannelNetwork       = `"Network": "10.244.0.0/16"`
+	flannelSubnetManager = "        - --kube-subnet-mgr"
 
 	// Cilium's project, whose latest release names the version of its chart in its Helm repository, and Helm's, whose
 	// releases come from get.helm.sh with their SHA-256 sums (docs.cilium.io/en/stable/installation/k8s-install-helm,
@@ -65,9 +68,27 @@ func (s *stageChanges) installFlannel(ctx context.Context, c clusters.Cluster, n
 	}
 	network := fmt.Sprintf(`"Network": %q`, c.PodNetworkCIDR.String())
 	manifest = strings.Replace(manifest, flannelNetwork, network, 1)
+	// Flannel talks between nodes from the interface of their default route, unless told another: with the control
+	// plane on an internal IP, each node uses the interface it reaches that through
+	if cp := controlPlaneOf(c); cp.InternalIP.IsValid() {
+		if strings.Count(manifest, flannelSubnetManager) != 1 {
+			return fmt.Errorf("couldn't find where Flannel %s's manifest starts flanneld, in %s", version, url)
+		}
+		manifest = strings.Replace(manifest, flannelSubnetManager, flannelSubnetManager+"\n        - --iface-can-reach="+cp.InternalIP.String(), 1)
+	}
 
 	s.log(runlog.Info, fmt.Sprintf("Installing Flannel %s, its latest release, from its manifest, with the cluster's Pod network: %s.", version, network))
 	return s.applyPodNetwork(ctx, n, Change{Kind: ChangePodNetwork, Name: "Flannel", Value: version, Manifest: manifest}, "kubectl -n kube-flannel logs ds/kube-flannel-ds")
+}
+
+// controlPlaneOf is the cluster's control plane, which it lists first.
+func controlPlaneOf(c clusters.Cluster) nodes.Node {
+	for _, n := range c.Nodes {
+		if n.Role == nodes.RoleControlPlane {
+			return n
+		}
+	}
+	return nodes.Node{}
 }
 
 // applyPodNetwork applies the Pod network's manifest, recording it first so whatever it applies is deleted with it,
@@ -101,13 +122,9 @@ func (s *stageChanges) installCilium(ctx context.Context, c clusters.Cluster, n 
 	if err != nil {
 		return err
 	}
-	out, _, err := s.read(ctx, "kubeadm version -o short")
+	kubernetes, err := s.kubeadmVersion(ctx)
 	if err != nil {
 		return err
-	}
-	kubernetes := versionIn(out)
-	if kubernetes == "nothing" {
-		return fmt.Errorf("kubeadm didn't say its version: %q", strings.TrimSpace(out))
 	}
 
 	// Helm goes in a directory named for the run, removed however the stage ends, with its cache and config in it

@@ -1,0 +1,171 @@
+package setup
+
+import (
+	"context"
+	"net/netip"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+)
+
+var testWorker = nodes.Node{Role: nodes.RoleWorker, Name: "worker-1", Address: "w1.example.com", SSHPort: 22, SSHUser: "ops"}
+
+// readyControlPlane is a control plane whose stages are done, on m.
+func readyControlPlane(t *testing.T, m *fakeNode) *controlPlane {
+	t.Helper()
+	withControlPlane(t, m)
+	cp := newControlPlane(testControlPlane, func(context.Context) (*node, error) {
+		return &node{s: m, sudo: true, log: func(runlog.Level, string) {}}, nil
+	})
+	cp.done(true)
+	return cp
+}
+
+func joinOn(t *testing.T, m *fakeNode, cp *controlPlane) ([]Change, error, []string) {
+	t.Helper()
+	var log []string
+	conn := &node{s: m, sudo: true, log: func(l runlog.Level, msg string) { log = append(log, string(l)+" "+msg) }}
+	changes, err := joinCluster(t.Context(), stageRun{conn: conn, cluster: testCluster, node: testWorker, runID: uuid.MustParse("01a24117-0000-7000-8000-000000000000"), controlPlane: cp})
+	return changes, err, log
+}
+
+func TestParseJoinCommand(t *testing.T) {
+	if got, ok := parseJoinCommand(fakeJoinCommand); !ok || got != (joinCommand{"10.0.0.1:6443", "abcdef.0123456789abcdef", "sha256:1a2b3c"}) {
+		t.Errorf("parseJoinCommand = %+v, %v", got, ok)
+	}
+	// Without the CA's hash, a node couldn't be sure of the control plane it joins
+	if _, ok := parseJoinCommand("kubeadm join 10.0.0.1:6443 --token abcdef.0123456789abcdef\n"); ok {
+		t.Error("a join command without the CA's hash parsed")
+	}
+}
+
+func TestJoinConfig(t *testing.T) {
+	join := joinCommand{"10.0.0.1:6443", "abcdef.0123456789abcdef", "sha256:1a2b3c"}
+	want := `apiVersion: kubeadm.k8s.io/v1beta4
+kind: JoinConfiguration
+discovery:
+  bootstrapToken:
+    apiServerEndpoint: "10.0.0.1:6443"
+    token: "abcdef.0123456789abcdef"
+    caCertHashes:
+      - "sha256:1a2b3c"
+nodeRegistration:
+  name: "worker-1"
+  criSocket: "unix:///var/run/containerd/containerd.sock"
+`
+	if got := joinConfig(testWorker, containerdSocket, join); got != want {
+		t.Errorf("config:\n%s\nwant:\n%s", got, want)
+	}
+	n := testWorker
+	n.InternalIP = netip.MustParseAddr("192.168.77.2")
+	want += "  kubeletExtraArgs:\n    - name: node-ip\n      value: \"192.168.77.2\"\n"
+	if got := joinConfig(n, containerdSocket, join); got != want {
+		t.Errorf("config:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestJoinCluster(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	machine := newFakeNode()
+	cp := readyControlPlane(t, machine)
+	m := newFakeNode()
+	setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+	changes, err, log := joinOn(t, m, cp)
+	if err != nil {
+		t.Fatalf("joinCluster: %v\n%s", err, strings.Join(log, "\n"))
+	}
+	if len(changes) != 1 || changes[0].Kind != ChangeJoin || changes[0].Name != "10.0.0.1:6443" || changes[0].Value != "v1.37.3" || changes[0].Partial ||
+		changes[0].Links == nil || changes[0].Settings["kernel.panic"] != "0" {
+		t.Errorf("changes = %+v", changes)
+	}
+	if m.joinConfig != joinConfig(testWorker, containerdSocket, joinCommand{"10.0.0.1:6443", "abcdef.0123456789abcdef", "sha256:1a2b3c"}) {
+		t.Errorf("kubeadm join got:\n%s", m.joinConfig)
+	}
+	// The token stays out of the log
+	if !slices.Contains(log, `info       token: "<withheld>"`) || slices.ContainsFunc(log, func(l string) bool { return strings.Contains(l, "0123456789abcdef") }) {
+		t.Errorf("log:\n%s", strings.Join(log, "\n"))
+	}
+	// Once the workers have joined, the token goes, and CoreDNS spreads over them
+	if !slices.Equal(machine.tokens, []string{"abcdef"}) {
+		t.Errorf("tokens on the control plane: %q", machine.tokens)
+	}
+	cp.finish(t.Context(), true)
+	if len(machine.tokens) != 0 || !machine.spread {
+		t.Errorf("after finish: tokens %q, CoreDNS spread %v", machine.tokens, machine.spread)
+	}
+}
+
+func TestJoinClusterAfterAnEarlierTry(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	cp := readyControlPlane(t, newFakeNode())
+	m := newFakeNode()
+	setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+	if _, err, _ := joinOn(t, m, cp); err != nil {
+		t.Fatal(err)
+	}
+	// The worker stopped before it recorded the stage done, so it runs again: kubeadm's leftovers go first
+	m.changed = nil
+	if _, err, log := joinOn(t, m, cp); err != nil || !strings.HasPrefix(m.changed[0], "kubeadm reset --force") {
+		t.Errorf("err = %v, ran %q\n%s", err, m.changed, strings.Join(log, "\n"))
+	}
+}
+
+func TestControlPlaneWait(t *testing.T) {
+	cp := newControlPlane(testControlPlane, nil)
+	cp.done(false)
+	if err := cp.wait(t.Context()); err == nil || err.Error() != "the control plane, cp-1, isn't set up, so this node can't join the cluster" {
+		t.Errorf("err = %v", err)
+	}
+	// A worker waiting when the run stops gives up
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := newControlPlane(testControlPlane, nil).wait(ctx); err != context.Canceled {
+		t.Errorf("err = %v", err)
+	}
+	// With no worker joining, nothing logged in to the control plane, and finishing leaves it be
+	newControlPlane(testControlPlane, nil).finish(t.Context(), false)
+}
+
+func TestRollBackTheWorker(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	cp := readyControlPlane(t, newFakeNode())
+	m := newFakeNode()
+	before := snap(m)
+	packages := setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+	join, err, _ := joinOn(t, m, cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if log, err := rollBackOn(t, m, slices.Concat(packages, join)); err != nil {
+		t.Fatalf("rollback: %v\n%s", err, strings.Join(log, "\n"))
+	}
+	if got := snap(m); !reflect.DeepEqual(got, before) {
+		t.Errorf("after the rollback:\n%+v\nwant, as before setup:\n%+v", got, before)
+	}
+}
+
+func TestInstallFlannelOnAnInternalNetwork(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	m := newFakeNode()
+	withControlPlane(t, m)
+	// The control plane on its internal IP, which every node reaches through the interface Flannel should use
+	c := testCluster
+	c.CNI = clusters.CNIFlannel
+	n := testControlPlane
+	n.InternalIP = netip.MustParseAddr("192.168.77.1")
+	c.Nodes = []nodes.Node{n, testWorker}
+	if _, err, log := installPodNetworkOn(t, m, c); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(log, "\n"))
+	}
+	if !strings.Contains(m.applied, "        - --kube-subnet-mgr\n        - --iface-can-reach=192.168.77.1\n") {
+		t.Errorf("applied:\n%s", m.applied)
+	}
+}

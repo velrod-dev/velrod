@@ -122,7 +122,7 @@ func TestRollBackThePodNetwork(t *testing.T) {
 	}
 	reset := slices.IndexFunc(log, func(l string) bool { return strings.Contains(l, "# kubeadm reset") })
 	links := slices.IndexFunc(log, func(l string) bool { return strings.Contains(l, "ip link delete") })
-	if reset < 0 || links < reset || !slices.Contains(log, "info # "+kubectl+" delete --ignore-not-found --wait --timeout 2m -f -") {
+	if reset < 0 || links < reset || !slices.Contains(log, "info # "+kubectl+" delete --ignore-not-found --wait=false -f -") {
 		t.Errorf("log:\n%s", strings.Join(log, "\n"))
 	}
 }

@@ -81,41 +81,16 @@ func (s *stageChanges) createControlPlane(ctx context.Context, c clusters.Cluste
 	}
 
 	// The version the Packages stage installed, rather than the latest kubeadm would look up
-	out, _, err := s.read(ctx, "kubeadm version -o short")
+	version, err := s.kubeadmVersion(ctx)
 	if err != nil {
 		return err
-	}
-	version := versionIn(out)
-	if version == "nothing" {
-		return fmt.Errorf("kubeadm didn't say its version: %q", strings.TrimSpace(out))
 	}
 	config := kubeadmConfig(c, n, socket, version)
 
-	// What reset leaves, as it is before kubeadm runs, recorded first so whatever kubeadm gets through is undone
-	change := Change{Kind: ChangeControlPlane, Path: socket, Value: version, Partial: true}
-	if change.Settings, err = s.settings(ctx); err != nil {
-		return err
-	}
-	if change.Images, err = s.images(ctx, socket); err != nil {
-		return err
-	}
-	if change.Links, err = s.virtualLinks(ctx); err != nil {
-		return err
-	}
-	if change.CNI, err = s.cniFiles(ctx); err != nil {
-		return err
-	}
-	if change.Rules, err = s.routingRules(ctx); err != nil {
-		return err
-	}
-	existing, err := s.existing(ctx, controlPlanePaths)
+	// Recorded first, so whatever kubeadm gets through is undone
+	change, err := s.baseline(ctx, ChangeControlPlane, socket, version)
 	if err != nil {
 		return err
-	}
-	for _, p := range controlPlanePaths {
-		if !slices.Contains(existing, p) {
-			change.Files = append(change.Files, p)
-		}
 	}
 	s.changes = append(s.changes, change)
 	recorded := len(s.changes) - 1
@@ -133,7 +108,78 @@ func (s *stageChanges) createControlPlane(ctx context.Context, c clusters.Cluste
 		return err
 	}
 	s.changes[recorded].Partial = false
-	return s.waitForControlPlane(ctx, n.Name)
+	if err := s.waitForControlPlane(ctx, n.Name); err != nil {
+		return err
+	}
+	return s.deleteJoinTokens(ctx)
+}
+
+// deleteJoinTokens deletes the join token kubeadm init makes, which would let anyone holding it join a node for a day:
+// Velrod makes one for the workers when they join, and deletes that too.
+func (s *stageChanges) deleteJoinTokens(ctx context.Context) error {
+	out, ok, err := s.read(ctx, `kubeadm token list -o jsonpath='{.token}{"\n"}'`)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("couldn't list the cluster's join tokens")
+	}
+	// A token is its ID, then its secret; the ID alone deletes it, and keeps the secret out of the log
+	var ids []string
+	for token := range strings.FieldsSeq(out) {
+		id, _, _ := strings.Cut(token, ".")
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	s.log(runlog.Info, "Deleting the join token kubeadm init made: Velrod makes one for the workers when they join.")
+	return s.change(ctx, "kubeadm token delete "+strings.Join(ids, " "), "")
+}
+
+// kubeadmVersion is the version of the kubeadm on the node, like v1.37.3.
+func (n *node) kubeadmVersion(ctx context.Context) (string, error) {
+	out, _, err := n.read(ctx, "kubeadm version -o short")
+	if err != nil {
+		return "", err
+	}
+	if version := versionIn(out); version != "nothing" {
+		return version, nil
+	}
+	return "", fmt.Errorf("kubeadm didn't say its version: %q", strings.TrimSpace(out))
+}
+
+// baseline is the change kubeadm init or join is about to make, at version, on the runtime at socket. It records what
+// kubeadm reset leaves on the node, as it is before kubeadm runs, which undoing the change puts back: the kernel
+// settings, images, virtual links, CNI files and routing rules, and which of the paths the cluster makes aren't there.
+func (s *stageChanges) baseline(ctx context.Context, kind ChangeKind, socket, version string) (Change, error) {
+	change := Change{Kind: kind, Path: socket, Value: version, Partial: true}
+	var err error
+	if change.Settings, err = s.settings(ctx); err != nil {
+		return Change{}, err
+	}
+	if change.Images, err = s.images(ctx, socket); err != nil {
+		return Change{}, err
+	}
+	if change.Links, err = s.virtualLinks(ctx); err != nil {
+		return Change{}, err
+	}
+	if change.CNI, err = s.cniFiles(ctx); err != nil {
+		return Change{}, err
+	}
+	if change.Rules, err = s.routingRules(ctx); err != nil {
+		return Change{}, err
+	}
+	existing, err := s.existing(ctx, controlPlanePaths)
+	if err != nil {
+		return Change{}, err
+	}
+	for _, p := range controlPlanePaths {
+		if !slices.Contains(existing, p) {
+			change.Files = append(change.Files, p)
+		}
+	}
+	return change, nil
 }
 
 func criSocket(c clusters.Cluster) string {

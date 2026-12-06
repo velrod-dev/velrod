@@ -28,15 +28,26 @@ import { SetupStatus } from '@/components/setup-status'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useRunLog, type LogConnection, type RunStatus } from '@/hooks/use-run-log'
+import { useSearchWriter } from '@/hooks/use-search-writer'
 import { cniLabels, nodeSummary, plural, runtimeLabels } from '@/lib/clusters'
+import { isSearchValue, searchValue, type SearchValue } from '@/lib/form-search'
 import { duration, finishedFormat, nameList } from '@/lib/format'
 import { downloadText, formatOffset, logsAsText, matchesFilter, type LogRow } from '@/lib/logs'
 import { isFinished, issuesByNode, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
 import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestSetupQuery } from '@/lib/setups'
 
+const logViews = ['checks', 'setup', 'rollback'] as const
+type LogView = (typeof logViews)[number]
+
 export const Route = createFileRoute('/clusters/$clusterId')({
   staticData: { fill: true },
+  // The log the person picked, what they filter it by, and whether its lines wrap
+  validateSearch: (search: Record<string, unknown>): { log?: LogView; filter?: SearchValue; wrap?: false } => ({
+    log: logViews.find((view) => view === search.log),
+    filter: isSearchValue(search.filter) ? search.filter : undefined,
+    wrap: search.wrap === false ? false : undefined,
+  }),
   loader: async ({ context: { queryClient }, params: { clusterId } }) => {
     const [res] = await Promise.all([
       queryClient.query(getGetClusterSuspenseQueryOptions(clusterId)).catch((err: unknown) => {
@@ -204,7 +215,6 @@ function displayStatus(fetched: RunStatus, streamed: RunStatus | undefined): Run
   return isFinished(streamed) ? 'running' : streamed
 }
 
-type LogView = 'checks' | 'setup' | 'rollback'
 type Step = 'checks' | 'setup'
 
 // The latest check and setup, each with its row, and the log of whichever the person follows
@@ -276,9 +286,17 @@ function Runs({
   ]
   const latest = times.reduce((a, b) => (b[1] && Date.parse(b[1]) > Date.parse(a[1]!) ? b : a))[0]
   const runs = `${run.id}/${setup?.id ?? ''}/${rollback?.id ?? ''}`
-  const [picked, setPicked] = useState<{ view: LogView; runs: string }>()
-  const view = picked?.runs === runs ? picked.view : latest
   const views: LogView[] = [...(rollback ? (['rollback'] as const) : []), ...(setup ? (['setup'] as const) : []), 'checks']
+  // A log picked before a reload holds for the runs there are when the page opens
+  const { log } = Route.useSearch()
+  const write = useSearchWriter()
+  const [picked, setPicked] = useState(() => (log ? { view: log, runs } : undefined))
+  const pick = picked?.runs === runs && views.includes(picked.view) ? picked.view : undefined
+  const view = pick ?? latest
+  // The URL forgets a pick that has lapsed, as the page does
+  useEffect(() => {
+    if (log && !pick) write((search) => ({ ...search, log: undefined }))
+  }, [log, pick, write])
 
   // The latest step's row is open and the other folded, as is a setup not yet started; what the person opens or folds
   // holds until the step changes. A rollback belongs to the row of the step it rolls back.
@@ -354,7 +372,18 @@ function Runs({
         label={following.label}
         what={following.what}
         fileName={`${cluster.name}-${{ setup: 'setup', rollback: 'setup-rollback' }[following.what] ?? 'node-checks'}-${following.id.slice(0, 8)}.log`}
-        view={views.length > 1 ? { current: view, options: views, onChange: (v) => setPicked({ view: v, runs }) } : undefined}
+        view={
+          views.length > 1
+            ? {
+                current: view,
+                options: views,
+                onChange: (v) => {
+                  setPicked({ view: v, runs })
+                  write((search) => ({ ...search, log: v }))
+                },
+              }
+            : undefined
+        }
       />
     </>
   )
@@ -570,8 +599,10 @@ function LogPanel({
   fileName: string
   view?: { current: LogView; options: LogView[]; onChange: (view: LogView) => void }
 }) {
-  const [query, setQuery] = useState('')
-  const [wrap, setWrap] = useState(true)
+  const search = Route.useSearch()
+  const write = useSearchWriter()
+  const [query, setQuery] = useState(String(search.filter ?? ''))
+  const [wrap, setWrap] = useState(search.wrap ?? true)
   const names = new Map(cluster.nodes.map((n) => [n.id, n.name]))
   const rows: LogRow[] = lines.map((l) => ({
     id: l.id,
@@ -620,7 +651,11 @@ function LogPanel({
           <Input
             type="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              const filter = e.target.value
+              setQuery(filter)
+              write((prev) => ({ ...prev, filter: filter ? searchValue(filter) : undefined }))
+            }}
             aria-label="Filter the log"
             placeholder="Filter by a node or any text"
             autoComplete="off"
@@ -650,7 +685,10 @@ function LogPanel({
         sourceChars={Math.max(0, ...rows.map((r) => r.source?.length ?? 0))}
         highlight={query}
         wrap={wrap}
-        onWrapChange={setWrap}
+        onWrapChange={(next) => {
+          setWrap(next)
+          write((prev) => ({ ...prev, wrap: next ? undefined : false }))
+        }}
         empty={empty}
       />
     </section>

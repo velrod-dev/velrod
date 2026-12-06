@@ -34,12 +34,15 @@ import { useFieldValidity } from '@/hooks/use-field-validity'
 import { useServerErrors } from '@/hooks/use-server-errors'
 import { useSteps } from '@/hooks/use-steps'
 import { cniLabels, nextWorkerName, nodeSummary, runtimeLabels } from '@/lib/clusters'
+import { formSearch } from '@/lib/form-search'
 import { nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 
 export const Route = createFileRoute('/nodes/new')({
   staticData: { title: 'Add node' },
   head: () => ({ meta: [{ title: 'Add node | Velrod' }] }),
+  // What the person has entered so far, by control name
+  validateSearch: formSearch,
   // The key is created once when the API first starts, so it never goes stale
   loader: ({ context }) =>
     Promise.all([
@@ -122,7 +125,7 @@ function AddNodeForm({ clusters }: { clusters: Cluster[] }) {
   useFieldValidity(rootRef, announcerRef)
   const serverErrors = useServerErrors(labels)
   const [formErrors, setFormErrors] = useState<string[]>([])
-  const { snapshot, values, show, openFirstInvalid, step, stepOf, stepperProps } = useSteps(steps)
+  const { snapshot, values, show, openFirstInvalid, step, stepOf, stepperProps } = useSteps(steps, Route.useSearch())
   // What the steps held when the current one opened, so the node step and the review show the cluster chosen
   const draft = snapshot ? toNewNode(snapshot) : undefined
   const cluster = clusters.find((c) => c.id === draft?.clusterId)
@@ -144,7 +147,8 @@ function AddNodeForm({ clusters }: { clusters: Cluster[] }) {
             ),
           )
           const added = res.status === 201 ? res.data.name : undefined
-          await navigate({ to: '/nodes', search: { added } })
+          // In the form's place, so going back doesn't reopen it filled in
+          await navigate({ to: '/nodes', search: { added }, replace: true })
           // The submit button is gone, so start the new page from its title
           document.getElementById(MAIN_CONTENT_ID)?.focus()
         },

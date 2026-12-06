@@ -84,6 +84,7 @@ export function Step({
   formRef,
   headingRef,
   onSubmit,
+  onChange,
   onBack,
   next,
   cancelTo,
@@ -96,6 +97,8 @@ export function Step({
   formRef: (el: HTMLFormElement | null) => void
   headingRef: (el: HTMLHeadingElement | null) => void
   onSubmit: (e: FormEvent<HTMLFormElement>) => void
+  // Any control in the step changed
+  onChange: () => void
   onBack?: () => void
   next?: string
   // Where Cancel on the first step leads
@@ -111,6 +114,7 @@ export function Step({
       hidden={hidden}
       aria-labelledby={`step-${id}-heading`}
       onSubmit={onSubmit}
+      onChange={onChange}
       className="flex flex-col gap-5"
     >
       {/* Shown in the progress list; here for screen readers, to name the form and take focus as the step opens */}

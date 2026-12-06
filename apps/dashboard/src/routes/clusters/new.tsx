@@ -27,12 +27,15 @@ import { useFieldValidity } from '@/hooks/use-field-validity'
 import { useServerErrors } from '@/hooks/use-server-errors'
 import { useSteps } from '@/hooks/use-steps'
 import { cniLabels, nextWorkerName, runtimeLabels } from '@/lib/clusters'
+import { formSearch, type FormSearch } from '@/lib/form-search'
 import { identifierInput, nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 
 export const Route = createFileRoute('/clusters/new')({
   staticData: { title: 'Create cluster' },
   head: () => ({ meta: [{ title: 'Create cluster | Velrod' }] }),
+  // What the person has entered so far, by control name
+  validateSearch: formSearch,
   // The key is created once when the API first starts, so it never goes stale
   loader: ({ context }) =>
     context.queryClient.query({ ...getGetSSHKeySuspenseQueryOptions(), staleTime: 'static' }),
@@ -56,7 +59,21 @@ const reviewStep = steps.length - 1
 const controlPlane = 'nodes[0].'
 const workerPrefix = (index: number) => `nodes[${index + 1}].`
 
-type Worker = { key: number; defaults: { name: string; sshPort: string } }
+type Worker = { key: number }
+
+// The API takes up to 500 nodes, the control plane among them
+const maxWorkers = 499
+
+// As many workers as the search params have values for, by the highest index named
+function savedWorkers(search: FormSearch): Worker[] {
+  const indexes = Object.keys(search).map((key) => Number(/^nodes\[(\d+)\]\./.exec(key)?.[1] ?? 0))
+  return Array.from({ length: Math.min(Math.max(0, ...indexes), maxWorkers) }, (_, key) => ({ key }))
+}
+
+const setValue = (id: string, value: string) => {
+  const input = document.getElementById(id)
+  if (input instanceof HTMLInputElement) input.value = value
+}
 
 // Each message from the API continues its field's name
 const labels: Record<string, string> = {
@@ -144,15 +161,17 @@ function NewClusterPage() {
   const rootRef = useRef<HTMLDivElement>(null)
   const announcerRef = useRef<HTMLDivElement>(null)
   const addWorkerRef = useRef<HTMLButtonElement>(null)
-  const nextWorkerKey = useRef(0)
-  const [workers, setWorkers] = useState<Worker[]>([])
+  const search = Route.useSearch()
+  // Drawn before useSteps restores their values
+  const [workers, setWorkers] = useState(() => savedWorkers(search))
+  const nextWorkerKey = useRef(workers.length)
   useFieldValidity(rootRef, announcerRef)
   const serverErrors = useServerErrors({
     ...labels,
     ...Object.assign({}, ...workers.map((_, i) => nodeFieldLabels(workerPrefix(i)))),
   })
   const [formErrors, setFormErrors] = useState<string[]>([])
-  const { snapshot, values, show, openFirstInvalid, step, form, stepOf, stepperProps } = useSteps(steps)
+  const { snapshot, values, save, show, openFirstInvalid, step, form, stepOf, stepperProps } = useSteps(steps, search)
   // What the steps held when the current one opened: the workers step and the review show earlier choices
   const draft = snapshot ? toNewCluster(snapshot) : undefined
 
@@ -173,13 +192,13 @@ function NewClusterPage() {
     const previous = workers.length > 0 ? workerPrefix(workers.length - 1) : controlPlane
     const names = [...entered].filter(([key]) => key.endsWith('].name')).map(([, value]) => value)
     const key = nextWorkerKey.current++
-    const defaults = {
-      name: nextWorkerName(names, workers.length),
-      sshPort: entered.get(`${previous}sshPort`) || '22',
-    }
-    flushSync(() => setWorkers((list) => [...list, { key, defaults }]))
+    flushSync(() => setWorkers((list) => [...list, { key }]))
+    // Filled in rather than drawn, so the URL keeps them like typed values
+    setValue(`worker-${key}-name`, nextWorkerName(names, workers.length))
+    setValue(`worker-${key}-sshPort`, entered.get(`${previous}sshPort`) || '22')
     // Its name is already filled in, so start at its address
     document.getElementById(`worker-${key}-address`)?.focus()
+    save()
   }
 
   const removeWorker = (index: number) => {
@@ -194,6 +213,7 @@ function NewClusterPage() {
     const target = neighbor ? document.getElementById(`worker-${neighbor.key}-heading`) : addWorkerRef.current
     target?.focus()
     announce(`Removed ${name || `worker ${index + 1}`}.`)
+    save()
   }
 
   const create = (e: FormEvent<HTMLFormElement>) => {
@@ -211,8 +231,8 @@ function NewClusterPage() {
               queryClient.invalidateQueries({ queryKey, refetchType: 'all' }),
             ),
           )
-          // On to the new cluster, where its nodes are being checked
-          await navigate({ to: '/clusters/$clusterId', params: { clusterId: successData(res).id } })
+          // On to the new cluster, in the form's place, so going back doesn't reopen it filled in
+          await navigate({ to: '/clusters/$clusterId', params: { clusterId: successData(res).id }, replace: true })
           // The submit button is gone, so start the new page from its title
           document.getElementById(MAIN_CONTENT_ID)?.focus()
         },
@@ -541,7 +561,6 @@ function WorkerCard({
             namePrefix={workerPrefix(index)}
             compact
             internalIp
-            defaults={worker.defaults}
             errors={errors}
             onEdit={onEdit}
           />

@@ -17,7 +17,6 @@ export function NodeFields({
   internalIp = false,
   internalIpHint,
   compact = false,
-  defaults = {},
   errors,
   onEdit,
 }: {
@@ -28,8 +27,6 @@ export function NodeFields({
   internalIp?: boolean
   internalIpHint?: string
   compact?: boolean
-  // Starting values, like an SSH user carried over from the previous node
-  defaults?: { name?: string; sshPort?: string; sshUser?: string }
   errors: Record<string, string>
   onEdit: (name: string) => void
 }) {
@@ -48,7 +45,6 @@ export function NodeFields({
       <TextField
         {...field('name')}
         hint={hint(nameHint)}
-        defaultValue={defaults.name}
         constraintMessage="Use 1 to 63 lowercase letters, digits or hyphens, starting and ending with a letter or digit."
         maxLength={63}
         pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
@@ -65,7 +61,7 @@ export function NodeFields({
         {...field('sshPort')}
         hint={hint('The port the SSH server listens on, usually 22.')}
         constraintMessage="Enter a port number from 1 to 65535."
-        defaultValue={defaults.sshPort ?? '22'}
+        defaultValue="22"
         inputMode="numeric"
         maxLength={5}
         pattern="([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
@@ -74,7 +70,6 @@ export function NodeFields({
       <TextField
         {...field('sshUser')}
         hint={hint('The Linux user Velrod logs in as. It must be root or have passwordless sudo.')}
-        defaultValue={defaults.sshUser}
         constraintMessage="Enter a Linux user name: lowercase letters, digits, underscores or hyphens, starting with a letter or an underscore."
         maxLength={32}
         pattern="[a-z_][a-z0-9_\-]{0,31}"

@@ -409,8 +409,28 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 		return u.removeRuntimeData(ctx, c)
 	case ChangeControlPlane:
 		return u.resetControlPlane(ctx, c)
+	case ChangePodNetwork:
+		// The cluster's data goes when the control plane is reset next, so while the API server doesn't answer, so be it
+		if _, up, err := u.read(ctx, kubectl+" get --raw /readyz"); err != nil || !up {
+			if err == nil {
+				u.log(runlog.Info, fmt.Sprintf("The API server doesn't answer, so %s goes with the cluster's data when the control plane is reset.", c.Name))
+			}
+			return err
+		}
+		return u.change(ctx, kubectl+" delete --ignore-not-found --wait --timeout 2m -f -", c.Manifest)
 	}
 	return fmt.Errorf("Velrod doesn't know how to undo a change of kind %q", batch[0].change.Kind)
+}
+
+// without is what of items isn't in kept.
+func without(items, kept []string) []string {
+	var out []string
+	for _, item := range items {
+		if !slices.Contains(kept, item) {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 // removeRuntimeData stops the runtime, then removes the directories it keeps its data in, with everything in them. A
@@ -447,15 +467,16 @@ func (u *undoer) removeRuntimeData(ctx context.Context, c Change) error {
 }
 
 // resetControlPlane undoes kubeadm init with kubeadm reset, then cleans up what reset leaves, as its docs say
-// (kubernetes.io/docs/reference/setup-tools/kubeadm/kubeadm-reset, checked 2026-12-05): the iptables rules kube-proxy
-// and the kubelet added, the kernel settings they changed, the images the cluster pulled, the directories it made, and
-// the kubelet's slices for Pods.
+// (kubernetes.io/docs/reference/setup-tools/kubeadm/kubeadm-reset, checked 2026-12-05): the iptables rules kube-proxy,
+// the kubelet and the Pod network added, the kernel settings they changed, the images the cluster pulled, the Pod
+// network's CNI files and links, the directories they made, and the kubelet's slices for Pods. The Pods are gone by
+// then, so nothing needs their network any more.
 func (u *undoer) resetControlPlane(ctx context.Context, c Change) error {
 	if err := u.change(ctx, "kubeadm reset --force --cri-socket "+c.Path+" --cleanup-tmp-dir", ""); err != nil {
 		return err
 	}
-	// Their chains are all named KUBE-, as are the rules that lead to them; the rest stay
-	if err := u.change(ctx, `for t in iptables ip6tables; do if command -v "$t-save" >/dev/null; then "$t-save" | grep -v -- KUBE- | "$t-restore"; fi; done`, ""); err != nil {
+	// Their chains are named KUBE-, FLANNEL- and CNI-, as are the rules that lead to them; the rest stay
+	if err := u.change(ctx, `for t in iptables ip6tables; do if command -v "$t-save" >/dev/null; then "$t-save" | grep -v -e KUBE- -e FLANNEL- -e CNI- | "$t-restore"; fi; done`, ""); err != nil {
 		return err
 	}
 	if len(c.Settings) > 0 {
@@ -480,6 +501,29 @@ func (u *undoer) resetControlPlane(ctx context.Context, c Change) error {
 	if len(pulled) > 0 {
 		if err := u.change(ctx, crictl(c.Path)+" rmi "+strings.Join(pulled, " "), ""); err != nil {
 			return err
+		}
+	}
+	// Records from before these were kept have neither, and leave them be. Links always has lo, while CNI may be
+	// empty, which the record doesn't tell from missing
+	if c.Links != nil {
+		now, err := u.cniFiles(ctx)
+		if err != nil {
+			return err
+		}
+		if added := without(now, c.CNI); len(added) > 0 {
+			if err := u.change(ctx, "rm -rf "+quoteAll(added), ""); err != nil {
+				return err
+			}
+		}
+		now, err = u.virtualLinks(ctx)
+		if err != nil {
+			return err
+		}
+		// Deleting one end of a veth takes the other with it
+		if added := without(now, c.Links); len(added) > 0 {
+			if err := u.change(ctx, "for l in "+quoteAll(added)+`; do if [ -e "/sys/class/net/$l" ]; then ip link delete "$l"; fi; done`, ""); err != nil {
+				return err
+			}
 		}
 	}
 	if len(c.Files) > 0 {
@@ -572,8 +616,10 @@ func (c Change) Undone() string {
 	case ChangeRuntimeData:
 		return fmt.Sprintf("Removed %s's data: %s.", c.Name, joinAnd(c.Files))
 	case ChangeControlPlane:
-		return "Reset the control plane with kubeadm reset, removed the iptables rules, images and directories it leaves, " +
+		return "Reset the control plane with kubeadm reset, removed the iptables rules, images, network links, CNI files and directories it leaves, " +
 			"and put back the kernel settings the kubelet and kube-proxy changed."
+	case ChangePodNetwork:
+		return fmt.Sprintf("Deleted %s from the cluster; resetting the control plane removes what it left on the node.", c.Name)
 	}
 	return string(c.Kind)
 }

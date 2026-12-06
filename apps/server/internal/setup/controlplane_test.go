@@ -106,7 +106,8 @@ func TestCreateControlPlane(t *testing.T) {
 		t.Fatalf("createControlPlane: %v\n%s", err, strings.Join(log, "\n"))
 	}
 	// What kubeadm reset leaves, as it was before: the kernel settings, no images, and none of the directories
-	want := []Change{{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3", Files: controlPlaneDirs, Images: []string{},
+	// and the virtual links and CNI files, which the Pod network adds to
+	want := []Change{{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3", Files: controlPlaneDirs, Images: []string{}, Links: []string{"lo"}, CNI: []string{},
 		Settings: map[string]string{"kernel.keys.root_maxbytes": "25000000", "kernel.keys.root_maxkeys": "1000000", "kernel.panic": "0",
 			"kernel.panic_on_oops": "0", "vm.overcommit_memory": "0", "vm.panic_on_oom": "0", "net.ipv4.conf.all.route_localnet": "0"}}}
 	if !reflect.DeepEqual(changes, want) {

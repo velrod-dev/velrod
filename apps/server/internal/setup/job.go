@@ -69,6 +69,8 @@ func runStage(ctx context.Context, conn *node, c clusters.Cluster, n nodes.Node,
 		return installPackages(ctx, conn, c, runID)
 	case StageControlPlane:
 		return createControlPlane(ctx, conn, c, n, runID)
+	case StagePodNetwork:
+		return installPodNetwork(ctx, conn, c, n, runID)
 	}
 	return nil, fmt.Errorf("unknown stage %q", stage)
 }

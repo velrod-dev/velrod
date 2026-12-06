@@ -6,10 +6,12 @@ package setup
 import (
 	"fmt"
 	"path"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 )
 
@@ -38,14 +40,25 @@ const (
 const (
 	StagePackages     = "packages"
 	StageControlPlane = "control-plane"
+	StagePodNetwork   = "pod-network"
 )
 
-var stageTitles = map[string]string{StagePackages: "Packages", StageControlPlane: "Control plane"}
+var stageTitles = map[string]string{StagePackages: "Packages", StageControlPlane: "Control plane", StagePodNetwork: "Pod network"}
 
-// stages is every stage a node goes through, in order, by its role: only the control plane creates the cluster.
+// stages is every stage a node goes through, in order, by its role: only the control plane creates the cluster and
+// installs its Pod network.
 var stages = map[nodes.Role][]string{
-	nodes.RoleControlPlane: {StagePackages, StageControlPlane},
+	nodes.RoleControlPlane: {StagePackages, StageControlPlane, StagePodNetwork},
 	nodes.RoleWorker:       {StagePackages},
+}
+
+// nodeStages is the stages a node of the role goes through in a cluster with the cni. Velrod installs Flannel, and
+// Cilium comes next, so a Cilium cluster stops before its Pod network.
+func nodeStages(role nodes.Role, cni clusters.CNI) []string {
+	if cni == clusters.CNIFlannel {
+		return stages[role]
+	}
+	return slices.DeleteFunc(slices.Clone(stages[role]), func(s string) bool { return s == StagePodNetwork })
 }
 
 // Run is one pass of setup over a cluster's nodes.
@@ -96,6 +109,12 @@ type Change struct {
 	Images []string `json:"images,omitempty"`
 	// Settings are the kernel settings the kubelet and kube-proxy change, as they were before a control plane was created
 	Settings map[string]string `json:"settings,omitempty"`
+	// Links are the node's virtual network links, never none since lo is one, and CNI the files in its CNI config and
+	// plugin directories, before a control plane was created, which undoing it keeps
+	Links []string `json:"links,omitempty"`
+	CNI   []string `json:"cni,omitempty"`
+	// Manifest is what a Pod network change applied to the cluster
+	Manifest string `json:"manifest,omitempty"`
 	// Partial is a control plane that stopped before kubeadm init finished creating it
 	Partial bool `json:"partial,omitempty"`
 	// Name is the package or service changed
@@ -130,6 +149,9 @@ const (
 	// ChangeControlPlane created the cluster's control plane, at Kubernetes version Value, with kubeadm init; undoing it
 	// resets the node with kubeadm reset, and cleans up what that leaves
 	ChangeControlPlane ChangeKind = "control-plane"
+	// ChangePodNetwork installed Name's release Value as the cluster's Pod network, applying Manifest; undoing it deletes
+	// that from the cluster, and undoing the control plane after it removes what the network left on the node
+	ChangePodNetwork ChangeKind = "pod-network"
 )
 
 // Summary says what the change did, in a sentence.
@@ -170,6 +192,8 @@ func (c Change) Summary() string {
 			return fmt.Sprintf("Began creating the cluster's control plane, at Kubernetes %s, and stopped part way.", c.Value)
 		}
 		return fmt.Sprintf("Created the cluster's control plane with kubeadm init, at Kubernetes %s.", c.Value)
+	case ChangePodNetwork:
+		return fmt.Sprintf("Installed %s %s as the cluster's Pod network.", c.Name, c.Value)
 	}
 	return string(c.Kind)
 }

@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -21,9 +22,14 @@ const (
 	containerdSocket = "unix:///var/run/containerd/containerd.sock"
 	crioSocket       = "unix:///var/run/crio/crio.sock"
 
-	// The kubeconfig kubeadm init writes for the cluster's admin, which kubectl uses on the node
+	// The kubeconfig kubeadm init writes for the cluster's admin, which kubectl uses on the node, keeping no cache in
+	// root's home
 	adminConf = "/etc/kubernetes/admin.conf"
-	kubectl   = "kubectl --kubeconfig " + adminConf + " --request-timeout 10s"
+	kubectl   = "kubectl --kubeconfig " + adminConf + " --cache-dir /dev/null --request-timeout 10s"
+
+	// Where the Pod network's CNI configs and plugins go, as the runtimes and the kubelet look for them
+	cniConfigs = "/etc/cni/net.d"
+	cniPlugins = "/opt/cni/bin"
 )
 
 // The kernel settings the kubelet changes as it starts, and kube-proxy as it sets up its rules, which kubeadm reset
@@ -34,8 +40,10 @@ var controlPlaneSettings = []string{
 	"net.netfilter.nf_conntrack_tcp_timeout_established",
 }
 
-// The directories kubeadm init and the kubelet make, which kubeadm reset empties or leaves
-var controlPlaneDirs = []string{"/etc/kubernetes/pki", "/etc/kubernetes/tmp", "/var/lib/etcd", "/var/log/pods", "/var/log/containers", "/usr/libexec/kubernetes"}
+// The directories kubeadm init and the kubelet make, which kubeadm reset empties or leaves, and those the Pod network
+// keeps its state in: the CNI plugins', Flannel's subnet lease, and the Pods' network namespaces
+var controlPlaneDirs = []string{"/etc/kubernetes/pki", "/etc/kubernetes/tmp", "/var/lib/etcd", "/var/log/pods", "/var/log/containers",
+	"/usr/libexec/kubernetes", "/var/lib/cni", "/run/flannel", "/run/netns"}
 
 // The control plane's components, which kubeadm runs as static Pods
 var controlPlaneComponents = []string{"etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler"}
@@ -85,6 +93,12 @@ func (s *stageChanges) createControlPlane(ctx context.Context, c clusters.Cluste
 		return err
 	}
 	if change.Images, err = s.images(ctx, socket); err != nil {
+		return err
+	}
+	if change.Links, err = s.virtualLinks(ctx); err != nil {
+		return err
+	}
+	if change.CNI, err = s.cniFiles(ctx); err != nil {
 		return err
 	}
 	existing, err := s.existing(ctx, controlPlaneDirs)
@@ -163,6 +177,28 @@ func (n *node) settings(ctx context.Context) (map[string]string, error) {
 	return settings, nil
 }
 
+// virtualLinks lists the node's virtual network links, such as bridges, VXLAN links and veths, which a Pod network adds.
+func (n *node) virtualLinks(ctx context.Context) ([]string, error) {
+	out, ok, err := n.read(ctx, "ls /sys/devices/virtual/net")
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("couldn't list the server's virtual network links")
+	}
+	return strings.Fields(out), nil
+}
+
+// cniFiles lists what's in the CNI config and plugin directories, where a Pod network adds its own.
+func (n *node) cniFiles(ctx context.Context) ([]string, error) {
+	out, _, err := n.read(ctx, "find "+cniConfigs+" "+cniPlugins+" -mindepth 1 -maxdepth 1 2>/dev/null")
+	if err != nil {
+		return nil, err
+	}
+	// Recorded even when there are none, so undoing knows it was looked at
+	return append([]string{}, strings.Fields(out)...), nil
+}
+
 // crictl talks to the runtime at socket, with no config file to look for.
 func crictl(socket string) string {
 	return "crictl --config /dev/null --runtime-endpoint " + socket
@@ -184,17 +220,24 @@ func (n *node) images(ctx context.Context, socket string) ([]string, error) {
 // reports them.
 func (s *stageChanges) waitForControlPlane(ctx context.Context, name string) error {
 	s.log(runlog.Info, "Waiting for the control plane's components to be ready.")
-	deadline := time.Now().Add(readyTimeout)
+	if err := waitFor(ctx, readyTimeout, func() (string, error) { return s.notReady(ctx, name) }); err != nil {
+		return fmt.Errorf("the control plane wasn't ready in time after kubeadm init: %w; crictl ps -a on the node lists its containers", err)
+	}
+	s.log(runlog.Info, "The control plane is ready: etcd, the API server, the controller manager and the scheduler.")
+	s.log(runlog.Info, fmt.Sprintf("%s shows as NotReady, and CoreDNS waits, until a Pod network is installed.", name))
+	return nil
+}
+
+// waitFor asks check until it says nothing's left to wait for, or until timeout, when it returns what check said last.
+func waitFor(ctx context.Context, timeout time.Duration, check func() (string, error)) error {
+	deadline := time.Now().Add(timeout)
 	for {
-		waiting, err := s.notReady(ctx, name)
-		if err != nil {
+		waiting, err := check()
+		if err != nil || waiting == "" {
 			return err
 		}
-		if waiting == "" {
-			break
-		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the control plane wasn't ready in time after kubeadm init: %s; crictl ps -a on the node lists its containers", waiting)
+			return errors.New(waiting)
 		}
 		select {
 		case <-ctx.Done():
@@ -202,9 +245,6 @@ func (s *stageChanges) waitForControlPlane(ctx context.Context, name string) err
 		case <-time.After(pollInterval):
 		}
 	}
-	s.log(runlog.Info, "The control plane is ready: etcd, the API server, the controller manager and the scheduler.")
-	s.log(runlog.Info, fmt.Sprintf("%s shows as NotReady, and CoreDNS waits, until a Pod network is installed.", name))
-	return nil
 }
 
 // notReady says which of the control plane's components aren't running ready on the node yet, or nothing once they all are.

@@ -186,6 +186,7 @@ const (
 	Package                     SetupChangeKind = "package"
 	PackageHeld                 SetupChangeKind = "package-held"
 	PackageRemoved              SetupChangeKind = "package-removed"
+	PodNetwork                  SetupChangeKind = "pod-network"
 	Release                     SetupChangeKind = "release"
 	RuntimeData                 SetupChangeKind = "runtime-data"
 	Service                     SetupChangeKind = "service"
@@ -204,6 +205,8 @@ func (e SetupChangeKind) Valid() bool {
 	case PackageHeld:
 		return true
 	case PackageRemoved:
+		return true
+	case PodNetwork:
 		return true
 	case Release:
 		return true
@@ -648,7 +651,7 @@ type SSHUser = string
 
 // SetupChange defines model for SetupChange.
 type SetupChange struct {
-	// Kind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, or the cluster's control plane created with kubeadm init.
+	// Kind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, or its Pod network installed.
 	Kind SetupChangeKind `json:"kind"`
 
 	// Summary What the change did, in a sentence.
@@ -657,7 +660,7 @@ type SetupChange struct {
 	Summary string `json:"summary"`
 }
 
-// SetupChangeKind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, or the cluster's control plane created with kubeadm init.
+// SetupChangeKind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, or its Pod network installed.
 type SetupChangeKind string
 
 // SetupNode defines model for SetupNode.

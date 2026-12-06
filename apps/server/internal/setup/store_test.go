@@ -155,8 +155,9 @@ func TestStartNeedsACleanCheck(t *testing.T) {
 	// Only the control plane creates the cluster
 	packages := Stage{ID: StagePackages, Title: "Packages", Status: StagePending, Changes: []Change{}}
 	controlPlane := Stage{ID: StageControlPlane, Title: "Control plane", Status: StagePending, Changes: []Change{}}
+	podNetwork := Stage{ID: StagePodNetwork, Title: "Pod network", Status: StagePending, Changes: []Change{}}
 	if run.Status != RunQueued || len(run.Nodes) != 2 || run.Nodes[0].NodeID != cp ||
-		!reflect.DeepEqual(run.Nodes[0].Stages, []Stage{packages, controlPlane}) || !reflect.DeepEqual(run.Nodes[1].Stages, []Stage{packages}) {
+		!reflect.DeepEqual(run.Nodes[0].Stages, []Stage{packages, controlPlane, podNetwork}) || !reflect.DeepEqual(run.Nodes[1].Stages, []Stage{packages}) {
 		t.Errorf("Start = %+v, want each node's stages pending, control plane first", run)
 	}
 	var kind string

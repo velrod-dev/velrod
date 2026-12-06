@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"reflect"
 	"slices"
@@ -34,6 +35,8 @@ type snapshot struct {
 	images    []string
 	rules     []string
 	dirs      []string
+	links     []string
+	applied   string
 }
 
 func snap(m *fakeNode) snapshot {
@@ -46,7 +49,8 @@ func snap(m *fakeNode) snapshot {
 	slices.Sort(running)
 	return snapshot{maps.Clone(m.installed), slices.Sorted(maps.Keys(m.held)), maps.Clone(m.files), maps.Clone(m.services), running,
 		// Copied onto nil, so none is the same as an emptied list
-		maps.Clone(m.sysctl), append([]string(nil), m.images...), append([]string(nil), m.rules...), slices.Sorted(maps.Keys(m.dirs))}
+		maps.Clone(m.sysctl), append([]string(nil), m.images...), append([]string(nil), m.rules...), slices.Sorted(maps.Keys(m.dirs)),
+		append([]string(nil), m.links...), m.applied}
 }
 
 func setUpOn(t *testing.T, m *fakeNode, runtime clusters.Runtime, runID string) []Change {
@@ -66,7 +70,16 @@ func rollBackOn(t *testing.T, m *fakeNode, runs ...[]Change) ([]string, error) {
 	var undo []recorded
 	for _, changes := range slices.Backward(runs) {
 		for _, c := range slices.Backward(changes) {
-			undo = append(undo, recorded{change: c})
+			// Through JSON, as the record keeps it
+			data, err := json.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var kept Change
+			if err := json.Unmarshal(data, &kept); err != nil {
+				t.Fatal(err)
+			}
+			undo = append(undo, recorded{change: kept})
 		}
 	}
 	u := &undoer{node: &node{s: m, sudo: true, log: func(l runlog.Level, msg string) { log = append(log, string(l)+" "+msg) }}}
@@ -199,7 +212,8 @@ func TestUndone(t *testing.T) {
 		{Change{Kind: ChangeRuntimeData, Name: "containerd", Files: []string{"/var/lib/containerd", "/run/containerd"}},
 			"Removed containerd's data: /var/lib/containerd and /run/containerd."},
 		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3"}, "Reset the control plane with kubeadm reset, " +
-			"removed the iptables rules, images and directories it leaves, and put back the kernel settings the kubelet and kube-proxy changed."},
+			"removed the iptables rules, images, network links, CNI files and directories it leaves, and put back the kernel settings the kubelet and kube-proxy changed."},
+		{Change{Kind: ChangePodNetwork, Name: "Flannel", Value: "0.28.11"}, "Deleted Flannel from the cluster; resetting the control plane removes what it left on the node."},
 	} {
 		if got := c.change.Undone(); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.change, got, c.want)

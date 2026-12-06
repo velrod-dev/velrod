@@ -55,7 +55,15 @@ type fakeNode struct {
 	// Pods report not ready, or -1 for ever
 	kubeadmConfig string
 	notReady      int
+	// links are its virtual network links; applied is what kubectl applied to the cluster, and networkNotReady how
+	// many more times the node or CoreDNS reports not ready once it has, or -1 for ever
+	links           []string
+	applied         string
+	networkNotReady int
 }
+
+// The manifest of Flannel's release, as the fake serves it
+const fakeFlannelManifest = "kind: ConfigMap\ndata:\n  net-conf.json: |\n    {\n      \"Network\": \"10.244.0.0/16\",\n      \"Backend\": {\"Type\": \"vxlan\"}\n    }\n"
 
 type repoPackage struct {
 	version string
@@ -97,6 +105,8 @@ func newFakeNode() *fakeNode {
 			"https://raw.githubusercontent.com/containerd/containerd/v2.4.4/containerd.service":    fakeContainerdUnit,
 			"https://github.com/containerd/containerd/releases/latest":                             "https://github.com/containerd/containerd/releases/tag/v2.4.3",
 			"https://github.com/opencontainers/runc/releases/latest":                               "https://github.com/opencontainers/runc/releases/tag/v1.6.0",
+			"https://github.com/flannel-io/flannel/releases/latest":                                "https://github.com/flannel-io/flannel/releases/tag/v0.28.11",
+			"https://github.com/flannel-io/flannel/releases/download/v0.28.11/kube-flannel.yml":    fakeFlannelManifest,
 		},
 		services: map[string]string{},
 		active:   map[string]bool{},
@@ -114,6 +124,7 @@ func newFakeNode() *fakeNode {
 		mounts: []string{"22 1 254:1 / / rw,relatime shared:1 - ext4 /dev/vda1 rw"},
 		clock:  1796000000,
 		birth:  map[string]int64{},
+		links:  []string{"lo"},
 	}
 	m.release("containerd", "2.4.3")
 	m.release("containerd", "2.4.4")
@@ -347,16 +358,50 @@ func (m *fakeNode) read(c string) remote.Output {
 		if _, up := m.files[adminConf]; !up || !m.active["kubelet"] {
 			return failed
 		}
-		ready := "True"
-		if m.notReady != 0 {
-			m.notReady--
-			ready = "False"
+		ready := func(notReady *int) string {
+			if *notReady != 0 {
+				*notReady--
+				return "False"
+			}
+			return "True"
 		}
-		var pods []string
-		for _, component := range controlPlaneComponents {
-			pods = append(pods, fmt.Sprintf(`{"metadata":{"labels":{"component":%q,"tier":"control-plane"}},"spec":{"nodeName":"cp-1"},"status":{"conditions":[{"type":"Ready","status":%q}]}}`, component, ready))
+		conditions := func(ready string) string {
+			return `"status":{"conditions":[{"type":"Ready","status":"` + ready + `"}]}`
 		}
-		return ok(`{"kind":"PodList","items":[` + strings.Join(pods, ",") + `]}`)
+		switch path := unquote(strings.TrimPrefix(c, kubectl+" get --raw ")); path {
+		case "/readyz":
+			return ok("ok")
+		case "/api/v1/namespaces/kube-system/pods?labelSelector=tier%3Dcontrol-plane":
+			r := ready(&m.notReady)
+			var pods []string
+			for _, component := range controlPlaneComponents {
+				pods = append(pods, fmt.Sprintf(`{"metadata":{"labels":{"component":%q,"tier":"control-plane"}},"spec":{"nodeName":"cp-1"},%s}`, component, conditions(r)))
+			}
+			return ok(`{"kind":"PodList","items":[` + strings.Join(pods, ",") + `]}`)
+		case "/api/v1/nodes/cp-1":
+			// NotReady until the Pod network is
+			if m.applied == "" {
+				return ok("{" + conditions("False") + "}")
+			}
+			return ok("{" + conditions(ready(&m.networkNotReady)) + "}")
+		case "/api/v1/namespaces/kube-system/pods?labelSelector=k8s-app%3Dkube-dns":
+			dns := "False"
+			if m.applied != "" {
+				dns = "True"
+			}
+			return ok(`{"items":[{` + conditions(dns) + `},{` + conditions(dns) + `}]}`)
+		}
+		return remote.Output{ExitCode: 1, Stdout: []byte("not found: " + c)}
+	case c == "ls /sys/devices/virtual/net":
+		return ok(strings.Join(m.links, "\n") + "\n")
+	case c == "find "+cniConfigs+" "+cniPlugins+" -mindepth 1 -maxdepth 1 2>/dev/null":
+		var out strings.Builder
+		for _, dir := range []string{cniConfigs, cniPlugins} {
+			for _, p := range m.under(dir) {
+				out.WriteString(p + "\n")
+			}
+		}
+		return ok(out.String())
 	case c == "kubelet --version", c == "kubeadm version -o short", c == "kubectl version --client":
 		name := strings.Fields(c)[0]
 		version, installed := m.installed[name]
@@ -556,13 +601,33 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		m.rules = append(m.rules, ":KUBE-SERVICES - [0:0]", "-A OUTPUT -m comment --comment \"kubernetes service portals\" -j KUBE-SERVICES", "-A KUBE-FIREWALL -j DROP")
 		return remote.Output{Stdout: []byte("Your Kubernetes control-plane has initialized successfully!\n\nkubeadm join 10.0.0.1:6443 --token <value withheld> \\\n")}
 	case resetRe.MatchString(c):
-		// It removes its files and empties the directories, which stay
+		// It removes its files and empties the directories, which stay; the Pods go, with their ends of the network
 		for _, f := range kubeadmFiles {
 			delete(m.files, f)
 		}
 		m.active["kubelet"] = false
+		m.links = slices.DeleteFunc(m.links, func(l string) bool { return strings.HasPrefix(l, "veth") })
+	case c == kubectl+" apply -f -":
+		// Flannel's DaemonSet puts its CNI config and plugin on the node, and its links, rules and state
+		m.applied = stdin
+		m.files[cniConfigs+"/10-flannel.conflist"], m.files[cniPlugins+"/flannel"] = "flannel's", "flannel"
+		m.dirs["/var/lib/cni"], m.dirs["/run/flannel"], m.dirs["/run/netns"] = true, true, true
+		m.files["/run/flannel/subnet.env"] = "FLANNEL_NETWORK=10.244.0.0/16\n"
+		m.links = append(m.links, "flannel.1", "cni0", "veth91db92b3", "veth1e225f63")
+		m.rules = append(m.rules, ":FLANNEL-FWD - [0:0]", "-A FORWARD -m comment --comment \"flanneld forward\" -j FLANNEL-FWD")
+		m.images = append(m.images, "sha256:flannel", "sha256:flannel-cni-plugin")
+	case c == kubectl+" delete --ignore-not-found --wait --timeout 2m -f -":
+		if stdin == m.applied {
+			m.applied = ""
+		}
+	case strings.HasPrefix(c, "for l in "):
+		for _, l := range strings.Fields(strings.TrimSuffix(strings.TrimPrefix(c, "for l in "), `; do if [ -e "/sys/class/net/$l" ]; then ip link delete "$l"; fi; done`)) {
+			m.links = slices.DeleteFunc(m.links, func(have string) bool { return have == unquote(l) })
+		}
 	case strings.HasPrefix(c, "for t in iptables ip6tables; do "):
-		m.rules = slices.DeleteFunc(m.rules, func(r string) bool { return strings.Contains(r, "KUBE-") })
+		m.rules = slices.DeleteFunc(m.rules, func(r string) bool {
+			return strings.Contains(r, "KUBE-") || strings.Contains(r, "FLANNEL-") || strings.Contains(r, "CNI-")
+		})
 	case strings.HasPrefix(c, "sysctl -q -e -w "):
 		for _, setting := range strings.Fields(strings.TrimPrefix(c, "sysctl -q -e -w ")) {
 			key, value, _ := strings.Cut(unquote(setting), "=")
@@ -930,6 +995,7 @@ func TestChangeSummaries(t *testing.T) {
 		{Change{Kind: ChangeRuntimeData, Name: "containerd", Files: []string{"/var/lib/containerd", "/run/containerd"}},
 			"Started containerd for the first time, which made /var/lib/containerd and /run/containerd for its data."},
 		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3"}, "Created the cluster's control plane with kubeadm init, at Kubernetes v1.37.3."},
+		{Change{Kind: ChangePodNetwork, Name: "Flannel", Value: "0.28.11"}, "Installed Flannel 0.28.11 as the cluster's Pod network."},
 		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3", Partial: true}, "Began creating the cluster's control plane, at Kubernetes v1.37.3, and stopped part way."},
 	} {
 		if got := c.change.Summary(); got != c.want {

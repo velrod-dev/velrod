@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -39,10 +41,16 @@ type fakeNode struct {
 	fail map[string]string
 	// noCRI keeps containerd's CRI service off whatever its config says
 	noCRI bool
-	// The kernel's settings, the runtime's images, and the iptables rules, one per line
+	// The kernel's settings, the runtime's images, the iptables rules, one per line, its directories, and what's
+	// mounted where, as mountinfo has them
 	sysctl map[string]string
 	images []string
 	rules  []string
+	dirs   map[string]bool
+	mounts []string
+	// clock is the node's, in seconds, and birth when each directory a package brought was made
+	clock int64
+	birth map[string]int64
 	// kubeadmConfig is the config kubeadm init was last given; notReady is how many more times the control plane's
 	// Pods report not ready, or -1 for ever
 	kubeadmConfig string
@@ -54,6 +62,8 @@ type repoPackage struct {
 	// needs is the repository file that offers it, empty for the distribution's own
 	needs string
 	deps  []string
+	// dirs are the directories it ships, which dpkg makes, and removes with it once they're empty
+	dirs []string
 }
 
 const crioArmoredKey = "-----BEGIN PGP PUBLIC KEY BLOCK-----\ncri-o\n-----END PGP PUBLIC KEY BLOCK-----\n"
@@ -64,15 +74,16 @@ func newFakeNode() *fakeNode {
 	m := &fakeNode{
 		installed: map[string]string{"ca-certificates": "20250419", "curl": "8.14.1-2", "runc": "1.1.15+ds1-2"},
 		repo: map[string]repoPackage{
-			"cri-o":       {version: "1.37.0-1.1", needs: crioSources, deps: []string{"conntrack"}},
+			"cri-o":       {version: "1.37.0-1.1", needs: crioSources, deps: []string{"conntrack"}, dirs: []string{"/etc/cni", "/etc/cni/net.d", "/etc/crio", "/var/lib/crio"}},
 			"conntrack":   {version: "1:1.4.8-2"},
 			"curl":        {version: "8.14.1-2", deps: []string{"libcurl4t64"}},
 			"libcurl4t64": {version: "8.14.1-2"},
 			// As pkgs.k8s.io has them, the kubelet needing the CNI plugins' package
-			"kubelet":        {version: "1.37.3-1.1", needs: kubernetesSources, deps: []string{"kubernetes-cni"}},
-			"kubeadm":        {version: "1.37.3-1.1", needs: kubernetesSources},
-			"kubectl":        {version: "1.37.3-1.1", needs: kubernetesSources},
-			"kubernetes-cni": {version: "1.9.1-1.1", needs: kubernetesSources},
+			"kubelet": {version: "1.37.3-1.1", needs: kubernetesSources, deps: []string{"kubernetes-cni"}},
+			"kubeadm": {version: "1.37.3-1.1", needs: kubernetesSources},
+			"kubectl": {version: "1.37.3-1.1", needs: kubernetesSources},
+			// /opt is the server's, but no package of Debian's owns it
+			"kubernetes-cni": {version: "1.9.1-1.1", needs: kubernetesSources, dirs: []string{"/etc/cni", "/etc/cni/net.d", "/opt", "/opt/cni", "/opt/cni/bin"}},
 			"cri-tools":      {version: "1.37.0-1.1", needs: kubernetesSources},
 			// The distribution's, and Docker's from a repository the server has already, for putting back what setup removes
 			"runc":          {version: "1.1.15+ds1-2"},
@@ -96,6 +107,13 @@ func newFakeNode() *fakeNode {
 			"net.ipv4.ip_forward": "1"},
 		// The server's own firewall rule, which outlasts the cluster
 		rules: []string{"-A INPUT -p tcp --dport 22 -j ACCEPT"},
+		// Debian's, which setup writes in or under
+		dirs: map[string]bool{"/etc": true, "/etc/apt": true, "/etc/apt/keyrings": true, "/etc/apt/sources.list.d": true, "/usr": true,
+			"/usr/local": true, "/usr/local/bin": true, "/usr/local/sbin": true, "/usr/local/lib": true, "/var": true, "/var/lib": true,
+			"/var/tmp": true, "/opt": true, "/run": true},
+		mounts: []string{"22 1 254:1 / / rw,relatime shared:1 - ext4 /dev/vda1 rw"},
+		clock:  1796000000,
+		birth:  map[string]int64{},
 	}
 	m.release("containerd", "2.4.3")
 	m.release("containerd", "2.4.4")
@@ -140,6 +158,9 @@ var (
 	restoreRe  = regexp.MustCompile(`^for f in (.*); do if \[ -e "\$f(\S+)" \]; then mv -f .*; else rm -f "\$f"; fi; done$`)
 	mvRe       = regexp.MustCompile(`^mv -f ('[^']*') ('[^']*')$`)
 	simulateRe = regexp.MustCompile(`^apt-get -s -q purge (.+)$`)
+	findRe     = regexp.MustCompile(`^find ('[^']*') -mindepth 1 -maxdepth 1 -print -quit$`)
+	keptRe     = regexp.MustCompile(`^start=(\d+); for p in (.+?); do dpkg-query -L`)
+	markRe     = regexp.MustCompile(`^for f in (.+); do if \[ -d "\$\{f%/\*\}" \]; then touch "\$f"; fi; done$`)
 	crictlRe   = regexp.MustCompile(`^crictl --config /dev/null --runtime-endpoint (\S+) (.+)$`)
 	resetRe    = regexp.MustCompile(`^kubeadm reset --force --cri-socket (\S+) --cleanup-tmp-dir$`)
 )
@@ -228,11 +249,42 @@ func (m *fakeNode) read(c string) remote.Output {
 	case existingRe.MatchString(c):
 		var out strings.Builder
 		for _, f := range strings.Fields(existingRe.FindStringSubmatch(c)[1]) {
-			if _, exists := m.files[unquote(f)]; exists {
+			if _, exists := m.files[unquote(f)]; exists || m.isDir(unquote(f)) {
 				out.WriteString(unquote(f) + "\n")
 			}
 		}
 		return ok(out.String())
+	case findRe.MatchString(c):
+		dir := unquote(findRe.FindStringSubmatch(c)[1])
+		if !m.isDir(dir) {
+			return failed
+		}
+		return ok(strings.Join(m.under(dir), "\n"))
+	case c == "date +%s":
+		m.clock++
+		return ok(fmt.Sprintf("%d\n", m.clock))
+	case keptRe.MatchString(c):
+		// Each package's directories that were there before start, and the packages that own each
+		sub := keptRe.FindStringSubmatch(c)
+		start, _ := strconv.ParseInt(sub[1], 10, 64)
+		var out strings.Builder
+		for _, p := range strings.Fields(sub[2]) {
+			for _, d := range m.repo[unquote(p)].dirs {
+				if born, made := m.birth[d]; !m.isDir(d) || made && born >= start {
+					continue
+				}
+				var owners []string
+				for _, name := range slices.Sorted(maps.Keys(m.installed)) {
+					if slices.Contains(m.repo[name].dirs, d) {
+						owners = append(owners, name)
+					}
+				}
+				fmt.Fprintf(&out, "%s\t%s\t%s\n", unquote(p), d, strings.Join(owners, ", "))
+			}
+		}
+		return ok(out.String())
+	case c == "cat /proc/self/mountinfo":
+		return ok(strings.Join(m.mounts, "\n") + "\n")
 	case c == containerdBin+" --version":
 		if content, exists := m.files[containerdBin]; exists {
 			return ok("containerd github.com/containerd/containerd/v2 v" + strings.TrimPrefix(content, "containerd ") + " 3a1b2c4d\n")
@@ -331,11 +383,25 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 				}
 			}
 		case "purge":
-			for _, name := range m.purged(strings.Fields(names)) {
+			purged := m.purged(strings.Fields(names))
+			for _, name := range purged {
 				delete(m.installed, name)
 				if service, ok := services[name]; ok {
 					delete(m.services, service)
 					delete(m.active, service)
+				}
+			}
+			// dpkg removes their directories, deepest first, once they're empty and no other package ships them
+			var dirs []string
+			for _, name := range purged {
+				dirs = append(dirs, m.repo[name].dirs...)
+			}
+			slices.SortFunc(dirs, func(a, b string) int { return strings.Count(b, "/") - strings.Count(a, "/") })
+			for _, d := range dirs {
+				shipped := slices.ContainsFunc(slices.Collect(maps.Keys(m.installed)), func(name string) bool { return slices.Contains(m.repo[name].dirs, d) })
+				if !shipped && len(m.under(d)) == 0 {
+					delete(m.dirs, d)
+					delete(m.birth, d)
 				}
 			}
 		case "install":
@@ -363,8 +429,13 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		return remote.Output{Stdout: []byte(file + ": OK\n")}
 	}
 	switch {
-	case c == "install -m 0755 -d /etc/apt/keyrings":
 	case strings.HasPrefix(c, "install -d "), c == "systemctl daemon-reload":
+		// install -d -m <mode> <dirs>
+		if args, ok := strings.CutPrefix(c, "install -d "); ok {
+			for _, d := range strings.Fields(args)[2:] {
+				m.dirs[unquote(d)] = true
+			}
+		}
 		// systemd sees a unit file that's new as a service that's off. Reloaded, it forgets one whose file is gone,
 		// unless a link left behind still turns it on at boot, as removing Docker's containerd.io leaves one
 		_, unit := m.files[containerdUnit]
@@ -402,7 +473,12 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		name := strings.TrimPrefix(c, "systemctl disable --now ")
 		m.services[name], m.active[name] = "disabled", false
 	case strings.HasPrefix(c, "systemctl stop "):
-		m.active[strings.TrimPrefix(c, "systemctl stop ")] = false
+		service := strings.TrimPrefix(c, "systemctl stop ")
+		m.active[service] = false
+		// CRI-O says it shut down cleanly
+		if service == "crio" {
+			m.files["/var/lib/crio/clean.shutdown"] = ""
+		}
 	case downloadRe.MatchString(c):
 		sub := downloadRe.FindStringSubmatch(c)
 		body, found := m.urls[sub[2]]
@@ -438,7 +514,24 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 					delete(m.files, f)
 				}
 			}
+			for d := range m.dirs {
+				if d == dir || strings.HasPrefix(d, dir+"/") {
+					delete(m.dirs, d)
+				}
+			}
 		}
+	case markRe.MatchString(c):
+		for _, f := range strings.Fields(markRe.FindStringSubmatch(c)[1]) {
+			if f = unquote(f); m.isDir(path.Dir(f)) {
+				m.files[f] = ""
+			}
+		}
+	case strings.HasPrefix(c, "rmdir "):
+		dir := unquote(strings.TrimPrefix(c, "rmdir "))
+		if len(m.under(dir)) > 0 {
+			return remote.Output{Stdout: []byte("rmdir: failed to remove '" + dir + "': Directory not empty\n"), ExitCode: 1}
+		}
+		delete(m.dirs, dir)
 	case c == "kubeadm config images pull --config /dev/stdin":
 		for _, image := range controlPlaneImages {
 			if !slices.Contains(m.images, image) {
@@ -487,7 +580,7 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 	case strings.HasPrefix(c, "systemctl enable "):
 		m.services[strings.TrimPrefix(c, "systemctl enable ")] = "enabled"
 	case strings.HasPrefix(c, "systemctl restart "), strings.HasPrefix(c, "systemctl start "):
-		m.active[c[strings.LastIndex(c, " ")+1:]] = true
+		m.start(c[strings.LastIndex(c, " ")+1:])
 	case strings.HasPrefix(c, "apt-mark hold "):
 		for _, name := range strings.Fields(strings.TrimPrefix(c, "apt-mark hold ")) {
 			m.held[name] = true
@@ -509,6 +602,11 @@ func (m *fakeNode) install(name string) bool {
 		return true
 	}
 	m.installed[name] = p.version
+	for _, d := range p.dirs {
+		if !m.isDir(d) {
+			m.dirs[d], m.birth[d] = true, m.clock
+		}
+	}
 	for _, dep := range p.deps {
 		m.install(dep)
 	}
@@ -519,9 +617,50 @@ func (m *fakeNode) install(name string) bool {
 		// pkgs.k8s.io's package turns it on at boot, and leaves it stopped
 		m.services["kubelet"] = "enabled"
 	case "containerd.io":
-		m.services["containerd"], m.active["containerd"] = "enabled", true
+		m.services["containerd"] = "enabled"
+		m.start("containerd")
 	}
 	return true
+}
+
+// start starts a service; a runtime makes the directories it keeps its data in, unless they're there
+func (m *fakeNode) start(service string) {
+	m.active[service] = true
+	if service == "crio" && !m.dirs["/var/lib/containers"] {
+		for _, d := range []string{"/var/lib/containers", "/var/lib/containers/storage", "/run/containers", "/run/containers/storage", "/run/crio",
+			"/var/log/crio", "/var/log/crio/pods", "/usr/share/containers", "/usr/share/containers/oci", "/usr/share/containers/oci/hooks.d",
+			"/opt/cni", "/opt/cni/bin", "/etc/crio/auth", "/etc/crio/policies"} {
+			m.dirs[d] = true
+		}
+		m.files["/var/lib/crio/clean.shutdown.supported"] = ""
+	}
+	if service == "containerd" && !m.dirs["/var/lib/containerd"] {
+		for _, d := range []string{"/var/lib/containerd", "/var/lib/containerd/io.containerd.metadata.v1.bolt", "/run/containerd", "/opt/containerd",
+			"/opt/containerd/bin", "/opt/containerd/lib", "/etc/cni", "/etc/cni/net.d"} {
+			m.dirs[d] = true
+		}
+		m.files["/var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db"] = "containerd's"
+	}
+}
+
+// isDir is whether dir is a directory: one made, or one that files are in.
+func (m *fakeNode) isDir(dir string) bool {
+	return m.dirs[dir] || len(m.under(dir)) > 0
+}
+
+// under lists what's in the directory dir, files and directories, sorted.
+func (m *fakeNode) under(dir string) []string {
+	var found []string
+	for _, p := range slices.Concat(slices.Collect(maps.Keys(m.files)), slices.Collect(maps.Keys(m.dirs))) {
+		if rest, ok := strings.CutPrefix(p, dir+"/"); ok {
+			child, _, _ := strings.Cut(rest, "/")
+			if !slices.Contains(found, dir+"/"+child) {
+				found = append(found, dir+"/"+child)
+			}
+		}
+	}
+	slices.Sort(found)
+	return found
 }
 
 // purged is what purging names takes with it: those installed, and whatever installed needs one of them, as apt says.
@@ -570,9 +709,14 @@ func TestInstallContainerd(t *testing.T) {
 		{Kind: ChangePackageRemoved, Name: "runc", Previous: "1.1.15+ds1-2"},
 		containerdRelease("2.4.3", ""),
 		runcRelease("1.6.0"),
+		// The directories for its unit and config, and those it makes for its data as it first starts
+		{Kind: ChangeDirectory, Path: "/usr/local/lib/systemd"},
+		{Kind: ChangeDirectory, Path: "/usr/local/lib/systemd/system"},
+		{Kind: ChangeDirectory, Path: "/etc/containerd"},
 		{Kind: ChangeFile, Path: containerdUnit},
 		{Kind: ChangeFile, Path: containerdConfig},
 		{Kind: ChangeService, Name: "containerd", Previous: "disabled"},
+		{Kind: ChangeRuntimeData, Name: "containerd", Files: containerdData},
 	}
 	if !reflect.DeepEqual(changes, want) {
 		t.Errorf("changes = %+v\nwant %+v", changes, want)
@@ -636,12 +780,16 @@ func TestInstallContainerdReplacesDockersPackage(t *testing.T) {
 	// Docker's containerd, without Docker Engine, and the config its package left, with the CRI service off
 	m.installed["containerd.io"] = "2.4.2-4~debian.13~trixie"
 	m.files[containerdConfig] = `disabled_plugins = ["cri"]` + "\n"
-	m.services["containerd"], m.active["containerd"] = "enabled", true
+	m.services["containerd"] = "enabled"
+	m.start("containerd")
 	changes, err, _ := runStageOn(t, m, clusters.RuntimeContainerd)
+	// Its config's directory and its data are there already, and stay
 	want := []Change{
 		{Kind: ChangePackageRemoved, Name: "containerd.io", Previous: "2.4.2-4~debian.13~trixie"},
 		containerdRelease("2.4.3", ""),
 		runcRelease("1.6.0"),
+		{Kind: ChangeDirectory, Path: "/usr/local/lib/systemd"},
+		{Kind: ChangeDirectory, Path: "/usr/local/lib/systemd/system"},
 		{Kind: ChangeFile, Path: containerdUnit},
 		{Kind: ChangeFile, Path: containerdConfig, Backup: containerdConfig + ".velrod-01a24117"},
 	}
@@ -672,6 +820,8 @@ func TestInstallCRIO(t *testing.T) {
 		{Kind: ChangePackage, Name: "conntrack", Value: "1:1.4.8-2"},
 		{Kind: ChangePackage, Name: "cri-o", Value: "1.37.0-1.1"},
 		{Kind: ChangeService, Name: "crio", Previous: "disabled"},
+		// And what it makes as it first starts
+		{Kind: ChangeRuntimeData, Name: "crio", Files: crioData},
 	}
 	if !reflect.DeepEqual(changes, want) {
 		t.Errorf("changes = %+v\nwant %+v", changes, want)
@@ -776,6 +926,9 @@ func TestChangeSummaries(t *testing.T) {
 		{runcRelease("1.6.0"), "Installed runc 1.6.0 from its release on GitHub, as /usr/local/sbin/runc."},
 		{upgrade, "Upgraded containerd to 2.4.4, from 2.4.3, from its release on GitHub, as /usr/local/bin/containerd, containerd-shim-runc-v2, ctr and containerd-stress. " +
 			"The files it replaced are kept with .velrod-1 after their names."},
+		{Change{Kind: ChangeDirectory, Path: "/etc/containerd"}, "Created the directory /etc/containerd."},
+		{Change{Kind: ChangeRuntimeData, Name: "containerd", Files: []string{"/var/lib/containerd", "/run/containerd"}},
+			"Started containerd for the first time, which made /var/lib/containerd and /run/containerd for its data."},
 		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3"}, "Created the cluster's control plane with kubeadm init, at Kubernetes v1.37.3."},
 		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3", Partial: true}, "Began creating the cluster's control plane, at Kubernetes v1.37.3, and stopped part way."},
 	} {

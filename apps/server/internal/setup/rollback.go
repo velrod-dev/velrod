@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -337,7 +338,11 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 	case "unhold":
 		return u.change(ctx, "apt-mark unhold "+strings.Join(names, " "), "")
 	case "purge":
-		return u.purge(ctx, names)
+		var kept []string
+		for _, r := range batch {
+			kept = append(kept, r.change.Files...)
+		}
+		return u.purge(ctx, names, kept)
 	case "reinstall":
 		if !u.updated {
 			if err := u.change(ctx, aptGet+" update", ""); err != nil {
@@ -390,10 +395,55 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 		return u.change(ctx, "for f in "+quoteAll(c.Files)+`; do if [ -e "$f`+c.Backup+`" ]; then mv -f "$f`+c.Backup+`" "$f"; else rm -f "$f"; fi; done`, "")
 	case ChangeService:
 		return u.change(ctx, "systemctl disable --now "+c.Name, "")
+	case ChangeDirectory:
+		// What setup wrote in it went first, being newer, so anything left is someone else's, and stays
+		out, exists, err := u.read(ctx, "find "+shellQuote(c.Path)+" -mindepth 1 -maxdepth 1 -print -quit")
+		if err != nil || !exists {
+			return err
+		}
+		if left := strings.TrimSpace(out); left != "" {
+			return fmt.Errorf("%s isn't empty: setup made it, and %s has been put in it since; move that out, then roll back again", c.Path, left)
+		}
+		return u.change(ctx, "rmdir "+shellQuote(c.Path), "")
+	case ChangeRuntimeData:
+		return u.removeRuntimeData(ctx, c)
 	case ChangeControlPlane:
 		return u.resetControlPlane(ctx, c)
 	}
 	return fmt.Errorf("Velrod doesn't know how to undo a change of kind %q", batch[0].change.Kind)
+}
+
+// removeRuntimeData stops the runtime, then removes the directories it keeps its data in, with everything in them. A
+// container's filesystems mounted under them would go too, along with whatever of the node's they bind, so it stops
+// while anything is.
+func (u *undoer) removeRuntimeData(ctx context.Context, c Change) error {
+	if _, active, err := u.read(ctx, "systemctl is-active --quiet "+c.Name); err != nil {
+		return err
+	} else if active {
+		if err := u.change(ctx, "systemctl stop "+c.Name, ""); err != nil {
+			return err
+		}
+	}
+	out, ok, err := u.read(ctx, "cat /proc/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("couldn't read what's mounted on the node")
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		// The mount point is the fifth field; escaping its spaces leaves the directories it's under as they are
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		for _, dir := range c.Files {
+			if fields[4] == dir || strings.HasPrefix(fields[4], dir+"/") {
+				return fmt.Errorf("%s is still mounted, so containers still use %s's data; stop them, then roll back again", fields[4], c.Name)
+			}
+		}
+	}
+	return u.change(ctx, "rm -rf "+quoteAll(c.Files), "")
 }
 
 // resetControlPlane undoes kubeadm init with kubeadm reset, then cleans up what reset leaves, as its docs say
@@ -444,8 +494,9 @@ func (u *undoer) resetControlPlane(ctx context.Context, c Change) error {
 }
 
 // purge purges packages setup installed. apt would also remove whatever depends on them, so it's asked first, and
-// nothing that setup didn't install goes.
-func (u *undoer) purge(ctx context.Context, names []string) error {
+// nothing that setup didn't install goes. dpkg would remove the directories in kept too, once empty, though they were
+// on the node before the packages, so a file in each keeps them while it purges.
+func (u *undoer) purge(ctx context.Context, names, kept []string) error {
 	out, ok, err := u.read(ctx, "apt-get -s -q purge "+strings.Join(names, " "))
 	if err != nil {
 		return err
@@ -467,7 +518,18 @@ func (u *undoer) purge(ctx context.Context, names []string) error {
 	if len(others) > 0 {
 		return fmt.Errorf("purging %s would also remove %s, which setup didn't install; remove what needs them first, or keep them", joinAnd(names), joinAnd(others))
 	}
-	return u.change(ctx, aptGet+" purge "+strings.Join(names, " "), "")
+	var markers []string
+	for _, dir := range slices.Compact(slices.Sorted(slices.Values(kept))) {
+		markers = append(markers, dir+"/.velrod-keep")
+	}
+	if len(markers) == 0 {
+		return u.change(ctx, aptGet+" purge "+strings.Join(names, " "), "")
+	}
+	if err := u.change(ctx, "for f in "+quoteAll(markers)+`; do if [ -d "${f%/*}" ]; then touch "$f"; fi; done`, ""); err != nil {
+		return err
+	}
+	purged := u.change(ctx, aptGet+" purge "+strings.Join(names, " "), "")
+	return cmp.Or(purged, u.change(context.WithoutCancel(ctx), "rm -f "+quoteAll(markers), ""))
 }
 
 // baseName is a package's name without its architecture, which dpkg and apt add to some
@@ -505,6 +567,10 @@ func (c Change) Undone() string {
 		return fmt.Sprintf("Removed %s %s: %s.", c.Name, c.Value, filesList(c.Files))
 	case ChangeService:
 		return fmt.Sprintf("Turned %s off.", c.Name)
+	case ChangeDirectory:
+		return fmt.Sprintf("Removed the directory %s.", c.Path)
+	case ChangeRuntimeData:
+		return fmt.Sprintf("Removed %s's data: %s.", c.Name, joinAnd(c.Files))
 	case ChangeControlPlane:
 		return "Reset the control plane with kubeadm reset, removed the iptables rules, images and directories it leaves, " +
 			"and put back the kernel settings the kubelet and kube-proxy changed."

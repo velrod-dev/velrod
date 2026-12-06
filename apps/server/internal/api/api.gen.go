@@ -181,11 +181,13 @@ func (e RollbackStep) Valid() bool {
 
 // Defines values for SetupChangeKind.
 const (
+	Directory                   SetupChangeKind = "directory"
 	File                        SetupChangeKind = "file"
 	Package                     SetupChangeKind = "package"
 	PackageHeld                 SetupChangeKind = "package-held"
 	PackageRemoved              SetupChangeKind = "package-removed"
 	Release                     SetupChangeKind = "release"
+	RuntimeData                 SetupChangeKind = "runtime-data"
 	Service                     SetupChangeKind = "service"
 	SetupChangeKindControlPlane SetupChangeKind = "control-plane"
 )
@@ -193,6 +195,8 @@ const (
 // Valid indicates whether the value is a known member of the SetupChangeKind enum.
 func (e SetupChangeKind) Valid() bool {
 	switch e {
+	case Directory:
+		return true
 	case File:
 		return true
 	case Package:
@@ -202,6 +206,8 @@ func (e SetupChangeKind) Valid() bool {
 	case PackageRemoved:
 		return true
 	case Release:
+		return true
+	case RuntimeData:
 		return true
 	case Service:
 		return true
@@ -642,7 +648,7 @@ type SSHUser = string
 
 // SetupChange defines model for SetupChange.
 type SetupChange struct {
-	// Kind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, or the cluster's control plane created with kubeadm init.
+	// Kind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, or the cluster's control plane created with kubeadm init.
 	Kind SetupChangeKind `json:"kind"`
 
 	// Summary What the change did, in a sentence.
@@ -651,7 +657,7 @@ type SetupChange struct {
 	Summary string `json:"summary"`
 }
 
-// SetupChangeKind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, or the cluster's control plane created with kubeadm init.
+// SetupChangeKind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, or the cluster's control plane created with kubeadm init.
 type SetupChangeKind string
 
 // SetupNode defines model for SetupNode.

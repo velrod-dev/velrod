@@ -40,7 +40,7 @@ func (s *stageChanges) installKubernetes(ctx context.Context, version string) er
 		if err != nil {
 			return err
 		}
-		if err := s.change(ctx, "install -m 0755 -d /etc/apt/keyrings", ""); err != nil {
+		if err := s.makeDirs(ctx, "/etc/apt/keyrings"); err != nil {
 			return err
 		}
 		if err := s.write(ctx, kubernetesKey, key, false); err != nil {

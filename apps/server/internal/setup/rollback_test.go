@@ -33,6 +33,7 @@ type snapshot struct {
 	sysctl    map[string]string
 	images    []string
 	rules     []string
+	dirs      []string
 }
 
 func snap(m *fakeNode) snapshot {
@@ -45,7 +46,7 @@ func snap(m *fakeNode) snapshot {
 	slices.Sort(running)
 	return snapshot{maps.Clone(m.installed), slices.Sorted(maps.Keys(m.held)), maps.Clone(m.files), maps.Clone(m.services), running,
 		// Copied onto nil, so none is the same as an emptied list
-		maps.Clone(m.sysctl), append([]string(nil), m.images...), append([]string(nil), m.rules...)}
+		maps.Clone(m.sysctl), append([]string(nil), m.images...), append([]string(nil), m.rules...), slices.Sorted(maps.Keys(m.dirs))}
 }
 
 func setUpOn(t *testing.T, m *fakeNode, runtime clusters.Runtime, runID string) []Change {
@@ -88,7 +89,8 @@ func TestRollBackPutsTheNodeBack(t *testing.T) {
 			delete(m.installed, "runc")
 			m.installed["containerd.io"] = "2.4.2-4~debian.13~trixie"
 			m.files[containerdConfig] = `disabled_plugins = ["cri"]` + "\n"
-			m.services["containerd"], m.active["containerd"] = "enabled", true
+			m.services["containerd"] = "enabled"
+			m.start("containerd")
 			return clusters.RuntimeContainerd
 		},
 	} {
@@ -146,6 +148,27 @@ func TestRollBackStops(t *testing.T) {
 			t.Errorf("err = %v, kubelet %q", err, m.installed["kubelet"])
 		}
 	})
+	t.Run("before removing what someone else put in a directory setup made", func(t *testing.T) {
+		m := newFakeNode()
+		changes := setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+		m.files["/etc/containerd/conf.d/registries.toml"] = "# the server's own\n"
+		_, err := rollBackOn(t, m, changes)
+		if err == nil || err.Error() != "/etc/containerd isn't empty: setup made it, and /etc/containerd/conf.d has been put in it since; move that out, then roll back again" ||
+			m.files["/etc/containerd/conf.d/registries.toml"] == "" {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("before removing containerd's data while a container's filesystem is mounted in it", func(t *testing.T) {
+		m := newFakeNode()
+		changes := setUpOn(t, m, clusters.RuntimeContainerd, "01a24117-0000-7000-8000-000000000000")
+		rootfs := "/run/containerd/io.containerd.runtime.v2.task/k8s.io/0a1b2c/rootfs"
+		m.mounts = append(m.mounts, "512 22 0:61 / "+rootfs+" rw,relatime - overlay overlay rw")
+		_, err := rollBackOn(t, m, changes)
+		if err == nil || err.Error() != rootfs+" is still mounted, so containers still use containerd's data; stop them, then roll back again" ||
+			!m.dirs["/var/lib/containerd"] {
+			t.Errorf("err = %v", err)
+		}
+	})
 	t.Run("when a kept file is gone", func(t *testing.T) {
 		m := newFakeNode()
 		m.files[containerdConfig] = "# the server's own\n"
@@ -172,6 +195,9 @@ func TestUndone(t *testing.T) {
 		{containerdRelease("2.4.3", ""), "Removed containerd 2.4.3: /usr/local/bin/containerd, containerd-shim-runc-v2, ctr and containerd-stress."},
 		{containerdRelease("2.4.4", "2.4.3"), "Put containerd 2.4.3 back, in place of 2.4.4."},
 		{Change{Kind: ChangeService, Name: "containerd"}, "Turned containerd off."},
+		{Change{Kind: ChangeDirectory, Path: "/etc/containerd"}, "Removed the directory /etc/containerd."},
+		{Change{Kind: ChangeRuntimeData, Name: "containerd", Files: []string{"/var/lib/containerd", "/run/containerd"}},
+			"Removed containerd's data: /var/lib/containerd and /run/containerd."},
 		{Change{Kind: ChangeControlPlane, Path: containerdSocket, Value: "v1.37.3"}, "Reset the control plane with kubeadm reset, " +
 			"removed the iptables rules, images and directories it leaves, and put back the kernel settings the kubelet and kube-proxy changed."},
 	} {
@@ -259,7 +285,7 @@ func TestRollbackWorker(t *testing.T) {
 	}
 	for _, n := range setup.Nodes {
 		left := len(n.Stages[0].Changes)
-		if n.NodeID == cp.ID && left != 0 || n.NodeID == w1.ID && left != 16-3 {
+		if n.NodeID == cp.ID && left != 0 || n.NodeID == w1.ID && left != 20-3 {
 			t.Errorf("%s has %d changes left", n.NodeID, left)
 		}
 	}
@@ -271,7 +297,7 @@ func TestRollbackWorker(t *testing.T) {
 	for _, l := range lines {
 		log = append(log, string(l.Level)+" "+l.Message)
 	}
-	for _, line := range []string{"info Rolling setup back on cp-1 and worker-1.", "info Undoing 16 changes, newest first.", "info Released the hold on kubectl.",
+	for _, line := range []string{"info Rolling setup back on cp-1 and worker-1.", "info Undoing 20 changes, newest first.", "info Released the hold on kubectl.",
 		"success Rolled back: the node is as it was before setup.", "error Rollback failed on worker-1."} {
 		if !slices.Contains(log, line) {
 			t.Errorf("log lacks %q:\n%s", line, strings.Join(log, "\n"))

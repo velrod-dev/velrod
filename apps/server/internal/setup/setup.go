@@ -82,12 +82,15 @@ type Stage struct {
 // Change is one thing a stage changed on a node, with enough of what was there before to undo it.
 type Change struct {
 	Kind ChangeKind `json:"kind"`
-	// Path is the file a file change wrote, or the socket of the runtime a control plane was created on
+	// Path is the file a file change wrote, the directory a directory change made, or the socket of the runtime a
+	// control plane was created on
 	Path string `json:"path,omitempty"`
 	// Backup is where a file change kept the file it replaced, empty when it created the file; for a release, what's
 	// after the names of the files it replaced, where it kept them
 	Backup string `json:"backup,omitempty"`
-	// Files are the files a release installed, or the directories creating a control plane made, which kubeadm reset leaves
+	// Files are the files a release installed, the directories a runtime made for its data, those creating a control
+	// plane made, which kubeadm reset leaves, or those an installed package shares with the node from before it, which
+	// purging it must keep
 	Files []string `json:"files,omitempty"`
 	// Images are the images the runtime held before a control plane was created, which undoing it keeps
 	Images []string `json:"images,omitempty"`
@@ -119,6 +122,11 @@ const (
 	ChangeRelease ChangeKind = "release"
 	// ChangeService enabled a service at boot, which was Previous before, as systemctl is-enabled says; undoing it disables it
 	ChangeService ChangeKind = "service"
+	// ChangeDirectory made the directory at Path, for files setup writes; undoing it removes it, once it's empty again
+	ChangeDirectory ChangeKind = "directory"
+	// ChangeRuntimeData started the runtime Name for the first time, which made Files, the directories it keeps its data
+	// in; undoing it stops Name and removes them, with everything in them
+	ChangeRuntimeData ChangeKind = "runtime-data"
 	// ChangeControlPlane created the cluster's control plane, at Kubernetes version Value, with kubeadm init; undoing it
 	// resets the node with kubeadm reset, and cleans up what that leaves
 	ChangeControlPlane ChangeKind = "control-plane"
@@ -153,6 +161,10 @@ func (c Change) Summary() string {
 		return summary
 	case ChangeService:
 		return fmt.Sprintf("Turned %s on at boot.", c.Name)
+	case ChangeDirectory:
+		return fmt.Sprintf("Created the directory %s.", c.Path)
+	case ChangeRuntimeData:
+		return fmt.Sprintf("Started %s for the first time, which made %s for its data.", c.Name, joinAnd(c.Files))
 	case ChangeControlPlane:
 		if c.Partial {
 			return fmt.Sprintf("Began creating the cluster's control plane, at Kubernetes %s, and stopped part way.", c.Value)

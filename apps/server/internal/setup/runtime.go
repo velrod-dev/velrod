@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -36,6 +37,16 @@ const (
 	// apt-get without questions: it keeps config files changed on the server, and waits for another apt to finish
 	aptGet = "DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
 )
+
+// What containerd makes as it first starts: its root, its state and its opt plugin's directory, as its default config
+// has them, and the directory for CNI configs its CRI plugin watches, /etc/cni/net.d
+var containerdData = []string{"/var/lib/containerd", "/run/containerd", "/opt/containerd", "/etc/cni"}
+
+// What CRI-O makes as it first starts, as measured with CRI-O 1.37 on Debian 13: its image storage and its run root,
+// its state, its Pods' logs and hooks directory, the directory for CNI plugins, the auth and policies directories in
+// its package's /etc/crio, and the files that say it shut down cleanly, in its package's /var/lib/crio
+var crioData = []string{"/var/lib/containers", "/run/containers", "/run/crio", "/var/log/crio", "/usr/share/containers", "/opt/cni",
+	"/etc/crio/auth", "/etc/crio/policies", "/var/lib/crio/clean.shutdown", "/var/lib/crio/clean.shutdown.supported"}
 
 // The packages that would put a second containerd or runc beside the ones from their projects' releases: the
 // distribution's, and Docker's containerd.io
@@ -87,23 +98,85 @@ func (s *stageChanges) apt(ctx context.Context, args string) error {
 	if err != nil {
 		return err
 	}
+	start, err := s.clock(ctx)
+	if err != nil {
+		return err
+	}
 	ran := s.change(ctx, aptGet+" "+args, "")
 	// What it changed counts even when it failed part way
 	after, err := s.packages(ctx)
 	if err != nil {
 		return cmp.Or(ran, err)
 	}
+	var changes []Change
+	var installed []string
 	for _, name := range slices.Sorted(maps.Keys(after)) {
 		if was, ok := before[name]; !ok || was != after[name] {
-			s.changes = append(s.changes, Change{Kind: ChangePackage, Name: name, Value: after[name], Previous: was})
+			changes = append(changes, Change{Kind: ChangePackage, Name: name, Value: after[name], Previous: was})
+			if !ok {
+				installed = append(installed, name)
+			}
 		}
 	}
+	if len(installed) > 0 {
+		kept, err := s.keptDirs(ctx, installed, start)
+		if err != nil {
+			s.changes = append(s.changes, changes...)
+			return cmp.Or(ran, err)
+		}
+		for i := range changes {
+			changes[i].Files = kept[changes[i].Name]
+		}
+	}
+	s.changes = append(s.changes, changes...)
 	for _, name := range slices.Sorted(maps.Keys(before)) {
 		if _, ok := after[name]; !ok {
 			s.changes = append(s.changes, Change{Kind: ChangePackageRemoved, Name: name, Previous: before[name]})
 		}
 	}
 	return ran
+}
+
+// clock reads the node's clock, in seconds since 1970.
+func (n *node) clock(ctx context.Context) (int64, error) {
+	out, ok, err := n.read(ctx, "date +%s")
+	if err != nil {
+		return 0, err
+	}
+	now, perr := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if !ok || perr != nil {
+		return 0, fmt.Errorf("couldn't read the server's clock: %q", strings.TrimSpace(out))
+	}
+	return now, nil
+}
+
+// keptDirs finds the directories each of pkgs ships that were on the node before start, as their birth times say, and
+// that only packages among pkgs own. dpkg would remove them with those packages once they're empty, though they were
+// there before, so undoing keeps them. A directory whose birth time the filesystem doesn't keep counts as there before.
+func (s *stageChanges) keptDirs(ctx context.Context, pkgs []string, start int64) (map[string][]string, error) {
+	out, ok, err := s.read(ctx, fmt.Sprintf(`start=%d; for p in %s; do dpkg-query -L "$p" | while IFS= read -r d; do
+  if [ ! -d "$d" ] || [ -L "$d" ]; then continue; fi
+  b=$(stat -c %%W "$d"); case "$b" in ''|0|*[!0-9]*) ;; *) if [ "$b" -ge "$start" ]; then continue; fi ;; esac
+  printf '%%s\t%%s\t%%s\n' "$p" "$d" "$(dpkg-query -S "$d" 2>/dev/null | grep -v '^diversion' | sed -n '1s/: .*//p')"
+done; done`, start, quoteAll(pkgs)))
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("couldn't list the directories %s ship", joinAnd(pkgs))
+	}
+	kept := map[string][]string{}
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 || fields[2] == "" {
+			continue
+		}
+		owners := strings.Split(fields[2], ", ")
+		if !slices.ContainsFunc(owners, func(o string) bool { return !slices.Contains(pkgs, baseName(o)) }) {
+			kept[fields[0]] = append(kept[fields[0]], fields[1])
+		}
+	}
+	return kept, nil
 }
 
 // packages returns the installed packages and their versions.
@@ -249,7 +322,7 @@ func (s *stageChanges) installContainerd(ctx context.Context) error {
 	if !ok || !strings.Contains(unit, "ExecStart="+containerdBin) {
 		return fmt.Errorf("couldn't download containerd %s's systemd unit", version)
 	}
-	if err := s.change(ctx, "install -d -m 0755 "+path.Dir(containerdUnit)+" "+path.Dir(containerdConfig), ""); err != nil {
+	if err := s.makeDirs(ctx, path.Dir(containerdUnit), path.Dir(containerdConfig)); err != nil {
 		return err
 	}
 	unitChanges := len(s.changes)
@@ -281,6 +354,10 @@ func (s *stageChanges) installContainerd(ctx context.Context) error {
 		return err
 	}
 	if len(s.changes) > before || !active {
+		// The data directories it makes as it starts, unless an earlier containerd made them, are setup's
+		if err := s.recordRuntimeData(ctx, "containerd", containerdData); err != nil {
+			return err
+		}
 		if err := s.change(ctx, "systemctl restart containerd", ""); err != nil {
 			return err
 		}
@@ -405,6 +482,60 @@ func (s *stageChanges) installRelease(ctx context.Context, change Change, instal
 	return err
 }
 
+// makeDirs makes those of dirs that don't exist, with any of their parents missing, and records each it makes,
+// parents first.
+func (s *stageChanges) makeDirs(ctx context.Context, dirs ...string) error {
+	var all []string
+	for _, dir := range dirs {
+		var chain []string
+		for d := dir; d != "/"; d = path.Dir(d) {
+			chain = append([]string{d}, chain...)
+		}
+		for _, d := range chain {
+			if !slices.Contains(all, d) {
+				all = append(all, d)
+			}
+		}
+	}
+	existing, err := s.existing(ctx, all)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, d := range all {
+		if !slices.Contains(existing, d) {
+			missing = append(missing, d)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	err = s.change(ctx, "install -d -m 0755 "+quoteAll(missing), "")
+	// Made in part, they count as made, for undoing
+	for _, d := range missing {
+		s.changes = append(s.changes, Change{Kind: ChangeDirectory, Path: d})
+	}
+	return err
+}
+
+// recordRuntimeData records those of a runtime's data directories that don't exist yet, which it makes as it starts.
+func (s *stageChanges) recordRuntimeData(ctx context.Context, runtime string, dirs []string) error {
+	existing, err := s.existing(ctx, dirs)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, d := range dirs {
+		if !slices.Contains(existing, d) {
+			missing = append(missing, d)
+		}
+	}
+	if len(missing) > 0 {
+		s.changes = append(s.changes, Change{Kind: ChangeRuntimeData, Name: runtime, Files: missing})
+	}
+	return nil
+}
+
 // existing returns those of paths that exist on the node.
 func (n *node) existing(ctx context.Context, paths []string) ([]string, error) {
 	out, _, err := n.read(ctx, "for f in "+quoteAll(paths)+`; do if [ -e "$f" ]; then echo "$f"; fi; done`)
@@ -475,7 +606,7 @@ func (s *stageChanges) installCRIO(ctx context.Context, kubernetesVersion string
 		if err != nil {
 			return err
 		}
-		if err := s.change(ctx, "install -m 0755 -d /etc/apt/keyrings", ""); err != nil {
+		if err := s.makeDirs(ctx, "/etc/apt/keyrings"); err != nil {
 			return err
 		}
 		if err := s.write(ctx, crioKey, key, false); err != nil {
@@ -498,6 +629,9 @@ func (s *stageChanges) installCRIO(ctx context.Context, kubernetesVersion string
 	if _, active, err := s.read(ctx, "systemctl is-active --quiet crio"); err != nil {
 		return err
 	} else if !active {
+		if err := s.recordRuntimeData(ctx, "crio", crioData); err != nil {
+			return err
+		}
 		if err := s.change(ctx, "systemctl start crio", ""); err != nil {
 			return err
 		}

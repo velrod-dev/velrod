@@ -33,7 +33,8 @@ func TestInstallPackages(t *testing.T) {
 	for _, c := range changes {
 		kinds = append(kinds, c.Name+c.Path)
 	}
-	if want := []string{"runc", "containerd", "runc", containerdUnit, containerdConfig, "containerd", kubernetesKey, kubernetesSources}; !slices.Equal(kinds[:len(want)], want) {
+	if want := []string{"runc", "containerd", "runc", "/usr/local/lib/systemd", "/usr/local/lib/systemd/system", "/etc/containerd", containerdUnit,
+		containerdConfig, "containerd", "containerd", kubernetesKey, kubernetesSources}; !slices.Equal(kinds[:len(want)], want) {
 		t.Errorf("changes = %v", kinds)
 	}
 	if last := changes[len(changes)-1]; last.Kind != ChangePackageHeld || last.Name != "kubectl" {
@@ -63,7 +64,8 @@ func TestInstallKubernetes(t *testing.T) {
 		{Kind: ChangePackage, Name: "kubeadm", Value: "1.37.3-1.1"},
 		{Kind: ChangePackage, Name: "kubectl", Value: "1.37.3-1.1"},
 		{Kind: ChangePackage, Name: "kubelet", Value: "1.37.3-1.1"},
-		{Kind: ChangePackage, Name: "kubernetes-cni", Value: "1.9.1-1.1"},
+		// The server's /opt, which no package owned, stays when kubernetes-cni goes
+		{Kind: ChangePackage, Name: "kubernetes-cni", Value: "1.9.1-1.1", Files: []string{"/opt"}},
 		{Kind: ChangePackageHeld, Name: "kubelet", Value: "1.37.3-1.1"},
 		{Kind: ChangePackageHeld, Name: "kubeadm", Value: "1.37.3-1.1"},
 		{Kind: ChangePackageHeld, Name: "kubectl", Value: "1.37.3-1.1"},
@@ -137,4 +139,16 @@ func TestInstallKubernetesFailures(t *testing.T) {
 			t.Errorf("held %v after apt failed", m.held)
 		}
 	})
+}
+
+func TestInstallKubernetesKeepsOnlyDirectoriesNoOtherPackageShips(t *testing.T) {
+	// Another package ships /opt too, so dpkg keeps it when kubernetes-cni goes, and there's nothing to record
+	m := newFakeNode()
+	m.repo["cni-extras"] = repoPackage{version: "1.0", dirs: []string{"/opt"}}
+	m.installed["cni-extras"] = "1.0"
+	changes, err, _ := installKubernetesOn(t, m)
+	i := slices.IndexFunc(changes, func(c Change) bool { return c.Name == "kubernetes-cni" })
+	if err != nil || i < 0 || changes[i].Files != nil {
+		t.Errorf("changes = %+v, %v", changes, err)
+	}
 }

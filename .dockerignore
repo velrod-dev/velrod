@@ -1,0 +1,15 @@
+# Only what the image build needs reaches the builder; everything else, .env and local notes included, stays out
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!apps/dashboard
+!apps/server
+
+# Dependencies and local builds inside those, which the image makes fresh
+**/node_modules
+**/dist
+**/.tanstack
+**/*.tsbuildinfo
+apps/server/internal/web/dashboard/*
+!apps/server/internal/web/dashboard/.gitkeep

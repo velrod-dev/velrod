@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -200,23 +201,52 @@ func (s *stageChanges) networkNotReady(ctx context.Context, name string) (string
 		return name + " isn't Ready", nil
 	}
 
-	out, ok, err = s.read(ctx, kubectl+" get --raw "+shellQuote("/api/v1/namespaces/kube-system/pods?labelSelector=k8s-app%3Dkube-dns"))
+	return s.coreDNSNotReady(ctx, 0)
+}
+
+// coreDNSPod is one of CoreDNS's Pods, as the API server reports it.
+type coreDNSPod struct {
+	podStatus
+	Metadata struct {
+		Name              string `json:"name"`
+		DeletionTimestamp string `json:"deletionTimestamp"`
+	} `json:"metadata"`
+	Spec struct {
+		NodeName string `json:"nodeName"`
+	} `json:"spec"`
+}
+
+// coreDNSPods are CoreDNS's Pods, but for those stopping, or nothing when the API server doesn't answer.
+func (n *node) coreDNSPods(ctx context.Context) ([]coreDNSPod, bool, error) {
+	out, ok, err := n.read(ctx, kubectl+" get --raw "+shellQuote("/api/v1/namespaces/kube-system/pods?labelSelector=k8s-app%3Dkube-dns"))
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	var pods struct {
+		Items []coreDNSPod `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &pods); err != nil {
+		return nil, false, fmt.Errorf("couldn't read CoreDNS's Pods from the API server: %w", err)
+	}
+	return slices.DeleteFunc(pods.Items, func(p coreDNSPod) bool { return p.Metadata.DeletionTimestamp != "" }), true, nil
+}
+
+// coreDNSNotReady says whether CoreDNS isn't ready yet: with fewer Pods than want, if that's given, or one not ready.
+func (n *node) coreDNSNotReady(ctx context.Context, want int) (string, error) {
+	pods, ok, err := n.coreDNSPods(ctx)
 	if err != nil {
 		return "", err
 	}
 	if !ok {
 		return "the API server doesn't answer", nil
 	}
-	var pods struct {
-		Items []podStatus `json:"items"`
-	}
-	if err := json.Unmarshal([]byte(out), &pods); err != nil {
-		return "", fmt.Errorf("couldn't read CoreDNS's Pods from the API server: %w", err)
-	}
-	if len(pods.Items) == 0 {
+	if len(pods) == 0 {
 		return "CoreDNS has no Pods", nil
 	}
-	for _, p := range pods.Items {
+	if len(pods) < want {
+		return fmt.Sprintf("CoreDNS has %d of its %d Pods", len(pods), want), nil
+	}
+	for _, p := range pods {
 		if !p.ready() {
 			return "CoreDNS isn't ready", nil
 		}

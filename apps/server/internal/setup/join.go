@@ -1,9 +1,12 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -115,10 +118,11 @@ func parseJoinCommand(out string) (joinCommand, bool) {
 	return j, j.token != "" && strings.HasPrefix(j.caCertHash, "sha256:")
 }
 
-// finish deletes the join token, once the workers no longer need it, and rebalances CoreDNS across the nodes if any
-// joined, since its Pods all start on the control plane (kubernetes.io/docs/tasks/administer-cluster/kubeadm/
-// adding-linux-nodes, checked 2026-12-06). Rebalancing is a nicety: if it fails, the log says so, and setup goes on.
-func (cp *controlPlane) finish(ctx context.Context, joined bool) {
+// finish deletes the join token, once the workers no longer need it, and rebalances CoreDNS across the cluster's
+// nodes, which it's given the number of, since its Pods all start on the control plane (kubernetes.io/docs/tasks/
+// administer-cluster/kubeadm/adding-linux-nodes, checked 2026-12-06). Rebalancing is a nicety: if it fails, the log
+// says so, and setup goes on.
+func (cp *controlPlane) finish(ctx context.Context, nodes int) {
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
 	if cp.conn == nil {
@@ -131,14 +135,48 @@ func (cp *controlPlane) finish(ctx context.Context, joined bool) {
 			cp.conn.log(runlog.Warning, fmt.Sprintf("Velrod couldn't delete the workers' join token, which expires in %s anyway: %s", joinTokenTTL, sentence(err)))
 		}
 	}
-	if !joined {
+	if nodes < 2 {
 		return
 	}
 	cp.conn.log(runlog.Info, "Rebalancing CoreDNS across the nodes, now that workers have joined.")
-	spread := kubectl + " -n kube-system rollout restart deployment coredns && " +
-		kubectl + " -n kube-system rollout status deployment coredns --timeout " + spreadTimeout.String()
-	if err := cp.conn.change(ctx, spread, ""); err != nil {
-		cp.conn.log(runlog.Warning, "CoreDNS didn't rebalance across the nodes, and keeps running where it was: "+sentence(err))
+	if err := cp.conn.rebalanceCoreDNS(ctx, nodes); err != nil {
+		cp.conn.log(runlog.Warning, "CoreDNS didn't finish rebalancing across the nodes, and keeps running where it is: "+sentence(err))
+	}
+}
+
+// rebalanceCoreDNS spreads CoreDNS's Pods over as many of the nodes as it can, one at a time: it deletes one on the
+// node that runs the most, and its replacement goes to a node without one, as CoreDNS prefers. kubeadm's docs restart
+// its Deployment instead, but Pods that are stopping still count toward that preference, so a restart moves every Pod
+// off the node they all started on, to the next one.
+func (n *node) rebalanceCoreDNS(ctx context.Context, nodes int) error {
+	deadline := time.Now().Add(spreadTimeout)
+	want := 0
+	for moved := 0; ; moved++ {
+		if err := waitFor(ctx, time.Until(deadline), func() (string, error) { return n.coreDNSNotReady(ctx, want) }); err != nil {
+			return err
+		}
+		pods, _, err := n.coreDNSPods(ctx)
+		if err != nil {
+			return err
+		}
+		want = len(pods)
+		on := map[string][]string{}
+		for _, p := range pods {
+			on[p.Spec.NodeName] = append(on[p.Spec.NodeName], p.Metadata.Name)
+		}
+		names := slices.Sorted(maps.Keys(on))
+		if len(on) >= min(len(pods), nodes) {
+			n.log(runlog.Info, fmt.Sprintf("CoreDNS runs on %s.", joinAnd(names)))
+			return nil
+		}
+		if moved == len(pods) {
+			return fmt.Errorf("its Pods still run on just %s after %d moves", joinAnd(names), moved)
+		}
+		crowded := slices.MaxFunc(names, func(a, b string) int { return cmp.Compare(len(on[a]), len(on[b])) })
+		n.log(runlog.Info, fmt.Sprintf("Moving one of the %d CoreDNS Pods on %s to a node without one.", len(on[crowded]), crowded))
+		if err := n.change(ctx, kubectl+" -n kube-system delete pod "+shellQuote(slices.Min(on[crowded]))+" --wait=false", ""); err != nil {
+			return err
+		}
 	}
 }
 

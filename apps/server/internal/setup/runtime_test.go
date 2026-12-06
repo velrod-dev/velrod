@@ -65,13 +65,16 @@ type fakeNode struct {
 	oneWay  map[string]bool
 	// helmValues are the --set flags Helm last rendered Cilium's chart with
 	helmValues string
-	// joinConfig is the config kubeadm join was last given, tokens the join tokens on a control plane, and spread
-	// whether CoreDNS was spread over the nodes; tainted is how many more times the node, once joined, reports Cilium's
-	// taint, or -1 for ever
+	// joinConfig is the config kubeadm join was last given, tokens the join tokens on a control plane, and tainted how
+	// many more times the node, once joined, reports Cilium's taint, or -1 for ever
 	joinConfig string
 	tokens     []string
-	spread     bool
 	tainted    int
+	// dns is CoreDNS's Pods, each name@node, and dnsTo the nodes a deleted one's replacement goes to in turn, then
+	// worker-1; the replacement shows up a listing late
+	dns     []string
+	dnsTo   []string
+	dnsLate bool
 }
 
 // The join command a fake control plane prints for a token it creates
@@ -117,6 +120,7 @@ func newFakeNode() *fakeNode {
 			"containerd.io": {version: "2.4.2-4~debian.13~trixie"},
 		},
 		files: map[string]string{"/etc/apt/sources.list.d/debian.sources": "URIs: http://deb.debian.org/debian\n"},
+		dns:   []string{"coredns-a@cp-1", "coredns-b@cp-1"},
 		urls: map[string]string{
 			"https://download.opensuse.org/repositories/isv:/cri-o:/stable:/v1.37/deb/Release.key": crioArmoredKey,
 			"https://pkgs.k8s.io/core:/stable:/v1.37/deb/Release.key":                              kubernetesArmoredKey,
@@ -419,7 +423,18 @@ func (m *fakeNode) read(c string) remote.Output {
 			if m.applied != "" {
 				dns = "True"
 			}
-			return ok(`{"items":[{` + conditions(dns) + `},{` + conditions(dns) + `}]}`)
+			pods := m.dns
+			if m.dnsLate {
+				pods, m.dnsLate = pods[:len(pods)-1], false
+			}
+			var items []string
+			for _, p := range pods {
+				name, node, _ := strings.Cut(p, "@")
+				items = append(items, fmt.Sprintf(`{"metadata":{"name":%q},"spec":{"nodeName":%q},%s}`, name, node, conditions(dns)))
+			}
+			// One stopping, which doesn't count
+			items = append(items, `{"metadata":{"name":"coredns-old","deletionTimestamp":"2026-12-06T15:45:50Z"},"spec":{"nodeName":"cp-1"},`+conditions("False")+`}`)
+			return ok(`{"items":[` + strings.Join(items, ",") + `]}`)
 		}
 		return remote.Output{ExitCode: 1, Stdout: []byte("not found: " + c)}
 	case c == `kubeadm token list -o jsonpath='{.token}{"\n"}'`:
@@ -663,8 +678,18 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 	case strings.HasPrefix(c, "kubeadm token delete "):
 		ids := strings.Fields(strings.TrimPrefix(c, "kubeadm token delete "))
 		m.tokens = slices.DeleteFunc(m.tokens, func(t string) bool { return slices.Contains(ids, t) })
-	case strings.HasPrefix(c, kubectl+" -n kube-system rollout restart deployment coredns && "):
-		m.spread = true
+	case strings.HasPrefix(c, kubectl+" -n kube-system delete pod ") && strings.HasSuffix(c, " --wait=false"):
+		name := unquote(strings.TrimSuffix(strings.TrimPrefix(c, kubectl+" -n kube-system delete pod "), " --wait=false"))
+		i := slices.IndexFunc(m.dns, func(p string) bool { return strings.HasPrefix(p, name+"@") })
+		if i < 0 {
+			return remote.Output{Stdout: []byte("Error from server (NotFound): pods \"" + name + "\" not found\n"), ExitCode: 1}
+		}
+		to := "worker-1"
+		if len(m.dnsTo) > 0 {
+			to, m.dnsTo = m.dnsTo[0], m.dnsTo[1:]
+		}
+		m.dns = append(slices.Delete(m.dns, i, i+1), fmt.Sprintf("coredns-%d@%s", len(m.changed), to))
+		m.dnsLate = true
 	case c == "kubeadm init --config /dev/stdin --skip-token-print":
 		if _, there := m.files[adminConf]; there {
 			return remote.Output{Stdout: []byte("[ERROR FileAvailable--etc-kubernetes-admin.conf]: /etc/kubernetes/admin.conf already exists\n"), ExitCode: 1}

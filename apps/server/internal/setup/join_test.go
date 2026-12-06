@@ -22,6 +22,8 @@ var testWorker = nodes.Node{Role: nodes.RoleWorker, Name: "worker-1", Address: "
 func readyControlPlane(t *testing.T, m *fakeNode) *controlPlane {
 	t.Helper()
 	withControlPlane(t, m)
+	// Its Pod network is up, so CoreDNS is ready
+	m.applied = "the Pod network"
 	cp := newControlPlane(testControlPlane, func(context.Context) (*node, error) {
 		return &node{s: m, sudo: true, log: func(runlog.Level, string) {}}, nil
 	})
@@ -102,9 +104,66 @@ func TestJoinCluster(t *testing.T) {
 	if !slices.Equal(machine.tokens, []string{"abcdef"}) {
 		t.Errorf("tokens on the control plane: %q", machine.tokens)
 	}
-	cp.finish(t.Context(), true)
-	if len(machine.tokens) != 0 || !machine.spread {
-		t.Errorf("after finish: tokens %q, CoreDNS spread %v", machine.tokens, machine.spread)
+	cp.finish(t.Context(), 2)
+	if len(machine.tokens) != 0 || !slices.Equal(dnsNodes(machine), []string{"cp-1", "worker-1"}) {
+		t.Errorf("after finish: tokens %q, CoreDNS on %q", machine.tokens, machine.dns)
+	}
+}
+
+// dnsNodes are the nodes CoreDNS's Pods run on, in order, once each.
+func dnsNodes(m *fakeNode) []string {
+	var on []string
+	for _, p := range m.dns {
+		_, node, _ := strings.Cut(p, "@")
+		on = append(on, node)
+	}
+	slices.Sort(on)
+	return slices.Compact(on)
+}
+
+func TestRebalanceCoreDNS(t *testing.T) {
+	quickPolls(t, time.Minute)
+	for _, tc := range []struct {
+		name  string
+		dns   []string
+		to    []string
+		nodes int
+		moves int
+		on    []string
+		err   string
+	}{
+		{name: "all on the control plane", dns: []string{"coredns-a@cp-1", "coredns-b@cp-1"}, nodes: 2, moves: 1, on: []string{"cp-1", "worker-1"}},
+		{name: "spread already", dns: []string{"coredns-a@cp-1", "coredns-b@worker-1"}, nodes: 2, on: []string{"cp-1", "worker-1"}},
+		{name: "three over three", dns: []string{"coredns-a@cp-1", "coredns-b@cp-1", "coredns-c@cp-1"}, to: []string{"worker-1", "worker-2"}, nodes: 3, moves: 2,
+			on: []string{"cp-1", "worker-1", "worker-2"}},
+		{name: "more nodes than Pods", dns: []string{"coredns-a@cp-1", "coredns-b@cp-1"}, nodes: 3, moves: 1, on: []string{"cp-1", "worker-1"}},
+		// The scheduler keeps it where it was, as when the workers can't take it
+		{name: "nowhere else", dns: []string{"coredns-a@cp-1", "coredns-b@cp-1"}, to: []string{"cp-1", "cp-1"}, nodes: 2, moves: 2, on: []string{"cp-1"},
+			err: "its Pods still run on just cp-1 after 2 moves"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newFakeNode()
+			m.files[adminConf], m.active["kubelet"], m.applied = "kubeadm", true, "the Pod network"
+			m.dns, m.dnsTo = tc.dns, tc.to
+			var log []string
+			n := &node{s: m, sudo: true, log: func(l runlog.Level, msg string) { log = append(log, string(l)+" "+msg) }}
+			err := n.rebalanceCoreDNS(t.Context(), tc.nodes)
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || err.Error() != tc.err) {
+				t.Errorf("err = %v", err)
+			}
+			moves := 0
+			for _, c := range m.changed {
+				if strings.Contains(c, " delete pod ") {
+					moves++
+				}
+			}
+			if moves != tc.moves || !slices.Equal(dnsNodes(m), tc.on) {
+				t.Errorf("%d moves, CoreDNS on %q\n%s", moves, m.dns, strings.Join(log, "\n"))
+			}
+			if tc.err == "" && log[len(log)-1] != "info CoreDNS runs on "+joinAnd(tc.on)+"." {
+				t.Errorf("log:\n%s", strings.Join(log, "\n"))
+			}
+		})
 	}
 }
 
@@ -150,7 +209,7 @@ func TestControlPlaneWait(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 	// With no worker joining, nothing logged in to the control plane, and finishing leaves it be
-	newControlPlane(testControlPlane, nil).finish(t.Context(), false)
+	newControlPlane(testControlPlane, nil).finish(t.Context(), 1)
 }
 
 func TestRollBackTheWorker(t *testing.T) {

@@ -171,8 +171,15 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 		})
 	}
 	wg.Wait()
-	// The token the workers joined with goes, and CoreDNS rebalances across them, as kubeadm's docs suggest
-	cp.finish(context.WithoutCancel(ctx), len(joined) > 0)
+	// The token the workers joined with goes, and CoreDNS rebalances across the nodes, with those that joined on an
+	// earlier try
+	inCluster := 1 + len(joined)
+	for _, n := range c.Nodes[1:] {
+		if len(left[n.ID]) == 0 {
+			inCluster++
+		}
+	}
+	cp.finish(context.WithoutCancel(ctx), inCluster)
 	// Stopped part way, as when the worker shuts down, or the database failed: try again from where it stopped
 	if err := firstErr(ctx.Err(), storeErr); err != nil {
 		return w.retryOrFail(ctx, job, err)

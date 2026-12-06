@@ -74,7 +74,7 @@ function setupStages(cluster: Cluster) {
             steps: [
               `Waits for the control plane, then has it create a join token, which lasts an hour at most and goes once ${workers.length === 1 ? 'the worker has' : 'the workers have'} joined.`,
               "Joins with kubeadm join, from a config with the token in it, which stays out of the log, and the control plane's CA pinned.",
-              `Waits for ${workers.length === 1 ? 'the worker' : 'each worker'} to be Ready, with no taint keeping Pods off it, then rebalances CoreDNS across the nodes, as kubeadm's docs suggest.`,
+              `Waits for ${workers.length === 1 ? 'the worker' : 'each worker'} to be Ready, with no taint keeping Pods off it, then rebalances CoreDNS across the nodes, moving its Pods one at a time.`,
             ],
           },
         ]

@@ -27,6 +27,37 @@
 - **Its own SSH key**: Velrod creates an Ed25519 key on first start and stores it encrypted. The dashboard shows the one command that authorizes it on a server, for root or a user with passwordless sudo.
 - **API**: Everything the dashboard does goes through a REST API described by an OpenAPI contract.
 
+## Running Velrod
+
+Velrod is one image, `ghcr.io/velrod-dev/velrod`, for linux/amd64 and linux/arm64. It runs the API with the dashboard built in, the worker that sets your nodes up, and the database migrations. [`deploy/compose.yaml`](./deploy/compose.yaml) runs all three on one server, with Postgres.
+
+> [!WARNING]
+> Velrod has no sign-in yet, and anyone who can reach it can run commands as root on the servers you add. The compose file makes the dashboard listen on 127.0.0.1 only: reach it through an SSH tunnel or a VPN, and never publish the port.
+
+1. On the server, put [`compose.yaml`](./deploy/compose.yaml) in a directory of its own, with a `.env` beside it that only you can read (`chmod 600 .env`):
+
+   ```sh
+   # A release, like 0.1.0, or edge for the latest commit on main
+   VELROD_VERSION=0.1.0
+   # Generate with: openssl rand -hex 24
+   POSTGRES_PASSWORD=
+   # Generate with: openssl rand -base64 32
+   VELROD_ENCRYPTION_KEY=
+   ```
+
+2. Start it with `docker compose up -d`. The migrations run first, then the API and the worker.
+3. From your own machine, open a tunnel with `ssh -L 8080:127.0.0.1:8080 your-server`, then go to http://localhost:8080.
+
+Keep a copy of `VELROD_ENCRYPTION_KEY` somewhere safe, and back up the database: the key encrypts the SSH key Velrod logs in to your nodes with, and without it Velrod can't read that key. To upgrade, change `VELROD_VERSION`, then run `docker compose pull && docker compose up -d`.
+
+Each image is built by this repository's CI and comes with build provenance, an SBOM and a signed attestation. To check where an image came from:
+
+```sh
+gh attestation verify oci://ghcr.io/velrod-dev/velrod:0.1.0 --owner velrod-dev
+```
+
+To build the image yourself, run `docker buildx build -t velrod .` in this repository.
+
 ## Screenshots
 
 <div align="center">

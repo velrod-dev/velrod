@@ -105,17 +105,11 @@ function EmptyNodes() {
   )
 }
 
-// One group per cluster, oldest first, as the API lists them
+// One group per cluster, oldest first, as the API lists them; a node is added from the group of the cluster it joins
 function NodeGroups({ clusters }: { clusters: Cluster[] }) {
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-4">
-        <AddedStatus />
-        <Link to="/nodes/new" className={buttonVariants({ className: 'ms-auto' })}>
-          <PlusIcon aria-hidden="true" />
-          Add node
-        </Link>
-      </div>
+      <AddedStatus />
       <div className="flex flex-col gap-8">
         {clusters.map((cluster) => (
           <ClusterNodes key={cluster.id} cluster={cluster} />

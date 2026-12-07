@@ -22,6 +22,8 @@ func (s *server) StartSetup(ctx context.Context, req StartSetupRequestObject) (S
 		return StartSetup404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
 	case errors.Is(err, setup.ErrRunning):
 		return conflict("Already setting up", "The cluster is being set up already; follow that setup instead."), nil
+	case errors.Is(err, setup.ErrSetUp):
+		return conflict("Already set up", "The cluster is set up already. To set it up again, roll the setup back first."), nil
 	case errors.Is(err, setup.ErrChecking):
 		return conflict("Checking", "The cluster's nodes are being checked. Set them up once the checks pass."), nil
 	case errors.Is(err, setup.ErrRollingBack):

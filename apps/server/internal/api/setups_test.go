@@ -107,6 +107,7 @@ func TestStartSetup(t *testing.T) {
 		{nil, http.StatusAccepted, ""},
 		{setup.ErrClusterNotFound, http.StatusNotFound, "Cluster not found"},
 		{setup.ErrRunning, http.StatusConflict, "Already setting up"},
+		{setup.ErrSetUp, http.StatusConflict, "Already set up"},
 		{setup.ErrChecking, http.StatusConflict, "Checking"},
 		{setup.ErrNotChecked, http.StatusConflict, "Not checked"},
 		{setup.ErrChecksFailed, http.StatusConflict, "Checks failed"},

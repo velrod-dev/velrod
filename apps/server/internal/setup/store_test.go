@@ -169,6 +169,16 @@ func TestStartNeedsACleanCheck(t *testing.T) {
 	if _, err := store.Start(ctx, c.ID); !errors.Is(err, ErrRunning) {
 		t.Errorf("second Start: err = %v, want ErrRunning", err)
 	}
+	// Done, it stays: another setup would reset the control plane, so a rollback comes first
+	if _, err := pool.Exec(ctx, `UPDATE setup_runs SET status = 'done', finished_at = now() WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Start(ctx, c.ID); !errors.Is(err, ErrSetUp) {
+		t.Errorf("Start after a done setup: err = %v, want ErrSetUp", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE setup_runs SET status = 'running', finished_at = NULL WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
 	// While it sets up, the nodes aren't checked or fixed
 	if _, err := precheck.NewStore(pool, inserter).Start(ctx, c.ID); !errors.Is(err, precheck.ErrSettingUp) {
 		t.Errorf("a check during setup: err = %v, want ErrSettingUp", err)

@@ -2836,7 +2836,7 @@ export const getStartSetupUrl = (clusterId: string,) => {
 }
 
 /**
- * Queues a setup of every node of the cluster. It needs a clean check first: the latest check must be finished, cover every node, and have found no failures; warnings are fine. The worker logs in to each node over SSH and takes it through each stage; follow its log with streamSetupLogs.
+ * Queues a setup of every node of the cluster. It needs a clean check first: the latest check must be finished, cover every node, and have found no failures; warnings are fine. A cluster whose setup is done is rolled back before it's set up again. The worker logs in to each node over SSH and takes it through each stage; follow its log with streamSetupLogs.
  * @summary Set the cluster's nodes up
  */
 export const startSetup = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startSetupResponse> => {
@@ -2889,7 +2889,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type StartSetupMutationVariables = {clusterId: string}
 
     /**
- * Queues a setup of every node of the cluster. It needs a clean check first: the latest check must be finished, cover every node, and have found no failures; warnings are fine. The worker logs in to each node over SSH and takes it through each stage; follow its log with streamSetupLogs.
+ * Queues a setup of every node of the cluster. It needs a clean check first: the latest check must be finished, cover every node, and have found no failures; warnings are fine. A cluster whose setup is done is rolled back before it's set up again. The worker logs in to each node over SSH and takes it through each stage; follow its log with streamSetupLogs.
  * @summary Set the cluster's nodes up
  */
 export const useStartSetup = <TError = ErrorType<NotFoundResponse | ConflictResponse>,

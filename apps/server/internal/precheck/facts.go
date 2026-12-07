@@ -47,6 +47,8 @@ type facts struct {
 	sockets            []string
 	dpkgBroken         bool
 	firewalls          []string
+	// held are those of packages apt-mark holds
+	held map[string]bool
 	// ntp says whether the clock is synchronized, ntpOn whether time sync is turned on, and canNTP
 	// whether a time sync service is installed to turn on; each is yes or no
 	ntp, ntpOn, canNTP string
@@ -87,6 +89,7 @@ func parseFacts(out []byte) facts {
 		sysctlBoot:  map[string]string{},
 		kconfig:     map[string]bool{},
 		packages:    map[string]string{},
+		held:        map[string]bool{},
 		reach:       map[string]string{},
 		lookup:      map[string]time.Duration{},
 	}
@@ -199,6 +202,8 @@ func parseFacts(out []byte) facts {
 			if len(fields) == 2 {
 				f.packages[fields[0]] = fields[1]
 			}
+		case "held":
+			f.held[value] = true
 		case "socket":
 			f.sockets = append(f.sockets, value)
 		case "dpkg":

@@ -84,7 +84,7 @@ func TestParseFacts(t *testing.T) {
 }
 
 func TestParseFactsSkipsUnknownAndBrokenLines(t *testing.T) {
-	f := parseFacts([]byte("noise\nfuture=1\ncpus=abc\nswap=/swapfile 524284\nswap=/dev/sda2 1048572\ntcp=garbage\npackage=kubeadm 1.37.1-1.1\n"))
+	f := parseFacts([]byte("noise\nfuture=1\ncpus=abc\nswap=/swapfile 524284\nswap=/dev/sda2 1048572\ntcp=garbage\npackage=kubeadm 1.37.1-1.1\nheld=kubeadm\n"))
 	if f.cpus != 0 {
 		t.Errorf("cpus = %d, want 0 for a value that isn't a number", f.cpus)
 	}
@@ -94,7 +94,7 @@ func TestParseFactsSkipsUnknownAndBrokenLines(t *testing.T) {
 	if len(f.tcp) != 0 {
 		t.Errorf("tcp = %v, want nothing from a line without a port", f.tcp)
 	}
-	if f.packages["kubeadm"] != "1.37.1-1.1" {
-		t.Errorf("packages = %v", f.packages)
+	if f.packages["kubeadm"] != "1.37.1-1.1" || !f.held["kubeadm"] || len(f.held) != 1 {
+		t.Errorf("packages = %v, held %v", f.packages, f.held)
 	}
 }

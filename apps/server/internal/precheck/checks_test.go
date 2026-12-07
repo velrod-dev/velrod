@@ -178,10 +178,23 @@ func TestChecks(t *testing.T) {
 		}, Failed, "found /etc/kubernetes/kubelet.conf and 1 more"},
 		{"older kubeadm installed", "existing-kubernetes", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.packages["kubeadm"] = "1.35.4-1.1"
-		}, Warning, "replaces kubelet, kubeadm and kubectl with 1.37"},
+		}, Failed, "kubeadm 1.35.4-1.1 is installed, from Kubernetes 1.35. Setup would replace it with 1.37, which a rollback couldn't undo"},
+		// apt won't downgrade it, so setup would fail
+		{"newer kubelet installed, held", "existing-kubernetes", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.packages["kubelet"], f.held["kubelet"] = "1.38.0-1.1", true
+		}, Failed, "kubelet 1.38.0-1.1 is installed, from Kubernetes 1.38."},
+		{"crictl from another release", "existing-kubernetes", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			f.packages["cri-tools"] = "1.36.0-1.1"
+		}, Failed, "cri-tools 1.36.0-1.1 is installed, from Kubernetes 1.36."},
 		{"same kubeadm installed", "existing-kubernetes", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.packages["kubeadm"] = "1.37.1-1.1"
-		}, Passed, "installed already"},
+		}, Passed, "kubeadm 1.37.1-1.1 is installed already"},
+		// As kubeadm's install guide leaves them
+		{"same release held", "existing-kubernetes", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
+			for _, pkg := range []string{"kubeadm", "kubelet", "kubectl"} {
+				f.packages[pkg], f.held[pkg] = "1.37.1-1.1", true
+			}
+		}, Failed, "kubeadm, kubelet and kubectl are held, so apt won't let setup bring them to the latest 1.37 release."},
 		{"distribution's Docker", "runtime", func(_ *clusters.Cluster, _ *nodes.Node, f *facts, _ *time.Duration) {
 			f.packages["docker.io"] = "26.1.5+dfsg1-9"
 		}, Failed, "The distribution's Docker, docker.io 26.1.5+dfsg1-9, is installed. Velrod installs containerd and runc from their projects' releases, and removing Docker's would remove Docker"},
@@ -287,6 +300,15 @@ func TestFixes(t *testing.T) {
 			Commands:     []string{"DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold"},
 			Irreversible: "An installation, once finished, can't be interrupted again.",
 		}},
+		// Undoing it holds them again, after setup's rollback releases the hold it made
+		{"held Kubernetes packages", "existing-kubernetes", func(f *facts, _ *time.Duration) {
+			f.packages["kubeadm"], f.packages["kubectl"], f.held["kubeadm"], f.held["kubectl"] = "1.37.1-1.1", "1.37.1-1.1", true, true
+		}, &Fix{
+			Summary:  "Releases the hold on kubeadm and kubectl, which setup puts back once it's installed them.",
+			Commands: []string{"apt-mark unhold kubeadm kubectl"},
+			Undo:     []string{"apt-mark hold kubeadm kubectl"},
+		}},
+		{"Kubernetes from another release", "existing-kubernetes", func(f *facts, _ *time.Duration) { f.packages["kubeadm"] = "1.36.7-1.1" }, nil},
 		// Undoing it turns back on the swap that was on, and uncomments just the entries it commented out
 		{"swap", "swap", func(f *facts, _ *time.Duration) { f.swapKB, f.swaps = 1<<20, []string{"/swapfile"} }, &Fix{
 			Summary: "Turns swap off now, and comments it out of /etc/fstab, marked as Velrod's, so it stays off after a restart.",

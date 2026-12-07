@@ -43,7 +43,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 
 const clusterColumns = `id, name, kubernetes_version, container_runtime, cni, pod_network_cidr, service_cidr,
 	dns_domain, coalesce(control_plane_endpoint, ''), schedule_on_control_plane, kubectl_for_ssh_user, created_at,
-	EXISTS (SELECT 1 FROM rollbacks r WHERE r.cluster_id = clusters.id AND r.then_delete AND r.status IN ('queued', 'running'))`
+	EXISTS (SELECT 1 FROM rollbacks r WHERE r.cluster_id = clusters.id AND r.node_id IS NULL AND r.then_delete AND r.status IN ('queued', 'running'))`
 
 func scanCluster(row pgx.CollectableRow) (Cluster, error) {
 	var c Cluster

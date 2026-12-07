@@ -57,18 +57,20 @@ func (p progress) status() Status {
 	return StatusChecked
 }
 
-// progressJoins adds each node's progress to a query of nodes as n. Only the latest rollback, setup and check count,
-// each the newest by creation, as their own Latest reads them.
+// progressJoins adds each node's progress to a query of nodes as n. Only the latest rollback, setup and check that
+// cover the node count, the whole cluster's or its own, each the newest by creation.
 const progressJoins = `
 	LEFT JOIN LATERAL (SELECT status, step, created_at FROM rollbacks
-		WHERE cluster_id = n.cluster_id ORDER BY created_at DESC, id DESC LIMIT 1) rb ON true
+		WHERE cluster_id = n.cluster_id AND (node_id IS NULL OR node_id = n.id) ORDER BY created_at DESC, id DESC LIMIT 1) rb ON true
 	LEFT JOIN LATERAL (SELECT r.status, r.created_at, count(st.stage) AS stages,
 			count(*) FILTER (WHERE st.status = 'done') AS done, count(*) FILTER (WHERE st.status = 'failed') AS failed
-		FROM (SELECT id, status, created_at FROM setup_runs WHERE cluster_id = n.cluster_id ORDER BY created_at DESC, id DESC LIMIT 1) r
+		FROM (SELECT id, status, created_at FROM setup_runs WHERE cluster_id = n.cluster_id AND (node_id IS NULL OR node_id = n.id)
+			ORDER BY created_at DESC, id DESC LIMIT 1) r
 		LEFT JOIN setup_stages st ON st.run_id = r.id AND st.node_id = n.id GROUP BY r.status, r.created_at) su ON true
 	LEFT JOIN LATERAL (SELECT r.status, r.created_at, count(res.position) AS results,
 			count(*) FILTER (WHERE res.status = 'failed') AS failed
-		FROM (SELECT id, status, created_at FROM precheck_runs WHERE cluster_id = n.cluster_id ORDER BY created_at DESC, id DESC LIMIT 1) r
+		FROM (SELECT id, status, created_at FROM precheck_runs WHERE cluster_id = n.cluster_id AND (node_id IS NULL OR node_id = n.id)
+			ORDER BY created_at DESC, id DESC LIMIT 1) r
 		LEFT JOIN precheck_results res ON res.run_id = r.id AND res.node_id = n.id GROUP BY r.status, r.created_at) pc ON true`
 
 // progressColumns are the progress columns progressJoins adds, in the order scanNode reads them

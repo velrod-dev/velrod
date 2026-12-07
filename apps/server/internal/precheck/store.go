@@ -140,11 +140,12 @@ func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, f
 		return Run{}, err
 	}
 	// In a statement of its own, which sees what committed while the lock waited
-	var settingUp, rollingBack, setUp bool
+	var settingUp, rollingBack, setUp, checking bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND status IN ('queued', 'running')),
 			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id)
-		FROM clusters c WHERE c.id = $1`, clusterID).Scan(&settingUp, &rollingBack, &setUp)
+			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id),
+			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id AND status IN ('queued', 'running'))
+		FROM clusters c WHERE c.id = $1`, clusterID).Scan(&settingUp, &rollingBack, &setUp, &checking)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Run{}, ErrClusterNotFound
@@ -156,6 +157,9 @@ func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, f
 		return Run{}, ErrRollingBack
 	case setUp:
 		return Run{}, ErrSetUp
+	case checking:
+		// The index allows one of the cluster's and one per node, so this sees a node's too
+		return Run{}, ErrRunning
 	}
 	rows, _ := tx.Query(ctx, `INSERT INTO precheck_runs (cluster_id, fixes) VALUES ($1, $2) RETURNING `+runColumns, clusterID, fixes)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
@@ -192,7 +196,7 @@ func (s *Store) StartFixes(ctx context.Context, runID uuid.UUID, picks []FixPick
 	var clusterID uuid.UUID
 	var latest, active bool
 	err = tx.QueryRow(ctx, `SELECT r.cluster_id,
-			r.id = (SELECT id FROM precheck_runs WHERE cluster_id = r.cluster_id ORDER BY created_at DESC, id DESC LIMIT 1),
+			r.id = (SELECT id FROM precheck_runs WHERE cluster_id = r.cluster_id AND node_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 1),
 			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = r.cluster_id AND status IN ('queued', 'running'))
 		FROM precheck_runs r WHERE r.id = $1`, runID).Scan(&clusterID, &latest, &active)
 	switch {
@@ -239,7 +243,7 @@ func (s *Store) StartFixes(ctx context.Context, runID uuid.UUID, picks []FixPick
 
 // Latest returns the cluster's most recent run with its results, or ErrNoRun.
 func (s *Store) Latest(ctx context.Context, clusterID uuid.UUID) (Run, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT `+runColumns+` FROM precheck_runs WHERE cluster_id = $1
+	rows, _ := s.pool.Query(ctx, `SELECT `+runColumns+` FROM precheck_runs WHERE cluster_id = $1 AND node_id IS NULL
 		ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if errors.Is(err, pgx.ErrNoRows) {

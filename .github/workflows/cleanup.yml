@@ -10,9 +10,11 @@ on:
         description: List what would be deleted, and delete nothing
         type: boolean
         default: true
+      # A choice, since the action skips its age filter for a blank value
       older-than:
-        description: Only edge builds older than this, like 1 week
-        type: string
+        description: Only edge builds older than this
+        type: choice
+        options: [1 day, 1 week, 2 weeks, 4 weeks]
         default: 1 week
 
 permissions: {}

@@ -290,6 +290,16 @@ func (s *server) CreateNode(ctx context.Context, req CreateNodeRequestObject) (C
 		p.Errors = &[]FieldError{conflict}
 		return CreateNode409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
 	}
+	if errors.Is(err, nodes.ErrSetUp) {
+		p := problem(http.StatusConflict, "Cluster set up", "Workers join a cluster before it's set up, and this one has a setup. To add a worker, roll its setup back first.")
+		p.Errors = &[]FieldError{{Field: "clusterId", Message: "has a setup already. Roll it back first to add a worker"}}
+		return CreateNode409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	if errors.Is(err, nodes.ErrRollingBack) {
+		p := rollingBack()
+		p.Errors = &[]FieldError{{Field: "clusterId", Message: "is being rolled back. Add the worker once that's over"}}
+		return CreateNode409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
+	}
 	if err != nil {
 		return nil, err
 	}

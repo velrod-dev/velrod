@@ -20,6 +20,10 @@ var (
 	ErrAddressTaken = errors.New("a node at this address and SSH port already exists")
 	// ErrClusterNotFound means the submitted cluster doesn't exist.
 	ErrClusterNotFound = errors.New("the cluster doesn't exist")
+	// ErrSetUp means the cluster has a setup, done, failed or under way, which a worker added now wouldn't be part of.
+	ErrSetUp = errors.New("the cluster has a setup, which a worker added now wouldn't be part of")
+	// ErrRollingBack means the cluster is being rolled back.
+	ErrRollingBack = errors.New("the cluster is being rolled back")
 )
 
 // Querier runs queries. A pool and a transaction both satisfy it, so nodes can be stored in the
@@ -50,14 +54,40 @@ func scanNode(row pgx.CollectableRow) (Node, error) {
 
 // AddWorker validates n and records it as a worker of the cluster it names. Invalid input returns a
 // *validation.Error; a clash returns ErrNameTaken or ErrAddressTaken, and an unknown cluster
-// ErrClusterNotFound. Joining a control plane needs a highly available cluster, which comes later.
+// ErrClusterNotFound. Workers join before setup, so a cluster with one returns ErrSetUp, and one being rolled back
+// ErrRollingBack. Joining a control plane needs a highly available cluster, which comes later.
 func (s *Store) AddWorker(ctx context.Context, n New) (Node, error) {
 	n.Role = RoleWorker
 	n, err := n.Normalize()
 	if err != nil {
 		return Node{}, err
 	}
-	return Insert(ctx, s.pool, n)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Node{}, err
+	}
+	// A no-op once committed
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Locks the cluster, as starting a setup does, so a worker isn't added as one starts
+	var setUp, rollingBack bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id),
+			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND status IN ('queued', 'running'))
+		FROM clusters c WHERE c.id = $1 FOR UPDATE OF c`, n.ClusterID).Scan(&setUp, &rollingBack)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return Node{}, ErrClusterNotFound
+	case err != nil:
+		return Node{}, err
+	case rollingBack:
+		return Node{}, ErrRollingBack
+	case setUp:
+		return Node{}, ErrSetUp
+	}
+	node, err := Insert(ctx, tx, n)
+	if err != nil {
+		return Node{}, err
+	}
+	return node, tx.Commit(ctx)
 }
 
 // Insert stores n, which must be normalized, in the cluster it names. It returns the same errors

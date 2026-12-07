@@ -230,3 +230,43 @@ func TestStoreInCluster(t *testing.T) {
 		t.Fatalf("InCluster = %+v, want cp then w, both of prod", list)
 	}
 }
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStoreAddsWorkersBeforeSetup(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	ctx := t.Context()
+	prod := newCluster(t, pool, "prod")
+	exec := func(query string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, query, prod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	worker := func(name string) New {
+		return New{ClusterID: prod, Name: name, Address: name + ".example.com", SSHPort: 22, SSHUser: "root"}
+	}
+
+	// A setup's own stages hold the nodes it sets up, so one added now, or after, would never be
+	exec(`INSERT INTO setup_runs (cluster_id) VALUES ($1)`)
+	if _, err := store.AddWorker(ctx, worker("w1")); !errors.Is(err, ErrSetUp) {
+		t.Errorf("during a setup: err = %v, want ErrSetUp", err)
+	}
+	exec(`UPDATE setup_runs SET status = 'done' WHERE cluster_id = $1`)
+	if _, err := store.AddWorker(ctx, worker("w1")); !errors.Is(err, ErrSetUp) {
+		t.Errorf("once set up: err = %v, want ErrSetUp", err)
+	}
+	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup')`)
+	if _, err := store.AddWorker(ctx, worker("w1")); !errors.Is(err, ErrRollingBack) {
+		t.Errorf("during a rollback: err = %v, want ErrRollingBack", err)
+	}
+	// Rolled back, the setup is gone, and workers join again
+	exec(`UPDATE rollbacks SET status = 'done' WHERE cluster_id = $1`)
+	exec(`DELETE FROM setup_runs WHERE cluster_id = $1`)
+	if _, err := store.AddWorker(ctx, worker("w1")); err != nil {
+		t.Errorf("after the rollback: err = %v", err)
+	}
+	if _, err := store.AddWorker(ctx, New{ClusterID: uuid.New(), Name: "w2", Address: "10.0.0.9", SSHPort: 22, SSHUser: "root"}); !errors.Is(err, ErrClusterNotFound) {
+		t.Errorf("unknown cluster: err = %v, want ErrClusterNotFound", err)
+	}
+}

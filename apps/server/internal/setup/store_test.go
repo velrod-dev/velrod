@@ -453,8 +453,8 @@ func TestTryingAgainTakesInNewNodesAndRollbacks(t *testing.T) {
 	}
 	failed(first)
 
-	// A worker added since gets its stages
-	added, err := nodes.NewStore(pool).AddWorker(ctx, nodes.New{ClusterID: c.ID, Name: "worker-2", Address: "prod-w2.example.com", SSHPort: 22, SSHUser: "ops"})
+	// A worker without stages, as an older Velrod let one be added after a failed setup, gets them
+	added, err := nodes.Insert(ctx, pool, nodes.New{ClusterID: c.ID, Role: nodes.RoleWorker, Name: "worker-2", Address: "prod-w2.example.com", SSHPort: 22, SSHUser: "ops"})
 	if err != nil {
 		t.Fatal(err)
 	}

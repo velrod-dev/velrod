@@ -1447,7 +1447,7 @@ export const getCreateNodeUrl = () => {
 }
 
 /**
- * Records a worker node in an existing cluster. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings.
+ * Records a worker node in an existing cluster. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings. Workers join a cluster before it's set up: one with a setup, or being rolled back, refuses them.
  * @summary Add a worker to a cluster
  */
 export const createNode = async (newNode: NewNode, options?: Parameters<typeof apiFetch>[1]): Promise<createNodeResponse> => {
@@ -1500,7 +1500,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type CreateNodeMutationVariables = {data: NewNode}
 
     /**
- * Records a worker node in an existing cluster. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings.
+ * Records a worker node in an existing cluster. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings. Workers join a cluster before it's set up: one with a setup, or being rolled back, refuses them.
  * @summary Add a worker to a cluster
  */
 export const useCreateNode = <TError = ErrorType<BadRequestResponse | ConflictResponse>,

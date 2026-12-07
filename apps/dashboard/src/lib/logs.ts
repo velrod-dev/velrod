@@ -1,4 +1,5 @@
 import type { LogLevel } from '@/api/api.gen'
+import { isSearchValue, type SearchValue } from '@/lib/form-search'
 
 // One line of a log table
 export type LogRow = {
@@ -42,3 +43,15 @@ export function downloadText(fileName: string, text: string) {
   // Once the download has started with it
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+
+const logViews = ['checks', 'setup', 'rollback'] as const
+export type LogView = (typeof logViews)[number]
+
+// What a page with a log keeps in its URL: the log the person picked, what they filter it by, and whether its lines wrap
+export type LogSearch = { log?: LogView; filter?: SearchValue; wrap?: false }
+
+export const validateLogSearch = (search: Record<string, unknown>): LogSearch => ({
+  log: logViews.find((view) => view === search.log),
+  filter: isSearchValue(search.filter) ? search.filter : undefined,
+  wrap: search.wrap === false ? false : undefined,
+})

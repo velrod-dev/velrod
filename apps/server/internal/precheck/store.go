@@ -292,7 +292,7 @@ func (s *Store) logger(ctx context.Context, runID uuid.UUID) Logger {
 func (s *Store) begin(ctx context.Context, runID uuid.UUID) (uuid.UUID, []RunFix, error) {
 	var clusterID uuid.UUID
 	var fixes []RunFix
-	err := s.pool.QueryRow(ctx, `UPDATE precheck_runs SET status = 'running', started_at = now()
+	err := s.pool.QueryRow(ctx, `UPDATE precheck_runs SET status = 'running', started_at = coalesce(started_at, now())
 		WHERE id = $1 RETURNING cluster_id, fixes`, runID).Scan(&clusterID, &fixes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, nil, errRunGone

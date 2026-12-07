@@ -165,7 +165,15 @@ function ClusterNodes({ cluster }: { cluster: Cluster }) {
         <DataTableBody>
           {cluster.nodes.map((node) => (
             <DataTableRow key={node.id}>
-              <DataTableRowHeader>{node.name}</DataTableRowHeader>
+              <DataTableRowHeader>
+                <Link
+                  to="/nodes/$nodeId"
+                  params={{ nodeId: node.id }}
+                  className="rounded-sm underline-offset-4 outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  {node.name}
+                </Link>
+              </DataTableRowHeader>
               <DataTableCell label="Role">{roleLabels[node.role]}</DataTableCell>
               <DataTableCell label="Status">
                 <NodeStatusLabel status={node.status} />

@@ -1,5 +1,12 @@
 import { queryOptions } from '@tanstack/react-query'
-import { getLatestPrecheck, type Cluster, type PrecheckResult, type PrecheckRun, type PrecheckRunStatus } from '@/api/api.gen'
+import {
+  getLatestNodePrecheck,
+  getLatestPrecheck,
+  type Cluster,
+  type PrecheckResult,
+  type PrecheckRun,
+  type PrecheckRunStatus,
+} from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 
 // Its own key, since it holds the run itself, or null for a cluster that was never checked
@@ -9,6 +16,20 @@ export const latestPrecheckQuery = (clusterId: string) =>
     queryFn: async ({ signal }): Promise<PrecheckRun | null> => {
       try {
         return successData(await getLatestPrecheck(clusterId, { signal }))
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) return null
+        throw err
+      }
+    },
+  })
+
+// The latest run of a node's own checks, as it joins a cluster that's set up, or null if it has none
+export const latestNodePrecheckQuery = (nodeId: string) =>
+  queryOptions({
+    queryKey: ['precheck-runs', 'latest-of-node', nodeId] as const,
+    queryFn: async ({ signal }): Promise<PrecheckRun | null> => {
+      try {
+        return successData(await getLatestNodePrecheck(nodeId, { signal }))
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) return null
         throw err

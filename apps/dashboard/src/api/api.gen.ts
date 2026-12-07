@@ -1539,6 +1539,206 @@ export const useCreateNode = <TError = ErrorType<BadRequestResponse | ConflictRe
       return useMutation(getCreateNodeMutationOptions(options), queryClient);
     }
 
+export type getNodeResponse200 = {
+  data: Node
+  status: 200
+}
+
+export type getNodeResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getNodeResponseSuccess = (getNodeResponse200) & {
+  headers: Headers;
+};
+export type getNodeResponseError = (getNodeResponse404) & {
+  headers: Headers;
+};
+
+export type getNodeResponse = (getNodeResponseSuccess | getNodeResponseError)
+
+export const getGetNodeUrl = (nodeId: string,) => {
+
+
+
+
+  return `/api/v1/nodes/${nodeId}`
+}
+
+/**
+ * One node, with its cluster's name and where it is in checks, setup and rollbacks.
+ * @summary Get a node
+ */
+export const getNode = async (nodeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getNodeResponse> => {
+
+  return apiFetch<getNodeResponse>(getGetNodeUrl(nodeId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetNodeQueryKey = (nodeId: string,) => {
+    return [
+    `/api/v1/nodes/${nodeId}`
+    ] as const;
+    }
+
+
+export const getGetNodeQueryOptions = <TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetNodeQueryKey(nodeId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getNode>>> = ({ signal }) => getNode(nodeId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: nodeId !== null && nodeId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetNodeQueryResult = NonNullable<Awaited<ReturnType<typeof getNode>>>
+export type GetNodeQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * One node, with its cluster's name and where it is in checks, setup and rollbacks.
+ * @summary Get a node
+ */
+export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getNode>>,
+          TError,
+          Awaited<ReturnType<typeof getNode>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * One node, with its cluster's name and where it is in checks, setup and rollbacks.
+ * @summary Get a node
+ */
+export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getNode>>,
+          TError,
+          Awaited<ReturnType<typeof getNode>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * One node, with its cluster's name and where it is in checks, setup and rollbacks.
+ * @summary Get a node
+ */
+export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * One node, with its cluster's name and where it is in checks, setup and rollbacks.
+ * @summary Get a node
+ */
+export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetNodeQueryOptions(nodeId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetNodeSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetNodeQueryKey(nodeId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getNode>>> = ({ signal }) => getNode(nodeId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetNodeSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getNode>>>
+export type GetNodeSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * One node, with its cluster's name and where it is in checks, setup and rollbacks.
+ * @summary Get a node
+ */
+export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * One node, with its cluster's name and where it is in checks, setup and rollbacks.
+ * @summary Get a node
+ */
+export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * One node, with its cluster's name and where it is in checks, setup and rollbacks.
+ * @summary Get a node
+ */
+export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * One node, with its cluster's name and where it is in checks, setup and rollbacks.
+ * @summary Get a node
+ */
+export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetNodeSuspenseQueryOptions(nodeId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
 export type startNodePrecheckResponse202 = {
   data: PrecheckRun
   status: 202

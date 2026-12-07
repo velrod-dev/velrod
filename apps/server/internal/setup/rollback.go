@@ -312,7 +312,11 @@ func (w *RollbackWorker) rollBackNode(ctx context.Context, n nodes.Node, signer 
 		}
 		for _, r := range batch {
 			nodeLog(runlog.Info, r.change.Undone())
-			if err := w.store.dropUndone(ctx, n.ID, r); err != nil {
+			// Even when the worker is stopping or time is up, or the next try would undo it again
+			record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			err := w.store.dropUndone(record, n.ID, r)
+			cancel()
+			if err != nil {
 				return false, err
 			}
 		}

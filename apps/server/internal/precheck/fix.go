@@ -168,7 +168,12 @@ func (f fixer) fixNode(ctx context.Context, n nodes.Node, known ssh.PublicKey, f
 		log(LevelError, notRun+loginFailed(target, err).Message)
 		return nil, nil, nil
 	}
-	defer func() { client.Close() }()
+	// Nil when a restart didn't bring the node back
+	defer func() {
+		if client != nil {
+			client.Close()
+		}
+	}()
 	root, sudo := checkSudo(ctx, client, target.User)
 	if sudo.Status == Failed {
 		log(LevelError, notRun+sudo.Message)

@@ -332,6 +332,35 @@ func TestApplyFixesRecordsNewHostKeys(t *testing.T) {
 		}
 	})
 
+	t.Run("recorded when the server comes back from its restart with another key", func(t *testing.T) {
+		s := server()
+		other := newSigner(t).PublicKey()
+		var mu sync.Mutex
+		var log []logged
+		f := fixer{dial: func(ctx context.Context, target remote.Target, signer ssh.Signer, key ssh.PublicKey) (session, error) {
+			// A first boot service, like cloud-init's, makes the keys over again
+			s.mu.Lock()
+			if s.boot > 0 {
+				s.hostKey = other
+			}
+			s.mu.Unlock()
+			return s.dial(ctx, target, signer, key)
+		}, log: func(n uuid.UUID, l Level, m string) {
+			mu.Lock()
+			defer mu.Unlock()
+			log = append(log, logged{n, l, m})
+		}, every: time.Millisecond}
+		applied := f.apply(t.Context(), c, known, []RunFix{identity, hostKeys})
+		// Both ran, and the host keys' fix is done, but not the identity's, whose restart didn't bring the node back
+		if !sameKey(applied.Renewed[w.ID], newEd) || !slices.Equal(applied.Ran, []int{0, 1}) || !slices.Equal(applied.Done, []int{1}) {
+			t.Errorf("applied = %+v", applied)
+		}
+		got := messages(log)
+		if !strings.Contains(got, "error The server came back with a different host key, so Velrod stopped") || strings.Contains(got, "A bug stopped") {
+			t.Errorf("log:\n%s", got)
+		}
+	})
+
 	t.Run("nothing when the keys didn't change", func(t *testing.T) {
 		s := server()
 		s.fail = map[string]int{"rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub": 1}

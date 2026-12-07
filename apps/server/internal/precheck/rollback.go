@@ -37,12 +37,16 @@ func (s *Store) StartRollback(ctx context.Context, clusterID uuid.UUID, undoFixe
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Locks the cluster, as starting a check, a setup or a rollback does, so none of them can start together
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, clusterID); err != nil {
+		return rollback.Rollback{}, err
+	}
+	// In a statement of its own, which sees what committed while the lock waited
 	var checked, checking, setUp bool
 	err = tx.QueryRow(ctx, `SELECT
 			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id),
 			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id AND status IN ('queued', 'running')),
 			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id)
-		FROM clusters c WHERE c.id = $1 FOR UPDATE OF c`, clusterID).Scan(&checked, &checking, &setUp)
+		FROM clusters c WHERE c.id = $1`, clusterID).Scan(&checked, &checking, &setUp)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return rollback.Rollback{}, ErrClusterNotFound

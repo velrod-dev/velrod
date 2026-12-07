@@ -22,6 +22,8 @@ var (
 	ErrClusterNotFound = errors.New("the cluster doesn't exist")
 	// ErrRunning means the cluster already has a setup waiting or in progress.
 	ErrRunning = errors.New("the cluster is being set up already")
+	// ErrSetUp means a setup of the cluster is done; setting it up again would reset its control plane.
+	ErrSetUp = errors.New("the cluster is set up already")
 	// ErrChecking means the cluster's nodes are being checked, and setup waits for what the checks find.
 	ErrChecking = errors.New("the cluster's nodes are being checked")
 	// ErrNotChecked means the nodes haven't all been checked: never, or not since a node was added.
@@ -69,8 +71,8 @@ func deref(t *time.Time) time.Time {
 
 // Start queues a setup of the cluster's nodes. Setup needs a clean check first: it returns ErrNotChecked unless the
 // latest check finished and covered every node, ErrChecksFailed if it found a failure, ErrChecking while one runs,
-// ErrRunning while a setup waits or runs, ErrRollingBack while a rollback does, and ErrClusterNotFound for an unknown
-// cluster.
+// ErrRunning while a setup waits or runs, ErrSetUp once one is done, ErrRollingBack while a rollback runs, and
+// ErrClusterNotFound for an unknown cluster.
 func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -80,18 +82,19 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Locks the cluster, as starting a check or a rollback does, so none of them can start together
-	var checking, rollingBack, checked, failed bool
+	var checking, rollingBack, setUp, checked, failed bool
 	err = tx.QueryRow(ctx, `WITH latest AS (
 			SELECT id, status FROM precheck_runs WHERE cluster_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1
 		)
 		SELECT
 			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id AND status IN ('queued', 'running')),
 			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND status IN ('queued', 'running')),
+			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND status = 'done'),
 			EXISTS (SELECT 1 FROM latest WHERE status = 'done') AND NOT EXISTS (
 				SELECT 1 FROM nodes n WHERE n.cluster_id = c.id
 					AND NOT EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.node_id = n.id)),
 			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed')
-		FROM clusters c WHERE c.id = $1 FOR UPDATE OF c`, clusterID).Scan(&checking, &rollingBack, &checked, &failed)
+		FROM clusters c WHERE c.id = $1 FOR UPDATE OF c`, clusterID).Scan(&checking, &rollingBack, &setUp, &checked, &failed)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Run{}, ErrClusterNotFound
@@ -101,6 +104,8 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 		return Run{}, ErrChecking
 	case rollingBack:
 		return Run{}, ErrRollingBack
+	case setUp:
+		return Run{}, ErrSetUp
 	case !checked:
 		return Run{}, ErrNotChecked
 	case failed:

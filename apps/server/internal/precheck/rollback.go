@@ -22,7 +22,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 )
 
-// ErrSetUp means the cluster has a setup, which rests on its checks, so the setup is rolled back first.
+// ErrSetUp means the cluster has a setup, which rests on its checks, so the setup is rolled back before they're rolled back or run again.
 var ErrSetUp = errors.New("the cluster has been set up")
 
 // StartRollback queues a rollback of the cluster's checks, which removes them and, with undoFixes, undoes the fixes

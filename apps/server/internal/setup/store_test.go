@@ -317,9 +317,9 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 	if err != nil || len(left) != 2 || len(left[cp.ID]) != 0 || !slices.Equal(left[w1.ID], stages[nodes.RoleWorker]) || !slices.Equal(left[w2.ID], stages[nodes.RoleWorker]) {
 		t.Errorf("remaining = %v, %v", left, err)
 	}
-	// Once it's over, the nodes can be checked again
-	if _, err := precheck.NewStore(pool, inserter).Start(ctx, c.ID); err != nil {
-		t.Errorf("a check after setup: %v", err)
+	// Once it's over, the nodes aren't checked or fixed again: the checks would take its changes for problems
+	if _, err := precheck.NewStore(pool, inserter).Start(ctx, c.ID); !errors.Is(err, precheck.ErrSetUp) {
+		t.Errorf("a check after setup: err = %v, want ErrSetUp", err)
 	}
 }
 

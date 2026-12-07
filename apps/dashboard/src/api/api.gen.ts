@@ -1861,7 +1861,7 @@ export const getStartPrecheckUrl = (clusterId: string,) => {
 }
 
 /**
- * Queues a run of the checks on every node of the cluster. The worker logs in to each node over SSH and checks it; follow its log with streamPrecheckLogs.
+ * Queues a run of the checks on every node of the cluster. The worker logs in to each node over SSH and checks it; follow its log with streamPrecheckLogs. The checks come before setup, so a cluster with a setup has it rolled back before its nodes are checked again.
  * @summary Check the cluster's nodes
  */
 export const startPrecheck = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startPrecheckResponse> => {
@@ -1914,7 +1914,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type StartPrecheckMutationVariables = {clusterId: string}
 
     /**
- * Queues a run of the checks on every node of the cluster. The worker logs in to each node over SSH and checks it; follow its log with streamPrecheckLogs.
+ * Queues a run of the checks on every node of the cluster. The worker logs in to each node over SSH and checks it; follow its log with streamPrecheckLogs. The checks come before setup, so a cluster with a setup has it rolled back before its nodes are checked again.
  * @summary Check the cluster's nodes
  */
 export const useStartPrecheck = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
@@ -2472,7 +2472,7 @@ export const getFixPrecheckIssuesUrl = (runId: string,) => {
 }
 
 /**
- * Queues a run that applies the picked fixes, then checks every node again. Each fix is the one stored with its result, so what runs is what was shown: its commands run as root over SSH on the result's node, and a fix that restarts its node waits for it to come back. Follow the run's log with streamPrecheckLogs.
+ * Queues a run that applies the picked fixes, then checks every node again. Each fix is the one stored with its result, so what runs is what was shown: its commands run as root over SSH on the result's node, and a fix that restarts its node waits for it to come back. Follow the run's log with streamPrecheckLogs. Like the checks, fixes come before setup.
  * @summary Fix what the checks found, then check again
  */
 export const fixPrecheckIssues = async (runId: string,
@@ -2526,7 +2526,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type FixPrecheckIssuesMutationVariables = {runId: string;data: FixPrecheckIssuesRequest}
 
     /**
- * Queues a run that applies the picked fixes, then checks every node again. Each fix is the one stored with its result, so what runs is what was shown: its commands run as root over SSH on the result's node, and a fix that restarts its node waits for it to come back. Follow the run's log with streamPrecheckLogs.
+ * Queues a run that applies the picked fixes, then checks every node again. Each fix is the one stored with its result, so what runs is what was shown: its commands run as root over SSH on the result's node, and a fix that restarts its node waits for it to come back. Follow the run's log with streamPrecheckLogs. Like the checks, fixes come before setup.
  * @summary Fix what the checks found, then check again
  */
 export const useFixPrecheckIssues = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,

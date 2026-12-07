@@ -9,6 +9,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -385,12 +388,16 @@ func writeProblem(w http.ResponseWriter, p Problem) {
 	_ = json.NewEncoder(w).Encode(p)
 }
 
-// NewHandler returns the HTTP handler with every operation of the contract registered.
-func NewHandler(stores Stores, dashboard http.Handler) http.Handler {
-	return newHandler(&server{stores}, dashboard)
+// HostsEnv names the hostnames the API answers at beyond localhost and IP addresses, comma-separated.
+const HostsEnv = "VELROD_ALLOWED_HOSTS"
+
+// NewHandler returns the HTTP handler with every operation of the contract registered, its API answering at localhost,
+// IP addresses and hosts.
+func NewHandler(stores Stores, dashboard http.Handler, hosts []string) http.Handler {
+	return newHandler(&server{stores}, dashboard, hosts)
 }
 
-func newHandler(impl StrictServerInterface, dashboard http.Handler) http.Handler {
+func newHandler(impl StrictServerInterface, dashboard http.Handler, hosts []string) http.Handler {
 	strict := NewStrictHandlerWithOptions(impl, nil, StrictHTTPServerOptions{
 		// Malformed requests, such as a body that isn't JSON; the message describes the client's input
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
@@ -410,18 +417,24 @@ func newHandler(impl StrictServerInterface, dashboard http.Handler) http.Handler
 	if dashboard != nil {
 		mux.Handle("/", dashboard)
 	}
-	return protect(HandlerWithOptions(strict, StdHTTPServerOptions{BaseRouter: mux}))
+	return protect(HandlerWithOptions(strict, StdHTTPServerOptions{BaseRouter: mux}), hosts)
 }
 
 // protect refuses API requests a browser says another site made, other than following a link, so no other page the
-// operator opens can make Velrod act. Clients that aren't browsers don't say, and pass.
-func protect(next http.Handler) http.Handler {
+// operator opens can make Velrod act. Clients that aren't browsers don't say, and pass. It also refuses requests for
+// a host that isn't Velrod's, as a page whose DNS rebinds to Velrod's address makes.
+func protect(next http.Handler, hosts []string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Add("Vary", "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest")
+			if name := hostName(r.Host); !knownHost(name, hosts) {
+				writeProblem(w, problem(http.StatusForbidden, "Unknown host",
+					fmt.Sprintf("Velrod's API answers at localhost and IP addresses only. To reach it at %s, add that to %s.", name, HostsEnv)))
+				return
+			}
 			if !sameOriginOrLink(r) {
 				writeProblem(w, problem(http.StatusForbidden, "Cross-site request refused", "Velrod's API only takes requests from its own dashboard."))
 				return
@@ -431,10 +444,31 @@ func protect(next http.Handler) http.Handler {
 	})
 }
 
+// hostName is the name or address in a request's Host, lowercase, without its port or a trailing dot.
+func hostName(host string) string {
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
+	}
+	return strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+}
+
+// knownHost is whether name is Velrod's where no other site's DNS can point it: localhost, an IP address, or one of hosts.
+func knownHost(name string, hosts []string) bool {
+	if _, err := netip.ParseAddr(name); err == nil {
+		return true
+	}
+	return name == "localhost" || strings.HasSuffix(name, ".localhost") || slices.Contains(hosts, name)
+}
+
 // sameOriginOrLink is whether a request came from Velrod's own pages, was typed in, or followed a link to an API URL.
 func sameOriginOrLink(r *http.Request) bool {
 	switch r.Header.Get("Sec-Fetch-Site") {
-	case "", "same-origin", "none":
+	case "":
+		// Browsers too old to say still send Origin when another page posts
+		origin := r.Header.Get("Origin")
+		u, err := url.Parse(origin)
+		return origin == "" || err == nil && strings.EqualFold(u.Host, r.Host)
+	case "same-origin", "none":
 		return true
 	}
 	dest := r.Header.Get("Sec-Fetch-Dest")

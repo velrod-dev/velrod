@@ -10,6 +10,8 @@ x-velrod: &velrod
   environment:
     DATABASE_URL: postgres://${POSTGRES_USER:-velrod}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-velrod}?sslmode=disable
     VELROD_ENCRYPTION_KEY: ${VELROD_ENCRYPTION_KEY:?Set VELROD_ENCRYPTION_KEY in .env}
+    # Names you reach the dashboard at, other than localhost and IP addresses, like your VPN's name for the server
+    VELROD_ALLOWED_HOSTS: ${VELROD_ALLOWED_HOSTS:-}
   # Velrod writes nothing to its filesystem and needs no privileges of its own
   read_only: true
   cap_drop: [ALL]

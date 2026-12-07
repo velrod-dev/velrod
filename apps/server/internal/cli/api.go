@@ -3,6 +3,7 @@ package cli
 import (
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -25,12 +26,14 @@ const addrEnv = "VELROD_ADDR"
 
 func newAPICmd() *cobra.Command {
 	var addr string
+	var hosts []string
 
 	cmd := &cobra.Command{
 		Use:   "api",
 		Short: "Run the HTTP API server",
 		Long: "Run the HTTP API server, which serves the dashboard too. Reads the database connection from DATABASE_URL, " +
-			"the key that encrypts stored secrets from " + secrets.KeyEnv + ", and the address to listen on from " + addrEnv + ".",
+			"the key that encrypts stored secrets from " + secrets.KeyEnv + ", the address to listen on from " + addrEnv +
+			", and the hostnames it's reached at, beyond localhost and IP addresses, from " + api.HostsEnv + ".",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			url, err := database.URLFromEnv()
@@ -76,7 +79,7 @@ func newAPICmd() *cobra.Command {
 				Setups:    setup.NewStore(pool, jobClient),
 				Rollbacks: rollback.NewStore(pool),
 				Deletions: deletion.NewStore(pool, jobClient),
-			}, web.Handler(dashboard)))
+			}, web.Handler(dashboard), hostnames(hosts)))
 		},
 	}
 	defaultAddr := os.Getenv(addrEnv)
@@ -84,5 +87,18 @@ func newAPICmd() *cobra.Command {
 		defaultAddr = "127.0.0.1:8080"
 	}
 	cmd.Flags().StringVar(&addr, "addr", defaultAddr, "address to listen on, which "+addrEnv+" also sets")
+	cmd.Flags().StringSliceVar(&hosts, "allowed-hosts", strings.Split(os.Getenv(api.HostsEnv), ","),
+		"hostnames the dashboard is reached at, beyond localhost and IP addresses, which "+api.HostsEnv+" also sets")
 	return cmd
+}
+
+// hostnames writes each name as a Host header has it, lowercase and without a trailing dot, leaving out empty ones.
+func hostnames(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if n = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(n)), "."); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }

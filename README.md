@@ -18,7 +18,7 @@
 - **Setup in recorded stages**: Runtime and Kubernetes packages, kubeadm init, the Pod network and kubeadm join, with every change recorded.
 - **Full rollback**: Undo setup, or the checks and their fixes, until every node is as it was.
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
-- **Nodes by cluster**: Every node grouped under its cluster, and workers added to one that isn't set up yet.
+- **Nodes by cluster**: Every node under its cluster with its status, and workers added to one that isn't set up yet.
 - **Its own SSH key**: An Ed25519 key, stored encrypted and authorized on a server with one command.
 - **API**: Everything goes through a REST API described by an OpenAPI contract.
 
@@ -77,7 +77,7 @@ To build the image yourself, run `docker buildx build -t velrod .` in this repos
 
 <div align="center">
   <h3> Nodes </h3>
-  <img src="./.github/images/nodes.png" alt="Nodes grouped by their three clusters, each with an Add node button" width="100%"/>
+  <img src="./.github/images/nodes.png" alt="Nodes grouped by their three clusters, each node with its status, and an Add node button per cluster" width="100%"/>
 </div>
 
 ## License

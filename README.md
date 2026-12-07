@@ -46,7 +46,7 @@ Velrod is one image, `ghcr.io/velrod-dev/velrod`, for linux/amd64 and linux/arm6
    ```
 
 2. Start it with `docker compose up -d`. The migrations run first, then the API and the worker.
-3. From your own machine, open a tunnel with `ssh -L 8080:127.0.0.1:8080 your-server`, then go to http://localhost:8080.
+3. From your own machine, open a tunnel with `ssh -L 8080:127.0.0.1:8080 your-server`, then go to http://localhost:8080. To reach it by a name instead, such as your VPN's name for the server, add the name to `VELROD_ALLOWED_HOSTS` in `.env` (separate several with commas). Velrod's API only answers at localhost, IP addresses and those names, so a page elsewhere can't reach it by pointing a name of its own at your server.
 
 Keep a copy of `VELROD_ENCRYPTION_KEY` somewhere safe, and back up the database: the key encrypts the SSH key Velrod logs in to your nodes with, and without it Velrod can't read that key. To upgrade, change `VELROD_VERSION`, then run `docker compose pull && docker compose up -d`.
 

@@ -373,6 +373,9 @@ type Cluster struct {
 	PodNetworkCidr         string `json:"podNetworkCidr"`
 	ScheduleOnControlPlane bool   `json:"scheduleOnControlPlane"`
 	ServiceCidr            string `json:"serviceCidr"`
+
+	// SetUp Whether the cluster's own setup is done, with no rollback of it since. Workers added to it then join it on their own; before, they're set up with the rest of the cluster.
+	SetUp bool `json:"setUp"`
 }
 
 // ClusterList defines model for ClusterList.
@@ -614,6 +617,9 @@ type PrecheckRun struct {
 	Fixes []PrecheckRunFix   `json:"fixes"`
 	ID    openapi_types.UUID `json:"id"`
 
+	// NodeID The node a run checks on its own, as it joins a cluster that's set up; missing for a run over the whole cluster.
+	NodeID *openapi_types.UUID `json:"nodeId,omitempty"`
+
 	// Nodes Each node's results once the run is done, control planes first.
 	Nodes     []PrecheckNodeResults `json:"nodes"`
 	StartedAt *time.Time            `json:"startedAt,omitempty"`
@@ -777,6 +783,9 @@ type SetupStageStatus string
 // ClusterID defines model for ClusterID.
 type ClusterID = openapi_types.UUID
 
+// NodeID defines model for NodeID.
+type NodeID = openapi_types.UUID
+
 // BadRequest An error, as RFC 9457 problem details.
 type BadRequest = Problem
 
@@ -866,6 +875,12 @@ type ServerInterface interface {
 	// CreateNode Add a worker to a cluster
 	// (POST /api/v1/nodes)
 	CreateNode(w http.ResponseWriter, r *http.Request)
+	// StartNodePrecheck Check a node joining a cluster that's set up
+	// (POST /api/v1/nodes/{nodeId}/prechecks)
+	StartNodePrecheck(w http.ResponseWriter, r *http.Request, nodeID NodeID)
+	// GetLatestNodePrecheck Get the latest check of a node joining a cluster
+	// (GET /api/v1/nodes/{nodeId}/prechecks/latest)
+	GetLatestNodePrecheck(w http.ResponseWriter, r *http.Request, nodeID NodeID)
 	// FixPrecheckIssues Fix what the checks found, then check again
 	// (POST /api/v1/prechecks/{runId}/fixes)
 	FixPrecheckIssues(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID)
@@ -1230,6 +1245,58 @@ func (siw *ServerInterfaceWrapper) CreateNode(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// StartNodePrecheck operation middleware
+func (siw *ServerInterfaceWrapper) StartNodePrecheck(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeID NodeID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", r.PathValue("nodeId"), &nodeID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartNodePrecheck(w, r, nodeID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetLatestNodePrecheck operation middleware
+func (siw *ServerInterfaceWrapper) GetLatestNodePrecheck(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeID NodeID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", r.PathValue("nodeId"), &nodeID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetLatestNodePrecheck(w, r, nodeID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // FixPrecheckIssues operation middleware
 func (siw *ServerInterfaceWrapper) FixPrecheckIssues(w http.ResponseWriter, r *http.Request) {
 
@@ -1574,6 +1641,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters", wrapper.CreateCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes", wrapper.ListNodes)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes", wrapper.CreateNode)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes/{nodeId}/prechecks", wrapper.StartNodePrecheck)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes/{nodeId}/prechecks/latest", wrapper.GetLatestNodePrecheck)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/clusters/{clusterId}", wrapper.DeleteCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}", wrapper.GetCluster)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/prechecks", wrapper.StartPrecheck)
@@ -2235,6 +2304,98 @@ func (response CreateNode409ApplicationProblemPlusJSONResponse) VisitCreateNodeR
 	return err
 }
 
+type StartNodePrecheckRequestObject struct {
+	NodeID NodeID `json:"nodeId"`
+}
+
+type StartNodePrecheckResponseObject interface {
+	VisitStartNodePrecheckResponse(w http.ResponseWriter) error
+}
+
+type StartNodePrecheck202JSONResponse PrecheckRun
+
+func (response StartNodePrecheck202JSONResponse) VisitStartNodePrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartNodePrecheck404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response StartNodePrecheck404ApplicationProblemPlusJSONResponse) VisitStartNodePrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartNodePrecheck409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response StartNodePrecheck409ApplicationProblemPlusJSONResponse) VisitStartNodePrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLatestNodePrecheckRequestObject struct {
+	NodeID NodeID `json:"nodeId"`
+}
+
+type GetLatestNodePrecheckResponseObject interface {
+	VisitGetLatestNodePrecheckResponse(w http.ResponseWriter) error
+}
+
+type GetLatestNodePrecheck200JSONResponse PrecheckRun
+
+func (response GetLatestNodePrecheck200JSONResponse) VisitGetLatestNodePrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLatestNodePrecheck404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetLatestNodePrecheck404ApplicationProblemPlusJSONResponse) VisitGetLatestNodePrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type FixPrecheckIssuesRequestObject struct {
 	RunID openapi_types.UUID `json:"runId"`
 	Body  *FixPrecheckIssuesJSONRequestBody
@@ -2622,6 +2783,12 @@ type StrictServerInterface interface {
 	// CreateNode Add a worker to a cluster
 	// (POST /api/v1/nodes)
 	CreateNode(ctx context.Context, request CreateNodeRequestObject) (CreateNodeResponseObject, error)
+	// StartNodePrecheck Check a node joining a cluster that's set up
+	// (POST /api/v1/nodes/{nodeId}/prechecks)
+	StartNodePrecheck(ctx context.Context, request StartNodePrecheckRequestObject) (StartNodePrecheckResponseObject, error)
+	// GetLatestNodePrecheck Get the latest check of a node joining a cluster
+	// (GET /api/v1/nodes/{nodeId}/prechecks/latest)
+	GetLatestNodePrecheck(ctx context.Context, request GetLatestNodePrecheckRequestObject) (GetLatestNodePrecheckResponseObject, error)
 	// FixPrecheckIssues Fix what the checks found, then check again
 	// (POST /api/v1/prechecks/{runId}/fixes)
 	FixPrecheckIssues(ctx context.Context, request FixPrecheckIssuesRequestObject) (FixPrecheckIssuesResponseObject, error)
@@ -3058,6 +3225,58 @@ func (sh *strictHandler) CreateNode(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CreateNodeResponseObject); ok {
 		if err := validResponse.VisitCreateNodeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartNodePrecheck operation middleware
+func (sh *strictHandler) StartNodePrecheck(w http.ResponseWriter, r *http.Request, nodeID NodeID) {
+	var request StartNodePrecheckRequestObject
+
+	request.NodeID = nodeID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.StartNodePrecheck(ctx, request.(StartNodePrecheckRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartNodePrecheck")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StartNodePrecheckResponseObject); ok {
+		if err := validResponse.VisitStartNodePrecheckResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetLatestNodePrecheck operation middleware
+func (sh *strictHandler) GetLatestNodePrecheck(w http.ResponseWriter, r *http.Request, nodeID NodeID) {
+	var request GetLatestNodePrecheckRequestObject
+
+	request.NodeID = nodeID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetLatestNodePrecheck(ctx, request.(GetLatestNodePrecheckRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetLatestNodePrecheck")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetLatestNodePrecheckResponseObject); ok {
+		if err := validResponse.VisitGetLatestNodePrecheckResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

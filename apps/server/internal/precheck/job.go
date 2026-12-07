@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,14 +45,15 @@ type Worker struct {
 	store    *Store
 	clusters ClusterGetter
 	keys     SignerSource
-	// check is CheckNodes, and fix ApplyFixes, unless a test replaces them
-	check func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, log Logger) []NodeReport
-	fix   func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix, log Logger) Applied
+	// check is CheckNodes, checkJoining CheckJoiningNode, and fix ApplyFixes, unless a test replaces them
+	check        func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, log Logger) []NodeReport
+	checkJoining func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, nodeID uuid.UUID, known map[uuid.UUID]ssh.PublicKey, log Logger) []NodeReport
+	fix          func(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known map[uuid.UUID]ssh.PublicKey, fixes []RunFix, log Logger) Applied
 }
 
 // NewWorker returns a Worker that stores results in store.
 func NewWorker(store *Store, clusters ClusterGetter, keys SignerSource) *Worker {
-	return &Worker{store: store, clusters: clusters, keys: keys, check: CheckNodes, fix: ApplyFixes}
+	return &Worker{store: store, clusters: clusters, keys: keys, check: CheckNodes, checkJoining: CheckJoiningNode, fix: ApplyFixes}
 }
 
 // Timeout leaves a minute beyond the nodes' own limits, which they share since they run in parallel.
@@ -75,7 +77,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) (err error) {
 }
 
 func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
-	clusterID, fixes, err := w.store.begin(ctx, job.Args.RunID)
+	clusterID, nodeID, fixes, err := w.store.begin(ctx, job.Args.RunID)
 	if errors.Is(err, errRunGone) {
 		return nil
 	}
@@ -130,8 +132,14 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 			return w.retryOrFail(ctx, job, err)
 		}
 	}
-	log(uuid.Nil, LevelInfo, fmt.Sprintf("Checking %s.", nodeNames(c.Nodes)))
-	reports := w.check(ctx, signer, c, known, log)
+	var reports []NodeReport
+	if nodeID == nil {
+		log(uuid.Nil, LevelInfo, fmt.Sprintf("Checking %s.", nodeNames(c.Nodes)))
+		reports = w.check(ctx, signer, c, known, log)
+	} else if i := slices.IndexFunc(c.Nodes, func(n nodes.Node) bool { return n.ID == *nodeID }); i != -1 {
+		log(uuid.Nil, LevelInfo, fmt.Sprintf("Checking %s, which joins %s.", c.Nodes[i].Name, c.Name))
+		reports = w.checkJoining(ctx, signer, c, *nodeID, known, log)
+	}
 	// Stopped part way, as when the worker shuts down: results from then would be misleading, so try later
 	if err := ctx.Err(); err != nil {
 		return w.retryOrFail(ctx, job, err)

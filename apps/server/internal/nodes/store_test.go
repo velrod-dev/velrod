@@ -234,41 +234,58 @@ func TestStoreInCluster(t *testing.T) {
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
-func TestStoreAddsWorkersBeforeSetup(t *testing.T) {
+func TestStoreAddsWorkersBeforeOrAfterSetup(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	store := NewStore(pool)
 	ctx := t.Context()
 	prod := newCluster(t, pool, "prod")
-	exec := func(query string) {
+	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, err := pool.Exec(ctx, query, prod); err != nil {
+		// A moment apart, so each row is newer than the last
+		time.Sleep(2 * time.Millisecond)
+		if _, err := pool.Exec(ctx, query, append([]any{prod}, args...)...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	worker := func(name string) New {
-		return New{ClusterID: prod, Name: name, Address: name + ".example.com", SSHPort: 22, SSHUser: "root"}
+	add := func(name string) (Node, error) {
+		return store.AddWorker(ctx, New{ClusterID: prod, Name: name, Address: name + ".example.com", SSHPort: 22, SSHUser: "root"})
 	}
 
-	// A setup's own stages hold the nodes it sets up, so one added now, or after, would never be
+	// While the cluster's setup waits, runs or has failed, a worker would be part of neither it nor a cluster that's set up
 	exec(`INSERT INTO setup_runs (cluster_id) VALUES ($1)`)
-	if _, err := store.AddWorker(ctx, worker("w1")); !errors.Is(err, ErrSetUp) {
-		t.Errorf("during a setup: err = %v, want ErrSetUp", err)
+	if _, err := add("w1"); !errors.Is(err, ErrSetupUnfinished) {
+		t.Errorf("during a setup: err = %v, want ErrSetupUnfinished", err)
 	}
+	exec(`UPDATE setup_runs SET status = 'failed' WHERE cluster_id = $1`)
+	if _, err := add("w1"); !errors.Is(err, ErrSetupUnfinished) {
+		t.Errorf("after a failed setup: err = %v, want ErrSetupUnfinished", err)
+	}
+	// Once set up, workers join it on their own, even while another one is rolled back
 	exec(`UPDATE setup_runs SET status = 'done' WHERE cluster_id = $1`)
-	if _, err := store.AddWorker(ctx, worker("w1")); !errors.Is(err, ErrSetUp) {
-		t.Errorf("once set up: err = %v, want ErrSetUp", err)
+	w1, err := add("w1")
+	if err != nil {
+		t.Fatalf("once set up: err = %v", err)
 	}
-	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup')`)
-	if _, err := store.AddWorker(ctx, worker("w1")); !errors.Is(err, ErrRollingBack) {
-		t.Errorf("during a rollback: err = %v, want ErrRollingBack", err)
+	exec(`INSERT INTO rollbacks (cluster_id, node_id, step) VALUES ($1, $2, 'setup')`, w1.ID)
+	if _, err := add("w2"); err != nil {
+		t.Errorf("while another worker is rolled back: err = %v", err)
 	}
-	// Rolled back, the setup is gone, and workers join again
 	exec(`UPDATE rollbacks SET status = 'done' WHERE cluster_id = $1`)
+	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup')`)
+	if _, err := add("w3"); !errors.Is(err, ErrRollingBack) {
+		t.Errorf("during the cluster's rollback: err = %v, want ErrRollingBack", err)
+	}
+	exec(`UPDATE rollbacks SET status = 'failed' WHERE cluster_id = $1 AND status = 'queued'`)
+	if _, err := add("w3"); !errors.Is(err, ErrSetupUnfinished) {
+		t.Errorf("after the cluster's rollback failed part way: err = %v, want ErrSetupUnfinished", err)
+	}
+	// Rolled back, the setup is gone, and workers are set up with the cluster again
+	exec(`INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'setup', 'done')`)
 	exec(`DELETE FROM setup_runs WHERE cluster_id = $1`)
-	if _, err := store.AddWorker(ctx, worker("w1")); err != nil {
+	if _, err := add("w3"); err != nil {
 		t.Errorf("after the rollback: err = %v", err)
 	}
-	if _, err := store.AddWorker(ctx, New{ClusterID: uuid.New(), Name: "w2", Address: "10.0.0.9", SSHPort: 22, SSHUser: "root"}); !errors.Is(err, ErrClusterNotFound) {
+	if _, err := store.AddWorker(ctx, New{ClusterID: uuid.New(), Name: "w4", Address: "10.0.0.9", SSHPort: 22, SSHUser: "root"}); !errors.Is(err, ErrClusterNotFound) {
 		t.Errorf("unknown cluster: err = %v, want ErrClusterNotFound", err)
 	}
 }
@@ -301,8 +318,8 @@ func TestStoreSeesASetupStartedWhileItWaits(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-added; !errors.Is(err, ErrSetUp) {
-		t.Errorf("err = %v, want ErrSetUp", err)
+	if err := <-added; !errors.Is(err, ErrSetupUnfinished) {
+		t.Errorf("err = %v, want ErrSetupUnfinished", err)
 	}
 }
 

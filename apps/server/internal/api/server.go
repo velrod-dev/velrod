@@ -59,8 +59,10 @@ type SSHKeyStore interface {
 // PrecheckStore queues runs of the checks on a cluster's nodes, and reads their results and logs.
 type PrecheckStore interface {
 	Start(ctx context.Context, clusterID uuid.UUID) (precheck.Run, error)
+	StartNode(ctx context.Context, nodeID uuid.UUID) (precheck.Run, error)
 	StartFixes(ctx context.Context, runID uuid.UUID, picks []precheck.FixPick) (precheck.Run, error)
 	Latest(ctx context.Context, clusterID uuid.UUID) (precheck.Run, error)
+	LatestNode(ctx context.Context, nodeID uuid.UUID) (precheck.Run, error)
 	Status(ctx context.Context, runID uuid.UUID) (precheck.RunStatus, error)
 	Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]precheck.LogLine, error)
 	StartRollback(ctx context.Context, clusterID uuid.UUID, undoFixes bool) (rollback.Rollback, error)
@@ -290,9 +292,11 @@ func (s *server) CreateNode(ctx context.Context, req CreateNodeRequestObject) (C
 		p.Errors = &[]FieldError{conflict}
 		return CreateNode409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
 	}
-	if errors.Is(err, nodes.ErrSetUp) {
-		p := problem(http.StatusConflict, "Cluster set up", "Workers join a cluster before it's set up, and this one has a setup. To add a worker, roll its setup back first.")
-		p.Errors = &[]FieldError{{Field: "clusterId", Message: "has a setup already. Roll it back first to add a worker"}}
+	if errors.Is(err, nodes.ErrSetupUnfinished) {
+		p := problem(http.StatusConflict, "Setup unfinished", "The cluster's setup is under way, failed or was rolled back part way, "+
+			"so a worker added now would be part of neither it nor a cluster that's set up. Add the worker once the setup is done, "+
+			"or once it's rolled back.")
+		p.Errors = &[]FieldError{{Field: "clusterId", Message: "has a setup that hasn't finished. Add the worker once it's done, or rolled back"}}
 		return CreateNode409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
 	}
 	if errors.Is(err, nodes.ErrRollingBack) {
@@ -302,6 +306,10 @@ func (s *server) CreateNode(ctx context.Context, req CreateNodeRequestObject) (C
 	}
 	if err != nil {
 		return nil, err
+	}
+	// A worker of a cluster that's set up joins it on its own, starting with its checks; otherwise the cluster's cover it
+	if _, err := s.Prechecks.StartNode(ctx, created.ID); err != nil && !errors.Is(err, precheck.ErrNotSetUp) {
+		slog.Error("couldn't start checking a node joining a cluster", "node", created.ID, "err", err)
 	}
 	return CreateNode201JSONResponse(toAPINode(created)), nil
 }
@@ -357,6 +365,7 @@ func toAPICluster(c clusters.Cluster) Cluster {
 		KubectlForSSHUser:      c.KubectlForSSHUser,
 		CreatedAt:              c.CreatedAt.UTC(),
 		Deleting:               c.Deleting,
+		SetUp:                  c.SetUp,
 		Nodes:                  make([]Node, len(c.Nodes)),
 	}
 	if c.ControlPlaneEndpoint != "" {

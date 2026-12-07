@@ -39,6 +39,28 @@ type fakePrechecks struct {
 	undoFixes   *bool
 	rollbackErr error
 	applied     []precheck.AppliedFix
+	// startedNodes are the nodes StartNode was asked to check, and startNodeErr what it returns
+	startedNodes []uuid.UUID
+	startNodeErr error
+}
+
+func (f *fakePrechecks) StartNode(_ context.Context, nodeID uuid.UUID) (precheck.Run, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.startedNodes = append(f.startedNodes, nodeID)
+	if f.startNodeErr != nil {
+		return precheck.Run{}, f.startNodeErr
+	}
+	return precheck.Run{ID: uuid.New(), ClusterID: uuid.New(), NodeID: &nodeID, Status: precheck.RunQueued, CreatedAt: time.Now()}, nil
+}
+
+func (f *fakePrechecks) LatestNode(_ context.Context, nodeID uuid.UUID) (precheck.Run, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.latest == nil || f.latest.NodeID == nil || *f.latest.NodeID != nodeID {
+		return precheck.Run{}, precheck.ErrNoRun
+	}
+	return *f.latest, nil
 }
 
 func (f *fakePrechecks) StartRollback(_ context.Context, clusterID uuid.UUID, undoFixes bool) (rollback.Rollback, error) {
@@ -209,6 +231,72 @@ func TestStartPrecheck(t *testing.T) {
 				t.Errorf("body = %s, want an empty fixes list", rec.Body)
 			}
 		})
+	}
+}
+
+func TestStartNodePrecheck(t *testing.T) {
+	nodeID := uuid.New()
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantTitle  string
+	}{
+		{name: "queued", wantStatus: http.StatusAccepted},
+		{name: "unknown node", err: precheck.ErrNodeNotFound, wantStatus: http.StatusNotFound, wantTitle: "Node not found"},
+		{name: "already running", err: precheck.ErrRunning, wantStatus: http.StatusConflict, wantTitle: "Already checking"},
+		{name: "setting up", err: precheck.ErrSettingUp, wantStatus: http.StatusConflict, wantTitle: "Setting up"},
+		{name: "rolling back", err: precheck.ErrRollingBack, wantStatus: http.StatusConflict, wantTitle: "Rolling back"},
+		{name: "node set up", err: precheck.ErrNodeSetUp, wantStatus: http.StatusConflict, wantTitle: "Node set up"},
+		{name: "cluster not set up", err: precheck.ErrNotSetUp, wantStatus: http.StatusConflict, wantTitle: "Cluster not set up"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prechecks := &fakePrechecks{startNodeErr: tt.err}
+			rec := do(t, handler(Stores{Prechecks: prechecks}), http.MethodPost, "/api/v1/nodes/"+nodeID.String()+"/prechecks", "")
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
+			}
+			if len(prechecks.startedNodes) != 1 || prechecks.startedNodes[0] != nodeID {
+				t.Errorf("started %v, want %s", prechecks.startedNodes, nodeID)
+			}
+			if tt.wantTitle != "" {
+				if p := decodeProblem(t, rec); p.Title != tt.wantTitle {
+					t.Errorf("title = %q, want %q", p.Title, tt.wantTitle)
+				}
+				return
+			}
+			var run PrecheckRun
+			if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil {
+				t.Fatal(err)
+			}
+			if run.NodeID == nil || *run.NodeID != nodeID || run.Status != PrecheckRunStatusQueued {
+				t.Errorf("run = %+v, want a queued run of node %s", run, nodeID)
+			}
+		})
+	}
+}
+
+func TestGetLatestNodePrecheck(t *testing.T) {
+	nodeID := uuid.New()
+	prechecks := &fakePrechecks{latest: &precheck.Run{ID: uuid.New(), ClusterID: uuid.New(), NodeID: &nodeID, Status: precheck.RunDone,
+		CreatedAt: time.Now(), Nodes: []precheck.NodeResults{{NodeID: nodeID, Results: []precheck.Result{{Check: "memory", Title: "Memory", Status: precheck.Passed, Message: "4 GB."}}}}}}
+	h := handler(Stores{Prechecks: prechecks})
+
+	rec := do(t, h, http.MethodGet, "/api/v1/nodes/"+nodeID.String()+"/prechecks/latest", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	var run PrecheckRun
+	if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.NodeID == nil || *run.NodeID != nodeID || len(run.Nodes) != 1 || run.Nodes[0].NodeID != nodeID {
+		t.Errorf("run = %+v, want the node's own run with its results", run)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v1/nodes/"+uuid.NewString()+"/prechecks/latest", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Not checked" {
+		t.Errorf("a node never checked on its own: %d %q, want 404 Not checked", rec.Code, p.Title)
 	}
 }
 

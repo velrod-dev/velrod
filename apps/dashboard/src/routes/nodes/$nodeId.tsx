@@ -23,6 +23,7 @@ import { LogPanel } from '@/components/log-panel'
 import { NodeStatusLabel } from '@/components/node-status'
 import { PageBody } from '@/components/page-body'
 import { ResolveIssues } from '@/components/resolve-issues'
+import { RollBackChecks } from '@/components/rollback-checks'
 import { Button } from '@/components/ui/button'
 import { displayStatus, useRunLog, type RunStatus } from '@/hooks/use-run-log'
 import { useSearchWriter } from '@/hooks/use-search-writer'
@@ -387,7 +388,8 @@ function RunRow({
   const issues = status === 'done' ? issuesByNode(cluster, run) : []
   const rollingBack = rollbackStatus === 'queued' || rollbackStatus === 'running'
   const actions = isFinished(status) && !rollingBack
-  const buttons = actions ? (issues.length > 0 ? 2 : 1) : 0
+  const rollBack = rollbackStatus === 'failed' ? 'Roll back again' : 'Roll back'
+  const buttons = actions ? (issues.length > 0 ? 3 : 2) : 0
 
   // The buttons and any error stay outside the fold, so folding never hides them
   return (
@@ -405,7 +407,7 @@ function RunRow({
         onOpenChange={setOpen}
         summaryRef={summaryRef}
         // Room for the buttons pinned beside it, from sm up
-        summaryClassName={(['', 'sm:pr-32', 'sm:pr-64'] as const)[buttons] || undefined}
+        summaryClassName={(['', 'sm:pr-32', 'sm:pr-64', 'sm:pr-96'] as const)[buttons] || undefined}
       >
         <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
           <p>{text}</p>
@@ -421,6 +423,7 @@ function RunRow({
       {actions ? (
         // Pinned to the summary line, so the text below it can use the full width; on phones, in a row below it
         <div className="flex gap-2 px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">
+          <RollBackChecks cluster={cluster} node={node} label={rollBack} onStarted={onStarted} />
           {issues.length > 0 ? (
             <ResolveIssues latestKey={latestNodePrecheckQuery(node.id).queryKey} run={run} nodes={issues} onStarted={onStarted} />
           ) : null}

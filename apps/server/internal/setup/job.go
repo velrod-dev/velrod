@@ -168,10 +168,13 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 			continue
 		}
 		wg.Go(func() {
-			ok, err := w.setUpNode(ctx, job.Args.RunID, c, n, signer, known[n.ID], left[n.ID], cp, log)
+			var ok bool
+			var err error
 			if n.ID == first.ID {
-				cp.done(ok && err == nil)
+				// Even when it hits a bug, so the workers waiting for it go on
+				defer func() { cp.done(ok && err == nil) }()
 			}
+			ok, err = w.setUpNode(ctx, job.Args.RunID, c, n, signer, known[n.ID], left[n.ID], cp, log)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {

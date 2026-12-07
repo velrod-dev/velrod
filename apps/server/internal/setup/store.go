@@ -87,19 +87,20 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 		return Run{}, err
 	}
 	// In a statement of its own, which sees what committed while the lock waited
-	var checking, rollingBack, setUp, checked, failed bool
+	var checking, rollingBack, setUp, checked, failed, settingUp bool
 	err = tx.QueryRow(ctx, `WITH latest AS (
-			SELECT id, status FROM precheck_runs WHERE cluster_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1
+			SELECT id, status FROM precheck_runs WHERE cluster_id = $1 AND node_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 1
 		)
 		SELECT
 			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id AND status IN ('queued', 'running')),
 			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND status = 'done'),
+			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND node_id IS NULL AND status = 'done'),
 			EXISTS (SELECT 1 FROM latest WHERE status = 'done') AND NOT EXISTS (
 				SELECT 1 FROM nodes n WHERE n.cluster_id = c.id
 					AND NOT EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.node_id = n.id)),
-			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed')
-		FROM clusters c WHERE c.id = $1`, clusterID).Scan(&checking, &rollingBack, &setUp, &checked, &failed)
+			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed'),
+			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND status IN ('queued', 'running'))
+		FROM clusters c WHERE c.id = $1`, clusterID).Scan(&checking, &rollingBack, &setUp, &checked, &failed, &settingUp)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Run{}, ErrClusterNotFound
@@ -115,14 +116,17 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 		return Run{}, ErrNotChecked
 	case failed:
 		return Run{}, ErrChecksFailed
+	case settingUp:
+		// The index allows one of the cluster's and one per node, so this sees a node's too
+		return Run{}, ErrRunning
 	}
 
 	// A failed setup is picked up where it stopped, unless a rollback since may have undone some of it
 	var previous uuid.UUID
 	var resume bool
 	err = tx.QueryRow(ctx, `SELECT id, status = 'failed' AND NOT EXISTS (
-			SELECT 1 FROM rollbacks b WHERE b.cluster_id = r.cluster_id AND b.step = 'setup' AND b.created_at > r.created_at)
-		FROM setup_runs r WHERE cluster_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID).Scan(&previous, &resume)
+			SELECT 1 FROM rollbacks b WHERE b.cluster_id = r.cluster_id AND b.node_id IS NULL AND b.step = 'setup' AND b.created_at > r.created_at)
+		FROM setup_runs r WHERE cluster_id = $1 AND node_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID).Scan(&previous, &resume)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, err
 	}
@@ -180,7 +184,7 @@ func takeOver(ctx context.Context, tx pgx.Tx, failed, run uuid.UUID) error {
 
 // Latest returns the cluster's most recent setup with its stages, or ErrNoRun.
 func (s *Store) Latest(ctx context.Context, clusterID uuid.UUID) (Run, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT `+runColumns+` FROM setup_runs WHERE cluster_id = $1
+	rows, _ := s.pool.Query(ctx, `SELECT `+runColumns+` FROM setup_runs WHERE cluster_id = $1 AND node_id IS NULL
 		ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if errors.Is(err, pgx.ErrNoRows) {

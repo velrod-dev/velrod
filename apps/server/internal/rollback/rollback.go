@@ -79,8 +79,17 @@ func scan(row pgx.CollectableRow) (Rollback, error) {
 	return r, err
 }
 
-// Insert queues a rollback of the step in tx, which the caller has locked the cluster in, or returns ErrActive.
+// Insert queues a rollback of the step in tx, which the caller has locked the cluster in, or returns ErrActive while
+// any rollback of the cluster waits or runs, its own or one node's.
 func Insert(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, step Step, undoFixes, thenDelete bool) (Rollback, error) {
+	var active bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = $1 AND status IN ('queued', 'running'))`,
+		clusterID).Scan(&active); err != nil {
+		return Rollback{}, err
+	}
+	if active {
+		return Rollback{}, ErrActive
+	}
 	rows, _ := tx.Query(ctx, `INSERT INTO rollbacks (cluster_id, step, undo_fixes, then_delete) VALUES ($1, $2, $3, $4) RETURNING `+columns,
 		clusterID, step, undoFixes, thenDelete)
 	r, err := pgx.CollectExactlyOneRow(rows, scan)
@@ -102,7 +111,8 @@ func NewStore(pool *pgxpool.Pool) *Store {
 
 // Latest returns the cluster's most recent rollback, or ErrNone.
 func (s *Store) Latest(ctx context.Context, clusterID uuid.UUID) (Rollback, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT `+columns+` FROM rollbacks WHERE cluster_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID)
+	rows, _ := s.pool.Query(ctx, `SELECT `+columns+` FROM rollbacks WHERE cluster_id = $1 AND node_id IS NULL
+		ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID)
 	r, err := pgx.CollectExactlyOneRow(rows, scan)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Rollback{}, ErrNone

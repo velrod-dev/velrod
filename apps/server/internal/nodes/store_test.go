@@ -2,6 +2,7 @@ package nodes
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"testing"
 	"time"
@@ -424,4 +425,99 @@ func TestStoreReadsEachNodesStatus(t *testing.T) {
 	exec(`INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'checks', 'done')`, prod)
 	exec(`DELETE FROM precheck_runs WHERE cluster_id = $1`, prod)
 	want("checks rolled back", map[string]Status{"cp": StatusNotChecked, "w1": StatusNotChecked, "w2": StatusNotChecked})
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestDatabaseScopesRunsToNodes(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	ctx := t.Context()
+	prod := newCluster(t, pool, "prod")
+	other := newCluster(t, pool, "other")
+	add := func(cluster uuid.UUID, name string) uuid.UUID {
+		t.Helper()
+		n, err := store.AddWorker(ctx, New{ClusterID: cluster, Name: name, Address: name + ".example.com", SSHPort: 22, SSHUser: "root"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n.ID
+	}
+	w1, w2, stranger := add(prod, "w1"), add(prod, "w2"), add(other, "w9")
+	constraint := func(err error) string {
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
+			return pgErr.ConstraintName
+		}
+		return fmt.Sprint(err)
+	}
+
+	for _, table := range []string{"precheck_runs", "setup_runs", "rollbacks"} {
+		insert := func(cluster uuid.UUID, node *uuid.UUID) error {
+			query := `INSERT INTO ` + table + ` (cluster_id, node_id) VALUES ($1, $2)`
+			if table == "rollbacks" {
+				query = `INSERT INTO rollbacks (cluster_id, node_id, step) VALUES ($1, $2, 'setup')`
+			}
+			_, err := pool.Exec(ctx, query, cluster, node)
+			return err
+		}
+		if err := insert(prod, &stranger); constraint(err) != table+"_node_id_fkey" {
+			t.Errorf("%s: a run naming another cluster's node: err = %v, want %s_node_id_fkey", table, err, table)
+		}
+		// The cluster's own run and each node's wait side by side, but a node has one at a time
+		for _, node := range []*uuid.UUID{nil, &w1, &w2} {
+			if err := insert(prod, node); err != nil {
+				t.Errorf("%s: first active run of %v: %v", table, node, err)
+			}
+		}
+		if err := insert(prod, &w1); constraint(err) != table+"_one_active_per_node" {
+			t.Errorf("%s: a second active run of w1: err = %v, want %s_one_active_per_node", table, err, table)
+		}
+		if err := insert(prod, nil); constraint(err) != table+"_one_active" {
+			t.Errorf("%s: a second active run of the cluster: err = %v, want %s_one_active", table, err, table)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE `+table+` SET status = 'done' WHERE cluster_id = $1`, prod); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Each node's status reads its own runs and the cluster's, never another node's
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`DELETE FROM rollbacks WHERE cluster_id = $1`, prod)
+	exec(`DELETE FROM setup_runs WHERE cluster_id = $1`, prod)
+	exec(`DELETE FROM precheck_runs WHERE cluster_id = $1`, prod)
+	exec(`INSERT INTO precheck_runs (cluster_id, status) VALUES ($1, 'done')`, prod)
+	exec(`INSERT INTO precheck_results (run_id, node_id, position, check_id, title, status, message)
+		SELECT r.id, n.id, 0, 'memory', 'Memory', 'passed', '4 GB.' FROM precheck_runs r, nodes n WHERE r.cluster_id = $1 AND n.cluster_id = $1`, prod)
+	exec(`INSERT INTO precheck_runs (cluster_id, node_id) VALUES ($1, $2)`, prod, w2)
+	statuses := func() map[string]Status {
+		t.Helper()
+		list, err := store.InCluster(ctx, prod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]Status{}
+		for _, n := range list {
+			got[n.Name] = n.Status
+		}
+		return got
+	}
+	if got := statuses(); got["cp"] != StatusChecked || got["w1"] != StatusChecked || got["w2"] != StatusChecking {
+		t.Errorf("w2 checked again on its own: statuses = %v, want only w2 checking", got)
+	}
+	exec(`INSERT INTO rollbacks (cluster_id, node_id, step) VALUES ($1, $2, 'checks')`, prod, w1)
+	if got := statuses(); got["cp"] != StatusChecked || got["w1"] != StatusRollingBack || got["w2"] != StatusChecking {
+		t.Errorf("w1 rolling back on its own: statuses = %v, want cp checked, w1 rolling back, w2 checking", got)
+	}
+
+	// A node's runs go with it
+	exec(`DELETE FROM nodes WHERE id = $1`, w1)
+	var left int
+	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM precheck_runs WHERE node_id = $1) + (SELECT count(*) FROM setup_runs WHERE node_id = $1)
+		+ (SELECT count(*) FROM rollbacks WHERE node_id = $1)`, w1).Scan(&left); err != nil || left != 0 {
+		t.Errorf("runs of a deleted node: %d left, err %v", left, err)
+	}
 }

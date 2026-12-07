@@ -12,7 +12,7 @@ on:
         default: true
       # A choice, since the action skips its age filter for a blank value
       older-than:
-        description: Only edge builds older than this
+        description: Only edge builds older than this; attestations left without their image go whatever their age
         type: choice
         options: [1 day, 1 week, 2 weeks, 4 weeks]
         default: 1 week
@@ -26,17 +26,37 @@ concurrency:
 jobs:
   cleanup:
     name: Old edge builds
+    # A fork has no package of its own to clean
+    if: github.repository == 'velrod-dev/velrod'
     runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
+      actions: read # see whether CI is publishing
       packages: write # delete package versions
     steps:
-      # An untagged image is an edge build a newer push to main replaced; releases keep their tags, so they stay. Each
-      # image goes with its platform images and attestations, and attestations left without their image go too.
-      - uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
+      # Orphaned attestations go whatever their age, so none of a publish's is taken for one while GHCR catches up
+      - name: No publish running
+        id: idle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          busy=0
+          for status in queued in_progress; do
+            busy=$((busy + $(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=push&status=$status" --jq '.workflow_runs | length')))
+          done
+          if [ "$busy" -gt 0 ]; then
+            echo "::notice::CI is running on a push, which may publish, so the cleanup waits for its next run."
+            echo "busy=true" >> "$GITHUB_OUTPUT"
+          fi
+      # An untagged image is an edge build a newer push replaced, deleted with its platform images and attestations
+      - if: steps.idle.outputs.busy != 'true'
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           delete-untagged: true
           delete-orphaned-images: true
           older-than: ${{ inputs.older-than || '1 week' }}
           dry-run: ${{ inputs.dry-run == true }}
           validate: true
+          # Few images to fetch, and a weekly run outlasts the 7 days the Actions cache keeps an entry
+          manifest-cache: false

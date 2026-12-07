@@ -83,6 +83,10 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Locks the cluster, as starting a check or a rollback does, so none of them can start together
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, clusterID); err != nil {
+		return Run{}, err
+	}
+	// In a statement of its own, which sees what committed while the lock waited
 	var checking, rollingBack, setUp, checked, failed bool
 	err = tx.QueryRow(ctx, `WITH latest AS (
 			SELECT id, status FROM precheck_runs WHERE cluster_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1
@@ -95,7 +99,7 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 				SELECT 1 FROM nodes n WHERE n.cluster_id = c.id
 					AND NOT EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.node_id = n.id)),
 			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed')
-		FROM clusters c WHERE c.id = $1 FOR UPDATE OF c`, clusterID).Scan(&checking, &rollingBack, &setUp, &checked, &failed)
+		FROM clusters c WHERE c.id = $1`, clusterID).Scan(&checking, &rollingBack, &setUp, &checked, &failed)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Run{}, ErrClusterNotFound

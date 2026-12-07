@@ -69,10 +69,14 @@ func (s *Store) AddWorker(ctx context.Context, n New) (Node, error) {
 	// A no-op once committed
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Locks the cluster, as starting a setup does, so a worker isn't added as one starts
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, n.ClusterID); err != nil {
+		return Node{}, err
+	}
+	// In a statement of its own, which sees what committed while the lock waited
 	var setUp, rollingBack bool
 	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id),
 			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND status IN ('queued', 'running'))
-		FROM clusters c WHERE c.id = $1 FOR UPDATE OF c`, n.ClusterID).Scan(&setUp, &rollingBack)
+		FROM clusters c WHERE c.id = $1`, n.ClusterID).Scan(&setUp, &rollingBack)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Node{}, ErrClusterNotFound

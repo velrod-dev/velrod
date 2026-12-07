@@ -626,3 +626,39 @@ func TestFixesRunFromTheLatestResults(t *testing.T) {
 func sameKey(a, b ssh.PublicKey) bool {
 	return a != nil && b != nil && bytes.Equal(a.Marshal(), b.Marshal())
 }
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStartSeesASetupStartedWhileItWaits(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := createCluster(t, pool, "prod")
+	// A setup starts, holding the cluster as it records itself
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO setup_runs (cluster_id) VALUES ($1)`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A check started meanwhile waits for the cluster, then sees the setup
+	started := make(chan error, 1)
+	go func() {
+		_, err := NewStore(pool, inserter).Start(ctx, c.ID)
+		started <- err
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; !errors.Is(err, ErrSettingUp) {
+		t.Errorf("err = %v, want ErrSettingUp", err)
+	}
+}

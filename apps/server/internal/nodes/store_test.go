@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -268,5 +269,38 @@ func TestStoreAddsWorkersBeforeSetup(t *testing.T) {
 	}
 	if _, err := store.AddWorker(ctx, New{ClusterID: uuid.New(), Name: "w2", Address: "10.0.0.9", SSHPort: 22, SSHUser: "root"}); !errors.Is(err, ErrClusterNotFound) {
 		t.Errorf("unknown cluster: err = %v, want ErrClusterNotFound", err)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStoreSeesASetupStartedWhileItWaits(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	prod := newCluster(t, pool, "prod")
+
+	// A setup starts, holding the cluster as it records its stages
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, prod); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO setup_runs (cluster_id) VALUES ($1)`, prod); err != nil {
+		t.Fatal(err)
+	}
+	// A worker added meanwhile waits for the cluster, then sees the setup
+	added := make(chan error, 1)
+	go func() {
+		_, err := NewStore(pool).AddWorker(ctx, New{ClusterID: prod, Name: "w1", Address: "w1.example.com", SSHPort: 22, SSHUser: "root"})
+		added <- err
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-added; !errors.Is(err, ErrSetUp) {
+		t.Errorf("err = %v, want ErrSetUp", err)
 	}
 }

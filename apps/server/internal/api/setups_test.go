@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,10 +40,22 @@ type fakeRollbacks struct {
 	lines  []runlog.Line
 	// goneAfter is how many times it answers with status before the rollback goes, with its cluster; 0 for never
 	goneAfter, asked int
+	// nodes are the nodes that exist, for LatestNode
+	nodes []uuid.UUID
 }
 
 func (f *fakeRollbacks) Latest(_ context.Context, clusterID uuid.UUID) (rollback.Rollback, error) {
 	if f.latest == nil || f.latest.ClusterID != clusterID {
+		return rollback.Rollback{}, rollback.ErrNone
+	}
+	return *f.latest, nil
+}
+
+func (f *fakeRollbacks) LatestNode(_ context.Context, nodeID uuid.UUID) (rollback.Rollback, error) {
+	switch {
+	case !slices.Contains(f.nodes, nodeID):
+		return rollback.Rollback{}, rollback.ErrNodeNotFound
+	case f.latest == nil || f.latest.NodeID == nil || *f.latest.NodeID != nodeID:
 		return rollback.Rollback{}, rollback.ErrNone
 	}
 	return *f.latest, nil
@@ -314,8 +327,8 @@ func TestGetLatestRollback(t *testing.T) {
 			t.Errorf("body lacks %s:\n%s", want, rec.Body)
 		}
 	}
-	if strings.Contains(rec.Body.String(), "finishedAt") {
-		t.Errorf("an unfinished rollback has a finish time: %s", rec.Body)
+	if strings.Contains(rec.Body.String(), "finishedAt") || strings.Contains(rec.Body.String(), "nodeId") {
+		t.Errorf("an unfinished rollback of the whole cluster has a finish time or a node: %s", rec.Body)
 	}
 	rec = do(t, h, http.MethodGet, "/api/v1/clusters/"+store.list[1].ID.String()+"/rollbacks/latest", "")
 	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Not rolled back" {
@@ -324,6 +337,26 @@ func TestGetLatestRollback(t *testing.T) {
 	rec = do(t, h, http.MethodGet, "/api/v1/clusters/"+uuid.NewString()+"/rollbacks/latest", "")
 	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Cluster not found" {
 		t.Errorf("unknown cluster: %d %+v", rec.Code, p)
+	}
+}
+
+func TestGetLatestNodeRollback(t *testing.T) {
+	rolledBack, never := uuid.New(), uuid.New()
+	r := rollback.Rollback{ID: uuid.New(), ClusterID: uuid.New(), NodeID: &rolledBack, Step: rollback.StepChecks, UndoFixes: true, Status: rollback.Done,
+		CreatedAt: time.Now(), StartedAt: time.Now(), FinishedAt: time.Now()}
+	h := handler(Stores{Rollbacks: &fakeRollbacks{latest: &r, nodes: []uuid.UUID{rolledBack, never}}})
+
+	rec := do(t, h, http.MethodGet, "/api/v1/nodes/"+rolledBack.String()+"/rollbacks/latest", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"nodeId":"`+rolledBack.String()+`"`) {
+		t.Errorf("status %d: %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v1/nodes/"+never.String()+"/rollbacks/latest", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Not rolled back" {
+		t.Errorf("node never rolled back: %d %+v", rec.Code, p)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v1/nodes/"+uuid.NewString()+"/rollbacks/latest", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Node not found" {
+		t.Errorf("unknown node: %d %+v", rec.Code, p)
 	}
 }
 

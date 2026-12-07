@@ -64,7 +64,7 @@ func (s *Store) StartRollback(ctx context.Context, clusterID uuid.UUID) (rollbac
 	case !setUp:
 		return rollback.Rollback{}, ErrNoRun
 	}
-	r, err := rollback.Insert(ctx, tx, clusterID, rollback.StepSetup, false, false)
+	r, err := rollback.Insert(ctx, tx, clusterID, nil, rollback.StepSetup, false, false)
 	if errors.Is(err, rollback.ErrActive) {
 		return rollback.Rollback{}, ErrRollingBack
 	}
@@ -141,7 +141,7 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 			}
 			return tx.Commit(ctx)
 		}
-		next, err := rollback.Insert(ctx, tx, r.ClusterID, rollback.StepChecks, true, true)
+		next, err := rollback.Insert(ctx, tx, r.ClusterID, nil, rollback.StepChecks, true, true)
 		if err != nil {
 			return err
 		}

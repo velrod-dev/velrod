@@ -166,9 +166,10 @@ paths:
         before a cluster's setup; it also reads the cluster's other nodes, without changing
         anything, to tell whether the new one is a clone of any of them, and checks that the
         node reaches the API server and that no node in the cluster has its name already, as
-        the control plane reports them. Follow the run's log with streamPrecheckLogs. Nodes of the same cluster are checked side by side. It needs the
-        cluster to be set up, the node to have no setup of its own yet, nothing running on the
-        whole cluster, and the node not being set up or rolled back.
+        the control plane reports them. Follow the run's log with streamPrecheckLogs. Nodes of
+        the same cluster are checked side by side. It needs the cluster to be set up, the node
+        to have no setup of its own yet, nothing running on the whole cluster, and the node not
+        being set up or rolled back.
       responses:
         '202':
           description: The run is queued.
@@ -196,6 +197,81 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PrecheckRun'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/nodes/{nodeId}/prechecks/rollback:
+    parameters:
+      - $ref: '#/components/parameters/NodeID'
+    post:
+      operationId: startNodeChecksRollback
+      tags: [prechecks]
+      summary: Roll a joining node's checks back
+      description: >-
+        Queues a rollback of the node's own checks, those of a worker joining a cluster that's
+        set up, which removes them, as if none ran, so the node shows as not checked. With
+        undoFixes, the worker first logs in to the node over SSH and undoes the fixes its
+        checks ran, newest first; fixes that can't be undone stay. Follow its log with
+        streamRollbackLogs. Other nodes' rollbacks go side by side. It needs a check of the
+        node's own to roll back, no setup of its own, which rests on it, and nothing waiting
+        or running on the node or its whole cluster.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChecksRollbackRequest'
+      responses:
+        '202':
+          description: The rollback is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rollback'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/nodes/{nodeId}/prechecks/applied-fixes:
+    parameters:
+      - $ref: '#/components/parameters/NodeID'
+    get:
+      operationId: listNodeAppliedFixes
+      tags: [prechecks]
+      summary: List the fixes a joining node's checks ran
+      description: >-
+        Every fix the node's own checks ran on it, in whole or in part, that no rollback has
+        undone, newest first, with what undoing it runs, or why it can't be undone.
+      responses:
+        '200':
+          description: The fixes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppliedFixList'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/nodes/{nodeId}/rollbacks/latest:
+    parameters:
+      - $ref: '#/components/parameters/NodeID'
+    get:
+      operationId: getLatestNodeRollback
+      tags: [prechecks]
+      summary: Get the latest rollback of a joining node
+      description: >-
+        The most recent rollback of the node's own steps. One that's done removed what it
+        rolled back, and only its log is left.
+      responses:
+        '200':
+          description: The rollback.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rollback'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -299,10 +375,10 @@ paths:
       tags: [prechecks]
       summary: Roll the cluster's node checks back
       description: >-
-        Queues a rollback of the cluster's checks, which removes every check, as if none ran,
-        so the cluster shows as never checked. With undoFixes, the worker first logs in to each
-        node over SSH and undoes the fixes the checks ran, newest first; fixes that can't be
-        undone stay. Follow its log with streamRollbackLogs. It needs a check to roll back,
+        Queues a rollback of the cluster's checks, which removes every check, its nodes' own
+        included, as if none ran, so the cluster shows as never checked. With undoFixes, the
+        worker first logs in to each node over SSH and undoes the fixes the checks ran, newest
+        first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. It needs a check to roll back,
         none waiting or running, and no setup, which is rolled back first.
       requestBody:
         required: true
@@ -332,8 +408,9 @@ paths:
       tags: [prechecks]
       summary: List the fixes the checks ran
       description: >-
-        Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback
-        has undone, newest first, with what undoing it runs, or why it can't be undone.
+        Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in
+        whole or in part, that no rollback has undone, newest first, with what undoing it runs,
+        or why it can't be undone.
       responses:
         '200':
           description: The fixes.
@@ -533,10 +610,11 @@ paths:
     get:
       operationId: getLatestRollback
       tags: [setups]
-      summary: Get the latest rollback of the cluster's setup
+      summary: Get the latest rollback of the cluster
       description: >-
-        The most recent rollback. One that's done removed the setup it rolled back, and
-        only its log is left.
+        The most recent rollback of the whole cluster, of its checks or its setup; its nodes'
+        own aren't counted. One that's done removed what it rolled back, and only its log is
+        left.
       responses:
         '200':
           description: The rollback.
@@ -1181,6 +1259,12 @@ components:
         clusterId:
           type: string
           format: uuid
+        nodeId:
+          type: string
+          format: uuid
+          description: >-
+            The node whose own step it rolls back, as for a worker joining a cluster that's set
+            up; missing for a rollback of the whole cluster.
         step:
           type: string
           description: The step it rolls back.

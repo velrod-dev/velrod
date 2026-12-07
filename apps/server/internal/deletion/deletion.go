@@ -84,12 +84,12 @@ func (s *Store) Delete(ctx context.Context, clusterID uuid.UUID, rollBack bool) 
 		}
 		return nil, tx.Commit(ctx)
 	case setUp:
-		if r, err = rollback.Insert(ctx, tx, clusterID, rollback.StepSetup, false, true); err != nil {
+		if r, err = rollback.Insert(ctx, tx, clusterID, nil, rollback.StepSetup, false, true); err != nil {
 			return nil, err
 		}
 		_, err = s.jobs.InsertTx(ctx, tx, setup.RollbackArgs{RollbackID: r.ID}, nil)
 	default:
-		if r, err = rollback.Insert(ctx, tx, clusterID, rollback.StepChecks, true, true); err != nil {
+		if r, err = rollback.Insert(ctx, tx, clusterID, nil, rollback.StepChecks, true, true); err != nil {
 			return nil, err
 		}
 		_, err = s.jobs.InsertTx(ctx, tx, precheck.RollbackArgs{RollbackID: r.ID}, nil)

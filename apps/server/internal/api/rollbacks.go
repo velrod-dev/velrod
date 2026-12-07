@@ -63,6 +63,36 @@ func (s *server) StartChecksRollback(ctx context.Context, req StartChecksRollbac
 	return StartChecksRollback202JSONResponse(toAPIRollback(r)), nil
 }
 
+// StartNodeChecksRollback queues a rollback of a joining node's own checks, which undoes their fixes too if asked.
+func (s *server) StartNodeChecksRollback(ctx context.Context, req StartNodeChecksRollbackRequestObject) (StartNodeChecksRollbackResponseObject, error) {
+	if req.Body == nil {
+		p := problem(http.StatusBadRequest, "Invalid rollback", "Say whether to undo the fixes the checks ran.")
+		p.Errors = &[]FieldError{{Field: "undoFixes", Message: "is required"}}
+		return StartNodeChecksRollback400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	r, err := s.Prechecks.StartNodeRollback(ctx, req.NodeID, req.Body.UndoFixes)
+	conflict := func(title, detail string) StartNodeChecksRollbackResponseObject {
+		return StartNodeChecksRollback409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, title, detail))}
+	}
+	switch {
+	case errors.Is(err, precheck.ErrNodeNotFound):
+		return StartNodeChecksRollback404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
+	case errors.Is(err, precheck.ErrNoRun):
+		return conflict("Not checked", "The node hasn't been checked on its own, so there's nothing to roll back."), nil
+	case errors.Is(err, precheck.ErrRunning):
+		return conflict("Checking", "The node, or its whole cluster, is being checked. Roll the checks back once that's over."), nil
+	case errors.Is(err, precheck.ErrSettingUp):
+		return conflict("Setting up", "The node, or its whole cluster, is being set up. Roll the checks back once that's over."), nil
+	case errors.Is(err, precheck.ErrNodeSetUp):
+		return conflict("Node set up", "The node's setup rests on its checks, so roll the setup back first."), nil
+	case errors.Is(err, precheck.ErrRollingBack):
+		return conflict("Already rolling back", "The node, or its whole cluster, is being rolled back already; follow that rollback instead."), nil
+	case err != nil:
+		return nil, err
+	}
+	return StartNodeChecksRollback202JSONResponse(toAPIRollback(r)), nil
+}
+
 // ListAppliedFixes lists the fixes the cluster's checks ran and no rollback has undone, newest first.
 func (s *server) ListAppliedFixes(ctx context.Context, req ListAppliedFixesRequestObject) (ListAppliedFixesResponseObject, error) {
 	applied, err := s.Prechecks.AppliedFixes(ctx, req.ClusterID)
@@ -72,6 +102,22 @@ func (s *server) ListAppliedFixes(ctx context.Context, req ListAppliedFixesReque
 	if err != nil {
 		return nil, err
 	}
+	return ListAppliedFixes200JSONResponse(toAPIAppliedFixes(applied)), nil
+}
+
+// ListNodeAppliedFixes lists the fixes a joining node's own checks ran and no rollback has undone, newest first.
+func (s *server) ListNodeAppliedFixes(ctx context.Context, req ListNodeAppliedFixesRequestObject) (ListNodeAppliedFixesResponseObject, error) {
+	applied, err := s.Prechecks.AppliedNodeFixes(ctx, req.NodeID)
+	if errors.Is(err, precheck.ErrNodeNotFound) {
+		return ListNodeAppliedFixes404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return ListNodeAppliedFixes200JSONResponse(toAPIAppliedFixes(applied)), nil
+}
+
+func toAPIAppliedFixes(applied []precheck.AppliedFix) AppliedFixList {
 	out := AppliedFixList{Fixes: make([]AppliedFix, len(applied))}
 	for i, a := range applied {
 		out.Fixes[i] = AppliedFix{RunID: a.RunID, NodeID: a.NodeID, Check: a.Check, Title: a.Title, Summary: a.Fix.Summary, RanAt: a.RanAt.UTC(),
@@ -83,7 +129,7 @@ func (s *server) ListAppliedFixes(ctx context.Context, req ListAppliedFixesReque
 			out.Fixes[i].Irreversible = &why
 		}
 	}
-	return ListAppliedFixes200JSONResponse(out), nil
+	return out
 }
 
 // GetLatestRollback returns the cluster's most recent rollback, of any step.
@@ -103,6 +149,21 @@ func (s *server) GetLatestRollback(ctx context.Context, req GetLatestRollbackReq
 		return nil, err
 	}
 	return GetLatestRollback200JSONResponse(toAPIRollback(r)), nil
+}
+
+// GetLatestNodeRollback returns the most recent rollback of a joining node's own steps.
+func (s *server) GetLatestNodeRollback(ctx context.Context, req GetLatestNodeRollbackRequestObject) (GetLatestNodeRollbackResponseObject, error) {
+	r, err := s.Rollbacks.LatestNode(ctx, req.NodeID)
+	switch {
+	case errors.Is(err, rollback.ErrNodeNotFound):
+		return GetLatestNodeRollback404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
+	case errors.Is(err, rollback.ErrNone):
+		p := problem(http.StatusNotFound, "Not rolled back", "The node hasn't been rolled back on its own.")
+		return GetLatestNodeRollback404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(p)}, nil
+	case err != nil:
+		return nil, err
+	}
+	return GetLatestNodeRollback200JSONResponse(toAPIRollback(r)), nil
 }
 
 // StreamRollbackLogs follows a rollback's log as Server-Sent Events, from after the line the client last got.
@@ -131,6 +192,7 @@ func toAPIRollback(r rollback.Rollback) Rollback {
 	out := Rollback{
 		ID:         r.ID,
 		ClusterID:  r.ClusterID,
+		NodeID:     r.NodeID,
 		Step:       RollbackStep(r.Step),
 		ThenDelete: r.ThenDelete,
 		Status:     SetupRunStatus(r.Status),

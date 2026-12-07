@@ -66,7 +66,9 @@ type PrecheckStore interface {
 	Status(ctx context.Context, runID uuid.UUID) (precheck.RunStatus, error)
 	Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]precheck.LogLine, error)
 	StartRollback(ctx context.Context, clusterID uuid.UUID, undoFixes bool) (rollback.Rollback, error)
+	StartNodeRollback(ctx context.Context, nodeID uuid.UUID, undoFixes bool) (rollback.Rollback, error)
 	AppliedFixes(ctx context.Context, clusterID uuid.UUID) ([]precheck.AppliedFix, error)
+	AppliedNodeFixes(ctx context.Context, nodeID uuid.UUID) ([]precheck.AppliedFix, error)
 }
 
 // SetupStore queues setups of a cluster's nodes and rollbacks of them, and reads their stages and logs.
@@ -86,6 +88,7 @@ type DeletionStore interface {
 // RollbackStore reads rollbacks of any step, and their logs.
 type RollbackStore interface {
 	Latest(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error)
+	LatestNode(ctx context.Context, nodeID uuid.UUID) (rollback.Rollback, error)
 	Status(ctx context.Context, id uuid.UUID) (rollback.Status, error)
 	Logs(ctx context.Context, id uuid.UUID, after int64, limit int) ([]runlog.Line, error)
 }

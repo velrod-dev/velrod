@@ -244,7 +244,7 @@ func startDeleting(t *testing.T, pool *pgxpool.Pool, inserter *river.Client[pgx.
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	r, err := rollback.Insert(t.Context(), tx, clusterID, rollback.StepSetup, false, true)
+	r, err := rollback.Insert(t.Context(), tx, clusterID, nil, rollback.StepSetup, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}

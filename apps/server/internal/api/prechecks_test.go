@@ -42,6 +42,25 @@ type fakePrechecks struct {
 	// startedNodes are the nodes StartNode was asked to check, and startNodeErr what it returns
 	startedNodes []uuid.UUID
 	startNodeErr error
+	// rolledBackNodes are the nodes StartNodeRollback was asked to roll back
+	rolledBackNodes []uuid.UUID
+}
+
+func (f *fakePrechecks) StartNodeRollback(_ context.Context, nodeID uuid.UUID, undoFixes bool) (rollback.Rollback, error) {
+	f.undoFixes = &undoFixes
+	f.rolledBackNodes = append(f.rolledBackNodes, nodeID)
+	if f.rollbackErr != nil {
+		return rollback.Rollback{}, f.rollbackErr
+	}
+	return rollback.Rollback{ID: uuid.New(), ClusterID: uuid.New(), NodeID: &nodeID, Step: rollback.StepChecks, UndoFixes: undoFixes, Status: rollback.Queued,
+		CreatedAt: time.Now()}, nil
+}
+
+func (f *fakePrechecks) AppliedNodeFixes(_ context.Context, nodeID uuid.UUID) ([]precheck.AppliedFix, error) {
+	if f.applied == nil {
+		return nil, precheck.ErrNodeNotFound
+	}
+	return f.applied, nil
 }
 
 func (f *fakePrechecks) StartNode(_ context.Context, nodeID uuid.UUID) (precheck.Run, error) {
@@ -594,6 +613,60 @@ func TestStartChecksRollback(t *testing.T) {
 			store.undoFixes == nil || *r.UndoFixes != *store.undoFixes || strings.Contains(tt.body, "true") != *r.UndoFixes {
 			t.Errorf("%s: rollback = %+v, %v; store got %v", tt.body, r, err, store.undoFixes)
 		}
+	}
+}
+
+func TestStartNodeChecksRollback(t *testing.T) {
+	nodeID := uuid.New()
+	url := "/api/v1/nodes/" + nodeID.String() + "/prechecks/rollback"
+	for _, tt := range []struct {
+		body       string
+		err        error
+		wantStatus int
+		wantTitle  string
+	}{
+		{`{"undoFixes":true}`, nil, http.StatusAccepted, ""},
+		{`{"undoFixes":false}`, nil, http.StatusAccepted, ""},
+		{``, nil, http.StatusBadRequest, "Malformed request"},
+		{`{"undoFixes":true}`, precheck.ErrNodeNotFound, http.StatusNotFound, "Node not found"},
+		{`{"undoFixes":true}`, precheck.ErrNoRun, http.StatusConflict, "Not checked"},
+		{`{"undoFixes":true}`, precheck.ErrRunning, http.StatusConflict, "Checking"},
+		{`{"undoFixes":true}`, precheck.ErrSettingUp, http.StatusConflict, "Setting up"},
+		{`{"undoFixes":true}`, precheck.ErrNodeSetUp, http.StatusConflict, "Node set up"},
+		{`{"undoFixes":true}`, precheck.ErrRollingBack, http.StatusConflict, "Already rolling back"},
+	} {
+		store := &fakePrechecks{rollbackErr: tt.err}
+		rec := do(t, handler(Stores{Prechecks: store}), http.MethodPost, url, tt.body)
+		if rec.Code != tt.wantStatus {
+			t.Errorf("%s, %v: status = %d, want %d: %s", tt.body, tt.err, rec.Code, tt.wantStatus, rec.Body)
+			continue
+		}
+		if tt.wantTitle != "" {
+			if p := decodeProblem(t, rec); p.Title != tt.wantTitle {
+				t.Errorf("%s, %v: title = %q, want %q", tt.body, tt.err, p.Title, tt.wantTitle)
+			}
+			continue
+		}
+		var r Rollback
+		if err := json.Unmarshal(rec.Body.Bytes(), &r); err != nil || r.NodeID == nil || *r.NodeID != nodeID || r.Step != RollbackStepChecks ||
+			r.UndoFixes == nil || strings.Contains(tt.body, "true") != *r.UndoFixes || !slices.Equal(store.rolledBackNodes, []uuid.UUID{nodeID}) {
+			t.Errorf("%s: rollback = %+v, %v; store rolled back %v", tt.body, r, err, store.rolledBackNodes)
+		}
+	}
+}
+
+func TestListNodeAppliedFixes(t *testing.T) {
+	nodeID := uuid.New()
+	store := &fakePrechecks{applied: []precheck.AppliedFix{{RunID: uuid.New(), NodeID: nodeID, Check: "forwarding", Title: "IPv4 forwarding", RanAt: time.Now(),
+		Fix: precheck.Fix{Summary: "Turns IPv4 forwarding on.", Commands: []string{"sysctl -p f"}, Undo: []string{"rm -f f"}}}}}
+	rec := do(t, handler(Stores{Prechecks: store}), http.MethodGet, "/api/v1/nodes/"+nodeID.String()+"/prechecks/applied-fixes", "")
+	var list AppliedFixList
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); rec.Code != http.StatusOK || err != nil || len(list.Fixes) != 1 || list.Fixes[0].Undo[0] != "rm -f f" {
+		t.Errorf("status %d, list %+v, %v", rec.Code, list, err)
+	}
+	rec = do(t, handler(Stores{Prechecks: &fakePrechecks{}}), http.MethodGet, "/api/v1/nodes/"+uuid.NewString()+"/prechecks/applied-fixes", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Node not found" {
+		t.Errorf("unknown node: %d %+v", rec.Code, p)
 	}
 }
 

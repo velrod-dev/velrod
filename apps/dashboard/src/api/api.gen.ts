@@ -465,6 +465,8 @@ export const RollbackStep = {
 export interface Rollback {
   id: string;
   clusterId: string;
+  /** The node whose own step it rolls back, as for a worker joining a cluster that's set up; missing for a rollback of the whole cluster. */
+  nodeId?: string;
   /** The step it rolls back. */
   step: RollbackStep;
   /** For a rollback of the checks, whether it undoes the fixes they ran too. */
@@ -1837,6 +1839,512 @@ export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<type
 
 
 
+export type startNodeChecksRollbackResponse202 = {
+  data: Rollback
+  status: 202
+}
+
+export type startNodeChecksRollbackResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type startNodeChecksRollbackResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startNodeChecksRollbackResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startNodeChecksRollbackResponseSuccess = (startNodeChecksRollbackResponse202) & {
+  headers: Headers;
+};
+export type startNodeChecksRollbackResponseError = (startNodeChecksRollbackResponse400 | startNodeChecksRollbackResponse404 | startNodeChecksRollbackResponse409) & {
+  headers: Headers;
+};
+
+export type startNodeChecksRollbackResponse = (startNodeChecksRollbackResponseSuccess | startNodeChecksRollbackResponseError)
+
+export const getStartNodeChecksRollbackUrl = (nodeId: string,) => {
+
+
+
+
+  return `/api/v1/nodes/${nodeId}/prechecks/rollback`
+}
+
+/**
+ * Queues a rollback of the node's own checks, those of a worker joining a cluster that's set up, which removes them, as if none ran, so the node shows as not checked. With undoFixes, the worker first logs in to the node over SSH and undoes the fixes its checks ran, newest first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. Other nodes' rollbacks go side by side. It needs a check of the node's own to roll back, no setup of its own, which rests on it, and nothing waiting or running on the node or its whole cluster.
+ * @summary Roll a joining node's checks back
+ */
+export const startNodeChecksRollback = async (nodeId: string,
+    checksRollbackRequest: ChecksRollbackRequest, options?: Parameters<typeof apiFetch>[1]): Promise<startNodeChecksRollbackResponse> => {
+
+  return apiFetch<startNodeChecksRollbackResponse>(getStartNodeChecksRollbackUrl(nodeId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(checksRollbackRequest)
+  }
+);}
+
+
+
+
+
+export const getStartNodeChecksRollbackMutationKey = () => ['startNodeChecksRollback'] as const;
+
+export const getStartNodeChecksRollbackMutationOptions = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeChecksRollback>>, TError,StartNodeChecksRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startNodeChecksRollback>>, TError,StartNodeChecksRollbackMutationVariables, TContext> => {
+
+const mutationKey = getStartNodeChecksRollbackMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startNodeChecksRollback>>, StartNodeChecksRollbackMutationVariables> = (props) => {
+          const {nodeId,data} = props ?? {};
+
+          return  startNodeChecksRollback(nodeId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartNodeChecksRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startNodeChecksRollback>>>
+    export type StartNodeChecksRollbackMutationBody = ChecksRollbackRequest
+    export type StartNodeChecksRollbackMutationError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>
+    export type StartNodeChecksRollbackMutationVariables = {nodeId: string;data: ChecksRollbackRequest}
+
+    /**
+ * Queues a rollback of the node's own checks, those of a worker joining a cluster that's set up, which removes them, as if none ran, so the node shows as not checked. With undoFixes, the worker first logs in to the node over SSH and undoes the fixes its checks ran, newest first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. Other nodes' rollbacks go side by side. It needs a check of the node's own to roll back, no setup of its own, which rests on it, and nothing waiting or running on the node or its whole cluster.
+ * @summary Roll a joining node's checks back
+ */
+export const useStartNodeChecksRollback = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeChecksRollback>>, TError,StartNodeChecksRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startNodeChecksRollback>>,
+        TError,
+        StartNodeChecksRollbackMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartNodeChecksRollbackMutationOptions(options), queryClient);
+    }
+
+export type listNodeAppliedFixesResponse200 = {
+  data: AppliedFixList
+  status: 200
+}
+
+export type listNodeAppliedFixesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type listNodeAppliedFixesResponseSuccess = (listNodeAppliedFixesResponse200) & {
+  headers: Headers;
+};
+export type listNodeAppliedFixesResponseError = (listNodeAppliedFixesResponse404) & {
+  headers: Headers;
+};
+
+export type listNodeAppliedFixesResponse = (listNodeAppliedFixesResponseSuccess | listNodeAppliedFixesResponseError)
+
+export const getListNodeAppliedFixesUrl = (nodeId: string,) => {
+
+
+
+
+  return `/api/v1/nodes/${nodeId}/prechecks/applied-fixes`
+}
+
+/**
+ * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes a joining node's checks ran
+ */
+export const listNodeAppliedFixes = async (nodeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<listNodeAppliedFixesResponse> => {
+
+  return apiFetch<listNodeAppliedFixesResponse>(getListNodeAppliedFixesUrl(nodeId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListNodeAppliedFixesQueryKey = (nodeId: string,) => {
+    return [
+    `/api/v1/nodes/${nodeId}/prechecks/applied-fixes`
+    ] as const;
+    }
+
+
+export const getListNodeAppliedFixesQueryOptions = <TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListNodeAppliedFixesQueryKey(nodeId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listNodeAppliedFixes>>> = ({ signal }) => listNodeAppliedFixes(nodeId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: nodeId !== null && nodeId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListNodeAppliedFixesQueryResult = NonNullable<Awaited<ReturnType<typeof listNodeAppliedFixes>>>
+export type ListNodeAppliedFixesQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes a joining node's checks ran
+ */
+export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listNodeAppliedFixes>>,
+          TError,
+          Awaited<ReturnType<typeof listNodeAppliedFixes>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes a joining node's checks ran
+ */
+export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listNodeAppliedFixes>>,
+          TError,
+          Awaited<ReturnType<typeof listNodeAppliedFixes>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes a joining node's checks ran
+ */
+export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes a joining node's checks ran
+ */
+export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListNodeAppliedFixesQueryOptions(nodeId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListNodeAppliedFixesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListNodeAppliedFixesQueryKey(nodeId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listNodeAppliedFixes>>> = ({ signal }) => listNodeAppliedFixes(nodeId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListNodeAppliedFixesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listNodeAppliedFixes>>>
+export type ListNodeAppliedFixesSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes a joining node's checks ran
+ */
+export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes a joining node's checks ran
+ */
+export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes a joining node's checks ran
+ */
+export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * @summary List the fixes a joining node's checks ran
+ */
+export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListNodeAppliedFixesSuspenseQueryOptions(nodeId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type getLatestNodeRollbackResponse200 = {
+  data: Rollback
+  status: 200
+}
+
+export type getLatestNodeRollbackResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getLatestNodeRollbackResponseSuccess = (getLatestNodeRollbackResponse200) & {
+  headers: Headers;
+};
+export type getLatestNodeRollbackResponseError = (getLatestNodeRollbackResponse404) & {
+  headers: Headers;
+};
+
+export type getLatestNodeRollbackResponse = (getLatestNodeRollbackResponseSuccess | getLatestNodeRollbackResponseError)
+
+export const getGetLatestNodeRollbackUrl = (nodeId: string,) => {
+
+
+
+
+  return `/api/v1/nodes/${nodeId}/rollbacks/latest`
+}
+
+/**
+ * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of a joining node
+ */
+export const getLatestNodeRollback = async (nodeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getLatestNodeRollbackResponse> => {
+
+  return apiFetch<getLatestNodeRollbackResponse>(getGetLatestNodeRollbackUrl(nodeId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetLatestNodeRollbackQueryKey = (nodeId: string,) => {
+    return [
+    `/api/v1/nodes/${nodeId}/rollbacks/latest`
+    ] as const;
+    }
+
+
+export const getGetLatestNodeRollbackQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestNodeRollbackQueryKey(nodeId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestNodeRollback>>> = ({ signal }) => getLatestNodeRollback(nodeId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: nodeId !== null && nodeId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetLatestNodeRollbackQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestNodeRollback>>>
+export type GetLatestNodeRollbackQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of a joining node
+ */
+export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestNodeRollback>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestNodeRollback>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of a joining node
+ */
+export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestNodeRollback>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestNodeRollback>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of a joining node
+ */
+export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of a joining node
+ */
+export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestNodeRollbackQueryOptions(nodeId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetLatestNodeRollbackSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestNodeRollbackQueryKey(nodeId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestNodeRollback>>> = ({ signal }) => getLatestNodeRollback(nodeId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetLatestNodeRollbackSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestNodeRollback>>>
+export type GetLatestNodeRollbackSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of a joining node
+ */
+export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of a joining node
+ */
+export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of a joining node
+ */
+export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of a joining node
+ */
+export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestNodeRollbackSuspenseQueryOptions(nodeId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
 export type getClusterResponse200 = {
   data: Cluster
   status: 200
@@ -2489,7 +2997,7 @@ export const getStartChecksRollbackUrl = (clusterId: string,) => {
 }
 
 /**
- * Queues a rollback of the cluster's checks, which removes every check, as if none ran, so the cluster shows as never checked. With undoFixes, the worker first logs in to each node over SSH and undoes the fixes the checks ran, newest first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. It needs a check to roll back, none waiting or running, and no setup, which is rolled back first.
+ * Queues a rollback of the cluster's checks, which removes every check, its nodes' own included, as if none ran, so the cluster shows as never checked. With undoFixes, the worker first logs in to each node over SSH and undoes the fixes the checks ran, newest first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. It needs a check to roll back, none waiting or running, and no setup, which is rolled back first.
  * @summary Roll the cluster's node checks back
  */
 export const startChecksRollback = async (clusterId: string,
@@ -2543,7 +3051,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type StartChecksRollbackMutationVariables = {clusterId: string;data: ChecksRollbackRequest}
 
     /**
- * Queues a rollback of the cluster's checks, which removes every check, as if none ran, so the cluster shows as never checked. With undoFixes, the worker first logs in to each node over SSH and undoes the fixes the checks ran, newest first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. It needs a check to roll back, none waiting or running, and no setup, which is rolled back first.
+ * Queues a rollback of the cluster's checks, which removes every check, its nodes' own included, as if none ran, so the cluster shows as never checked. With undoFixes, the worker first logs in to each node over SSH and undoes the fixes the checks ran, newest first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. It needs a check to roll back, none waiting or running, and no setup, which is rolled back first.
  * @summary Roll the cluster's node checks back
  */
 export const useStartChecksRollback = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
@@ -2585,7 +3093,7 @@ export const getListAppliedFixesUrl = (clusterId: string,) => {
 }
 
 /**
- * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
 export const listAppliedFixes = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<listAppliedFixesResponse> => {
@@ -2633,7 +3141,7 @@ export type ListAppliedFixesQueryError = ErrorType<NotFoundResponse>
 
 
 /**
- * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
 export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
@@ -2647,7 +3155,7 @@ export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listApplie
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
 export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
@@ -2661,7 +3169,7 @@ export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listApplie
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
 export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
@@ -2669,7 +3177,7 @@ export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listApplie
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
 export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
@@ -2712,7 +3220,7 @@ export type ListAppliedFixesSuspenseQueryError = ErrorType<NotFoundResponse>
 
 
 /**
- * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
 export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
@@ -2720,7 +3228,7 @@ export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof li
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
 export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
@@ -2728,7 +3236,7 @@ export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof li
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
 export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
@@ -2736,7 +3244,7 @@ export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof li
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every fix the cluster's checks ran on its nodes, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
+ * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
 export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
@@ -3754,8 +4262,8 @@ export const getGetLatestRollbackUrl = (clusterId: string,) => {
 }
 
 /**
- * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
- * @summary Get the latest rollback of the cluster's setup
+ * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster
  */
 export const getLatestRollback = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getLatestRollbackResponse> => {
 
@@ -3802,8 +4310,8 @@ export type GetLatestRollbackQueryError = ErrorType<NotFoundResponse>
 
 
 /**
- * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
- * @summary Get the latest rollback of the cluster's setup
+ * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster
  */
 export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>> & Pick<
@@ -3816,8 +4324,8 @@ export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatest
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
- * @summary Get the latest rollback of the cluster's setup
+ * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster
  */
 export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>> & Pick<
@@ -3830,16 +4338,16 @@ export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatest
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
- * @summary Get the latest rollback of the cluster's setup
+ * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster
  */
 export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
- * @summary Get the latest rollback of the cluster's setup
+ * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster
  */
 export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
@@ -3881,32 +4389,32 @@ export type GetLatestRollbackSuspenseQueryError = ErrorType<NotFoundResponse>
 
 
 /**
- * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
- * @summary Get the latest rollback of the cluster's setup
+ * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster
  */
 export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
- * @summary Get the latest rollback of the cluster's setup
+ * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster
  */
 export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
- * @summary Get the latest rollback of the cluster's setup
+ * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster
  */
 export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The most recent rollback. One that's done removed the setup it rolled back, and only its log is left.
- * @summary Get the latest rollback of the cluster's setup
+ * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
+ * @summary Get the latest rollback of the cluster
  */
 export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}

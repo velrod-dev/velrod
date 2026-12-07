@@ -231,6 +231,13 @@ func TestStoreInCluster(t *testing.T) {
 	if len(list) != 2 || list[0].Name != "cp" || list[1].Name != "w" || list[1].ClusterName != "prod" {
 		t.Fatalf("InCluster = %+v, want cp then w, both of prod", list)
 	}
+
+	if n, err := store.Get(ctx, list[1].ID); err != nil || n.Name != "w" || n.ClusterName != "prod" || n.Status != StatusNotChecked {
+		t.Errorf("Get(w) = %+v, %v", n, err)
+	}
+	if _, err := store.Get(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Get of an unknown node: err = %v, want ErrNotFound", err)
+	}
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.

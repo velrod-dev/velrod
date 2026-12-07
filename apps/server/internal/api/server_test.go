@@ -43,6 +43,15 @@ func (f *fakeNodes) AddWorker(_ context.Context, n nodes.New) (nodes.Node, error
 
 func (f *fakeNodes) List(context.Context) ([]nodes.Node, error) { return f.list, nil }
 
+func (f *fakeNodes) Get(_ context.Context, id uuid.UUID) (nodes.Node, error) {
+	for _, n := range f.list {
+		if n.ID == id {
+			return n, nil
+		}
+	}
+	return nodes.Node{}, nodes.ErrNotFound
+}
+
 type fakeClusters struct {
 	created   clusters.New
 	createErr error
@@ -226,6 +235,21 @@ func TestListNodes(t *testing.T) {
 	}
 	if got.Items[0]["createdAt"] != "2026-12-02T07:00:00Z" {
 		t.Errorf("createdAt = %v, want 2026-12-02T07:00:00Z", got.Items[0]["createdAt"])
+	}
+}
+
+func TestGetNode(t *testing.T) {
+	n := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), ClusterName: "prod", Role: nodes.RoleWorker, Status: nodes.StatusChecked, Name: "worker-2",
+		Address: "10.0.0.3", SSHPort: 22, SSHUser: "root", CreatedAt: time.Now()}
+	h := handler(Stores{Nodes: &fakeNodes{list: []nodes.Node{n}}})
+	rec := do(t, h, http.MethodGet, "/api/v1/nodes/"+n.ID.String(), "")
+	var got Node
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != http.StatusOK || err != nil || got.ID != n.ID || got.ClusterName != "prod" || got.Status != NodeStatusChecked {
+		t.Errorf("status %d, node %+v, %v", rec.Code, got, err)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v1/nodes/"+uuid.NewString(), "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Node not found" {
+		t.Errorf("unknown node: %d %+v", rec.Code, p)
 	}
 }
 

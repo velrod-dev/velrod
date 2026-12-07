@@ -1570,7 +1570,7 @@ export const getStartNodePrecheckUrl = (nodeId: string,) => {
 }
 
 /**
- * Queues a run of the checks on one worker added to a cluster that's set up already, which joins it on its own. The worker logs in to the node over SSH and checks it as it would before a cluster's setup; it also reads the cluster's other nodes, without changing anything, to tell whether the new one is a clone of any of them. Follow the run's log with streamPrecheckLogs. Nodes of the same cluster are checked side by side. It needs the cluster to be set up, the node to have no setup of its own yet, nothing running on the whole cluster, and the node not being set up or rolled back.
+ * Queues a run of the checks on one worker added to a cluster that's set up already, which joins it on its own. The worker logs in to the node over SSH and checks it as it would before a cluster's setup; it also reads the cluster's other nodes, without changing anything, to tell whether the new one is a clone of any of them, and checks that the node reaches the API server and that no node in the cluster has its name already, as the control plane reports them. Follow the run's log with streamPrecheckLogs. Nodes of the same cluster are checked side by side. It needs the cluster to be set up, the node to have no setup of its own yet, nothing running on the whole cluster, and the node not being set up or rolled back.
  * @summary Check a node joining a cluster that's set up
  */
 export const startNodePrecheck = async (nodeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startNodePrecheckResponse> => {
@@ -1623,7 +1623,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type StartNodePrecheckMutationVariables = {nodeId: string}
 
     /**
- * Queues a run of the checks on one worker added to a cluster that's set up already, which joins it on its own. The worker logs in to the node over SSH and checks it as it would before a cluster's setup; it also reads the cluster's other nodes, without changing anything, to tell whether the new one is a clone of any of them. Follow the run's log with streamPrecheckLogs. Nodes of the same cluster are checked side by side. It needs the cluster to be set up, the node to have no setup of its own yet, nothing running on the whole cluster, and the node not being set up or rolled back.
+ * Queues a run of the checks on one worker added to a cluster that's set up already, which joins it on its own. The worker logs in to the node over SSH and checks it as it would before a cluster's setup; it also reads the cluster's other nodes, without changing anything, to tell whether the new one is a clone of any of them, and checks that the node reaches the API server and that no node in the cluster has its name already, as the control plane reports them. Follow the run's log with streamPrecheckLogs. Nodes of the same cluster are checked side by side. It needs the cluster to be set up, the node to have no setup of its own yet, nothing running on the whole cluster, and the node not being set up or rolled back.
  * @summary Check a node joining a cluster that's set up
  */
 export const useStartNodePrecheck = <TError = ErrorType<NotFoundResponse | ConflictResponse>,

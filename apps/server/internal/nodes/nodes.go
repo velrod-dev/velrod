@@ -33,8 +33,7 @@ type Node struct {
 	Address     string
 	SSHPort     int
 	SSHUser     string
-	// InternalIP is the IP the node uses inside the cluster. When it is zero, kubeadm uses the IP
-	// of the node's default route.
+	// InternalIP is the node's IP inside the cluster; when zero, kubeadm uses its default route's
 	InternalIP netip.Addr
 	CreatedAt  time.Time
 }

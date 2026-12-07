@@ -187,8 +187,7 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 		})
 	}
 	bug := wg.Wait()
-	// The token the workers joined with goes, and CoreDNS rebalances across the nodes, with those that joined on an
-	// earlier try
+	// The workers' join token goes, and CoreDNS rebalances across every node that joined, on this try or an earlier one
 	inCluster := 1 + len(joined)
 	for _, n := range c.Nodes[1:] {
 		if len(left[n.ID]) == 0 {
@@ -196,8 +195,7 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 		}
 	}
 	cp.finish(ctx, inCluster)
-	// Stopped part way, as when the worker shuts down, the database failed or a node hit a bug: try again from where it
-	// stopped
+	// Stopped part way, by a shutdown, the database or a bug on a node: try again from where it stopped
 	if err := firstErr(ctx.Err(), storeErr, bug); err != nil {
 		return w.retryOrFail(ctx, job, err)
 	}

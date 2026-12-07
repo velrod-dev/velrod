@@ -49,8 +49,7 @@ export function ResolveIssues({
     .filter((n) => n.issues.length > 0)
   const count = chosen.reduce((sum, n) => sum + n.issues.length, 0)
 
-  // Each step's buttons replace the other's, so focus moves with them: on the confirmation, to Back, the safe choice.
-  // Each step starts at its top, rather than where the last was scrolled to.
+  // Focus moves with each step's buttons, to Back on the confirmation, and each step starts scrolled to its top
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: 0 })
     if (step === 'confirm') backRef.current?.focus()

@@ -473,8 +473,7 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 			}
 			return err
 		}
-		// Without waiting: the workers roll back at the same time, and a Pod on one whose kubelet is reset would never
-		// say it stopped, and the reset next clears the cluster's data anyway
+		// Without waiting: a Pod on a worker whose kubelet is reset at the same time never says it stopped, and the reset clears the data anyway
 		return u.change(ctx, kubectl+" delete --ignore-not-found --wait=false -f -", c.Manifest)
 	}
 	return fmt.Errorf("Velrod doesn't know how to undo a change of kind %q", batch[0].change.Kind)
@@ -543,8 +542,7 @@ func (u *undoer) resetNode(ctx context.Context, c Change) error {
 	if err := u.removeImages(ctx, c.Path, c.Images); err != nil {
 		return err
 	}
-	// Records from before these were kept have none, and leave them be. Links always has lo, while CNI may be empty,
-	// which the record doesn't tell from missing
+	// Records from before these were kept have none, so leave them; Links always has lo, but empty CNI can't be told from missing
 	if c.Links != nil {
 		if err := u.restoreNetwork(ctx, c); err != nil {
 			return err

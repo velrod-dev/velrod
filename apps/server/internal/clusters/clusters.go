@@ -53,8 +53,7 @@ type Cluster struct {
 	// ControlPlaneEndpoint is kubeadm's --control-plane-endpoint, or empty when unset
 	ControlPlaneEndpoint   string
 	ScheduleOnControlPlane bool
-	// KubectlForSSHUser is whether setup copies the admin kubeconfig to the control plane's SSH user, so it can run
-	// kubectl as root can
+	// KubectlForSSHUser is whether setup gives the control plane's SSH user a copy of the admin kubeconfig, for kubectl
 	KubectlForSSHUser bool
 	CreatedAt         time.Time
 	// Deleting is whether a rollback that deletes the cluster once it's done waits or runs

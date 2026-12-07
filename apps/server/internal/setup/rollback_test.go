@@ -3,16 +3,20 @@ package setup
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
@@ -503,5 +507,128 @@ func TestRollbackWaitsForTheRest(t *testing.T) {
 	}
 	if _, err := store.StartRollback(ctx, uuid.New()); err != ErrClusterNotFound {
 		t.Errorf("StartRollback of an unknown cluster: err = %v", err)
+	}
+}
+
+// stopAfter is a node whose job stops, as when the worker shuts down, just after it runs a command holding all of these;
+// like an SSH login, it then runs nothing more.
+type stopAfter struct {
+	*fakeNode
+	holding []string
+	stop    func()
+}
+
+func (s stopAfter) Run(ctx context.Context, cmd string, stdin io.Reader) (remote.Output, error) {
+	if err := ctx.Err(); err != nil {
+		return remote.Output{}, err
+	}
+	out, err := s.fakeNode.Run(ctx, cmd, stdin)
+	if !slices.ContainsFunc(s.holding, func(part string) bool { return !strings.Contains(cmd, part) }) {
+		s.stop()
+	}
+	return out, err
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestRollbackRecordsWhatItUndidAsItStops(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod", 0)
+	cp := c.Nodes[0]
+	if err := nodes.RecordHostKey(ctx, pool, cp.ID, newSigner(t).PublicKey()); err != nil {
+		t.Fatal(err)
+	}
+	checked(t, pool, c, "done", "passed", cp.ID)
+	// An earlier install left another release's repository, which setup keeps a copy of as it replaces it
+	m := newFakeNode()
+	const earlier = "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.36/deb/ /\n"
+	m.files[kubernetesSources] = earlier
+	signer := newSigner(t)
+	keys := signerFunc(func() (ssh.Signer, error) { return signer, nil })
+	plain := func(context.Context, remote.Target, ssh.Signer, ssh.PublicKey) (session, error) { return m, nil }
+	// once works the job queued, then stops working
+	once := func(worker river.Worker[Args], rollbacks river.Worker[RollbackArgs]) river.EventKind {
+		t.Helper()
+		workers := river.NewWorkers()
+		river.AddWorker(workers, worker)
+		river.AddWorker(workers, rollbacks)
+		client, err := jobs.NewClient(pool, workers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, cancel := client.Subscribe(river.EventKindJobCompleted, river.EventKindJobCancelled, river.EventKindJobFailed)
+		defer cancel()
+		if err := client.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := client.Stop(context.WithoutCancel(ctx)); err != nil {
+				t.Errorf("stop worker: %v", err)
+			}
+		}()
+		select {
+		case e := <-events:
+			return e.Kind
+		case <-time.After(15 * time.Second):
+			t.Fatal("the job didn't finish")
+			return ""
+		}
+	}
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), keys)
+	rw := NewRollbackWorker(NewStore(pool, nil), clusters.NewStore(pool), keys)
+	w.dial, rw.dial = plain, plain
+	if _, err := store.Start(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if kind := once(w, rw); kind != river.EventKindJobCompleted {
+		t.Fatalf("setup ended as %s", kind)
+	}
+	recorded := func() bool {
+		t.Helper()
+		run, err := store.Latest(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, st := range run.Nodes[0].Stages {
+			if slices.ContainsFunc(st.Changes, func(ch Change) bool { return ch.Kind == ChangeFile && ch.Path == kubernetesSources }) {
+				return true
+			}
+		}
+		return false
+	}
+	if !recorded() {
+		t.Fatal("setup didn't record replacing the repository")
+	}
+
+	// The worker stops just as the rollback puts the copy back
+	rb, err := store.StartRollback(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopping, stop := context.WithCancel(ctx)
+	defer stop()
+	rw.dial = func(context.Context, remote.Target, ssh.Signer, ssh.PublicKey) (session, error) {
+		return stopAfter{m, []string{"mv -f", kubernetesSources + ".velrod-"}, stop}, nil
+	}
+	job := &river.Job[RollbackArgs]{JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: 3}, Args: RollbackArgs{RollbackID: rb.ID}}
+	if err := rw.Work(stopping, job); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped: err = %v, want the cancellation, for River to put the job back", err)
+	}
+	// What it put back is no longer recorded
+	if m.files[kubernetesSources] != earlier || recorded() {
+		t.Errorf("the repository is %q, and still recorded: %v", m.files[kubernetesSources], recorded())
+	}
+	// So the next try carries on from there, rather than put it back again
+	rw.dial = plain
+	if kind := once(w, rw); kind != river.EventKindJobCompleted {
+		t.Fatalf("next try ended as %s", kind)
+	}
+	if latest, err := rollback.NewStore(pool).Latest(ctx, c.ID); err != nil || latest.Status != rollback.Done {
+		t.Errorf("rollback = %+v, %v", latest, err)
 	}
 }

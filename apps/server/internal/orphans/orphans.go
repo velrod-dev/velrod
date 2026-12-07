@@ -1,0 +1,107 @@
+// Package orphans fails runs and rollbacks left waiting or running once their River job is over, as when the worker dies on a last attempt.
+package orphans
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/setup"
+)
+
+const interval = 5 * time.Minute
+
+// Args is the periodic job that sweeps for orphans.
+type Args struct{}
+
+func (Args) Kind() string { return "orphans" }
+
+// InsertOpts tries once, since the next sweep comes soon.
+func (Args) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 1} }
+
+// Periodic sweeps every few minutes, and when the worker starts.
+func Periodic() *river.PeriodicJob {
+	return river.NewPeriodicJob(river.PeriodicInterval(interval), func() (river.JobArgs, *river.InsertOpts) { return Args{}, nil },
+		&river.PeriodicJobOpts{ID: Args{}.Kind(), RunOnStart: true})
+}
+
+// Worker sweeps for orphans.
+type Worker struct {
+	river.WorkerDefaults[Args]
+	pool *pgxpool.Pool
+}
+
+// NewWorker returns a Worker that sweeps pool.
+func NewWorker(pool *pgxpool.Pool) *Worker { return &Worker{pool: pool} }
+
+func (w *Worker) Work(ctx context.Context, _ *river.Job[Args]) error { return Sweep(ctx, w.pool) }
+
+// noLiveJob matches a row no job of the kinds in $1 can still work, its args holding the row's ID under key.
+func noLiveJob(key string) string {
+	return fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM %s.river_job j WHERE j.kind = ANY($1) AND j.args @> jsonb_build_object('%s', r.id)
+		AND j.state NOT IN ('completed', 'cancelled', 'discarded'))`, jobs.Schema, key)
+}
+
+type sweep struct {
+	what  string
+	kinds []string
+	// query fails the orphans with the message in $2, and logs it to each, returning a row per orphan
+	query string
+	error string
+}
+
+var sweeps = []sweep{
+	{
+		what:  "checks",
+		kinds: []string{precheck.Args{}.Kind()},
+		query: `WITH failed AS (
+				UPDATE precheck_runs r SET status = 'failed', error = $2, finished_at = now()
+				WHERE r.status IN ('queued', 'running') AND ` + noLiveJob("runId") + ` RETURNING r.id
+			)
+			INSERT INTO precheck_logs (run_id, level, message) SELECT id, 'error', $2 FROM failed`,
+		error: "Velrod couldn't finish the checks",
+	},
+	{
+		what:  "setups",
+		kinds: []string{setup.Args{}.Kind()},
+		query: `WITH failed AS (
+				UPDATE setup_runs r SET status = 'failed', error = $2, finished_at = now()
+				WHERE r.status IN ('queued', 'running') AND ` + noLiveJob("runId") + ` RETURNING r.id
+			), stages AS (
+				UPDATE setup_stages SET status = 'failed', error = $2, finished_at = now()
+				WHERE run_id IN (SELECT id FROM failed) AND status = 'running'
+			)
+			INSERT INTO setup_logs (run_id, level, message) SELECT id, 'error', $2 FROM failed`,
+		error: "Velrod couldn't finish the setup",
+	},
+	{
+		what:  "rollbacks",
+		kinds: []string{setup.RollbackArgs{}.Kind(), precheck.RollbackArgs{}.Kind()},
+		query: `WITH failed AS (
+				UPDATE rollbacks r SET status = 'failed', error = $2, finished_at = now()
+				WHERE r.status IN ('queued', 'running') AND ` + noLiveJob("rollbackId") + ` RETURNING r.id
+			)
+			INSERT INTO rollback_logs (run_id, level, message) SELECT id, 'error', $2 FROM failed`,
+		error: "Velrod couldn't finish the rollback",
+	},
+}
+
+// Sweep fails every run and rollback waiting or running that no job can still work.
+func Sweep(ctx context.Context, pool *pgxpool.Pool) error {
+	for _, s := range sweeps {
+		tag, err := pool.Exec(ctx, s.query, s.kinds, s.error+": the worker stopped part way, with no tries left.")
+		if err != nil {
+			return fmt.Errorf("sweep %s: %w", s.what, err)
+		}
+		if n := tag.RowsAffected(); n > 0 {
+			slog.Warn("failed runs whose job ended without recording how they went", "kind", s.what, "count", n)
+		}
+	}
+	return nil
+}

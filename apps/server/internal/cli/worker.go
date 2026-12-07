@@ -10,6 +10,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/database"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/orphans"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
@@ -51,7 +52,8 @@ func newWorkerCmd() *cobra.Command {
 			river.AddWorker(workers, precheck.NewRollbackWorker(precheck.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, setup.NewWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, setup.NewRollbackWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
-			client, err := jobs.NewClient(pool, workers)
+			river.AddWorker(workers, orphans.NewWorker(pool))
+			client, err := jobs.NewClient(pool, workers, orphans.Periodic())
 			if err != nil {
 				return err
 			}

@@ -23,9 +23,9 @@ const (
 	softStopTimeout = 30 * time.Second
 )
 
-// NewClient returns a River client. Given workers, it can be started to process jobs, which
+// NewClient returns a River client. Given workers, it can be started to process jobs, and the periodic ones, which
 // is the worker's role. Given nil, it can only insert jobs, which is all the API needs.
-func NewClient(pool *pgxpool.Pool, workers *river.Workers) (*river.Client[pgx.Tx], error) {
+func NewClient(pool *pgxpool.Pool, workers *river.Workers, periodic ...*river.PeriodicJob) (*river.Client[pgx.Tx], error) {
 	cfg := &river.Config{
 		Schema:  Schema,
 		Logger:  slog.Default(),
@@ -36,6 +36,7 @@ func NewClient(pool *pgxpool.Pool, workers *river.Workers) (*river.Client[pgx.Tx
 			river.QueueDefault: {MaxWorkers: defaultQueueWorkers},
 		}
 		cfg.SoftStopTimeout = softStopTimeout
+		cfg.PeriodicJobs = periodic
 	}
 	return river.NewClient(riverpgxv5.New(pool), cfg)
 }

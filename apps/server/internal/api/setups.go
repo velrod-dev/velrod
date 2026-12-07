@@ -38,6 +38,50 @@ func (s *server) StartSetup(ctx context.Context, req StartSetupRequestObject) (S
 	return StartSetup202JSONResponse(toAPISetup(run)), nil
 }
 
+// StartNodeSetup queues a setup of one node joining a cluster that's set up, once its own clean check allows it.
+func (s *server) StartNodeSetup(ctx context.Context, req StartNodeSetupRequestObject) (StartNodeSetupResponseObject, error) {
+	run, err := s.Setups.StartNode(ctx, req.NodeID)
+	conflict := func(title, detail string) StartNodeSetupResponseObject {
+		return StartNodeSetup409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, title, detail))}
+	}
+	switch {
+	case errors.Is(err, setup.ErrNodeNotFound):
+		return StartNodeSetup404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
+	case errors.Is(err, setup.ErrRunning):
+		return conflict("Already setting up", "The node, or its whole cluster, is being set up already; follow that setup instead."), nil
+	case errors.Is(err, setup.ErrChecking):
+		return conflict("Checking", "The node, or its whole cluster, is being checked. Set it up once the checks pass."), nil
+	case errors.Is(err, setup.ErrRollingBack):
+		return conflict("Rolling back", "The node, or its whole cluster, is being rolled back, so it isn't set up until that's over."), nil
+	case errors.Is(err, setup.ErrClusterNotSetUp):
+		return conflict("Cluster not set up", "The node's cluster isn't set up yet, so the cluster's own setup covers it. Set the cluster up from its page."), nil
+	case errors.Is(err, setup.ErrNodeSetUp):
+		return conflict("Already set up", "The node is set up already, on its own or with its cluster."), nil
+	case errors.Is(err, setup.ErrNotChecked):
+		return conflict("Not checked", "The node must pass a check of its own before setup, and it hasn't, or its checks were rolled back since. Check it first."), nil
+	case errors.Is(err, setup.ErrChecksFailed):
+		return conflict("Checks failed", "The node's latest check found problems that would make setup fail. Fix them, then check it again."), nil
+	case err != nil:
+		return nil, err
+	}
+	return StartNodeSetup202JSONResponse(toAPISetup(run)), nil
+}
+
+// GetLatestNodeSetup returns the most recent setup of a node's own, with its stages.
+func (s *server) GetLatestNodeSetup(ctx context.Context, req GetLatestNodeSetupRequestObject) (GetLatestNodeSetupResponseObject, error) {
+	run, err := s.Setups.LatestNode(ctx, req.NodeID)
+	switch {
+	case errors.Is(err, setup.ErrNodeNotFound):
+		return GetLatestNodeSetup404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
+	case errors.Is(err, setup.ErrNoRun):
+		p := problem(http.StatusNotFound, "Not set up", "The node hasn't been set up on its own.")
+		return GetLatestNodeSetup404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(p)}, nil
+	case err != nil:
+		return nil, err
+	}
+	return GetLatestNodeSetup200JSONResponse(toAPISetup(run)), nil
+}
+
 // GetLatestSetup returns the cluster's most recent setup, with each node's stages.
 func (s *server) GetLatestSetup(ctx context.Context, req GetLatestSetupRequestObject) (GetLatestSetupResponseObject, error) {
 	run, err := s.Setups.Latest(ctx, req.ClusterID)
@@ -88,6 +132,7 @@ func toAPISetup(r setup.Run) SetupRun {
 	out := SetupRun{
 		ID:         r.ID,
 		ClusterID:  r.ClusterID,
+		NodeID:     r.NodeID,
 		Status:     SetupRunStatus(r.Status),
 		CreatedAt:  r.CreatedAt.UTC(),
 		StartedAt:  optionalTime(r.StartedAt),

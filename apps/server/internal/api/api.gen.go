@@ -749,6 +749,9 @@ type SetupRun struct {
 	FinishedAt *time.Time         `json:"finishedAt,omitempty"`
 	ID         openapi_types.UUID `json:"id"`
 
+	// NodeID The node a setup sets up on its own, as it joins a cluster that's set up; missing for a setup of the whole cluster.
+	NodeID *openapi_types.UUID `json:"nodeId,omitempty"`
+
 	// Nodes Each node's stages, control planes first.
 	Nodes     []SetupNode `json:"nodes"`
 	StartedAt *time.Time  `json:"startedAt,omitempty"`
@@ -899,6 +902,12 @@ type ServerInterface interface {
 	// GetLatestNodeRollback Get the latest rollback of a joining node
 	// (GET /api/v1/nodes/{nodeId}/rollbacks/latest)
 	GetLatestNodeRollback(w http.ResponseWriter, r *http.Request, nodeID NodeID)
+	// StartNodeSetup Set up a node joining a cluster that's set up
+	// (POST /api/v1/nodes/{nodeId}/setups)
+	StartNodeSetup(w http.ResponseWriter, r *http.Request, nodeID NodeID)
+	// GetLatestNodeSetup Get the latest setup of a node joining a cluster
+	// (GET /api/v1/nodes/{nodeId}/setups/latest)
+	GetLatestNodeSetup(w http.ResponseWriter, r *http.Request, nodeID NodeID)
 	// FixPrecheckIssues Fix what the checks found, then check again
 	// (POST /api/v1/prechecks/{runId}/fixes)
 	FixPrecheckIssues(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID)
@@ -1419,6 +1428,58 @@ func (siw *ServerInterfaceWrapper) GetLatestNodeRollback(w http.ResponseWriter, 
 	handler.ServeHTTP(w, r)
 }
 
+// StartNodeSetup operation middleware
+func (siw *ServerInterfaceWrapper) StartNodeSetup(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeID NodeID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", r.PathValue("nodeId"), &nodeID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartNodeSetup(w, r, nodeID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetLatestNodeSetup operation middleware
+func (siw *ServerInterfaceWrapper) GetLatestNodeSetup(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeID NodeID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", r.PathValue("nodeId"), &nodeID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetLatestNodeSetup(w, r, nodeID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // FixPrecheckIssues operation middleware
 func (siw *ServerInterfaceWrapper) FixPrecheckIssues(w http.ResponseWriter, r *http.Request) {
 
@@ -1766,6 +1827,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes/{nodeId}", wrapper.GetNode)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes/{nodeId}/prechecks", wrapper.StartNodePrecheck)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes/{nodeId}/prechecks/latest", wrapper.GetLatestNodePrecheck)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes/{nodeId}/setups", wrapper.StartNodeSetup)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes/{nodeId}/setups/latest", wrapper.GetLatestNodeSetup)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes/{nodeId}/prechecks/rollback", wrapper.StartNodeChecksRollback)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes/{nodeId}/prechecks/applied-fixes", wrapper.ListNodeAppliedFixes)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes/{nodeId}/rollbacks/latest", wrapper.GetLatestNodeRollback)
@@ -2707,6 +2770,98 @@ func (response GetLatestNodeRollback404ApplicationProblemPlusJSONResponse) Visit
 	return err
 }
 
+type StartNodeSetupRequestObject struct {
+	NodeID NodeID `json:"nodeId"`
+}
+
+type StartNodeSetupResponseObject interface {
+	VisitStartNodeSetupResponse(w http.ResponseWriter) error
+}
+
+type StartNodeSetup202JSONResponse SetupRun
+
+func (response StartNodeSetup202JSONResponse) VisitStartNodeSetupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartNodeSetup404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response StartNodeSetup404ApplicationProblemPlusJSONResponse) VisitStartNodeSetupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartNodeSetup409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response StartNodeSetup409ApplicationProblemPlusJSONResponse) VisitStartNodeSetupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLatestNodeSetupRequestObject struct {
+	NodeID NodeID `json:"nodeId"`
+}
+
+type GetLatestNodeSetupResponseObject interface {
+	VisitGetLatestNodeSetupResponse(w http.ResponseWriter) error
+}
+
+type GetLatestNodeSetup200JSONResponse SetupRun
+
+func (response GetLatestNodeSetup200JSONResponse) VisitGetLatestNodeSetupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLatestNodeSetup404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetLatestNodeSetup404ApplicationProblemPlusJSONResponse) VisitGetLatestNodeSetupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type FixPrecheckIssuesRequestObject struct {
 	RunID openapi_types.UUID `json:"runId"`
 	Body  *FixPrecheckIssuesJSONRequestBody
@@ -3112,6 +3267,12 @@ type StrictServerInterface interface {
 	// GetLatestNodeRollback Get the latest rollback of a joining node
 	// (GET /api/v1/nodes/{nodeId}/rollbacks/latest)
 	GetLatestNodeRollback(ctx context.Context, request GetLatestNodeRollbackRequestObject) (GetLatestNodeRollbackResponseObject, error)
+	// StartNodeSetup Set up a node joining a cluster that's set up
+	// (POST /api/v1/nodes/{nodeId}/setups)
+	StartNodeSetup(ctx context.Context, request StartNodeSetupRequestObject) (StartNodeSetupResponseObject, error)
+	// GetLatestNodeSetup Get the latest setup of a node joining a cluster
+	// (GET /api/v1/nodes/{nodeId}/setups/latest)
+	GetLatestNodeSetup(ctx context.Context, request GetLatestNodeSetupRequestObject) (GetLatestNodeSetupResponseObject, error)
 	// FixPrecheckIssues Fix what the checks found, then check again
 	// (POST /api/v1/prechecks/{runId}/fixes)
 	FixPrecheckIssues(ctx context.Context, request FixPrecheckIssuesRequestObject) (FixPrecheckIssuesResponseObject, error)
@@ -3711,6 +3872,58 @@ func (sh *strictHandler) GetLatestNodeRollback(w http.ResponseWriter, r *http.Re
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetLatestNodeRollbackResponseObject); ok {
 		if err := validResponse.VisitGetLatestNodeRollbackResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartNodeSetup operation middleware
+func (sh *strictHandler) StartNodeSetup(w http.ResponseWriter, r *http.Request, nodeID NodeID) {
+	var request StartNodeSetupRequestObject
+
+	request.NodeID = nodeID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.StartNodeSetup(ctx, request.(StartNodeSetupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartNodeSetup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StartNodeSetupResponseObject); ok {
+		if err := validResponse.VisitStartNodeSetupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetLatestNodeSetup operation middleware
+func (sh *strictHandler) GetLatestNodeSetup(w http.ResponseWriter, r *http.Request, nodeID NodeID) {
+	var request GetLatestNodeSetupRequestObject
+
+	request.NodeID = nodeID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetLatestNodeSetup(ctx, request.(GetLatestNodeSetupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetLatestNodeSetup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetLatestNodeSetupResponseObject); ok {
+		if err := validResponse.VisitGetLatestNodeSetupResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -54,12 +54,13 @@ var containerdConflicts = []string{"containerd", "containerd.io", "runc"}
 var dockerEngines = []string{"docker.io", "docker-ce"}
 
 // installPackages installs what kubeadm needs on the node: the cluster's container runtime, set up for the kubelet,
-// then kubelet, kubeadm and kubectl. It returns what it changed, including on failure.
-func installPackages(ctx context.Context, n *node, c clusters.Cluster, runID uuid.UUID) ([]Change, error) {
+// then kubelet, kubeadm and kubectl, at exactly release when one is given, as for a node joining a cluster that's set
+// up. It returns what it changed, including on failure.
+func installPackages(ctx context.Context, n *node, c clusters.Cluster, runID uuid.UUID, release string) ([]Change, error) {
 	s := &stageChanges{node: n, suffix: ".velrod-" + runID.String()[:8]}
 	err := s.installRuntime(ctx, c)
 	if err == nil {
-		err = s.installKubernetes(ctx, c.KubernetesVersion)
+		err = s.installKubernetes(ctx, c.KubernetesVersion, release)
 	}
 	return s.changes, err
 }

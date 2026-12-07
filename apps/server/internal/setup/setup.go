@@ -51,11 +51,13 @@ var stages = map[nodes.Role][]string{
 	nodes.RoleWorker:       {StagePackages, StageJoin},
 }
 
-// Run is one pass of setup over a cluster's nodes.
+// Run is one pass of setup over a cluster's nodes, or over one node joining it once it's set up.
 type Run struct {
 	ID        uuid.UUID
 	ClusterID uuid.UUID
-	Status    RunStatus
+	// NodeID is the node a run sets up on its own, as it joins a cluster that's set up; nil for the whole cluster
+	NodeID *uuid.UUID
+	Status RunStatus
 	// Error says why a failed run failed
 	Error string
 	// StartedAt and FinishedAt are zero until the run gets that far

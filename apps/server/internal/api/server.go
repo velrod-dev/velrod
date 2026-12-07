@@ -75,7 +75,9 @@ type PrecheckStore interface {
 // SetupStore queues setups of a cluster's nodes and rollbacks of them, and reads their stages and logs.
 type SetupStore interface {
 	Start(ctx context.Context, clusterID uuid.UUID) (setup.Run, error)
+	StartNode(ctx context.Context, nodeID uuid.UUID) (setup.Run, error)
 	Latest(ctx context.Context, clusterID uuid.UUID) (setup.Run, error)
+	LatestNode(ctx context.Context, nodeID uuid.UUID) (setup.Run, error)
 	Status(ctx context.Context, runID uuid.UUID) (setup.RunStatus, error)
 	Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]runlog.Line, error)
 	StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error)

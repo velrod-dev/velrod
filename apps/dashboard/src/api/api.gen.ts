@@ -415,6 +415,8 @@ export interface SetupNode {
 export interface SetupRun {
   id: string;
   clusterId: string;
+  /** The node a setup sets up on its own, as it joins a cluster that's set up; missing for a setup of the whole cluster. */
+  nodeId?: string;
   status: SetupRunStatus;
   /** Why a failed setup failed. */
   error?: string;
@@ -2027,6 +2029,306 @@ export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<type
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getGetLatestNodePrecheckSuspenseQueryOptions(nodeId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type startNodeSetupResponse202 = {
+  data: SetupRun
+  status: 202
+}
+
+export type startNodeSetupResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startNodeSetupResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startNodeSetupResponseSuccess = (startNodeSetupResponse202) & {
+  headers: Headers;
+};
+export type startNodeSetupResponseError = (startNodeSetupResponse404 | startNodeSetupResponse409) & {
+  headers: Headers;
+};
+
+export type startNodeSetupResponse = (startNodeSetupResponseSuccess | startNodeSetupResponseError)
+
+export const getStartNodeSetupUrl = (nodeId: string,) => {
+
+
+
+
+  return `/api/v1/nodes/${nodeId}/setups`
+}
+
+/**
+ * Queues a setup of one worker added to a cluster that's set up already: its container runtime and its Kubernetes packages, at exactly the release the API server runs, since the kubelet must not be newer than it, then kubeadm join through the control plane. It needs a clean check of the node's own first: the latest must be finished, cover the node, have found no failures, and not have been rolled back since. After a setup of the node that failed, the new one carries on from where it stopped. Workers of the same cluster are set up side by side; nothing of the whole cluster's, or of the node's, may wait or run. Follow the log with streamSetupLogs.
+ * @summary Set up a node joining a cluster that's set up
+ */
+export const startNodeSetup = async (nodeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startNodeSetupResponse> => {
+
+  return apiFetch<startNodeSetupResponse>(getStartNodeSetupUrl(nodeId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getStartNodeSetupMutationKey = () => ['startNodeSetup'] as const;
+
+export const getStartNodeSetupMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeSetup>>, TError,StartNodeSetupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startNodeSetup>>, TError,StartNodeSetupMutationVariables, TContext> => {
+
+const mutationKey = getStartNodeSetupMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startNodeSetup>>, StartNodeSetupMutationVariables> = (props) => {
+          const {nodeId} = props ?? {};
+
+          return  startNodeSetup(nodeId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartNodeSetupMutationResult = NonNullable<Awaited<ReturnType<typeof startNodeSetup>>>
+
+    export type StartNodeSetupMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartNodeSetupMutationVariables = {nodeId: string}
+
+    /**
+ * Queues a setup of one worker added to a cluster that's set up already: its container runtime and its Kubernetes packages, at exactly the release the API server runs, since the kubelet must not be newer than it, then kubeadm join through the control plane. It needs a clean check of the node's own first: the latest must be finished, cover the node, have found no failures, and not have been rolled back since. After a setup of the node that failed, the new one carries on from where it stopped. Workers of the same cluster are set up side by side; nothing of the whole cluster's, or of the node's, may wait or run. Follow the log with streamSetupLogs.
+ * @summary Set up a node joining a cluster that's set up
+ */
+export const useStartNodeSetup = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeSetup>>, TError,StartNodeSetupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startNodeSetup>>,
+        TError,
+        StartNodeSetupMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartNodeSetupMutationOptions(options), queryClient);
+    }
+
+export type getLatestNodeSetupResponse200 = {
+  data: SetupRun
+  status: 200
+}
+
+export type getLatestNodeSetupResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getLatestNodeSetupResponseSuccess = (getLatestNodeSetupResponse200) & {
+  headers: Headers;
+};
+export type getLatestNodeSetupResponseError = (getLatestNodeSetupResponse404) & {
+  headers: Headers;
+};
+
+export type getLatestNodeSetupResponse = (getLatestNodeSetupResponseSuccess | getLatestNodeSetupResponseError)
+
+export const getGetLatestNodeSetupUrl = (nodeId: string,) => {
+
+
+
+
+  return `/api/v1/nodes/${nodeId}/setups/latest`
+}
+
+/**
+ * The most recent setup of the node's own, with its stages.
+ * @summary Get the latest setup of a node joining a cluster
+ */
+export const getLatestNodeSetup = async (nodeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getLatestNodeSetupResponse> => {
+
+  return apiFetch<getLatestNodeSetupResponse>(getGetLatestNodeSetupUrl(nodeId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetLatestNodeSetupQueryKey = (nodeId: string,) => {
+    return [
+    `/api/v1/nodes/${nodeId}/setups/latest`
+    ] as const;
+    }
+
+
+export const getGetLatestNodeSetupQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestNodeSetupQueryKey(nodeId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestNodeSetup>>> = ({ signal }) => getLatestNodeSetup(nodeId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: nodeId !== null && nodeId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetLatestNodeSetupQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestNodeSetup>>>
+export type GetLatestNodeSetupQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent setup of the node's own, with its stages.
+ * @summary Get the latest setup of a node joining a cluster
+ */
+export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestNodeSetup>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestNodeSetup>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent setup of the node's own, with its stages.
+ * @summary Get the latest setup of a node joining a cluster
+ */
+export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestNodeSetup>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestNodeSetup>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent setup of the node's own, with its stages.
+ * @summary Get the latest setup of a node joining a cluster
+ */
+export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent setup of the node's own, with its stages.
+ * @summary Get the latest setup of a node joining a cluster
+ */
+export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestNodeSetupQueryOptions(nodeId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetLatestNodeSetupSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestNodeSetupQueryKey(nodeId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestNodeSetup>>> = ({ signal }) => getLatestNodeSetup(nodeId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetLatestNodeSetupSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestNodeSetup>>>
+export type GetLatestNodeSetupSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent setup of the node's own, with its stages.
+ * @summary Get the latest setup of a node joining a cluster
+ */
+export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent setup of the node's own, with its stages.
+ * @summary Get the latest setup of a node joining a cluster
+ */
+export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent setup of the node's own, with its stages.
+ * @summary Get the latest setup of a node joining a cluster
+ */
+export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent setup of the node's own, with its stages.
+ * @summary Get the latest setup of a node joining a cluster
+ */
+export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestNodeSetupSuspenseQueryOptions(nodeId,options)
 
   const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

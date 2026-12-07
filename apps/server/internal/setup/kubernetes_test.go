@@ -16,7 +16,7 @@ func installKubernetesOn(t *testing.T, m *fakeNode) ([]Change, error, []string) 
 	t.Helper()
 	var log []string
 	s := &stageChanges{node: &node{s: m, sudo: true, log: func(l runlog.Level, msg string) { log = append(log, string(l)+" "+msg) }}, suffix: ".velrod-01a24117"}
-	err := s.installKubernetes(t.Context(), "1.37")
+	err := s.installKubernetes(t.Context(), "1.37", "")
 	return s.changes, err, log
 }
 
@@ -24,7 +24,7 @@ func TestInstallPackages(t *testing.T) {
 	runID := uuid.MustParse("01a24117-0000-7000-8000-000000000000")
 	c := clusters.Cluster{ContainerRuntime: clusters.RuntimeContainerd, KubernetesVersion: "1.37"}
 	m := newFakeNode()
-	changes, err := installPackages(t.Context(), &node{s: m, sudo: true, log: func(runlog.Level, string) {}}, c, runID)
+	changes, err := installPackages(t.Context(), &node{s: m, sudo: true, log: func(runlog.Level, string) {}}, c, runID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestInstallPackages(t *testing.T) {
 	// The runtime failing stops the stage before the Kubernetes packages
 	m = newFakeNode()
 	m.installed["docker-ce"] = "5:29.1.2-1~debian.13~trixie"
-	changes, err = installPackages(t.Context(), &node{s: m, sudo: true, log: func(runlog.Level, string) {}}, c, runID)
+	changes, err = installPackages(t.Context(), &node{s: m, sudo: true, log: func(runlog.Level, string) {}}, c, runID, "")
 	if err == nil || len(changes) != 0 || m.installed["kubeadm"] != "" {
 		t.Errorf("changes = %+v, err = %v, kubeadm %q", changes, err, m.installed["kubeadm"])
 	}
@@ -150,5 +150,65 @@ func TestInstallKubernetesKeepsOnlyDirectoriesNoOtherPackageShips(t *testing.T) 
 	i := slices.IndexFunc(changes, func(c Change) bool { return c.Name == "kubernetes-cni" })
 	if err != nil || i < 0 || changes[i].Files != nil {
 		t.Errorf("changes = %+v, %v", changes, err)
+	}
+}
+
+func TestInstallKubernetesAtARelease(t *testing.T) {
+	install := func(m *fakeNode, release string) ([]Change, error, []string) {
+		t.Helper()
+		var log []string
+		s := &stageChanges{node: &node{s: m, sudo: true, log: func(l runlog.Level, msg string) { log = append(log, string(l)+" "+msg) }}, suffix: ".velrod-01a24117"}
+		err := s.installKubernetes(t.Context(), "1.37", release)
+		return s.changes, err, log
+	}
+
+	// The API server's release, older than the repository's latest, is the one installed and held
+	m := newFakeNode()
+	changes, err, log := install(m, "1.37.2")
+	if err != nil {
+		t.Fatalf("installKubernetes: %v\n%s", err, strings.Join(log, "\n"))
+	}
+	if !slices.Contains(m.changed, aptGet+" install --allow-downgrades kubelet=1.37.2-1.1 kubeadm=1.37.2-1.1 kubectl=1.37.2-1.1 cri-tools") {
+		t.Errorf("ran %q", m.changed)
+	}
+	for _, name := range kubernetesPackages {
+		if m.installed[name] != "1.37.2-1.1" || !m.held[name] {
+			t.Errorf("%s is %q, held %v; want 1.37.2-1.1, held", name, m.installed[name], m.held[name])
+		}
+	}
+	if last := changes[len(changes)-1]; last.Kind != ChangePackageHeld || last.Value != "1.37.2-1.1" {
+		t.Errorf("the last change = %+v, want kubectl held at 1.37.2-1.1", last)
+	}
+	if !slices.Contains(log, "info Installing kubelet, kubeadm and kubectl 1.37.2, and crictl.") || !slices.Contains(log, "info kubelet, kubeadm and kubectl are at v1.37.2, held there.") {
+		t.Errorf("log:\n%s", strings.Join(log, "\n"))
+	}
+
+	// A newer patch on the node goes down to the API server's, and undoing it puts the newer one back
+	m = newFakeNode()
+	m.files[kubernetesSources] = "deb [signed-by=" + kubernetesKey + "] https://pkgs.k8s.io/core:/stable:/v1.37/deb/ /\n"
+	m.installed["kubeadm"] = "1.37.3-1.1"
+	changes, err, _ = install(m, "1.37.2")
+	if err != nil || m.installed["kubeadm"] != "1.37.2-1.1" {
+		t.Fatalf("err = %v, kubeadm %q", err, m.installed["kubeadm"])
+	}
+	if !slices.ContainsFunc(changes, func(c Change) bool {
+		return c.Kind == ChangePackage && c.Name == "kubeadm" && c.Value == "1.37.2-1.1" && c.Previous == "1.37.3-1.1"
+	}) {
+		t.Errorf("changes = %+v, want kubeadm from 1.37.3-1.1 to 1.37.2-1.1", changes)
+	}
+
+	// A release the repository doesn't have stops before installing anything
+	m = newFakeNode()
+	_, err, _ = install(m, "1.37.9")
+	if err == nil || err.Error() != "Kubernetes' apt repository has no kubelet 1.37.9, the version the API server runs" || m.installed["kubelet"] != "" {
+		t.Errorf("err = %v, kubelet %q", err, m.installed["kubelet"])
+	}
+}
+
+func TestMinorOf(t *testing.T) {
+	for release, want := range map[string]string{"1.37.3": "1.37", "1.36.0": "1.36", "1.37": "1.37", "": ""} {
+		if got := minorOf(release); got != want {
+			t.Errorf("minorOf(%q) = %q, want %q", release, got, want)
+		}
 	}
 }

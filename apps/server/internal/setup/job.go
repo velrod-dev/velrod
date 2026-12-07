@@ -280,9 +280,15 @@ func (w *Worker) setUpNode(ctx context.Context, runID uuid.UUID, c clusters.Clus
 
 // retryOrFail lets River retry after err, or marks the run failed on its last attempt.
 func (w *Worker) retryOrFail(ctx context.Context, job *river.Job[Args], err error) error {
+	if stopped := jobs.Interrupted(ctx, err); stopped != nil {
+		return stopped
+	}
 	if job.Attempt < job.MaxAttempts {
 		return err
 	}
+	// Even once the job's time is up, or the run would stay running for good
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	message := fmt.Sprintf("Velrod couldn't finish the setup: %v.", err)
 	w.store.logger(ctx, job.Args.RunID)(uuid.Nil, runlog.Error, message)
 	return w.giveUp(ctx, job, message)

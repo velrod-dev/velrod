@@ -2,6 +2,9 @@
 package jobs
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -35,4 +38,15 @@ func NewClient(pool *pgxpool.Pool, workers *river.Workers) (*river.Client[pgx.Tx
 		cfg.SoftStopTimeout = softStopTimeout
 	}
 	return river.NewClient(riverpgxv5.New(pool), cfg)
+}
+
+// Interrupted returns the error that has River put a job back without counting the attempt, or nil unless the worker is stopping.
+func Interrupted(ctx context.Context, err error) error {
+	if !errors.Is(ctx.Err(), context.Canceled) || errors.Is(context.Cause(ctx), river.ErrJobCancelledRemotely) {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ctx.Err(), err)
 }

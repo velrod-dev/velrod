@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -60,6 +61,29 @@ func TestMigrationsMatchRiver(t *testing.T) {
 	for _, f := range files {
 		if !exported[f] {
 			t.Errorf("%s: River does not have this migration version", f)
+		}
+	}
+}
+
+func TestInterrupted(t *testing.T) {
+	cause := errors.New("connection reset")
+	stopping, stop := context.WithCancelCause(t.Context())
+	stop(errors.New("stop initiated"))
+	timedOut, cancel := context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	remote, cancelRemote := context.WithCancelCause(t.Context())
+	cancelRemote(river.ErrJobCancelledRemotely)
+
+	// Stopping, River needs to see the cancellation, whatever else went wrong
+	if err := Interrupted(stopping, cause); !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+		t.Errorf("stopping: err = %v, want it to wrap the cancellation and the cause", err)
+	}
+	if err := Interrupted(stopping, context.Canceled); err != context.Canceled {
+		t.Errorf("stopping, cancelled: err = %v, want it as it is", err)
+	}
+	for name, ctx := range map[string]context.Context{"running": t.Context(), "timed out": timedOut, "cancelled remotely": remote} {
+		if err := Interrupted(ctx, cause); err != nil {
+			t.Errorf("%s: err = %v, want nil", name, err)
 		}
 	}
 }

@@ -211,7 +211,8 @@ paths:
       summary: Check the cluster's nodes
       description: >-
         Queues a run of the checks on every node of the cluster. The worker logs in to each node
-        over SSH and checks it; follow its log with streamPrecheckLogs.
+        over SSH and checks it; follow its log with streamPrecheckLogs. The checks come before
+        setup, so a cluster with a setup has it rolled back before its nodes are checked again.
       responses:
         '202':
           description: The run is queued.
@@ -312,7 +313,7 @@ paths:
         Queues a run that applies the picked fixes, then checks every node again. Each fix is
         the one stored with its result, so what runs is what was shown: its commands run as root
         over SSH on the result's node, and a fix that restarts its node waits for it to come back.
-        Follow the run's log with streamPrecheckLogs.
+        Follow the run's log with streamPrecheckLogs. Like the checks, fixes come before setup.
       requestBody:
         required: true
         content:

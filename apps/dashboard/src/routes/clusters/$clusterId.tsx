@@ -341,7 +341,9 @@ function Runs({
             ? "The nodes aren't checked or fixed while they're being set up."
             : rollingBack
               ? "The nodes aren't checked or fixed while the cluster is rolled back."
-              : undefined
+              : setup
+                ? 'The checks ran before setup, which changed the nodes. Roll the setup back to check or fix them again.'
+                : undefined
         }
         rollback={rollback?.step === 'checks' ? rollback : null}
         rollbackStatus={rollback?.step === 'checks' ? rollbackStatus : undefined}

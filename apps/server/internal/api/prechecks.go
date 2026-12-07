@@ -22,6 +22,8 @@ func (s *server) StartPrecheck(ctx context.Context, req StartPrecheckRequestObje
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
 	case errors.Is(err, precheck.ErrSettingUp):
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(settingUp())}, nil
+	case errors.Is(err, precheck.ErrSetUp):
+		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(setUp())}, nil
 	case errors.Is(err, precheck.ErrRollingBack):
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(rollingBack())}, nil
 	case err != nil:
@@ -32,6 +34,10 @@ func (s *server) StartPrecheck(ctx context.Context, req StartPrecheckRequestObje
 
 func settingUp() Problem {
 	return problem(http.StatusConflict, "Setting up", "The cluster is being set up, so its nodes aren't checked or fixed until that's over.")
+}
+
+func setUp() Problem {
+	return problem(http.StatusConflict, "Set up", "The checks ran before the cluster's setup, whose changes they'd take for problems now. Try the setup again, or roll it back to check or fix the nodes again.")
 }
 
 func rollingBack() Problem {
@@ -62,6 +68,8 @@ func (s *server) FixPrecheckIssues(ctx context.Context, req FixPrecheckIssuesReq
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
 	case errors.Is(err, precheck.ErrSettingUp):
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(settingUp())}, nil
+	case errors.Is(err, precheck.ErrSetUp):
+		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(setUp())}, nil
 	case errors.Is(err, precheck.ErrRollingBack):
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(rollingBack())}, nil
 	case errors.Is(err, precheck.ErrStale):

@@ -117,7 +117,8 @@ func scanRun(row pgx.CollectableRow) (Run, error) {
 }
 
 // Start queues a run of the checks on the cluster's nodes. It returns ErrRunning if one is
-// waiting or in progress already, and ErrClusterNotFound for an unknown cluster.
+// waiting or in progress already, ErrSettingUp, ErrRollingBack or ErrSetUp while a setup or rollback runs or a setup
+// stands, and ErrClusterNotFound for an unknown cluster.
 func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -135,10 +136,11 @@ func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, f
 		fixes = []RunFix{}
 	}
 	// Locks the cluster, as starting a setup or its rollback does, so a check can't start beside either
-	var settingUp, rollingBack bool
+	var settingUp, rollingBack, setUp bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND status IN ('queued', 'running'))
-		FROM clusters c WHERE c.id = $1 FOR UPDATE`, clusterID).Scan(&settingUp, &rollingBack)
+			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND status IN ('queued', 'running')),
+			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id)
+		FROM clusters c WHERE c.id = $1 FOR UPDATE`, clusterID).Scan(&settingUp, &rollingBack, &setUp)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Run{}, ErrClusterNotFound
@@ -148,6 +150,8 @@ func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, f
 		return Run{}, ErrSettingUp
 	case rollingBack:
 		return Run{}, ErrRollingBack
+	case setUp:
+		return Run{}, ErrSetUp
 	}
 	rows, _ := tx.Query(ctx, `INSERT INTO precheck_runs (cluster_id, fixes) VALUES ($1, $2) RETURNING `+runColumns, clusterID, fixes)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
@@ -172,7 +176,8 @@ func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, f
 // StartFixes queues a run that applies the picked fixes from the run with runID, then checks the cluster again.
 // The fixes are copied from that run's results, so what runs is what was shown. The run must be the cluster's latest:
 // it returns ErrRunning while another is waiting or in progress, ErrStale once a newer one has checked the nodes,
-// ErrRunNotFound for an unknown run, and an error wrapping ErrNoFix for a pick that has no fix in it.
+// ErrRunNotFound for an unknown run, an error wrapping ErrNoFix for a pick that has no fix in it, and what Start does
+// while a setup or rollback runs or a setup stands.
 func (s *Store) StartFixes(ctx context.Context, runID uuid.UUID, picks []FixPick) (Run, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

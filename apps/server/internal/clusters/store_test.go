@@ -3,6 +3,7 @@ package clusters
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -132,4 +133,49 @@ func TestStoreGet(t *testing.T) {
 	if _, err := store.Get(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Get of an unknown cluster: err = %v, want ErrNotFound", err)
 	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStoreSaysWhenAClusterIsSetUp(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	ctx := t.Context()
+	c, err := store.Create(ctx, validNew())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		// A moment apart, so each row is newer than the last
+		time.Sleep(2 * time.Millisecond)
+		if _, err := pool.Exec(ctx, query, append([]any{c.ID}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setUp := func(step string, want bool) {
+		t.Helper()
+		got, err := store.Get(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := store.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.SetUp != want || len(all) != 1 || all[0].SetUp != want {
+			t.Errorf("%s: SetUp = %v from Get and %v from List, want %v", step, got.SetUp, all[0].SetUp, want)
+		}
+	}
+
+	setUp("never set up", false)
+	exec(`INSERT INTO setup_runs (cluster_id) VALUES ($1)`)
+	setUp("setting up", false)
+	exec(`UPDATE setup_runs SET status = 'done' WHERE cluster_id = $1`)
+	setUp("set up", true)
+	// One worker's own setup or rollback leaves the cluster as it is
+	exec(`INSERT INTO setup_runs (cluster_id, node_id, status) VALUES ($1, $2, 'failed')`, c.Nodes[1].ID)
+	exec(`INSERT INTO rollbacks (cluster_id, node_id, step, status) VALUES ($1, $2, 'setup', 'failed')`, c.Nodes[1].ID)
+	setUp("a worker's own setup and rollback failed", true)
+	exec(`INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'setup', 'failed')`)
+	setUp("the whole setup's rollback failed part way", false)
 }

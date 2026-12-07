@@ -58,6 +58,8 @@ type Cluster struct {
 	CreatedAt         time.Time
 	// Deleting is whether a rollback that deletes the cluster once it's done waits or runs
 	Deleting bool
+	// SetUp is whether the cluster's own setup is done, with no rollback of it since; workers added then join on their own
+	SetUp bool
 	// Nodes lists control planes first, then workers, each in the order they were added
 	Nodes []nodes.Node
 }

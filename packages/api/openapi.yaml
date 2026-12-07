@@ -129,10 +129,12 @@ paths:
       tags: [nodes]
       summary: Add a worker to a cluster
       description: >-
-        Records a worker node in an existing cluster. Nothing connects to it yet. Host names
-        are stored in lowercase and IP addresses in their standard form, so the same node
-        can't be added twice under different spellings. Workers join a cluster before it's set
-        up: one with a setup, or being rolled back, refuses them.
+        Records a worker node in an existing cluster. Host names are stored in lowercase and IP
+        addresses in their standard form, so the same node can't be added twice under different
+        spellings. A worker added before the cluster is set up is checked and set up with the
+        rest of the cluster. One added to a cluster that's set up joins it on its own: Velrod
+        starts checking it right away, as startNodePrecheck does. A cluster whose setup is under
+        way, failed or was rolled back part way refuses workers, as does one being rolled back.
       requestBody:
         required: true
         content:
@@ -150,6 +152,51 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /api/v1/nodes/{nodeId}/prechecks:
+    parameters:
+      - $ref: '#/components/parameters/NodeID'
+    post:
+      operationId: startNodePrecheck
+      tags: [prechecks]
+      summary: Check a node joining a cluster that's set up
+      description: >-
+        Queues a run of the checks on one worker added to a cluster that's set up already, which
+        joins it on its own. The worker logs in to the node over SSH and checks it as it would
+        before a cluster's setup; it also reads the cluster's other nodes, without changing
+        anything, to tell whether the new one is a clone of any of them. Follow the run's log
+        with streamPrecheckLogs. Nodes of the same cluster are checked side by side. It needs the
+        cluster to be set up, the node to have no setup of its own yet, nothing running on the
+        whole cluster, and the node not being set up or rolled back.
+      responses:
+        '202':
+          description: The run is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrecheckRun'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/nodes/{nodeId}/prechecks/latest:
+    parameters:
+      - $ref: '#/components/parameters/NodeID'
+    get:
+      operationId: getLatestNodePrecheck
+      tags: [prechecks]
+      summary: Get the latest check of a node joining a cluster
+      description: The most recent run of the node's own checks, with its results once it's done.
+      responses:
+        '200':
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrecheckRun'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/clusters/{clusterId}:
     parameters:
@@ -786,6 +833,7 @@ components:
         - kubectlForSshUser
         - createdAt
         - deleting
+        - setUp
         - nodes
       properties:
         id:
@@ -818,6 +866,11 @@ components:
           type: boolean
           description: >-
             Whether a rollback that deletes the cluster once it's done waits or runs.
+        setUp:
+          type: boolean
+          description: >-
+            Whether the cluster's own setup is done, with no rollback of it since. Workers added
+            to it then join it on their own; before, they're set up with the rest of the cluster.
         nodes:
           type: array
           description: Control planes first, then workers, each in the order they were added.
@@ -931,6 +984,12 @@ components:
         clusterId:
           type: string
           format: uuid
+        nodeId:
+          type: string
+          format: uuid
+          description: >-
+            The node a run checks on its own, as it joins a cluster that's set up; missing for a
+            run over the whole cluster.
         status:
           $ref: '#/components/schemas/PrecheckRunStatus'
         error:
@@ -1248,6 +1307,13 @@ components:
   parameters:
     ClusterID:
       name: clusterId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    NodeID:
+      name: nodeId
       in: path
       required: true
       schema:

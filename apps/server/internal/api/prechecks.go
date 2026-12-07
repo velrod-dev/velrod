@@ -32,6 +32,50 @@ func (s *server) StartPrecheck(ctx context.Context, req StartPrecheckRequestObje
 	return StartPrecheck202JSONResponse(toAPIRun(run)), nil
 }
 
+// StartNodePrecheck queues a run of the checks on one node joining a cluster that's set up.
+func (s *server) StartNodePrecheck(ctx context.Context, req StartNodePrecheckRequestObject) (StartNodePrecheckResponseObject, error) {
+	run, err := s.Prechecks.StartNode(ctx, req.NodeID)
+	conflict := func(p Problem) (StartNodePrecheckResponseObject, error) {
+		return StartNodePrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	switch {
+	case errors.Is(err, precheck.ErrNodeNotFound):
+		return StartNodePrecheck404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
+	case errors.Is(err, precheck.ErrRunning):
+		return conflict(problem(http.StatusConflict, "Already checking", "The node is being checked already, on its own or with its cluster; follow that run instead."))
+	case errors.Is(err, precheck.ErrSettingUp):
+		return conflict(problem(http.StatusConflict, "Setting up", "The node, or its whole cluster, is being set up, so it isn't checked until that's over."))
+	case errors.Is(err, precheck.ErrRollingBack):
+		return conflict(problem(http.StatusConflict, "Rolling back", "The node, or its whole cluster, is being rolled back, so it isn't checked until that's over."))
+	case errors.Is(err, precheck.ErrNodeSetUp):
+		return conflict(problem(http.StatusConflict, "Node set up", "The node is set up already, and the checks would take what setup changed for problems. Roll its setup back to check it again."))
+	case errors.Is(err, precheck.ErrNotSetUp):
+		return conflict(problem(http.StatusConflict, "Cluster not set up", "The node's cluster isn't set up yet, so the cluster's own checks cover it. Check the cluster's nodes from its page."))
+	case err != nil:
+		return nil, err
+	}
+	return StartNodePrecheck202JSONResponse(toAPIRun(run)), nil
+}
+
+// GetLatestNodePrecheck returns the latest run of a node's own checks.
+func (s *server) GetLatestNodePrecheck(ctx context.Context, req GetLatestNodePrecheckRequestObject) (GetLatestNodePrecheckResponseObject, error) {
+	run, err := s.Prechecks.LatestNode(ctx, req.NodeID)
+	switch {
+	case errors.Is(err, precheck.ErrNodeNotFound):
+		return GetLatestNodePrecheck404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
+	case errors.Is(err, precheck.ErrNoRun):
+		p := problem(http.StatusNotFound, "Not checked", "The node hasn't been checked on its own.")
+		return GetLatestNodePrecheck404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(p)}, nil
+	case err != nil:
+		return nil, err
+	}
+	return GetLatestNodePrecheck200JSONResponse(toAPIRun(run)), nil
+}
+
+func nodeNotFound() NotFoundApplicationProblemPlusJSONResponse {
+	return NotFoundApplicationProblemPlusJSONResponse(problem(http.StatusNotFound, "Node not found", "No node has this ID."))
+}
+
 func settingUp() Problem {
 	return problem(http.StatusConflict, "Setting up", "The cluster is being set up, so its nodes aren't checked or fixed until that's over.")
 }
@@ -126,6 +170,7 @@ func toAPIRun(r precheck.Run) PrecheckRun {
 	out := PrecheckRun{
 		ID:        r.ID,
 		ClusterID: r.ClusterID,
+		NodeID:    r.NodeID,
 		Status:    PrecheckRunStatus(r.Status),
 		CreatedAt: r.CreatedAt.UTC(),
 		Nodes:     make([]PrecheckNodeResults, len(r.Nodes)),

@@ -20,11 +20,20 @@ var (
 	ErrAddressTaken = errors.New("a node at this address and SSH port already exists")
 	// ErrClusterNotFound means the submitted cluster doesn't exist.
 	ErrClusterNotFound = errors.New("the cluster doesn't exist")
-	// ErrSetUp means the cluster has a setup, done, failed or under way, which a worker added now wouldn't be part of.
-	ErrSetUp = errors.New("the cluster has a setup, which a worker added now wouldn't be part of")
-	// ErrRollingBack means the cluster is being rolled back.
+	// ErrSetupUnfinished means the cluster's setup is under way, failed or was rolled back part way: a worker added now
+	// would be part of neither the setup nor a cluster that's set up.
+	ErrSetupUnfinished = errors.New("the cluster's setup hasn't finished")
+	// ErrRollingBack means the whole cluster is being rolled back.
 	ErrRollingBack = errors.New("the cluster is being rolled back")
 )
+
+// ClusterSetUp is SQL that's true once the cluster whose ID is the column given has its own setup done, and no rollback
+// of its whole setup came after. Workers added then join it on their own.
+func ClusterSetUp(id string) string {
+	return `EXISTS (SELECT 1 FROM setup_runs r WHERE r.cluster_id = ` + id + ` AND r.node_id IS NULL AND r.status = 'done'
+		AND NOT EXISTS (SELECT 1 FROM rollbacks b WHERE b.cluster_id = ` + id + ` AND b.node_id IS NULL AND b.step = 'setup'
+			AND b.created_at > r.created_at))`
+}
 
 // Querier runs queries. A pool and a transaction both satisfy it, so nodes can be stored in the
 // same transaction as their cluster.
@@ -58,8 +67,9 @@ func scanNode(row pgx.CollectableRow) (Node, error) {
 
 // AddWorker validates n and records it as a worker of the cluster it names. Invalid input returns a
 // *validation.Error; a clash returns ErrNameTaken or ErrAddressTaken, and an unknown cluster
-// ErrClusterNotFound. Workers join before setup, so a cluster with one returns ErrSetUp, and one being rolled back
-// ErrRollingBack. Joining a control plane needs a highly available cluster, which comes later.
+// ErrClusterNotFound. A worker added before setup is set up with the cluster, and one added once it's set up joins it
+// on its own; a cluster in between returns ErrSetupUnfinished, and one being rolled back as a whole ErrRollingBack.
+// Joining a control plane needs a highly available cluster, which comes later.
 func (s *Store) AddWorker(ctx context.Context, n New) (Node, error) {
 	n.Role = RoleWorker
 	n, err := n.Normalize()
@@ -77,10 +87,10 @@ func (s *Store) AddWorker(ctx context.Context, n New) (Node, error) {
 		return Node{}, err
 	}
 	// In a statement of its own, which sees what committed while the lock waited
-	var setUp, rollingBack bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id),
-			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND status IN ('queued', 'running'))
-		FROM clusters c WHERE c.id = $1`, n.ClusterID).Scan(&setUp, &rollingBack)
+	var hasSetup, setUp, rollingBack bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND node_id IS NULL), `+ClusterSetUp("c.id")+`,
+			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND node_id IS NULL AND status IN ('queued', 'running'))
+		FROM clusters c WHERE c.id = $1`, n.ClusterID).Scan(&hasSetup, &setUp, &rollingBack)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Node{}, ErrClusterNotFound
@@ -88,8 +98,8 @@ func (s *Store) AddWorker(ctx context.Context, n New) (Node, error) {
 		return Node{}, err
 	case rollingBack:
 		return Node{}, ErrRollingBack
-	case setUp:
-		return Node{}, ErrSetUp
+	case hasSetup && !setUp:
+		return Node{}, ErrSetupUnfinished
 	}
 	node, err := Insert(ctx, tx, n)
 	if err != nil {

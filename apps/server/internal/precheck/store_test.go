@@ -372,7 +372,7 @@ func TestRunStartsOnItsFirstAttempt(t *testing.T) {
 	}
 	started := func() time.Time {
 		t.Helper()
-		if _, _, err := store.begin(ctx, run.ID); err != nil {
+		if _, _, _, err := store.begin(ctx, run.ID); err != nil {
 			t.Fatal(err)
 		}
 		latest, err := store.Latest(ctx, run.ClusterID)

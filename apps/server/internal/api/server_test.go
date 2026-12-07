@@ -17,6 +17,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
@@ -238,8 +239,9 @@ func TestListNodesEmptyIsAnArray(t *testing.T) {
 
 func TestCreateNodeDefaultsThePort(t *testing.T) {
 	store := &fakeNodes{}
+	prechecks := &fakePrechecks{}
 	cluster := uuid.New()
-	rec := do(t, handler(Stores{Nodes: store}), http.MethodPost, "/api/v1/nodes",
+	rec := do(t, handler(Stores{Nodes: store, Prechecks: prechecks}), http.MethodPost, "/api/v1/nodes",
 		`{"clusterId":"`+cluster.String()+`","name":"worker-1","address":"10.0.0.1","sshUser":"root"}`)
 
 	if rec.Code != http.StatusCreated {
@@ -254,6 +256,22 @@ func TestCreateNodeDefaultsThePort(t *testing.T) {
 	}
 	if m.Name != "worker-1" || m.SSHPort != 22 || m.Role != Worker {
 		t.Fatalf("node = %+v", m)
+	}
+	// A worker joining a cluster that's set up starts with its own checks
+	if len(prechecks.startedNodes) != 1 || prechecks.startedNodes[0] != m.ID {
+		t.Errorf("checks started for %v, want the new node %s", prechecks.startedNodes, m.ID)
+	}
+}
+
+func TestCreateNodeAddsItWhateverItsChecksSay(t *testing.T) {
+	// Before setup, the cluster's checks cover the node; any other trouble starting its own leaves it to be started again
+	for _, startErr := range []error{precheck.ErrNotSetUp, errors.New("connection reset")} {
+		prechecks := &fakePrechecks{startNodeErr: startErr}
+		rec := do(t, handler(Stores{Nodes: &fakeNodes{}, Prechecks: prechecks}), http.MethodPost, "/api/v1/nodes",
+			`{"clusterId":"`+uuid.NewString()+`","name":"worker-1","address":"10.0.0.1","sshUser":"root"}`)
+		if rec.Code != http.StatusCreated || len(prechecks.startedNodes) != 1 {
+			t.Errorf("starting its checks failing with %v: status %d, %d starts; want 201 after one", startErr, rec.Code, len(prechecks.startedNodes))
+		}
 	}
 }
 
@@ -299,11 +317,11 @@ func TestCreateNodeErrors(t *testing.T) {
 			wantFields: []string{"address"},
 		},
 		{
-			name:       "cluster set up",
+			name:       "setup unfinished",
 			body:       `{"clusterId":"` + uuid.NewString() + `","name":"worker-2","address":"10.0.0.2","sshUser":"root"}`,
-			storeErr:   nodes.ErrSetUp,
+			storeErr:   nodes.ErrSetupUnfinished,
 			wantStatus: http.StatusConflict,
-			wantTitle:  "Cluster set up",
+			wantTitle:  "Setup unfinished",
 			wantFields: []string{"clusterId"},
 		},
 		{

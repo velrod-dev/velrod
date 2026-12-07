@@ -100,6 +100,123 @@ func CheckNodes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, know
 	return reports
 }
 
+// CheckJoiningNode checks one node joining c, a cluster that's set up, as CheckNodes checks the nodes of one that
+// isn't, and returns its report alone. It also reads the cluster's other nodes, changing nothing, to tell whether the
+// new one is a clone of any of them; one it can't read is left out of the comparison, which the results say. None
+// when the node is no longer in c.
+func CheckJoiningNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, nodeID uuid.UUID, known map[uuid.UUID]ssh.PublicKey,
+	log Logger) []NodeReport {
+	if log == nil {
+		log = func(uuid.UUID, Level, string) {}
+	}
+	i := slices.IndexFunc(c.Nodes, func(n nodes.Node) bool { return n.ID == nodeID })
+	if i == -1 {
+		return nil
+	}
+	var report NodeReport
+	probed := make([]*facts, len(c.Nodes))
+	logins := make([]ssh.PublicKey, len(c.Nodes))
+	// A bug on one node fails the job, rather than crash the worker
+	var wg jobs.Group
+	for j, n := range c.Nodes {
+		wg.Go(func() {
+			if j == i {
+				report, probed[j] = checkNode(ctx, signer, c, n, known[n.ID], log)
+				logins[j] = report.HostKey
+				return
+			}
+			probed[j], logins[j] = identityOf(ctx, signer, n, known[n.ID], log)
+		})
+	}
+	// Checks change nothing, so a bug fails the job, which tries again
+	if err := wg.Wait(); err != nil {
+		panic(err)
+	}
+	if probed[i] == nil {
+		return []NodeReport{report}
+	}
+	var unread []string
+	hostKeys := make([][]string, len(c.Nodes))
+	for j, f := range probed {
+		if f == nil {
+			unread = append(unread, c.Nodes[j].Name)
+			continue
+		}
+		hostKeys[j] = append(slices.Clone(f.hostKeys), authorizedKey(logins[j]))
+	}
+	identity, keys := checkIdentity(c.Nodes, probed, i), checkHostKeys(c.Nodes, hostKeys, i)
+	if len(unread) > 0 {
+		note := fmt.Sprintf(" Velrod couldn't read %s, so this server isn't compared with it.", joinAnd(unread))
+		if len(unread) > 1 {
+			note = fmt.Sprintf(" Velrod couldn't read %s, so this server isn't compared with them.", joinAnd(unread))
+		}
+		identity.Message += note
+		keys.Message += note
+	}
+	report.add(log, identity, keys)
+	return []NodeReport{report}
+}
+
+// identityOf reads what tells node n apart from the others, logging in as the checks do and changing nothing, and
+// returns it with the host key n logged in with; nil, and a line in the log, when it can't.
+func identityOf(ctx context.Context, signer ssh.Signer, n nodes.Node, known ssh.PublicKey, log Logger) (*facts, ssh.PublicKey) {
+	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
+	defer cancel()
+	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
+	unread := func(why string) (*facts, ssh.PublicKey) {
+		log(n.ID, LevelWarning, fmt.Sprintf("Couldn't read %s to compare the new node with it: %s", n.Name, why))
+		return nil, nil
+	}
+	log(n.ID, LevelInfo, fmt.Sprintf("Reading %s, to tell whether the new node is a clone of it.", n.Name))
+	client, err := remote.Dial(ctx, target, signer, known)
+	if err != nil {
+		return unread(LoginProblem(target, err))
+	}
+	defer client.Close()
+	root, sudo := checkSudo(ctx, client, target.User)
+	if sudo.Status == Failed {
+		return unread(sudo.Message)
+	}
+	// Without the hosts setup downloads from, the script skips reaching them, which only the new node needs
+	f, err := probe(ctx, client, root, nil)
+	if err != nil {
+		return unread(sentence(err))
+	}
+	return &f, client.HostKey
+}
+
+// probe runs probe.sh on the node as root, asking it to reach hosts, and reads what it found.
+func probe(ctx context.Context, client runner, root bool, hosts []string) (facts, error) {
+	cmd := "bash -s -- " + shellQuote(kernelOptionsPattern())
+	for _, h := range hosts {
+		cmd += " " + shellQuote(h)
+	}
+	if !root {
+		cmd = "sudo -n " + cmd
+	}
+	out, err := client.Run(ctx, cmd, strings.NewReader(probeScript))
+	if err == nil && out.ExitCode != 0 {
+		err = fmt.Errorf("the script exited with status %d: %s", out.ExitCode, strings.TrimSpace(string(out.Stderr)))
+	}
+	if err != nil {
+		return facts{}, err
+	}
+	return parseFacts(out.Stdout), nil
+}
+
+// sentence makes an error read as a sentence: capitalized, ending in a full stop.
+func sentence(err error) string {
+	s := err.Error()
+	if s == "" {
+		return s
+	}
+	s = strings.ToUpper(s[:1]) + s[1:]
+	if !strings.HasSuffix(s, ".") {
+		s += "."
+	}
+	return s
+}
+
 // authorizedKey is key as its type and base64, the way an authorized_keys line or a .pub file starts.
 func authorizedKey(key ssh.PublicKey) string {
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
@@ -128,24 +245,17 @@ func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nod
 		return report, nil
 	}
 
-	cmd := "bash -s -- " + shellQuote(kernelOptionsPattern())
+	var hosts []string
 	for _, d := range downloads(c) {
-		cmd += " " + shellQuote(d.host)
-	}
-	if !root {
-		cmd = "sudo -n " + cmd
+		hosts = append(hosts, d.host)
 	}
 	log(n.ID, LevelInfo, "Reading the server's details.")
 	started := time.Now()
-	out, err := client.Run(ctx, cmd, strings.NewReader(probeScript))
-	if err == nil && out.ExitCode != 0 {
-		err = fmt.Errorf("the script exited with status %d: %s", out.ExitCode, strings.TrimSpace(string(out.Stderr)))
-	}
+	f, err := probe(ctx, client, root, hosts)
 	if err != nil {
 		report.add(log, result("probe", "Server details", Failed, "Couldn't read the server's details: %v.", err))
 		return report, nil
 	}
-	f := parseFacts(out.Stdout)
 	// The script reads the clock first, so the time it took to run barely counts
 	offset := time.Unix(f.now, 0).Sub(started.Truncate(time.Second))
 	report.add(log, evaluate(c, n, f, offset)...)

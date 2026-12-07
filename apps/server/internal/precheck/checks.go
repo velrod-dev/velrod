@@ -465,15 +465,40 @@ func (n node) checkExistingKubernetes() Result {
 		}
 		return result(id, title, Failed, "Kubernetes was set up on this server before: found %s. Velrod sets up servers without Kubernetes, so remove it with kubeadm reset, or use another server.", found)
 	}
-	for _, pkg := range []string{"kubeadm", "kubelet", "kubectl"} {
+	want := n.cluster.KubernetesVersion
+	var found string
+	var held []string
+	// The packages setup installs from Kubernetes' repository, which has one per release
+	for _, pkg := range []string{"kubeadm", "kubelet", "kubectl", "cri-tools"} {
 		version, ok := n.f.packages[pkg]
 		if !ok {
 			continue
 		}
-		if minorOf(version) != n.cluster.KubernetesVersion {
-			return result(id, title, Warning, "%s %s is installed, so setup replaces kubelet, kubeadm and kubectl with %s.", pkg, version, n.cluster.KubernetesVersion)
+		// Once setup points apt at this cluster's repository, apt can't find another release's to put back
+		if have := minorOf(version); have != want {
+			return result(id, title, Failed, "%s %s is installed, from Kubernetes %s. Setup would replace it with %s, which a rollback couldn't undo: "+
+				"apt can't reinstall %s once %s's repository replaces its own. Remove it with apt-get purge kubelet kubeadm kubectl cri-tools, then check again.",
+				pkg, version, have, want, have, want)
 		}
-		return result(id, title, Passed, "%s %s is installed already, and no cluster is set up.", pkg, version)
+		if found == "" {
+			found = pkg + " " + version
+		}
+		if n.f.held[pkg] {
+			held = append(held, pkg)
+		}
+	}
+	if len(held) > 0 {
+		names := joinAnd(held)
+		message := fmt.Sprintf("%s is held, so apt won't let setup bring it to the latest %s release.", names, want)
+		if len(held) > 1 {
+			message = fmt.Sprintf("%s are held, so apt won't let setup bring them to the latest %s release.", names, want)
+		}
+		return result(id, title, Failed, "%s", message).
+			withFix(fmt.Sprintf("Releases the hold on %s, which setup puts back once it's installed them.", names), false, "apt-mark unhold "+strings.Join(held, " ")).
+			undoneBy(false, "apt-mark hold "+strings.Join(held, " "))
+	}
+	if found != "" {
+		return result(id, title, Passed, "%s is installed already, and no cluster is set up.", found)
 	}
 	return result(id, title, Passed, "None found.")
 }

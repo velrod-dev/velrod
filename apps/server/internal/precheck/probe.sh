@@ -84,8 +84,10 @@ for f in /etc/kubernetes/kubelet.conf /etc/kubernetes/bootstrap-kubelet.conf /et
   [ -e "$f" ] && say k8sfile "$f"
 done
 [ -n "$(ls -A /var/lib/etcd 2>/dev/null)" ] && say k8sfile /var/lib/etcd
-dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' kubelet kubeadm kubectl containerd containerd.io \
-  runc docker.io docker-ce cri-o podman-docker 2>/dev/null | awk '$1 == "ii" { print "package=" $2 " " $3 }'
+# Installed is ii, or hi when apt-mark holds it
+dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' kubelet kubeadm kubectl cri-tools containerd containerd.io \
+  runc docker.io docker-ce cri-o podman-docker 2>/dev/null |
+  awk '$1 == "ii" || $1 == "hi" { print "package=" $2 " " $3 } $1 == "hi" { print "held=" $2 }'
 for s in /run/containerd/containerd.sock /var/run/crio/crio.sock /var/run/cri-dockerd.sock; do
   [ -S "$s" ] && say socket "$s"
 done

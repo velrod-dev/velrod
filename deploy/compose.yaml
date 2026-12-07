@@ -52,6 +52,8 @@ services:
   api:
     <<: *velrod
     command: ["api"]
+    # Requests get 10 seconds to finish on shutdown, past Docker's default
+    stop_grace_period: 15s
     ports:
       - 127.0.0.1:${VELROD_PORT:-8080}:8080
     depends_on:
@@ -61,6 +63,8 @@ services:
   worker:
     <<: *velrod
     command: ["worker"]
+    # Jobs get 30 seconds to finish on shutdown, then stop and record where they got to, which the next start picks up
+    stop_grace_period: 1m
     depends_on:
       migrate:
         condition: service_completed_successfully

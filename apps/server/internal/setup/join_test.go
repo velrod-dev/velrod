@@ -172,6 +172,29 @@ func TestRebalanceCoreDNS(t *testing.T) {
 	}
 }
 
+func TestFinish(t *testing.T) {
+	quickPolls(t, time.Minute)
+	for _, stopping := range []bool{false, true} {
+		m := newFakeNode()
+		cp := readyControlPlane(t, m)
+		if _, err := cp.command(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		if stopping {
+			stop()
+		}
+		cp.finish(ctx, 2)
+		stop()
+		// The join token goes either way; CoreDNS waits for the next try when the worker is stopping
+		deleted := slices.Contains(m.changed, "kubeadm token delete abcdef")
+		moved := slices.ContainsFunc(m.changed, func(c string) bool { return strings.Contains(c, " delete pod ") })
+		if !deleted || moved == stopping {
+			t.Errorf("stopping %v: token deleted %v, CoreDNS moved %v", stopping, deleted, moved)
+		}
+	}
+}
+
 func TestJoinClusterTainted(t *testing.T) {
 	quickNetwork(t, 0)
 	cp := readyControlPlane(t, newFakeNode())

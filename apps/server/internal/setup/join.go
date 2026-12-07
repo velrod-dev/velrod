@@ -121,7 +121,7 @@ func parseJoinCommand(out string) (joinCommand, bool) {
 // finish deletes the join token, once the workers no longer need it, and rebalances CoreDNS across the cluster's
 // nodes, which it's given the number of, since its Pods all start on the control plane (kubernetes.io/docs/tasks/
 // administer-cluster/kubeadm/adding-linux-nodes, checked 2026-12-06). Rebalancing is a nicety: if it fails, the log
-// says so, and setup goes on.
+// says so, and setup goes on; when the worker is stopping, the next try does it.
 func (cp *controlPlane) finish(ctx context.Context, nodes int) {
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
@@ -131,11 +131,16 @@ func (cp *controlPlane) finish(ctx context.Context, nodes int) {
 	defer cp.conn.close()
 	if cp.join != nil {
 		id, _, _ := strings.Cut(cp.join.token, ".")
-		if err := cp.conn.change(ctx, "kubeadm token delete "+id, ""); err != nil {
+		// Even when the worker is stopping, which waits for it a little
+		del, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		err := cp.conn.change(del, "kubeadm token delete "+id, "")
+		cancel()
+		if err != nil {
 			cp.conn.log(runlog.Warning, fmt.Sprintf("Velrod couldn't delete the workers' join token, which expires in %s anyway: %s", joinTokenTTL, sentence(err)))
 		}
 	}
-	if nodes < 2 {
+	// Stopping, the next try rebalances
+	if nodes < 2 || ctx.Err() != nil {
 		return
 	}
 	cp.conn.log(runlog.Info, "Rebalancing CoreDNS across the nodes, now that workers have joined.")

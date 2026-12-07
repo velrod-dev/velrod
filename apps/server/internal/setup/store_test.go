@@ -323,6 +323,167 @@ func TestWorkerRecordsEachNodesStages(t *testing.T) {
 	}
 }
 
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestTryingAgainRunsWhatsLeft(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod", 1)
+	cp, w1 := c.Nodes[0], c.Nodes[1]
+	key := newSigner(t).PublicKey()
+	for _, n := range c.Nodes {
+		if err := nodes.RecordHostKey(ctx, pool, n.ID, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checked(t, pool, c, "done", "passed", cp.ID, w1.ID)
+	// The control plane gets through, and the worker's join fails
+	const join = "kubeadm join --config /dev/stdin"
+	machines := map[string]*fakeNode{cp.Address: newFakeNode(), w1.Address: newFakeNode()}
+	machines[w1.Address].fail[join] = "[ERROR FileAvailable--etc-kubernetes-kubelet.conf]\n"
+	signer := newSigner(t)
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	w.dial = func(_ context.Context, target remote.Target, _ ssh.Signer, _ ssh.PublicKey) (session, error) {
+		return machines[target.Address], nil
+	}
+	next := work(t, pool, func(workers *river.Workers) { river.AddWorker(workers, w) })
+	first, err := store.Start(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("first job ended as %s", kind)
+	}
+	if failed, err := store.Latest(ctx, c.ID); err != nil || failed.Status != RunFailed {
+		t.Fatalf("first run = %+v, %v", failed, err)
+	}
+
+	delete(machines[w1.Address].fail, join)
+	before := len(machines[cp.Address].changed)
+	second, err := store.Start(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It takes the failed run's place: the stages it got through stay done, and the rest wait, with what they changed
+	if second.ID == first.ID || second.Status != RunQueued {
+		t.Errorf("second run = %+v", second)
+	}
+	if _, err := store.Status(ctx, first.ID); !errors.Is(err, ErrRunNotFound) {
+		t.Errorf("the failed run: err = %v, want it gone", err)
+	}
+	for _, st := range second.Nodes[0].Stages {
+		if st.Status != StageDone {
+			t.Errorf("control plane's %s = %s, want done", st.ID, st.Status)
+		}
+	}
+	if st := second.Nodes[1].Stages; st[0].Status != StageDone || st[1].Status != StagePending || st[1].Error != "" || st[1].StartedAt != (time.Time{}) || len(st[1].Changes) == 0 {
+		t.Errorf("worker's stages = %+v", st)
+	}
+
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("second job ended as %s", kind)
+	}
+	if latest, err := store.Latest(ctx, c.ID); err != nil || latest.ID != second.ID || latest.Status != RunDone {
+		t.Errorf("Latest = %+v, %v", latest, err)
+	}
+	// The control plane's cluster stays as it was
+	for _, cmd := range machines[cp.Address].changed[before:] {
+		if strings.HasPrefix(cmd, "kubeadm reset") || strings.HasPrefix(cmd, "kubeadm init") {
+			t.Errorf("the control plane ran %q", cmd)
+		}
+	}
+	// One log, with the failure, then the try that finished
+	lines, err := store.Logs(ctx, second.ID, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log []string
+	for _, l := range lines {
+		log = append(log, string(l.Level)+" "+l.Message)
+	}
+	failure := slices.Index(log, "error Setup failed on worker-1.")
+	again := slices.Index(log, "info Trying again, from where it stopped: the stages that are done stay done, and the rest run again.")
+	if failure < 0 || again < failure || log[len(log)-1] != "success Finished: every node is ready." {
+		t.Errorf("log:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestTryingAgainTakesInNewNodesAndRollbacks(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod", 1)
+	cp := c.Nodes[0]
+	checked(t, pool, c, "done", "passed", cp.ID, c.Nodes[1].ID)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// It failed once the control plane's packages were in
+	failed := func(run Run) {
+		t.Helper()
+		exec(`UPDATE setup_runs SET status = 'failed', finished_at = now() WHERE id = $1`, run.ID)
+		exec(`UPDATE setup_stages SET status = 'done' WHERE run_id = $1 AND node_id = $2 AND stage = $3`, run.ID, cp.ID, StagePackages)
+	}
+	pending := func(run Run) (n int) {
+		for _, node := range run.Nodes {
+			for _, st := range node.Stages {
+				if st.Status == StagePending {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	first, err := store.Start(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed(first)
+
+	// A worker added since gets its stages
+	added, err := nodes.NewStore(pool).AddWorker(ctx, nodes.New{ClusterID: c.ID, Name: "worker-2", Address: "prod-w2.example.com", SSHPort: 22, SSHUser: "ops"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked(t, pool, c, "done", "passed", cp.ID, c.Nodes[1].ID, added.ID)
+	second, err := store.Start(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Nodes) != 3 || second.Nodes[2].NodeID != added.ID || len(second.Nodes[2].Stages) != 2 || pending(second) != 6 {
+		t.Errorf("second run = %+v, want the control plane's packages done and the rest pending", second)
+	}
+
+	// After a rollback that failed part way, some of what was done may be undone, so it all runs again
+	failed(second)
+	time.Sleep(2 * time.Millisecond)
+	exec(`INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'setup', 'failed')`, c.ID)
+	third, err := store.Start(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending(third) != 7 {
+		t.Errorf("third run = %+v, want every stage pending", third)
+	}
+	// The failed run stays, for the next rollback to undo what it changed
+	if status, err := store.Status(ctx, second.ID); err != nil || status != RunFailed {
+		t.Errorf("the failed run: %s, %v", status, err)
+	}
+}
+
 // withStages has setup's stages be these, with these titles, for the rest of the test.
 func TestWorkerFailsTheRunOnABug(t *testing.T) {
 	pool := databasetest.NewMigrated(t)

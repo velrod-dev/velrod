@@ -69,7 +69,8 @@ func deref(t *time.Time) time.Time {
 	return *t
 }
 
-// Start queues a setup of the cluster's nodes. Setup needs a clean check first: it returns ErrNotChecked unless the
+// Start queues a setup of the cluster's nodes; after one that failed, it carries on from where that stopped. Setup
+// needs a clean check first: it returns ErrNotChecked unless the
 // latest check finished and covered every node, ErrChecksFailed if it found a failure, ErrChecking while one runs,
 // ErrRunning while a setup waits or runs, ErrSetUp once one is done, ErrRollingBack while a rollback runs, and
 // ErrClusterNotFound for an unknown cluster.
@@ -112,6 +113,16 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 		return Run{}, ErrChecksFailed
 	}
 
+	// A failed setup is picked up where it stopped, unless a rollback since may have undone some of it
+	var previous uuid.UUID
+	var resume bool
+	err = tx.QueryRow(ctx, `SELECT id, status = 'failed' AND NOT EXISTS (
+			SELECT 1 FROM rollbacks b WHERE b.cluster_id = r.cluster_id AND b.step = 'setup' AND b.created_at > r.created_at)
+		FROM setup_runs r WHERE cluster_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID).Scan(&previous, &resume)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Run{}, err
+	}
+
 	rows, _ := tx.Query(ctx, `INSERT INTO setup_runs (cluster_id) VALUES ($1) RETURNING `+runColumns, clusterID)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "setup_runs_one_active" {
@@ -120,11 +131,16 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
-	// Every node starts with each of its role's stages pending
+	if resume {
+		if err := takeOver(ctx, tx, previous, run.ID); err != nil {
+			return Run{}, err
+		}
+	}
+	// Every node has each of its role's stages, pending unless the failed setup got through them
 	if _, err := tx.Exec(ctx, `INSERT INTO setup_stages (run_id, node_id, stage, position)
 		SELECT $1, n.id, s.stage, s.position - 1 FROM nodes n,
 			unnest(CASE n.role WHEN 'control-plane' THEN $3::text[] ELSE $4::text[] END) WITH ORDINALITY AS s (stage, position)
-		WHERE n.cluster_id = $2`, run.ID, clusterID, stages[nodes.RoleControlPlane], stages[nodes.RoleWorker]); err != nil {
+		WHERE n.cluster_id = $2 ON CONFLICT DO NOTHING`, run.ID, clusterID, stages[nodes.RoleControlPlane], stages[nodes.RoleWorker]); err != nil {
 		return Run{}, err
 	}
 	// In the same transaction, so a run is never left without the job that works it
@@ -135,6 +151,27 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 		return Run{}, err
 	}
 	return s.withStages(ctx, run)
+}
+
+// takeOver moves a failed run's stages and log to run: done stages stay done, and the rest wait, keeping what they changed.
+func takeOver(ctx context.Context, tx pgx.Tx, failed, run uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `UPDATE setup_stages SET run_id = $2,
+			status = CASE WHEN status = 'done' THEN status ELSE 'pending' END,
+			error = CASE WHEN status = 'done' THEN error END,
+			started_at = CASE WHEN status = 'done' THEN started_at END,
+			finished_at = CASE WHEN status = 'done' THEN finished_at END
+		WHERE run_id = $1`, failed, run); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE setup_logs SET run_id = $2 WHERE run_id = $1`, failed, run); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE id = $1`, failed); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO setup_logs (run_id, level, message) VALUES ($1, $2, $3)`,
+		run, runlog.Info, "Trying again, from where it stopped: the stages that are done stay done, and the rest run again.")
+	return err
 }
 
 // Latest returns the cluster's most recent setup with its stages, or ErrNoRun.

@@ -189,10 +189,10 @@ func TestListNodes(t *testing.T) {
 	created := time.Date(2026, 12, 2, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
 	cluster := uuid.New()
 	store := &fakeNodes{list: []nodes.Node{
-		{ID: uuid.New(), ClusterID: cluster, ClusterName: "prod", Role: nodes.RoleControlPlane, Name: "cp-1", Address: "10.0.0.1",
-			SSHPort: 22, SSHUser: "root", InternalIP: netip.MustParseAddr("192.168.1.10"), CreatedAt: created},
-		{ID: uuid.New(), ClusterID: cluster, ClusterName: "prod", Role: nodes.RoleWorker, Name: "worker-1", Address: "10.0.0.2",
-			SSHPort: 2222, SSHUser: "admin", CreatedAt: created},
+		{ID: uuid.New(), ClusterID: cluster, ClusterName: "prod", Role: nodes.RoleControlPlane, Status: nodes.StatusSetUp, Name: "cp-1",
+			Address: "10.0.0.1", SSHPort: 22, SSHUser: "root", InternalIP: netip.MustParseAddr("192.168.1.10"), CreatedAt: created},
+		{ID: uuid.New(), ClusterID: cluster, ClusterName: "prod", Role: nodes.RoleWorker, Status: nodes.StatusChecksFailed, Name: "worker-1",
+			Address: "10.0.0.2", SSHPort: 2222, SSHUser: "admin", CreatedAt: created},
 	}}
 	rec := do(t, handler(Stores{Nodes: store}), http.MethodGet, "/api/v1/nodes", "")
 
@@ -208,13 +208,16 @@ func TestListNodes(t *testing.T) {
 	if len(got.Items) != 2 || got.Items[0]["name"] != "cp-1" || got.Items[1]["sshPort"] != float64(2222) {
 		t.Fatalf("items = %v", got.Items)
 	}
-	for _, key := range []string{"id", "clusterId", "clusterName", "role", "name", "address", "sshPort", "sshUser", "internalIp", "createdAt"} {
+	for _, key := range []string{"id", "clusterId", "clusterName", "role", "status", "name", "address", "sshPort", "sshUser", "internalIp", "createdAt"} {
 		if _, ok := got.Items[0][key]; !ok {
 			t.Errorf("node is missing %q: %v", key, got.Items[0])
 		}
 	}
 	if got.Items[0]["role"] != "control-plane" || got.Items[0]["internalIp"] != "192.168.1.10" {
 		t.Errorf("node = %v, want role control-plane and internalIp 192.168.1.10", got.Items[0])
+	}
+	if got.Items[0]["status"] != "set-up" || got.Items[1]["status"] != "checks-failed" {
+		t.Errorf("statuses = %v and %v, want set-up and checks-failed", got.Items[0]["status"], got.Items[1]["status"])
 	}
 	// An unset internal IP is left out rather than sent as an empty string
 	if _, ok := got.Items[1]["internalIp"]; ok {

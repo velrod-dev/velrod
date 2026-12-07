@@ -42,6 +42,24 @@ export const NodeRole = {
 } as const;
 
 /**
+ * Where a node is, from the latest of the checks, setup and rollbacks that cover it: not checked yet, being checked, checked with a failure to fix (or the checks couldn't run), checked without one, being set up, set up, failed in setup, being rolled back, or left part way by a rollback that failed.
+ */
+export type NodeStatus = typeof NodeStatus[keyof typeof NodeStatus];
+
+
+export const NodeStatus = {
+  NodeStatusNotChecked: 'not-checked',
+  NodeStatusChecking: 'checking',
+  NodeStatusChecksFailed: 'checks-failed',
+  NodeStatusChecked: 'checked',
+  NodeStatusSettingUp: 'setting-up',
+  NodeStatusSetUp: 'set-up',
+  NodeStatusSetupFailed: 'setup-failed',
+  NodeStatusRollingBack: 'rolling-back',
+  NodeStatusRollbackFailed: 'rollback-failed',
+} as const;
+
+/**
  * A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit. Unique within the cluster.
  * @minLength 1
  * @maxLength 63
@@ -97,6 +115,7 @@ export interface Node {
   clusterId: string;
   clusterName: string;
   role: NodeRole;
+  status: NodeStatus;
   name: string;
   address: string;
   sshPort: number;

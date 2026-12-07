@@ -559,6 +559,25 @@ components:
         the scheduler the control plane (formerly "master").
       enum: [control-plane, worker]
 
+    NodeStatus:
+      type: string
+      description: >-
+        Where a node is, from the latest of the checks, setup and rollbacks that cover it: not
+        checked yet, being checked, checked with a failure to fix (or the checks couldn't run),
+        checked without one, being set up, set up, failed in setup, being rolled back, or left
+        part way by a rollback that failed.
+      enum: [not-checked, checking, checks-failed, checked, setting-up, set-up, setup-failed, rolling-back, rollback-failed]
+      x-enum-varnames:
+        - NodeStatusNotChecked
+        - NodeStatusChecking
+        - NodeStatusChecksFailed
+        - NodeStatusChecked
+        - NodeStatusSettingUp
+        - NodeStatusSetUp
+        - NodeStatusSetupFailed
+        - NodeStatusRollingBack
+        - NodeStatusRollbackFailed
+
     NewNode:
       type: object
       additionalProperties: false
@@ -636,7 +655,7 @@ components:
 
     Node:
       type: object
-      required: [id, clusterId, clusterName, role, name, address, sshPort, sshUser, createdAt]
+      required: [id, clusterId, clusterName, role, status, name, address, sshPort, sshUser, createdAt]
       properties:
         id:
           type: string
@@ -648,6 +667,8 @@ components:
           type: string
         role:
           $ref: '#/components/schemas/NodeRole'
+        status:
+          $ref: '#/components/schemas/NodeStatus'
         name:
           type: string
         address:

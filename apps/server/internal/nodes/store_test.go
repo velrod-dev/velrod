@@ -304,3 +304,124 @@ func TestStoreSeesASetupStartedWhileItWaits(t *testing.T) {
 		t.Errorf("err = %v, want ErrSetUp", err)
 	}
 }
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStoreReadsEachNodesStatus(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	ctx := t.Context()
+	prod := newCluster(t, pool, "prod")
+	other := newCluster(t, pool, "other")
+	worker := func(name string) Node {
+		t.Helper()
+		w, err := store.AddWorker(ctx, New{ClusterID: prod, Name: name, Address: name + ".example.com", SSHPort: 22, SSHUser: "root"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	w1 := worker("w1")
+	if w1.Status != StatusNotChecked {
+		t.Errorf("a worker just added: status = %s, want %s", w1.Status, StatusNotChecked)
+	}
+	var cp uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT id FROM nodes WHERE cluster_id = $1 AND role = 'control-plane'`, prod).Scan(&cp); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A run with a passed result for each node given, and a failed one for each node in failed
+	checkRun := func(passed []uuid.UUID, failed ...uuid.UUID) {
+		t.Helper()
+		var run uuid.UUID
+		if err := pool.QueryRow(ctx, `INSERT INTO precheck_runs (cluster_id, status) VALUES ($1, 'done') RETURNING id`, prod).Scan(&run); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range passed {
+			exec(`INSERT INTO precheck_results (run_id, node_id, position, check_id, title, status, message) VALUES ($1, $2, 0, 'memory', 'Memory', 'passed', '4 GB.')`, run, id)
+		}
+		for _, id := range failed {
+			exec(`INSERT INTO precheck_results (run_id, node_id, position, check_id, title, status, message) VALUES ($1, $2, 1, 'swap', 'Swap', 'failed', 'Swap is on.')`, run, id)
+		}
+	}
+	// Each node of prod by name, from both ways of listing them, which must agree; other's control plane never changes
+	want := func(step string, statuses map[string]Status) {
+		t.Helper()
+		all, err := store.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, err := store.InCluster(ctx, prod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]Status{}
+		for _, n := range all {
+			if n.ClusterID == other {
+				if n.Status != StatusNotChecked {
+					t.Errorf("%s: other cluster's %s is %s, want %s", step, n.Name, n.Status, StatusNotChecked)
+				}
+				continue
+			}
+			got[n.Name] = n.Status
+		}
+		for _, n := range in {
+			if got[n.Name] != n.Status {
+				t.Errorf("%s: %s is %s in the list but %s in its cluster", step, n.Name, got[n.Name], n.Status)
+			}
+		}
+		for name, status := range statuses {
+			if got[name] != status {
+				t.Errorf("%s: %s is %s, want %s", step, name, got[name], status)
+			}
+		}
+	}
+
+	want("before any check", map[string]Status{"cp": StatusNotChecked, "w1": StatusNotChecked})
+	exec(`INSERT INTO precheck_runs (cluster_id) VALUES ($1)`, prod)
+	want("check waiting", map[string]Status{"cp": StatusChecking, "w1": StatusChecking})
+	exec(`UPDATE precheck_runs SET status = 'failed' WHERE cluster_id = $1`, prod)
+	want("check couldn't run", map[string]Status{"cp": StatusChecksFailed, "w1": StatusChecksFailed})
+	checkRun([]uuid.UUID{cp, w1.ID}, w1.ID)
+	want("w1 has a failure", map[string]Status{"cp": StatusChecked, "w1": StatusChecksFailed})
+	w2 := worker("w2")
+	want("w2 added after the check", map[string]Status{"cp": StatusChecked, "w1": StatusChecksFailed, "w2": StatusNotChecked})
+	checkRun([]uuid.UUID{cp, w1.ID, w2.ID})
+	want("all passed", map[string]Status{"cp": StatusChecked, "w1": StatusChecked, "w2": StatusChecked})
+
+	var setup uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO setup_runs (cluster_id) VALUES ($1) RETURNING id`, prod).Scan(&setup); err != nil {
+		t.Fatal(err)
+	}
+	for i, stage := range []string{"packages", "control-plane", "pod-network"} {
+		exec(`INSERT INTO setup_stages (run_id, node_id, stage, position) VALUES ($1, $2, $3, $4)`, setup, cp, stage, i)
+	}
+	for _, id := range []uuid.UUID{w1.ID, w2.ID} {
+		exec(`INSERT INTO setup_stages (run_id, node_id, stage, position) VALUES ($1, $2, 'packages', 0), ($1, $2, 'join', 1)`, setup, id)
+	}
+	want("setup waiting", map[string]Status{"cp": StatusSettingUp, "w1": StatusSettingUp, "w2": StatusSettingUp})
+	exec(`UPDATE setup_runs SET status = 'running' WHERE id = $1`, setup)
+	exec(`UPDATE setup_stages SET status = 'done' WHERE run_id = $1 AND node_id = $2`, setup, cp)
+	exec(`UPDATE setup_stages SET status = 'failed' WHERE run_id = $1 AND node_id = $2 AND stage = 'packages'`, setup, w1.ID)
+	want("setup part way", map[string]Status{"cp": StatusSetUp, "w1": StatusSetupFailed, "w2": StatusSettingUp})
+	exec(`UPDATE setup_runs SET status = 'failed' WHERE id = $1`, setup)
+	want("setup failed", map[string]Status{"cp": StatusSetUp, "w1": StatusSetupFailed, "w2": StatusSetupFailed})
+
+	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup')`, prod)
+	want("setup rolling back", map[string]Status{"cp": StatusRollingBack, "w1": StatusRollingBack, "w2": StatusRollingBack})
+	exec(`UPDATE rollbacks SET status = 'failed' WHERE cluster_id = $1`, prod)
+	want("setup rollback failed", map[string]Status{"cp": StatusRollbackFailed, "w1": StatusRollbackFailed, "w2": StatusRollbackFailed})
+	// A done rollback removes the setup, and the checks it rested on show again
+	exec(`INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'setup', 'done')`, prod)
+	exec(`DELETE FROM setup_runs WHERE cluster_id = $1`, prod)
+	want("setup rolled back", map[string]Status{"cp": StatusChecked, "w1": StatusChecked, "w2": StatusChecked})
+	exec(`INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'checks', 'failed')`, prod)
+	want("checks rollback failed", map[string]Status{"cp": StatusRollbackFailed, "w1": StatusRollbackFailed, "w2": StatusRollbackFailed})
+	exec(`INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'checks', 'done')`, prod)
+	exec(`DELETE FROM precheck_runs WHERE cluster_id = $1`, prod)
+	want("checks rolled back", map[string]Status{"cp": StatusNotChecked, "w1": StatusNotChecked, "w2": StatusNotChecked})
+}

@@ -296,6 +296,22 @@ func TestCreateNodeErrors(t *testing.T) {
 			wantFields: []string{"address"},
 		},
 		{
+			name:       "cluster set up",
+			body:       `{"clusterId":"` + uuid.NewString() + `","name":"worker-2","address":"10.0.0.2","sshUser":"root"}`,
+			storeErr:   nodes.ErrSetUp,
+			wantStatus: http.StatusConflict,
+			wantTitle:  "Cluster set up",
+			wantFields: []string{"clusterId"},
+		},
+		{
+			name:       "cluster rolling back",
+			body:       `{"clusterId":"` + uuid.NewString() + `","name":"worker-2","address":"10.0.0.2","sshUser":"root"}`,
+			storeErr:   nodes.ErrRollingBack,
+			wantStatus: http.StatusConflict,
+			wantTitle:  "Rolling back",
+			wantFields: []string{"clusterId"},
+		},
+		{
 			name:       "malformed JSON",
 			body:       `{"name":`,
 			wantStatus: http.StatusBadRequest,

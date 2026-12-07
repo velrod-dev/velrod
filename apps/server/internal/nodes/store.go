@@ -25,6 +25,8 @@ var (
 	ErrSetupUnfinished = errors.New("the cluster's setup hasn't finished")
 	// ErrRollingBack means the whole cluster is being rolled back.
 	ErrRollingBack = errors.New("the cluster is being rolled back")
+	// ErrNotFound means no node has the ID.
+	ErrNotFound = errors.New("the node doesn't exist")
 )
 
 // ClusterSetUp is SQL that's true once the cluster whose ID is the column given has its own setup done, and no rollback
@@ -138,6 +140,17 @@ func (s *Store) List(ctx context.Context) ([]Node, error) {
 	rows, _ := s.pool.Query(ctx, `SELECT `+nodeColumns+` FROM nodes n JOIN clusters c ON c.id = n.cluster_id`+progressJoins+`
 		ORDER BY c.created_at, c.id, n.role = 'worker', n.created_at, n.id`)
 	return pgx.CollectRows(rows, scanNode)
+}
+
+// Get returns the node with the ID, or ErrNotFound.
+func (s *Store) Get(ctx context.Context, id uuid.UUID) (Node, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT `+nodeColumns+` FROM nodes n JOIN clusters c ON c.id = n.cluster_id`+progressJoins+`
+		WHERE n.id = $1`, id)
+	n, err := pgx.CollectExactlyOneRow(rows, scanNode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Node{}, ErrNotFound
+	}
+	return n, err
 }
 
 // InCluster returns the nodes of one cluster, control planes first, each role in the order added.

@@ -881,6 +881,9 @@ type ServerInterface interface {
 	// CreateNode Add a worker to a cluster
 	// (POST /api/v1/nodes)
 	CreateNode(w http.ResponseWriter, r *http.Request)
+	// GetNode Get a node
+	// (GET /api/v1/nodes/{nodeId})
+	GetNode(w http.ResponseWriter, r *http.Request, nodeID NodeID)
 	// StartNodePrecheck Check a node joining a cluster that's set up
 	// (POST /api/v1/nodes/{nodeId}/prechecks)
 	StartNodePrecheck(w http.ResponseWriter, r *http.Request, nodeID NodeID)
@@ -1251,6 +1254,32 @@ func (siw *ServerInterfaceWrapper) CreateNode(w http.ResponseWriter, r *http.Req
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateNode(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetNode operation middleware
+func (siw *ServerInterfaceWrapper) GetNode(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeID NodeID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", r.PathValue("nodeId"), &nodeID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetNode(w, r, nodeID)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1734,6 +1763,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters", wrapper.CreateCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes", wrapper.ListNodes)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes", wrapper.CreateNode)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes/{nodeId}", wrapper.GetNode)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes/{nodeId}/prechecks", wrapper.StartNodePrecheck)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes/{nodeId}/prechecks/latest", wrapper.GetLatestNodePrecheck)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes/{nodeId}/prechecks/rollback", wrapper.StartNodeChecksRollback)
@@ -2400,6 +2430,44 @@ func (response CreateNode409ApplicationProblemPlusJSONResponse) VisitCreateNodeR
 	return err
 }
 
+type GetNodeRequestObject struct {
+	NodeID NodeID `json:"nodeId"`
+}
+
+type GetNodeResponseObject interface {
+	VisitGetNodeResponse(w http.ResponseWriter) error
+}
+
+type GetNode200JSONResponse Node
+
+func (response GetNode200JSONResponse) VisitGetNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetNode404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetNode404ApplicationProblemPlusJSONResponse) VisitGetNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StartNodePrecheckRequestObject struct {
 	NodeID NodeID `json:"nodeId"`
 }
@@ -3026,6 +3094,9 @@ type StrictServerInterface interface {
 	// CreateNode Add a worker to a cluster
 	// (POST /api/v1/nodes)
 	CreateNode(ctx context.Context, request CreateNodeRequestObject) (CreateNodeResponseObject, error)
+	// GetNode Get a node
+	// (GET /api/v1/nodes/{nodeId})
+	GetNode(ctx context.Context, request GetNodeRequestObject) (GetNodeResponseObject, error)
 	// StartNodePrecheck Check a node joining a cluster that's set up
 	// (POST /api/v1/nodes/{nodeId}/prechecks)
 	StartNodePrecheck(ctx context.Context, request StartNodePrecheckRequestObject) (StartNodePrecheckResponseObject, error)
@@ -3477,6 +3548,32 @@ func (sh *strictHandler) CreateNode(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CreateNodeResponseObject); ok {
 		if err := validResponse.VisitCreateNodeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetNode operation middleware
+func (sh *strictHandler) GetNode(w http.ResponseWriter, r *http.Request, nodeID NodeID) {
+	var request GetNodeRequestObject
+
+	request.NodeID = nodeID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetNode(ctx, request.(GetNodeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetNode")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetNodeResponseObject); ok {
+		if err := validResponse.VisitGetNodeResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

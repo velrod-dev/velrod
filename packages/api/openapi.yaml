@@ -153,6 +153,24 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /api/v1/nodes/{nodeId}:
+    parameters:
+      - $ref: '#/components/parameters/NodeID'
+    get:
+      operationId: getNode
+      tags: [nodes]
+      summary: Get a node
+      description: One node, with its cluster's name and where it is in checks, setup and rollbacks.
+      responses:
+        '200':
+          description: The node.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Node'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/v1/nodes/{nodeId}/prechecks:
     parameters:
       - $ref: '#/components/parameters/NodeID'

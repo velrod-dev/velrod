@@ -48,6 +48,7 @@ type ClusterStore interface {
 // NodeStore stores the nodes Velrod reaches over SSH.
 type NodeStore interface {
 	AddWorker(ctx context.Context, n nodes.New) (nodes.Node, error)
+	Get(ctx context.Context, id uuid.UUID) (nodes.Node, error)
 	List(ctx context.Context) ([]nodes.Node, error)
 }
 
@@ -267,6 +268,18 @@ func (s *server) ListNodes(ctx context.Context, _ ListNodesRequestObject) (ListN
 		items[i] = toAPINode(n)
 	}
 	return ListNodes200JSONResponse{Items: items}, nil
+}
+
+// GetNode returns one node, with its status.
+func (s *server) GetNode(ctx context.Context, req GetNodeRequestObject) (GetNodeResponseObject, error) {
+	n, err := s.Nodes.Get(ctx, req.NodeID)
+	if errors.Is(err, nodes.ErrNotFound) {
+		return GetNode404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return GetNode200JSONResponse(toAPINode(n)), nil
 }
 
 // CreateNode validates and records a new worker in an existing cluster.

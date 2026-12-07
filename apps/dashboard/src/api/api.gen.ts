@@ -207,6 +207,8 @@ export interface Cluster {
   createdAt: string;
   /** Whether a rollback that deletes the cluster once it's done waits or runs. */
   deleting: boolean;
+  /** Whether the cluster's own setup is done, with no rollback of it since. Workers added to it then join it on their own; before, they're set up with the rest of the cluster. */
+  setUp: boolean;
   /** Control planes first, then workers, each in the order they were added. */
   nodes: Node[];
 }
@@ -287,6 +289,8 @@ export interface PrecheckRunFix {
 export interface PrecheckRun {
   id: string;
   clusterId: string;
+  /** The node a run checks on its own, as it joins a cluster that's set up; missing for a run over the whole cluster. */
+  nodeId?: string;
   status: PrecheckRunStatus;
   /** Why a failed run couldn't check the nodes. */
   error?: string;
@@ -1466,7 +1470,7 @@ export const getCreateNodeUrl = () => {
 }
 
 /**
- * Records a worker node in an existing cluster. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings. Workers join a cluster before it's set up: one with a setup, or being rolled back, refuses them.
+ * Records a worker node in an existing cluster. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings. A worker added before the cluster is set up is checked and set up with the rest of the cluster. One added to a cluster that's set up joins it on its own: Velrod starts checking it right away, as startNodePrecheck does. A cluster whose setup is under way, failed or was rolled back part way refuses workers, as does one being rolled back.
  * @summary Add a worker to a cluster
  */
 export const createNode = async (newNode: NewNode, options?: Parameters<typeof apiFetch>[1]): Promise<createNodeResponse> => {
@@ -1519,7 +1523,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type CreateNodeMutationVariables = {data: NewNode}
 
     /**
- * Records a worker node in an existing cluster. Nothing connects to it yet. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings. Workers join a cluster before it's set up: one with a setup, or being rolled back, refuses them.
+ * Records a worker node in an existing cluster. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings. A worker added before the cluster is set up is checked and set up with the rest of the cluster. One added to a cluster that's set up joins it on its own: Velrod starts checking it right away, as startNodePrecheck does. A cluster whose setup is under way, failed or was rolled back part way refuses workers, as does one being rolled back.
  * @summary Add a worker to a cluster
  */
 export const useCreateNode = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
@@ -1532,6 +1536,306 @@ export const useCreateNode = <TError = ErrorType<BadRequestResponse | ConflictRe
       > => {
       return useMutation(getCreateNodeMutationOptions(options), queryClient);
     }
+
+export type startNodePrecheckResponse202 = {
+  data: PrecheckRun
+  status: 202
+}
+
+export type startNodePrecheckResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startNodePrecheckResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startNodePrecheckResponseSuccess = (startNodePrecheckResponse202) & {
+  headers: Headers;
+};
+export type startNodePrecheckResponseError = (startNodePrecheckResponse404 | startNodePrecheckResponse409) & {
+  headers: Headers;
+};
+
+export type startNodePrecheckResponse = (startNodePrecheckResponseSuccess | startNodePrecheckResponseError)
+
+export const getStartNodePrecheckUrl = (nodeId: string,) => {
+
+
+
+
+  return `/api/v1/nodes/${nodeId}/prechecks`
+}
+
+/**
+ * Queues a run of the checks on one worker added to a cluster that's set up already, which joins it on its own. The worker logs in to the node over SSH and checks it as it would before a cluster's setup; it also reads the cluster's other nodes, without changing anything, to tell whether the new one is a clone of any of them. Follow the run's log with streamPrecheckLogs. Nodes of the same cluster are checked side by side. It needs the cluster to be set up, the node to have no setup of its own yet, nothing running on the whole cluster, and the node not being set up or rolled back.
+ * @summary Check a node joining a cluster that's set up
+ */
+export const startNodePrecheck = async (nodeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startNodePrecheckResponse> => {
+
+  return apiFetch<startNodePrecheckResponse>(getStartNodePrecheckUrl(nodeId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getStartNodePrecheckMutationKey = () => ['startNodePrecheck'] as const;
+
+export const getStartNodePrecheckMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodePrecheck>>, TError,StartNodePrecheckMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startNodePrecheck>>, TError,StartNodePrecheckMutationVariables, TContext> => {
+
+const mutationKey = getStartNodePrecheckMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startNodePrecheck>>, StartNodePrecheckMutationVariables> = (props) => {
+          const {nodeId} = props ?? {};
+
+          return  startNodePrecheck(nodeId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartNodePrecheckMutationResult = NonNullable<Awaited<ReturnType<typeof startNodePrecheck>>>
+
+    export type StartNodePrecheckMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartNodePrecheckMutationVariables = {nodeId: string}
+
+    /**
+ * Queues a run of the checks on one worker added to a cluster that's set up already, which joins it on its own. The worker logs in to the node over SSH and checks it as it would before a cluster's setup; it also reads the cluster's other nodes, without changing anything, to tell whether the new one is a clone of any of them. Follow the run's log with streamPrecheckLogs. Nodes of the same cluster are checked side by side. It needs the cluster to be set up, the node to have no setup of its own yet, nothing running on the whole cluster, and the node not being set up or rolled back.
+ * @summary Check a node joining a cluster that's set up
+ */
+export const useStartNodePrecheck = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodePrecheck>>, TError,StartNodePrecheckMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startNodePrecheck>>,
+        TError,
+        StartNodePrecheckMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartNodePrecheckMutationOptions(options), queryClient);
+    }
+
+export type getLatestNodePrecheckResponse200 = {
+  data: PrecheckRun
+  status: 200
+}
+
+export type getLatestNodePrecheckResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getLatestNodePrecheckResponseSuccess = (getLatestNodePrecheckResponse200) & {
+  headers: Headers;
+};
+export type getLatestNodePrecheckResponseError = (getLatestNodePrecheckResponse404) & {
+  headers: Headers;
+};
+
+export type getLatestNodePrecheckResponse = (getLatestNodePrecheckResponseSuccess | getLatestNodePrecheckResponseError)
+
+export const getGetLatestNodePrecheckUrl = (nodeId: string,) => {
+
+
+
+
+  return `/api/v1/nodes/${nodeId}/prechecks/latest`
+}
+
+/**
+ * The most recent run of the node's own checks, with its results once it's done.
+ * @summary Get the latest check of a node joining a cluster
+ */
+export const getLatestNodePrecheck = async (nodeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getLatestNodePrecheckResponse> => {
+
+  return apiFetch<getLatestNodePrecheckResponse>(getGetLatestNodePrecheckUrl(nodeId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetLatestNodePrecheckQueryKey = (nodeId: string,) => {
+    return [
+    `/api/v1/nodes/${nodeId}/prechecks/latest`
+    ] as const;
+    }
+
+
+export const getGetLatestNodePrecheckQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestNodePrecheckQueryKey(nodeId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestNodePrecheck>>> = ({ signal }) => getLatestNodePrecheck(nodeId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: nodeId !== null && nodeId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetLatestNodePrecheckQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestNodePrecheck>>>
+export type GetLatestNodePrecheckQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent run of the node's own checks, with its results once it's done.
+ * @summary Get the latest check of a node joining a cluster
+ */
+export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestNodePrecheck>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestNodePrecheck>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent run of the node's own checks, with its results once it's done.
+ * @summary Get the latest check of a node joining a cluster
+ */
+export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestNodePrecheck>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestNodePrecheck>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent run of the node's own checks, with its results once it's done.
+ * @summary Get the latest check of a node joining a cluster
+ */
+export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent run of the node's own checks, with its results once it's done.
+ * @summary Get the latest check of a node joining a cluster
+ */
+export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestNodePrecheckQueryOptions(nodeId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetLatestNodePrecheckSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestNodePrecheckQueryKey(nodeId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestNodePrecheck>>> = ({ signal }) => getLatestNodePrecheck(nodeId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetLatestNodePrecheckSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestNodePrecheck>>>
+export type GetLatestNodePrecheckSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent run of the node's own checks, with its results once it's done.
+ * @summary Get the latest check of a node joining a cluster
+ */
+export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent run of the node's own checks, with its results once it's done.
+ * @summary Get the latest check of a node joining a cluster
+ */
+export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent run of the node's own checks, with its results once it's done.
+ * @summary Get the latest check of a node joining a cluster
+ */
+export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent run of the node's own checks, with its results once it's done.
+ * @summary Get the latest check of a node joining a cluster
+ */
+export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestNodePrecheckSuspenseQueryOptions(nodeId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 
 export type getClusterResponse200 = {
   data: Cluster

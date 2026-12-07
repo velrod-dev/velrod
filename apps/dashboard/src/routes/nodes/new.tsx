@@ -231,9 +231,13 @@ function AddNodeForm({ clusters }: { clusters: Cluster[] }) {
       >
         {draft && cluster ? <Review draft={draft} cluster={cluster} onEdit={show} /> : null}
         <FormErrors title="Couldn't add the node." errors={formErrors} />
-        <p className="text-sm text-muted-foreground">
-          For now, Velrod only saves the node: it doesn't connect to it yet.
-        </p>
+        {cluster ? (
+          <p className="text-sm text-muted-foreground">
+            {cluster.setUp
+              ? `Velrod then checks the node over SSH, changing nothing on it, and compares it with ${cluster.name}'s other nodes, so it isn't a clone of one. Setting it up comes later.`
+              : `It's checked, then set up, with the rest of ${cluster.name}, from the cluster's page.`}
+          </p>
+        ) : null}
       </Step>
 
       {/* Announces errors that appear when the user leaves a field */}

@@ -16,6 +16,7 @@ import {
   DataTableRowHeader,
 } from '@/components/data-table'
 import { LoadError } from '@/components/load-error'
+import { busyStatuses, NodeStatusLabel } from '@/components/node-status'
 import { buttonVariants } from '@/components/ui/button'
 import {
   Empty,
@@ -46,14 +47,16 @@ const roleLabels: Record<NodeRole, string> = { 'control-plane': 'Control plane',
 
 const addedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-// How often the list asks again while a cluster is being deleted, as the clusters page does
-const deletingPoll = 3000
+// How often the list asks again while something runs: a cluster being deleted, or a node being checked, set up or rolled back
+const busyPoll = 3000
+
+const busy = (cluster: Cluster) => cluster.deleting || cluster.nodes.some((node) => busyStatuses.has(node.status))
 
 function NodesPage() {
   const { data: clusters } = useListClustersSuspense({
     query: {
       select: (res) => res.data.items,
-      refetchInterval: (query) => (query.state.data?.data.items.some((c) => c.deleting) ? deletingPoll : false),
+      refetchInterval: (query) => (query.state.data?.data.items.some(busy) ? busyPoll : false),
     },
   })
   // Every cluster has a control plane, so no clusters means no nodes
@@ -162,11 +165,12 @@ function ClusterNodes({ cluster }: { cluster: Cluster }) {
       <DataTable caption={`Nodes of ${cluster.name}`}>
         <DataTableHeader>
           <TableRow>
-            <TableHead scope="col" className="w-[22%] px-4">Name</TableHead>
-            <TableHead scope="col" className="w-[15%]">Role</TableHead>
-            <TableHead scope="col" className="w-[17%]">Address</TableHead>
-            <TableHead scope="col" className="w-[11%]">SSH port</TableHead>
-            <TableHead scope="col" className="w-[12%]">SSH user</TableHead>
+            <TableHead scope="col" className="w-[19%] px-4">Name</TableHead>
+            <TableHead scope="col" className="w-[13%]">Role</TableHead>
+            <TableHead scope="col" className="w-[15%]">Status</TableHead>
+            <TableHead scope="col" className="w-[15%]">Address</TableHead>
+            <TableHead scope="col" className="w-[9%]">SSH port</TableHead>
+            <TableHead scope="col" className="w-[11%]">SSH user</TableHead>
             <TableHead scope="col" className="px-4">Added</TableHead>
           </TableRow>
         </DataTableHeader>
@@ -175,6 +179,9 @@ function ClusterNodes({ cluster }: { cluster: Cluster }) {
             <DataTableRow key={node.id}>
               <DataTableRowHeader>{node.name}</DataTableRowHeader>
               <DataTableCell label="Role">{roleLabels[node.role]}</DataTableCell>
+              <DataTableCell label="Status">
+                <NodeStatusLabel status={node.status} />
+              </DataTableCell>
               <DataTableCell label="Address">
                 <span className="font-mono">{node.address}</span>
               </DataTableCell>

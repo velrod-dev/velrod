@@ -192,7 +192,7 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 			inCluster++
 		}
 	}
-	cp.finish(context.WithoutCancel(ctx), inCluster)
+	cp.finish(ctx, inCluster)
 	// Stopped part way, as when the worker shuts down, the database failed or a node hit a bug: try again from where it
 	// stopped
 	if err := firstErr(ctx.Err(), storeErr, bug); err != nil {

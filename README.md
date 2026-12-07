@@ -18,7 +18,7 @@
 - **Setup in recorded stages**: Runtime and Kubernetes packages, kubeadm init, the Pod network and kubeadm join, with every change recorded.
 - **Full rollback**: Undo setup, or the checks and their fixes, until every node is as it was.
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
-- **Nodes by cluster**: Every node under its cluster with its own page; workers joining a set-up cluster are checked, fixed and rolled back on their own.
+- **Nodes by cluster**: Every node under its cluster with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release.
 - **Its own SSH key**: An Ed25519 key, stored encrypted and authorized on a server with one command.
 - **API**: Everything goes through a REST API described by an OpenAPI contract.
 

@@ -397,6 +397,50 @@ func TestWorkerFailsRunOnLastAttempt(t *testing.T) {
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestWorkerStoppedOnLastAttempt(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	run, err := store.Start(t.Context(), createCluster(t, pool, "prod").ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return newSigner(t), nil }))
+	stop := func() {}
+	w.check = func(ctx context.Context, _ ssh.Signer, _ clusters.Cluster, _ map[uuid.UUID]ssh.PublicKey, _ Logger) []NodeReport {
+		stop()
+		<-ctx.Done()
+		return nil
+	}
+	last := &river.Job[Args]{JobRow: &rivertype.JobRow{Attempt: 3, MaxAttempts: 3}, Args: Args{RunID: run.ID}}
+
+	// The worker shutting down leaves the run to River, which puts the job back without counting the attempt
+	ctx, cancel := context.WithCancel(t.Context())
+	stop = cancel
+	if err := w.Work(ctx, last); !errors.Is(err, context.Canceled) {
+		t.Errorf("stopping: err = %v, want the cancellation, for River to put the job back", err)
+	}
+	if latest, _ := store.Latest(t.Context(), run.ClusterID); latest.Status != RunRunning {
+		t.Errorf("status after stopping = %s, want it still running", latest.Status)
+	}
+
+	// The job's time running out fails the run, though the job's context is done
+	stop = func() {}
+	ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, ok := errors.AsType[*river.JobCancelError](w.Work(ctx, last)); !ok {
+		t.Error("timed out: want the job cancelled")
+	}
+	latest, err := store.Latest(t.Context(), run.ClusterID)
+	if err != nil || latest.Status != RunFailed || latest.Error != "Velrod couldn't finish the checks: context deadline exceeded." {
+		t.Errorf("Latest = %+v, %v, want a failed run", latest, err)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestWorkerFailsRunOnABug(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	ctx := t.Context()

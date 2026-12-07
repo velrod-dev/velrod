@@ -128,14 +128,14 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 			return w.retryOrFail(ctx, job, fmt.Errorf("record which fixes ran: %w", err))
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return w.retryOrFail(ctx, job, err)
 		}
 	}
 	log(uuid.Nil, LevelInfo, fmt.Sprintf("Checking %s.", nodeNames(c.Nodes)))
 	reports := w.check(ctx, signer, c, known, log)
 	// Stopped part way, as when the worker shuts down: results from then would be misleading, so try later
 	if err := ctx.Err(); err != nil {
-		return err
+		return w.retryOrFail(ctx, job, err)
 	}
 	passed, warnings, failed := tally(reports)
 	// Before the run is marked done, which tells readers of the log that it's complete
@@ -175,9 +175,15 @@ func plural(n int, one, many string) string {
 
 // retryOrFail lets River retry after err, or marks the run failed on its last attempt.
 func (w *Worker) retryOrFail(ctx context.Context, job *river.Job[Args], err error) error {
+	if stopped := jobs.Interrupted(ctx, err); stopped != nil {
+		return stopped
+	}
 	if job.Attempt < job.MaxAttempts {
 		return err
 	}
+	// Even once the job's time is up, or the run would stay running for good
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	message := fmt.Sprintf("Velrod couldn't finish the checks: %v.", err)
 	w.store.logger(ctx, job.Args.RunID)(uuid.Nil, LevelError, message)
 	return w.giveUp(ctx, job, message)

@@ -309,9 +309,15 @@ func (w *RollbackWorker) undoFixes(ctx context.Context, c clusters.Cluster, sign
 }
 
 func (w *RollbackWorker) retryOrFail(ctx context.Context, job *river.Job[RollbackArgs], err error) error {
+	if stopped := jobs.Interrupted(ctx, err); stopped != nil {
+		return stopped
+	}
 	if job.Attempt < job.MaxAttempts {
 		return err
 	}
+	// Even once the job's time is up, or the rollback would stay running for good
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	message := fmt.Sprintf("Velrod couldn't finish the rollback: %v.", err)
 	rollback.LogTable.Writer(ctx, w.store.pool, job.Args.RollbackID)(uuid.Nil, LevelError, message)
 	return w.giveUp(ctx, job, message)

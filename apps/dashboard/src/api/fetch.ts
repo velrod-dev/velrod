@@ -22,10 +22,18 @@ export async function apiFetch<T>(url: string, init: RequestInit): Promise<T> {
   const text = [204, 205, 304].includes(res.status) ? '' : await res.text()
   // Covers application/json and application/problem+json; text bodies stay text
   const isJSON = res.headers.get('content-type')?.includes('json') ?? false
-  const data: unknown = isJSON && text ? JSON.parse(text) : text
+  let data: unknown = text
+  if (isJSON && text) {
+    try {
+      data = JSON.parse(text)
+    } catch (err) {
+      // A proxy's error page can claim to be JSON; its status still says what went wrong
+      if (res.ok) throw err
+    }
+  }
 
   if (!res.ok) {
-    const problem = isJSON ? (data as Problem) : undefined
+    const problem = isJSON && typeof data === 'object' ? (data as Problem) : undefined
     const message = problem?.detail ?? problem?.title ?? `Request failed with status ${res.status}`
     throw new ApiError(res.status, problem, message)
   }

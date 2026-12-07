@@ -3,8 +3,10 @@ package setup
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 )
 
 // setUpCluster records a done setup of the whole cluster, with every node it has now through all of its stages.
@@ -256,5 +259,190 @@ func TestWorkerSetsUpAJoiningNodeAtTheAPIServersRelease(t *testing.T) {
 	}
 	if n, err := nodes.NewStore(pool).InCluster(ctx, c.ID); err != nil || n[2].Name != "w2" || n[2].Status != nodes.StatusSetUp {
 		t.Errorf("nodes = %+v, %v", n, err)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStartNodeRollbackOfASetup(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod", 1)
+	setUpCluster(t, pool, c)
+	w2, w3 := joiningNode(t, pool, c, "w2"), joiningNode(t, pool, c, "w3")
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		time.Sleep(2 * time.Millisecond)
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(nodeID uuid.UUID, want error, when string) {
+		t.Helper()
+		if _, err := store.StartNodeRollback(ctx, nodeID); !errors.Is(err, want) {
+			t.Errorf("%s: err = %v, want %v", when, err, want)
+		}
+	}
+	expect(uuid.New(), ErrNodeNotFound, "an unknown node")
+	expect(w2.ID, ErrNoRun, "a node with no setup of its own")
+	expect(c.Nodes[0].ID, ErrNoRun, "a node set up with its cluster")
+
+	exec(`INSERT INTO setup_runs (cluster_id, node_id, status) VALUES ($1, $2, 'running')`, c.ID, w2.ID)
+	expect(w2.ID, ErrRunning, "while it's set up")
+	exec(`UPDATE setup_runs SET status = 'failed' WHERE node_id = $1`, w2.ID)
+	exec(`INSERT INTO precheck_runs (cluster_id, node_id, status) VALUES ($1, $2, 'running')`, c.ID, w2.ID)
+	expect(w2.ID, ErrChecking, "while it's checked")
+	exec(`UPDATE precheck_runs SET status = 'done'`)
+	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'checks')`, c.ID)
+	expect(w2.ID, ErrRollingBack, "while the whole cluster is rolled back")
+	exec(`UPDATE rollbacks SET status = 'done'`)
+
+	// A failed setup is rolled back too; nodes roll back side by side, each once at a time
+	exec(`INSERT INTO setup_runs (cluster_id, node_id, status) VALUES ($1, $2, 'done')`, c.ID, w3.ID)
+	r, err := store.StartNodeRollback(ctx, w2.ID)
+	if err != nil || r.NodeID == nil || *r.NodeID != w2.ID || r.Step != rollback.StepSetup {
+		t.Fatalf("StartNodeRollback(w2) = %+v, %v", r, err)
+	}
+	if _, err := store.StartNodeRollback(ctx, w3.ID); err != nil {
+		t.Errorf("w3 beside w2: %v", err)
+	}
+	expect(w2.ID, ErrRollingBack, "w2 again")
+	if _, err := store.StartRollback(ctx, c.ID); !errors.Is(err, ErrRollingBack) {
+		t.Errorf("the whole cluster's while nodes roll back: err = %v, want ErrRollingBack", err)
+	}
+}
+
+// recording runs commands on a fake node, noting each in a list every node shares, in the order they come.
+type recording struct {
+	*fakeNode
+	name string
+	mu   *sync.Mutex
+	ran  *[]string
+}
+
+func (r recording) Run(ctx context.Context, cmd string, stdin io.Reader) (remote.Output, error) {
+	r.mu.Lock()
+	*r.ran = append(*r.ran, r.name+": "+cmd)
+	r.mu.Unlock()
+	return r.fakeNode.Run(ctx, cmd, stdin)
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestWorkerRollsAJoinedNodeBack(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, rollbacks := NewStore(pool, inserter), rollback.NewStore(pool)
+	c := createCluster(t, pool, "prod", 1)
+	setUpCluster(t, pool, c)
+	cp, w2 := c.Nodes[0], joiningNode(t, pool, c, "w2")
+	nodeChecked(t, pool, c, w2.ID, "done", "passed")
+	key := newSigner(t).PublicKey()
+	for _, id := range []uuid.UUID{cp.ID, c.Nodes[1].ID, w2.ID} {
+		if err := nodes.RecordHostKey(ctx, pool, id, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cpMachine, w2Machine := newFakeNode(), newFakeNode()
+	withControlPlane(t, cpMachine)
+	cpMachine.applied, cpMachine.clusterNodes = "the Pod network", 3
+	var mu sync.Mutex
+	var ran []string
+	machines := map[string]session{cp.Address: recording{cpMachine, "cp-1", &mu, &ran}, w2.Address: recording{w2Machine, "w2", &mu, &ran}}
+	dial := func(_ context.Context, target remote.Target, _ ssh.Signer, _ ssh.PublicKey) (session, error) {
+		if m, ok := machines[target.Address]; ok {
+			return m, nil
+		}
+		t.Errorf("logged in to %s, which this rollback leaves alone", target.Address)
+		return nil, errors.New("no such node")
+	}
+	signer := newSigner(t)
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	rw := NewRollbackWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	w.dial, rw.dial = dial, dial
+	next := work(t, pool, func(workers *river.Workers) {
+		river.AddWorker(workers, w)
+		river.AddWorker(workers, rw)
+	})
+	if _, err := store.StartNode(ctx, w2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("setup ended as %s", kind)
+	}
+	cpMachine.k8sNodes = []string{"cp-1", "worker-1", "w2"}
+	status := func() nodes.Status {
+		t.Helper()
+		list, err := nodes.NewStore(pool).InCluster(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list[2].Status
+	}
+
+	// A Pod that won't leave stops it before anything changes on the node
+	drain := kubectl + " drain 'w2' --ignore-daemonsets --delete-emptydir-data --force --timeout=5m0s"
+	cpMachine.fail = map[string]string{drain: "error: cannot evict pod as it would violate the pod's disruption budget."}
+	if _, err := store.StartNodeRollback(ctx, w2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("rollback ended as %s", kind)
+	}
+	r, err := rollbacks.LatestNode(ctx, w2.ID)
+	if err != nil || r.Status != rollback.Failed || !strings.HasPrefix(r.Error, "Velrod couldn't drain w2") {
+		t.Fatalf("the rollback = %+v, %v", r, err)
+	}
+	if w2Machine.installed["kubelet"] == "" || !slices.Contains(cpMachine.k8sNodes, "w2") || status() != nodes.StatusRollbackFailed {
+		t.Errorf("after a failed drain: kubelet %q, Nodes %q, status %s", w2Machine.installed["kubelet"], cpMachine.k8sNodes, status())
+	}
+
+	// Once it can, it drains the node, undoes setup with kubeadm reset first, then deletes the Node
+	cpMachine.fail = nil
+	ran = nil
+	if _, err := store.StartNodeRollback(ctx, w2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("rollback ended as %s", kind)
+	}
+	r, err = rollbacks.LatestNode(ctx, w2.ID)
+	if err != nil || r.Status != rollback.Done {
+		t.Fatalf("the rollback = %+v, %v", r, err)
+	}
+	at := func(machine, command string) int {
+		return slices.IndexFunc(ran, func(cmd string) bool { return strings.HasPrefix(cmd, machine+": ") && strings.Contains(cmd, command) })
+	}
+	drained, reset, deleted := at("cp-1", " drain "), at("w2", "kubeadm reset --force"), at("cp-1", " delete node ")
+	if drained == -1 || reset == -1 || deleted == -1 || drained > reset || reset > deleted {
+		t.Errorf("drain at %d, reset at %d, delete at %d; want them in that order:\n%s", drained, reset, deleted, strings.Join(ran, "\n"))
+	}
+	if w2Machine.installed["kubelet"] != "" || slices.Contains(cpMachine.k8sNodes, "w2") {
+		t.Errorf("after the rollback: kubelet %q, Nodes %q", w2Machine.installed["kubelet"], cpMachine.k8sNodes)
+	}
+	if _, err := store.LatestNode(ctx, w2.ID); !errors.Is(err, ErrNoRun) {
+		t.Errorf("its setup is left: %v", err)
+	}
+	if latest, err := store.Latest(ctx, c.ID); err != nil || latest.Status != RunDone {
+		t.Errorf("the cluster's own setup = %+v, %v; want it left done", latest, err)
+	}
+	// Its checks stand, so it's checked, ready to set up again
+	if got := status(); got != nodes.StatusChecked {
+		t.Errorf("w2 is %s, want checked", got)
+	}
+	lines, err := rollbacks.Logs(ctx, r.ID, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := lines[len(lines)-1].Message; last != "Finished: w2 is as it was before setup, and no longer in prod." {
+		t.Errorf("the log ends with %q", last)
 	}
 }

@@ -2341,6 +2341,106 @@ export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof 
 
 
 
+export type startNodeSetupRollbackResponse202 = {
+  data: Rollback
+  status: 202
+}
+
+export type startNodeSetupRollbackResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startNodeSetupRollbackResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startNodeSetupRollbackResponseSuccess = (startNodeSetupRollbackResponse202) & {
+  headers: Headers;
+};
+export type startNodeSetupRollbackResponseError = (startNodeSetupRollbackResponse404 | startNodeSetupRollbackResponse409) & {
+  headers: Headers;
+};
+
+export type startNodeSetupRollbackResponse = (startNodeSetupRollbackResponseSuccess | startNodeSetupRollbackResponseError)
+
+export const getStartNodeSetupRollbackUrl = (nodeId: string,) => {
+
+
+
+
+  return `/api/v1/nodes/${nodeId}/setups/rollback`
+}
+
+/**
+ * Queues a rollback of the node's own setup, as it joined a cluster that's set up, the way kubeadm's docs remove a node: the worker drains it from the control plane, logs in to it over SSH and undoes every change its setup made, kubeadm join first, newest first, then deletes its Node from the cluster. Once it's done, the node's setups are removed, as if they never ran, and its checks stand, so it can be set up again. Follow the log with streamRollbackLogs. Other nodes' rollbacks go side by side. It needs a setup of the node's own, and nothing waiting or running on the node or its whole cluster.
+ * @summary Roll a joining node's setup back
+ */
+export const startNodeSetupRollback = async (nodeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startNodeSetupRollbackResponse> => {
+
+  return apiFetch<startNodeSetupRollbackResponse>(getStartNodeSetupRollbackUrl(nodeId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getStartNodeSetupRollbackMutationKey = () => ['startNodeSetupRollback'] as const;
+
+export const getStartNodeSetupRollbackMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeSetupRollback>>, TError,StartNodeSetupRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startNodeSetupRollback>>, TError,StartNodeSetupRollbackMutationVariables, TContext> => {
+
+const mutationKey = getStartNodeSetupRollbackMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startNodeSetupRollback>>, StartNodeSetupRollbackMutationVariables> = (props) => {
+          const {nodeId} = props ?? {};
+
+          return  startNodeSetupRollback(nodeId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartNodeSetupRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startNodeSetupRollback>>>
+
+    export type StartNodeSetupRollbackMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartNodeSetupRollbackMutationVariables = {nodeId: string}
+
+    /**
+ * Queues a rollback of the node's own setup, as it joined a cluster that's set up, the way kubeadm's docs remove a node: the worker drains it from the control plane, logs in to it over SSH and undoes every change its setup made, kubeadm join first, newest first, then deletes its Node from the cluster. Once it's done, the node's setups are removed, as if they never ran, and its checks stand, so it can be set up again. Follow the log with streamRollbackLogs. Other nodes' rollbacks go side by side. It needs a setup of the node's own, and nothing waiting or running on the node or its whole cluster.
+ * @summary Roll a joining node's setup back
+ */
+export const useStartNodeSetupRollback = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeSetupRollback>>, TError,StartNodeSetupRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startNodeSetupRollback>>,
+        TError,
+        StartNodeSetupRollbackMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartNodeSetupRollbackMutationOptions(options), queryClient);
+    }
+
 export type startNodeChecksRollbackResponse202 = {
   data: Rollback
   status: 202

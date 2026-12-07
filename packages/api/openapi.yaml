@@ -264,6 +264,34 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/nodes/{nodeId}/setups/rollback:
+    parameters:
+      - $ref: '#/components/parameters/NodeID'
+    post:
+      operationId: startNodeSetupRollback
+      tags: [setups]
+      summary: Roll a joining node's setup back
+      description: >-
+        Queues a rollback of the node's own setup, as it joined a cluster that's set up, the
+        way kubeadm's docs remove a node: the worker drains it from the control plane, logs in
+        to it over SSH and undoes every change its setup made, kubeadm join first, newest
+        first, then deletes its Node from the cluster. Once it's done, the node's setups are
+        removed, as if they never ran, and its checks stand, so it can be set up again. Follow
+        the log with streamRollbackLogs. Other nodes' rollbacks go side by side. It needs a
+        setup of the node's own, and nothing waiting or running on the node or its whole
+        cluster.
+      responses:
+        '202':
+          description: The rollback is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rollback'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /api/v1/nodes/{nodeId}/prechecks/rollback:
     parameters:
       - $ref: '#/components/parameters/NodeID'

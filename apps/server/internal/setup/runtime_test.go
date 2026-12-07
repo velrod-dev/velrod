@@ -77,8 +77,10 @@ type fakeNode struct {
 	dns     []string
 	dnsTo   []string
 	dnsLate bool
-	// clusterNodes is how many nodes a control plane's API server lists, 1 unless a test says
+	// clusterNodes is how many nodes a control plane's API server lists, 1 unless a test says, and k8sNodes the names of
+	// those a test looks up one by one
 	clusterNodes int
+	k8sNodes     []string
 }
 
 // The join command a fake control plane prints for a token it creates
@@ -425,6 +427,15 @@ func (m *fakeNode) read(c string) remote.Output {
 			return remote.Output{ExitCode: 127}
 		}
 		return ok(strings.Join(m.images, "\n") + "\n")
+	case strings.HasPrefix(c, kubectl+" get node ") && strings.HasSuffix(c, " -o name --ignore-not-found 2>&1"):
+		name := unquote(strings.TrimSuffix(strings.TrimPrefix(c, kubectl+" get node "), " -o name --ignore-not-found 2>&1"))
+		if _, up := m.files[adminConf]; !up {
+			return failed
+		}
+		if slices.Contains(m.k8sNodes, name) {
+			return ok("node/" + name + "\n")
+		}
+		return ok("")
 	case strings.HasPrefix(c, kubectl+" get --raw "):
 		if _, up := m.files[adminConf]; !up || !m.active["kubelet"] {
 			return failed
@@ -810,6 +821,11 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		m.links = append(m.links, "flannel.1", "cni0", "veth91db92b3", "veth1e225f63")
 		m.rules = append(m.rules, ":FLANNEL-FWD - [0:0]", "-A FORWARD -m comment --comment \"flanneld forward\" -j FLANNEL-FWD")
 		m.images = append(m.images, "sha256:flannel", "sha256:flannel-cni-plugin")
+	case strings.HasPrefix(c, kubectl+" drain "):
+		// Its Pods leave it; the Node stays, cordoned
+	case strings.HasPrefix(c, kubectl+" delete node ") && strings.HasSuffix(c, " --ignore-not-found"):
+		name := unquote(strings.TrimSuffix(strings.TrimPrefix(c, kubectl+" delete node "), " --ignore-not-found"))
+		m.k8sNodes = slices.DeleteFunc(m.k8sNodes, func(n string) bool { return n == name })
 	case c == kubectl+" delete --ignore-not-found --wait=false -f -":
 		if stdin == m.applied {
 			m.applied = ""

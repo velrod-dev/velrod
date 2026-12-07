@@ -86,6 +86,24 @@ func (f *fakeSetups) Start(_ context.Context, clusterID uuid.UUID) (setup.Run, e
 	return setup.Run{ID: uuid.New(), ClusterID: clusterID, Status: setup.RunQueued, CreatedAt: time.Now()}, nil
 }
 
+func (f *fakeSetups) StartNode(_ context.Context, nodeID uuid.UUID) (setup.Run, error) {
+	if f.startErr != nil {
+		return setup.Run{}, f.startErr
+	}
+	return setup.Run{ID: uuid.New(), ClusterID: uuid.New(), NodeID: &nodeID, Status: setup.RunQueued, CreatedAt: time.Now()}, nil
+}
+
+func (f *fakeSetups) LatestNode(_ context.Context, nodeID uuid.UUID) (setup.Run, error) {
+	switch {
+	case f.latest != nil && f.latest.NodeID != nil && *f.latest.NodeID == nodeID:
+		return *f.latest, nil
+	case f.latest != nil && f.latest.ClusterID == nodeID:
+		// The test names a node that exists, but was never set up on its own, by its cluster's ID
+		return setup.Run{}, setup.ErrNoRun
+	}
+	return setup.Run{}, setup.ErrNodeNotFound
+}
+
 func (f *fakeSetups) Latest(_ context.Context, clusterID uuid.UUID) (setup.Run, error) {
 	if f.latest == nil || f.latest.ClusterID != clusterID {
 		return setup.Run{}, setup.ErrNoRun
@@ -142,6 +160,60 @@ func TestStartSetup(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil || run.ClusterID != clusterID || run.Status != SetupRunStatusQueued {
 			t.Errorf("run = %+v, %v", run, err)
 		}
+	}
+}
+
+func TestStartNodeSetup(t *testing.T) {
+	nodeID := uuid.New()
+	for _, tt := range []struct {
+		err        error
+		wantStatus int
+		wantTitle  string
+	}{
+		{nil, http.StatusAccepted, ""},
+		{setup.ErrNodeNotFound, http.StatusNotFound, "Node not found"},
+		{setup.ErrRunning, http.StatusConflict, "Already setting up"},
+		{setup.ErrChecking, http.StatusConflict, "Checking"},
+		{setup.ErrRollingBack, http.StatusConflict, "Rolling back"},
+		{setup.ErrClusterNotSetUp, http.StatusConflict, "Cluster not set up"},
+		{setup.ErrNodeSetUp, http.StatusConflict, "Already set up"},
+		{setup.ErrNotChecked, http.StatusConflict, "Not checked"},
+		{setup.ErrChecksFailed, http.StatusConflict, "Checks failed"},
+	} {
+		rec := do(t, handler(Stores{Setups: &fakeSetups{startErr: tt.err}}), http.MethodPost, "/api/v1/nodes/"+nodeID.String()+"/setups", "")
+		if rec.Code != tt.wantStatus {
+			t.Errorf("%v: status = %d, want %d", tt.err, rec.Code, tt.wantStatus)
+			continue
+		}
+		if tt.wantTitle != "" {
+			if p := decodeProblem(t, rec); p.Title != tt.wantTitle {
+				t.Errorf("%v: title = %q, want %q", tt.err, p.Title, tt.wantTitle)
+			}
+			continue
+		}
+		var run SetupRun
+		if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil || run.NodeID == nil || *run.NodeID != nodeID || run.Status != SetupRunStatusQueued {
+			t.Errorf("run = %+v, %v", run, err)
+		}
+	}
+}
+
+func TestGetLatestNodeSetup(t *testing.T) {
+	nodeID, unset := uuid.New(), uuid.New()
+	run := setup.Run{ID: uuid.New(), ClusterID: unset, NodeID: &nodeID, Status: setup.RunDone, CreatedAt: time.Now(),
+		Nodes: []setup.NodeStages{{NodeID: nodeID, Stages: []setup.Stage{{ID: setup.StageJoin, Title: "Join", Status: setup.StageDone}}}}}
+	h := handler(Stores{Setups: &fakeSetups{latest: &run}})
+	rec := do(t, h, http.MethodGet, "/api/v1/nodes/"+nodeID.String()+"/setups/latest", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"nodeId":"`+nodeID.String()+`"`) {
+		t.Errorf("status %d: %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v1/nodes/"+unset.String()+"/setups/latest", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Not set up" {
+		t.Errorf("node never set up on its own: %d %+v", rec.Code, p)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v1/nodes/"+uuid.NewString()+"/setups/latest", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Node not found" {
+		t.Errorf("unknown node: %d %+v", rec.Code, p)
 	}
 }
 

@@ -77,6 +77,8 @@ type fakeNode struct {
 	dns     []string
 	dnsTo   []string
 	dnsLate bool
+	// clusterNodes is how many nodes a control plane's API server lists, 1 unless a test says
+	clusterNodes int
 }
 
 // The join command a fake control plane prints for a token it creates
@@ -269,6 +271,21 @@ func (m *fakeNode) read(c string) remote.Output {
 		return failed
 	}
 	switch {
+	case strings.HasPrefix(c, "apt-cache madison "):
+		// What the repository offers once it's added: its version, then the two patches before it, newest first
+		name := strings.TrimPrefix(c, "apt-cache madison ")
+		p, found := m.repo[name]
+		if !found || p.needs == "" || m.files[p.needs] == "" {
+			return ok("")
+		}
+		upstream, revision, _ := strings.Cut(p.version, "-")
+		parts := strings.Split(upstream, ".")
+		patch, _ := strconv.Atoi(parts[2])
+		var out strings.Builder
+		for v := patch; v >= 0 && v > patch-3; v-- {
+			fmt.Fprintf(&out, "%10s | %s.%s.%d-%s | https://pkgs.k8s.io/core:/stable:/v1.37/deb  Packages\n", name, parts[0], parts[1], v, revision)
+		}
+		return ok(out.String())
 	case strings.HasPrefix(c, "dpkg-query -W"):
 		var out strings.Builder
 		for _, name := range slices.Sorted(maps.Keys(m.installed)) {
@@ -425,6 +442,12 @@ func (m *fakeNode) read(c string) remote.Output {
 		switch path := unquote(strings.TrimPrefix(c, kubectl+" get --raw ")); path {
 		case "/readyz":
 			return ok("ok")
+		case "/version", "/version 2>&1":
+			// The API server runs the release its kubeadm set it up at
+			release, _, _ := strings.Cut(m.installed["kubeadm"], "-")
+			return ok(`{"major":"1","minor":"37","gitVersion":"v` + release + `","platform":"linux/amd64"}`)
+		case "/api/v1/nodes":
+			return ok(`{"kind":"NodeList","items":[` + strings.Repeat(`{},`, max(m.clusterNodes, 1)-1) + `{}]}`)
 		case "/api/v1/namespaces/kube-system/pods?labelSelector=tier%3Dcontrol-plane":
 			r := ready(&m.notReady)
 			var pods []string

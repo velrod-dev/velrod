@@ -68,6 +68,8 @@ type stageRun struct {
 	node         nodes.Node
 	runID        uuid.UUID
 	controlPlane *controlPlane
+	// joining is a node's own run, as it joins a cluster that's set up: it gets the Kubernetes the API server runs
+	joining bool
 }
 
 // NewWorker returns a Worker that records runs in store.
@@ -78,7 +80,15 @@ func NewWorker(store *Store, clusters ClusterGetter, keys SignerSource) *Worker 
 func runStage(ctx context.Context, r stageRun, stage string) ([]Change, error) {
 	switch stage {
 	case StagePackages:
-		return installPackages(ctx, r.conn, r.cluster, r.runID)
+		release := ""
+		if r.joining {
+			var err error
+			if release, err = r.controlPlane.serverVersion(ctx); err != nil {
+				return nil, err
+			}
+			r.conn.log(runlog.Info, fmt.Sprintf("The API server runs Kubernetes %s, so the node gets exactly that: the kubelet must not be newer than the API server.", release))
+		}
+		return installPackages(ctx, r.conn, r.cluster, r.runID, release)
 	case StageControlPlane:
 		return createControlPlane(ctx, r.conn, r.cluster, r.node, r.runID)
 	case StagePodNetwork:
@@ -108,7 +118,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) (err error) {
 }
 
 func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
-	clusterID, err := w.store.begin(ctx, job.Args.RunID)
+	clusterID, nodeID, err := w.store.begin(ctx, job.Args.RunID)
 	if errors.Is(err, errRunGone) {
 		return nil
 	}
@@ -174,7 +184,8 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 				// Even when it hits a bug, so the workers waiting for it go on
 				defer func() { cp.done(ok && err == nil) }()
 			}
-			ok, err = w.setUpNode(ctx, job.Args.RunID, c, n, signer, known[n.ID], left[n.ID], cp, log)
+			ok, err = w.setUpNode(ctx, stageRun{cluster: c, node: n, runID: job.Args.RunID, controlPlane: cp, joining: nodeID != nil},
+				signer, known[n.ID], left[n.ID], log)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -194,6 +205,15 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 			inCluster++
 		}
 	}
+	if nodeID != nil {
+		// A node joining on its own counts the nodes the API server has, which other nodes' runs may be adding to
+		inCluster = 0
+		if len(joined) > 0 {
+			if inCluster, err = cp.nodeCount(ctx); err != nil {
+				log(first.ID, runlog.Warning, "Velrod couldn't count the cluster's nodes, so CoreDNS keeps running where it is: "+sentence(err))
+			}
+		}
+	}
 	cp.finish(ctx, inCluster)
 	// Stopped part way, by a shutdown, the database or a bug on a node: try again from where it stopped
 	if err := firstErr(ctx.Err(), storeErr, bug); err != nil {
@@ -205,6 +225,8 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 		// Nodes keep the order the cluster lists them in, whichever failed first
 		failure = fmt.Sprintf("Setup failed on %s.", joinAnd(inOrder(c, failed)))
 		log(uuid.Nil, runlog.Error, failure)
+	} else if nodeID != nil {
+		log(uuid.Nil, runlog.Success, fmt.Sprintf("Finished: %s has joined %s.", joinAnd(names), c.Name))
 	} else {
 		log(uuid.Nil, runlog.Success, "Finished: every node is ready.")
 	}
@@ -215,10 +237,10 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 	return nil
 }
 
-// setUpNode takes the node through its stages, in order, until one fails. It reports whether they all succeeded, and
+// setUpNode takes r's node through its stages, in order, until one fails. It reports whether they all succeeded, and
 // an error only when it couldn't record how they went.
-func (w *Worker) setUpNode(ctx context.Context, runID uuid.UUID, c clusters.Cluster, n nodes.Node, signer ssh.Signer, known ssh.PublicKey,
-	left []string, cp *controlPlane, log runlog.Logger) (bool, error) {
+func (w *Worker) setUpNode(ctx context.Context, r stageRun, signer ssh.Signer, known ssh.PublicKey, left []string, log runlog.Logger) (bool, error) {
+	runID, n, cp := r.runID, r.node, r.controlPlane
 	nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
 	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
 
@@ -234,6 +256,7 @@ func (w *Worker) setUpNode(ctx context.Context, runID uuid.UUID, c clusters.Clus
 		return false, w.store.finishStage(ctx, runID, n.ID, left[0], nil, message)
 	}
 	defer conn.close()
+	r.conn = conn
 
 	for _, stage := range left {
 		title := stageTitles[stage]
@@ -254,7 +277,7 @@ func (w *Worker) setUpNode(ctx context.Context, runID uuid.UUID, c clusters.Clus
 		}
 		nodeLog(runlog.Info, title+": starting.")
 		stageCtx, cancel := context.WithTimeout(ctx, stageTimeout)
-		changes, err := w.stage(stageCtx, stageRun{conn: conn, cluster: c, node: n, runID: runID, controlPlane: cp}, stage)
+		changes, err := w.stage(stageCtx, r, stage)
 		cancel()
 		for _, change := range changes {
 			nodeLog(runlog.Info, change.Summary())
@@ -331,7 +354,8 @@ func sentence(err error) string {
 		return s
 	}
 	s = strings.ToUpper(s[:1]) + s[1:]
-	if !strings.HasSuffix(s, ".") {
+	// kubectl's own sentences can end in a question mark
+	if !strings.ContainsAny(s[len(s)-1:], ".?!") {
 		s += "."
 	}
 	return s

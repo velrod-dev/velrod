@@ -218,6 +218,52 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/nodes/{nodeId}/setups:
+    parameters:
+      - $ref: '#/components/parameters/NodeID'
+    post:
+      operationId: startNodeSetup
+      tags: [setups]
+      summary: Set up a node joining a cluster that's set up
+      description: >-
+        Queues a setup of one worker added to a cluster that's set up already: its container
+        runtime and its Kubernetes packages, at exactly the release the API server runs, since
+        the kubelet must not be newer than it, then kubeadm join through the control plane. It
+        needs a clean check of the node's own first: the latest must be finished, cover the
+        node, have found no failures, and not have been rolled back since. After a setup of the
+        node that failed, the new one carries on from where it stopped. Workers of the same
+        cluster are set up side by side; nothing of the whole cluster's, or of the node's, may
+        wait or run. Follow the log with streamSetupLogs.
+      responses:
+        '202':
+          description: The setup is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetupRun'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/nodes/{nodeId}/setups/latest:
+    parameters:
+      - $ref: '#/components/parameters/NodeID'
+    get:
+      operationId: getLatestNodeSetup
+      tags: [setups]
+      summary: Get the latest setup of a node joining a cluster
+      description: The most recent setup of the node's own, with its stages.
+      responses:
+        '200':
+          description: The setup.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetupRun'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/v1/nodes/{nodeId}/prechecks/rollback:
     parameters:
       - $ref: '#/components/parameters/NodeID'
@@ -1197,6 +1243,12 @@ components:
         clusterId:
           type: string
           format: uuid
+        nodeId:
+          type: string
+          format: uuid
+          description: >-
+            The node a setup sets up on its own, as it joins a cluster that's set up; missing for
+            a setup of the whole cluster.
         status:
           $ref: '#/components/schemas/SetupRunStatus'
         error:

@@ -64,7 +64,7 @@ func snap(m *fakeNode) snapshot {
 func setUpOn(t *testing.T, m *fakeNode, runtime clusters.Runtime, runID string) []Change {
 	t.Helper()
 	n := &node{s: m, sudo: true, log: func(runlog.Level, string) {}}
-	changes, err := installPackages(t.Context(), n, clusters.Cluster{ContainerRuntime: runtime, KubernetesVersion: "1.37"}, uuid.MustParse(runID))
+	changes, err := installPackages(t.Context(), n, clusters.Cluster{ContainerRuntime: runtime, KubernetesVersion: "1.37"}, uuid.MustParse(runID), "")
 	if err != nil {
 		t.Fatalf("setup: %v", err)
 	}

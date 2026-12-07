@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -79,12 +80,8 @@ func (cp *controlPlane) command(ctx context.Context) (joinCommand, error) {
 	if cp.join != nil {
 		return *cp.join, nil
 	}
-	if cp.conn == nil {
-		conn, err := cp.connect(ctx)
-		if err != nil {
-			return joinCommand{}, fmt.Errorf("couldn't log in to %s for a join token: %w", cp.node.Name, err)
-		}
-		cp.conn = conn
+	if err := cp.login(ctx); err != nil {
+		return joinCommand{}, fmt.Errorf("couldn't log in to %s for a join token: %w", cp.node.Name, err)
 	}
 	out, ok, err := cp.conn.read(ctx, "kubeadm token create --ttl "+joinTokenTTL+" --description 'Velrod joins the workers with it' --print-join-command")
 	if err != nil {
@@ -97,6 +94,65 @@ func (cp *controlPlane) command(ctx context.Context) (joinCommand, error) {
 	cp.conn.log(runlog.Info, fmt.Sprintf("Created a join token for the workers, which lasts %s at most: Velrod deletes it once they've joined.", joinTokenTTL))
 	cp.join = &join
 	return join, nil
+}
+
+// login logs in to the control plane the first time it's needed, and keeps the login for the run; the caller holds mu.
+func (cp *controlPlane) login(ctx context.Context) error {
+	if cp.conn != nil {
+		return nil
+	}
+	conn, err := cp.connect(ctx)
+	if err != nil {
+		return err
+	}
+	cp.conn = conn
+	return nil
+}
+
+// releaseVersionRe matches a Kubernetes release as the API server reports it, like v1.37.3
+var releaseVersionRe = regexp.MustCompile(`^v(\d+\.\d+\.\d+)$`)
+
+// serverVersion is the version the API server runs, like 1.37.3, which a node joining on its own installs Kubernetes
+// at, since the kubelet must not be newer than the API server (kubernetes.io/releases/version-skew-policy, checked
+// 2026-12-08).
+func (cp *controlPlane) serverVersion(ctx context.Context) (string, error) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	if err := cp.login(ctx); err != nil {
+		return "", fmt.Errorf("couldn't log in to %s for the API server's version: %w", cp.node.Name, err)
+	}
+	// With what kubectl says when it fails, which is on its last line
+	out, ok, err := cp.conn.read(ctx, kubectl+" get --raw /version 2>&1")
+	if err != nil {
+		return "", err
+	}
+	var v struct {
+		GitVersion string `json:"gitVersion"`
+	}
+	if !ok || json.Unmarshal([]byte(out), &v) != nil || !releaseVersionRe.MatchString(v.GitVersion) {
+		return "", fmt.Errorf("couldn't read the API server's version on %s: %s", cp.node.Name, lastLine(out))
+	}
+	return strings.TrimPrefix(v.GitVersion, "v"), nil
+}
+
+// nodeCount is how many nodes the API server has.
+func (cp *controlPlane) nodeCount(ctx context.Context) (int, error) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	if err := cp.login(ctx); err != nil {
+		return 0, err
+	}
+	out, ok, err := cp.conn.read(ctx, kubectl+" get --raw /api/v1/nodes")
+	if err != nil {
+		return 0, err
+	}
+	var list struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if !ok || json.Unmarshal([]byte(out), &list) != nil {
+		return 0, fmt.Errorf("couldn't read the cluster's nodes on %s", cp.node.Name)
+	}
+	return len(list.Items), nil
 }
 
 // parseJoinCommand reads what kubeadm token create --print-join-command prints, as

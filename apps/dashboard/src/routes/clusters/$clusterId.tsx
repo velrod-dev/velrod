@@ -29,7 +29,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useRunLog, type LogConnection, type RunStatus } from '@/hooks/use-run-log'
 import { useSearchWriter } from '@/hooks/use-search-writer'
-import { cniLabels, nodeSummary, plural, runtimeLabels } from '@/lib/clusters'
+import { clusterSummary, cniLabels, nodeSummary, plural, runtimeLabels } from '@/lib/clusters'
 import { isSearchValue, searchValue, type SearchValue } from '@/lib/form-search'
 import { duration, finishedFormat, nameList } from '@/lib/format'
 import { downloadText, formatOffset, logsAsText, matchesFilter, type LogRow } from '@/lib/logs'
@@ -135,16 +135,13 @@ function Settings({ cluster }: { cluster: Cluster }) {
     },
     { term: 'kubectl', value: kubectlUsers(cluster) },
   ]
-  const summary = [
-    `Kubernetes ${cluster.kubernetesVersion}`,
-    runtimeLabels[cluster.containerRuntime],
-    cniLabels[cluster.cni],
-    nodeSummary(cluster.nodes),
-  ].join(' · ')
   // Closed to one line, so the log keeps the room
   return (
     <div className="shrink-0 border-b">
-      <Fold label="Settings" summary={<span className="min-w-0 truncate text-muted-foreground">{summary}</span>}>
+      <Fold
+        label="Settings"
+        summary={<span className="min-w-0 truncate text-muted-foreground">{clusterSummary(cluster)}</span>}
+      >
         <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 pt-1 text-sm">
           {rows.map(({ term, value }) => (
             <div key={term} className="flex min-w-0 flex-col gap-0.5">

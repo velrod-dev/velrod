@@ -1,7 +1,12 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
-import { PlusIcon, ServerIcon } from 'lucide-react'
+import { LoaderCircleIcon, PlusIcon, ServerIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { getListNodesSuspenseQueryOptions, useListNodesSuspense, type Node, type NodeRole } from '@/api/api.gen'
+import {
+  getListClustersSuspenseQueryOptions,
+  useListClustersSuspense,
+  type Cluster,
+  type NodeRole,
+} from '@/api/api.gen'
 import {
   DataTable,
   DataTableBody,
@@ -21,6 +26,7 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { TableHead, TableRow } from '@/components/ui/table'
+import { clusterSummary } from '@/lib/clusters'
 
 export const Route = createFileRoute('/nodes/')({
   staticData: { title: 'Nodes' },
@@ -29,8 +35,9 @@ export const Route = createFileRoute('/nodes/')({
   validateSearch: (search: Record<string, unknown>): { added?: string } => ({
     added: typeof search.added === 'string' ? search.added : undefined,
   }),
+  // The clusters come with their nodes, and with what each runs, which heads its group
   loader: ({ context }) =>
-    context.queryClient.query({ ...getListNodesSuspenseQueryOptions(), staleTime: 'static' }),
+    context.queryClient.query({ ...getListClustersSuspenseQueryOptions(), staleTime: 'static' }),
   errorComponent: ({ error }) => <LoadError title="Couldn't load the nodes." error={error} />,
   component: NodesPage,
 })
@@ -39,9 +46,18 @@ const roleLabels: Record<NodeRole, string> = { 'control-plane': 'Control plane',
 
 const addedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
+// How often the list asks again while a cluster is being deleted, as the clusters page does
+const deletingPoll = 3000
+
 function NodesPage() {
-  const { data: nodes } = useListNodesSuspense({ query: { select: (res) => res.data.items } })
-  return nodes.length === 0 ? <EmptyNodes /> : <NodeList nodes={nodes} />
+  const { data: clusters } = useListClustersSuspense({
+    query: {
+      select: (res) => res.data.items,
+      refetchInterval: (query) => (query.state.data?.data.items.some((c) => c.deleting) ? deletingPoll : false),
+    },
+  })
+  // Every cluster has a control plane, so no clusters means no nodes
+  return clusters.length === 0 ? <EmptyNodes /> : <NodeGroups clusters={clusters} />
 }
 
 // A live region that appears with text already in it isn't announced reliably, so it fills in after mounting. The
@@ -61,7 +77,6 @@ function AddedStatus() {
   return <p ref={ref} role="status" className="text-sm empty:sr-only" />
 }
 
-// Every cluster has a control plane, so no nodes means no clusters: getting one comes first, on the clusters page
 function EmptyNodes() {
   return (
     <Empty className="border border-dashed">
@@ -87,7 +102,8 @@ function EmptyNodes() {
   )
 }
 
-function NodeList({ nodes }: { nodes: Node[] }) {
+// One group per cluster, oldest first, as the API lists them
+function NodeGroups({ clusters }: { clusters: Cluster[] }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-4">
@@ -97,24 +113,67 @@ function NodeList({ nodes }: { nodes: Node[] }) {
           Add node
         </Link>
       </div>
+      <div className="flex flex-col gap-8">
+        {clusters.map((cluster) => (
+          <ClusterNodes key={cluster.id} cluster={cluster} />
+        ))}
+      </div>
+    </div>
+  )
+}
 
-      <DataTable caption="Nodes">
+// A cluster's nodes, control planes first, under its name and what it runs
+function ClusterNodes({ cluster }: { cluster: Cluster }) {
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <h2 className="text-sm font-medium">
+            <Link
+              to="/clusters/$clusterId"
+              params={{ clusterId: cluster.id }}
+              className="rounded-sm underline-offset-4 outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              {cluster.name}
+            </Link>
+            {cluster.deleting ? (
+              <span className="ms-2 inline-flex items-center gap-1 text-xs font-normal text-muted-foreground">
+                <LoaderCircleIcon aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+                Deleting
+              </span>
+            ) : null}
+          </h2>
+          <p className="text-sm text-muted-foreground">{clusterSummary(cluster)}</p>
+        </div>
+        {/* The cluster is chosen already, so the form opens on the node's own step */}
+        {cluster.deleting ? null : (
+          <Link
+            to="/nodes/new"
+            search={{ clusterId: cluster.id, step: 'node' }}
+            className={buttonVariants({ variant: 'outline', size: 'sm', className: 'ms-auto' })}
+          >
+            <PlusIcon aria-hidden="true" />
+            Add node<span className="sr-only"> to {cluster.name}</span>
+          </Link>
+        )}
+      </div>
+
+      {/* Set widths, so the columns line up from one cluster's table to the next */}
+      <DataTable caption={`Nodes of ${cluster.name}`}>
         <DataTableHeader>
           <TableRow>
-            <TableHead scope="col" className="px-4">Name</TableHead>
-            <TableHead scope="col">Cluster</TableHead>
-            <TableHead scope="col">Role</TableHead>
-            <TableHead scope="col">Address</TableHead>
-            <TableHead scope="col">SSH port</TableHead>
-            <TableHead scope="col">SSH user</TableHead>
+            <TableHead scope="col" className="w-[22%] px-4">Name</TableHead>
+            <TableHead scope="col" className="w-[15%]">Role</TableHead>
+            <TableHead scope="col" className="w-[17%]">Address</TableHead>
+            <TableHead scope="col" className="w-[11%]">SSH port</TableHead>
+            <TableHead scope="col" className="w-[12%]">SSH user</TableHead>
             <TableHead scope="col" className="px-4">Added</TableHead>
           </TableRow>
         </DataTableHeader>
         <DataTableBody>
-          {nodes.map((node) => (
+          {cluster.nodes.map((node) => (
             <DataTableRow key={node.id}>
               <DataTableRowHeader>{node.name}</DataTableRowHeader>
-              <DataTableCell label="Cluster">{node.clusterName}</DataTableCell>
               <DataTableCell label="Role">{roleLabels[node.role]}</DataTableCell>
               <DataTableCell label="Address">
                 <span className="font-mono">{node.address}</span>
@@ -132,6 +191,6 @@ function NodeList({ nodes }: { nodes: Node[] }) {
           ))}
         </DataTableBody>
       </DataTable>
-    </div>
+    </section>
   )
 }

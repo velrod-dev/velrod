@@ -14,6 +14,15 @@ export function nodeSummary(nodes: Cluster['nodes']) {
   return workers === 0 ? summary : `${summary}, ${plural(workers, 'worker', 'workers')}`
 }
 
+// "Kubernetes 1.37 · containerd · Flannel · 1 control plane, 2 workers"
+export const clusterSummary = (cluster: Cluster) =>
+  [
+    `Kubernetes ${cluster.kubernetesVersion}`,
+    runtimeLabels[cluster.containerRuntime],
+    cniLabels[cluster.cni],
+    nodeSummary(cluster.nodes),
+  ].join(' · ')
+
 // The first worker-N name no node uses yet, counting on from the workers there are
 export function nextWorkerName(takenNames: Iterable<string>, workerCount: number) {
   const taken = new Set(takenNames)

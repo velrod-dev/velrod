@@ -271,7 +271,11 @@ function useClusterDefaults(cluster: Cluster | undefined) {
     const next = nodeDefaults(cluster)
     for (const key of ['name', 'sshPort'] as const) {
       const input = document.getElementById(`node-${key}`)
-      if (input instanceof HTMLInputElement && input.value === applied.current[key]) input.value = next[key]
+      if (input instanceof HTMLInputElement && input.value === applied.current[key]) {
+        input.value = next[key]
+        // Restoring from the URL checked it while empty, leaving a message that no longer applies
+        input.setCustomValidity('')
+      }
     }
     applied.current = next
   }, [cluster])

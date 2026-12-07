@@ -29,10 +29,12 @@ type Node struct {
 	ClusterID   uuid.UUID
 	ClusterName string
 	Role        Role
-	Name        string
-	Address     string
-	SSHPort     int
-	SSHUser     string
+	// Status is where the node is, from the latest checks, setup and rollbacks that cover it
+	Status  Status
+	Name    string
+	Address string
+	SSHPort int
+	SSHUser string
 	// InternalIP is the node's IP inside the cluster; when zero, kubeadm uses its default route's
 	InternalIP netip.Addr
 	CreatedAt  time.Time

@@ -117,6 +117,45 @@ func (e NodeRole) Valid() bool {
 	}
 }
 
+// Defines values for NodeStatus.
+const (
+	NodeStatusChecked        NodeStatus = "checked"
+	NodeStatusChecking       NodeStatus = "checking"
+	NodeStatusChecksFailed   NodeStatus = "checks-failed"
+	NodeStatusNotChecked     NodeStatus = "not-checked"
+	NodeStatusRollbackFailed NodeStatus = "rollback-failed"
+	NodeStatusRollingBack    NodeStatus = "rolling-back"
+	NodeStatusSetUp          NodeStatus = "set-up"
+	NodeStatusSettingUp      NodeStatus = "setting-up"
+	NodeStatusSetupFailed    NodeStatus = "setup-failed"
+)
+
+// Valid indicates whether the value is a known member of the NodeStatus enum.
+func (e NodeStatus) Valid() bool {
+	switch e {
+	case NodeStatusChecked:
+		return true
+	case NodeStatusChecking:
+		return true
+	case NodeStatusChecksFailed:
+		return true
+	case NodeStatusNotChecked:
+		return true
+	case NodeStatusRollbackFailed:
+		return true
+	case NodeStatusRollingBack:
+		return true
+	case NodeStatusSetUp:
+		return true
+	case NodeStatusSettingUp:
+		return true
+	case NodeStatusSetupFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PrecheckRunStatus.
 const (
 	PrecheckRunStatusDone    PrecheckRunStatus = "done"
@@ -490,6 +529,9 @@ type Node struct {
 	Role    NodeRole `json:"role"`
 	SSHPort int      `json:"sshPort"`
 	SSHUser string   `json:"sshUser"`
+
+	// Status Where a node is, from the latest of the checks, setup and rollbacks that cover it: not checked yet, being checked, checked with a failure to fix (or the checks couldn't run), checked without one, being set up, set up, failed in setup, being rolled back, or left part way by a rollback that failed.
+	Status NodeStatus `json:"status"`
 }
 
 // NodeAddress The host name or IP address Velrod connects to over SSH.
@@ -509,6 +551,9 @@ type NodeName = string
 
 // NodeRole A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
 type NodeRole string
+
+// NodeStatus Where a node is, from the latest of the checks, setup and rollbacks that cover it: not checked yet, being checked, checked with a failure to fix (or the checks couldn't run), checked without one, being set up, set up, failed in setup, being rolled back, or left part way by a rollback that failed.
+type NodeStatus string
 
 // PrecheckFix What Velrod can run on the node, as root, to resolve a warning or failure, once a person allows it. Results that are up to a person to fix have none.
 type PrecheckFix struct {

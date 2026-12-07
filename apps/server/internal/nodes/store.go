@@ -43,12 +43,16 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-// The nodes table joined with clusters (as c), for each node's cluster name
-const nodeColumns = "n.id, n.cluster_id, c.name, n.role, n.name, n.address, n.ssh_port, n.ssh_user, n.internal_ip, n.created_at"
+// The nodes table joined with clusters (as c), for each node's cluster name, and with progressJoins, for its status
+const nodeColumns = "n.id, n.cluster_id, c.name, n.role, n.name, n.address, n.ssh_port, n.ssh_user, n.internal_ip, n.created_at, " + progressColumns
 
 func scanNode(row pgx.CollectableRow) (Node, error) {
 	var n Node
-	err := row.Scan(&n.ID, &n.ClusterID, &n.ClusterName, &n.Role, &n.Name, &n.Address, &n.SSHPort, &n.SSHUser, &n.InternalIP, &n.CreatedAt)
+	var p progress
+	err := row.Scan(&n.ID, &n.ClusterID, &n.ClusterName, &n.Role, &n.Name, &n.Address, &n.SSHPort, &n.SSHUser, &n.InternalIP, &n.CreatedAt,
+		&p.rollback, &p.rollbackStep, &p.rollbackAfterSetup, &p.rollbackAfterCheck,
+		&p.setup, &p.stages, &p.stagesDone, &p.stagesFailed, &p.check, &p.results, &p.resultsFailed)
+	n.Status = p.status()
 	return n, err
 }
 
@@ -103,7 +107,7 @@ func Insert(ctx context.Context, q Querier, n New) (Node, error) {
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			RETURNING *
 		)
-		SELECT `+nodeColumns+` FROM n JOIN clusters c ON c.id = n.cluster_id`,
+		SELECT `+nodeColumns+` FROM n JOIN clusters c ON c.id = n.cluster_id`+progressJoins,
 		n.ClusterID, n.Role, n.Name, n.Address, n.SSHPort, n.SSHUser, n.internalIP())
 	node, err := pgx.CollectExactlyOneRow(rows, scanNode)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
@@ -121,14 +125,14 @@ func Insert(ctx context.Context, q Querier, n New) (Node, error) {
 
 // List returns every node, grouped by cluster (oldest cluster first), control planes before workers.
 func (s *Store) List(ctx context.Context) ([]Node, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT `+nodeColumns+` FROM nodes n JOIN clusters c ON c.id = n.cluster_id
+	rows, _ := s.pool.Query(ctx, `SELECT `+nodeColumns+` FROM nodes n JOIN clusters c ON c.id = n.cluster_id`+progressJoins+`
 		ORDER BY c.created_at, c.id, n.role = 'worker', n.created_at, n.id`)
 	return pgx.CollectRows(rows, scanNode)
 }
 
 // InCluster returns the nodes of one cluster, control planes first, each role in the order added.
 func (s *Store) InCluster(ctx context.Context, clusterID uuid.UUID) ([]Node, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT `+nodeColumns+` FROM nodes n JOIN clusters c ON c.id = n.cluster_id
+	rows, _ := s.pool.Query(ctx, `SELECT `+nodeColumns+` FROM nodes n JOIN clusters c ON c.id = n.cluster_id`+progressJoins+`
 		WHERE n.cluster_id = $1 ORDER BY n.role = 'worker', n.created_at, n.id`, clusterID)
 	return pgx.CollectRows(rows, scanNode)
 }

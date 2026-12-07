@@ -374,6 +374,7 @@ func toAPINode(n nodes.Node) Node {
 		ClusterID:   n.ClusterID,
 		ClusterName: n.ClusterName,
 		Role:        NodeRole(n.Role),
+		Status:      NodeStatus(n.Status),
 		Name:        n.Name,
 		Address:     n.Address,
 		SSHPort:     n.SSHPort,

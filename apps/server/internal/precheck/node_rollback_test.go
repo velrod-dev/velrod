@@ -231,3 +231,73 @@ func TestNodeRollbackOfTheChecksWaits(t *testing.T) {
 		t.Errorf("the whole cluster's while w3's runs: err = %v, want ErrActive", err)
 	}
 }
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestRemovingAWorkerUndoesTheFixesOnIt(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod")
+	cp, worker := c.Nodes[0], c.Nodes[1]
+	fix := func(node uuid.UUID, check, undo string) RunFix {
+		return RunFix{NodeID: node, Check: check, Title: check, Ran: true, Fix: Fix{Commands: []string{"do " + check}, Undo: []string{undo}}}
+	}
+	// The cluster's own checks fixed both nodes
+	if _, err := pool.Exec(ctx, `INSERT INTO precheck_runs (cluster_id, status, fixes) VALUES ($1, 'done', $2)`, c.ID,
+		[]RunFix{fix(cp.ID, "clock", "timedatectl set-ntp false"), fix(worker.ID, "swap", "swapon -a")}); err != nil {
+		t.Fatal(err)
+	}
+	// A worker set up with its cluster has the fixes its cluster's checks ran on it
+	applied, err := store.AppliedNodeFixes(ctx, worker.ID)
+	if err != nil || len(applied) != 1 || applied[0].Check != "swap" {
+		t.Errorf("AppliedNodeFixes(worker-1) = %+v, %v", applied, err)
+	}
+
+	var undone []RunFix
+	rw := NewRollbackWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return newSigner(t), nil }))
+	rw.undo = func(_ context.Context, _ ssh.Signer, _ clusters.Cluster, _ map[uuid.UUID]ssh.PublicKey, undo []RunFix, _ Logger) Applied {
+		undone = append(undone, undo...)
+		done := make([]int, len(undo))
+		for i := range undo {
+			done[i] = i
+		}
+		return Applied{Ran: done, Done: done}
+	}
+	next := workWith(t, pool, func(workers *river.Workers) { river.AddWorker(workers, rw) })
+
+	// The last step of removing it, as deletion and the rollback of its setup queue it
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := rollback.Insert(ctx, tx, c.ID, &worker.ID, rollback.StepChecks, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inserter.InsertTx(ctx, tx, RollbackArgs{RollbackID: r.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("rollback ended as %s", kind)
+	}
+	if len(undone) != 1 || undone[0].NodeID != worker.ID || undone[0].Fix.Commands[0] != "swapon -a" {
+		t.Errorf("undid %+v; want worker-1's swap alone", undone)
+	}
+	if _, err := nodes.NewStore(pool).Get(ctx, worker.ID); !errors.Is(err, nodes.ErrNotFound) {
+		t.Errorf("worker-1 is still in Velrod: %v", err)
+	}
+	// The control plane's fix stays, with the cluster's checks
+	if left, err := store.AppliedFixes(ctx, c.ID); err != nil || len(left) != 1 || left[0].NodeID != cp.ID {
+		t.Errorf("fixes left = %+v, %v; want the control plane's", left, err)
+	}
+	if _, err := store.Latest(ctx, c.ID); err != nil {
+		t.Errorf("the cluster's checks went: %v", err)
+	}
+}

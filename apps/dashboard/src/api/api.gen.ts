@@ -518,6 +518,11 @@ export type BadRequestResponse = Problem;
  */
 export type ConflictResponse = Problem;
 
+export type DeleteNodeParams = {
+  /** Whether to take the node out of the cluster, undoing what Velrod changed on it, before removing it. */
+  rollBack?: boolean;
+};
+
 export type DeleteClusterParams = {
   /** Whether to undo what Velrod changed on the nodes before deleting the cluster. */
   rollBack?: boolean;
@@ -1740,6 +1745,120 @@ export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, 
 
 
 
+
+export type deleteNodeResponse202 = {
+  data: Rollback
+  status: 202
+}
+
+export type deleteNodeResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteNodeResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type deleteNodeResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type deleteNodeResponseSuccess = (deleteNodeResponse202 | deleteNodeResponse204) & {
+  headers: Headers;
+};
+export type deleteNodeResponseError = (deleteNodeResponse404 | deleteNodeResponse409) & {
+  headers: Headers;
+};
+
+export type deleteNodeResponse = (deleteNodeResponseSuccess | deleteNodeResponseError)
+
+export const getDeleteNodeUrl = (nodeId: string,
+    params?: DeleteNodeParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/nodes/${nodeId}?${stringifiedParams}` : `/api/v1/nodes/${nodeId}`
+}
+
+/**
+ * Removes a worker from its cluster in Velrod, with its checks and setups, and changes nothing on the server. With rollBack, it first takes the node out of the cluster and undoes what Velrod changed on it: it queues a rollback of the node's setup, its own or its share of the cluster's, which drains it from the control plane, undoes every change setup made on it and deletes its Node, then queues one of its checks, undoing the fixes they ran on it, and that one removes the node as it finishes. Follow them with getLatestNodeRollback; the node shows as rolling back meanwhile. If a rollback fails, the node stays, and removing it again carries on from where it stopped. The control plane goes only with its cluster. Other nodes go on beside it; it needs nothing waiting or running on the node or its whole cluster.
+ * @summary Remove a worker from its cluster
+ */
+export const deleteNode = async (nodeId: string,
+    params?: DeleteNodeParams, options?: Parameters<typeof apiFetch>[1]): Promise<deleteNodeResponse> => {
+
+  return apiFetch<deleteNodeResponse>(getDeleteNodeUrl(nodeId,params),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteNodeMutationKey = () => ['deleteNode'] as const;
+
+export const getDeleteNodeMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteNode>>, TError,DeleteNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteNode>>, TError,DeleteNodeMutationVariables, TContext> => {
+
+const mutationKey = getDeleteNodeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteNode>>, DeleteNodeMutationVariables> = (props) => {
+          const {nodeId,params} = props ?? {};
+
+          return  deleteNode(nodeId,params,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteNodeMutationResult = NonNullable<Awaited<ReturnType<typeof deleteNode>>>
+
+    export type DeleteNodeMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type DeleteNodeMutationVariables = {nodeId: string;params?: DeleteNodeParams}
+
+    /**
+ * Removes a worker from its cluster in Velrod, with its checks and setups, and changes nothing on the server. With rollBack, it first takes the node out of the cluster and undoes what Velrod changed on it: it queues a rollback of the node's setup, its own or its share of the cluster's, which drains it from the control plane, undoes every change setup made on it and deletes its Node, then queues one of its checks, undoing the fixes they ran on it, and that one removes the node as it finishes. Follow them with getLatestNodeRollback; the node shows as rolling back meanwhile. If a rollback fails, the node stays, and removing it again carries on from where it stopped. The control plane goes only with its cluster. Other nodes go on beside it; it needs nothing waiting or running on the node or its whole cluster.
+ * @summary Remove a worker from its cluster
+ */
+export const useDeleteNode = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteNode>>, TError,DeleteNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteNode>>,
+        TError,
+        DeleteNodeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeleteNodeMutationOptions(options), queryClient);
+    }
 
 export type startNodePrecheckResponse202 = {
   data: PrecheckRun

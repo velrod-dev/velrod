@@ -130,3 +130,135 @@ func TestDelete(t *testing.T) {
 		}
 	})
 }
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestDeleteNode(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	ns := nodes.NewStore(pool)
+	worker := func(t *testing.T, c clusters.Cluster, name string) uuid.UUID {
+		t.Helper()
+		n, err := ns.AddWorker(ctx, nodes.New{ClusterID: c.ID, Name: name, Address: c.Name + "-" + name + ".example.com", SSHPort: 22, SSHUser: "root"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n.ID
+	}
+	exec := func(t *testing.T, sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// setUp records a done setup of the whole cluster that took each node given through a stage
+	setUp := func(t *testing.T, c clusters.Cluster, ids ...uuid.UUID) {
+		t.Helper()
+		var run uuid.UUID
+		if err := pool.QueryRow(ctx, `INSERT INTO setup_runs (cluster_id, status) VALUES ($1, 'done') RETURNING id`, c.ID).Scan(&run); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range ids {
+			exec(t, `INSERT INTO setup_stages (run_id, node_id, stage, position, status) VALUES ($1, $2, 'packages', 0, 'done')`, run, id)
+		}
+	}
+	gone := func(t *testing.T, id uuid.UUID) {
+		t.Helper()
+		if _, err := ns.Get(ctx, id); err != nodes.ErrNotFound {
+			t.Errorf("the node is still there: %v", err)
+		}
+	}
+
+	if _, err := store.DeleteNode(ctx, uuid.New(), true); err != ErrNodeNotFound {
+		t.Errorf("an unknown node: err = %v", err)
+	}
+	c := createCluster(t, pool, "prod")
+	if _, err := store.DeleteNode(ctx, c.Nodes[0].ID, false); err != ErrControlPlane {
+		t.Errorf("the control plane: err = %v, want ErrControlPlane", err)
+	}
+
+	t.Run("from Velrod only", func(t *testing.T) {
+		c := createCluster(t, pool, "forget")
+		w := worker(t, c, "w1")
+		run(t, pool, "precheck_runs", c.ID, "done")
+		setUp(t, c, c.Nodes[0].ID, w)
+		if r, err := store.DeleteNode(ctx, w, false); r != nil || err != nil {
+			t.Fatalf("DeleteNode = %+v, %v", r, err)
+		}
+		gone(t, w)
+		// The cluster stays set up, with its control plane
+		if got, err := clusters.NewStore(pool).Get(ctx, c.ID); err != nil || !got.SetUp || len(got.Nodes) != 1 {
+			t.Errorf("the cluster = %+v, %v", got, err)
+		}
+	})
+
+	t.Run("rolling its setup back first, its share of the cluster's", func(t *testing.T) {
+		c := createCluster(t, pool, "set-up")
+		w1, w2 := worker(t, c, "w1"), worker(t, c, "w2")
+		run(t, pool, "precheck_runs", c.ID, "done")
+		setUp(t, c, c.Nodes[0].ID, w1, w2)
+		r, err := store.DeleteNode(ctx, w1, true)
+		if err != nil || r == nil || r.Step != rollback.StepSetup || r.NodeID == nil || *r.NodeID != w1 || !r.ThenDelete || r.UndoFixes {
+			t.Fatalf("DeleteNode = %+v, %v", r, err)
+		}
+		var kind string
+		if err := pool.QueryRow(ctx, `SELECT kind FROM river.river_job WHERE args->>'rollbackId' = $1`, r.ID.String()).Scan(&kind); err != nil || kind != "setup-rollback" {
+			t.Errorf("queued a %s job, %v", kind, err)
+		}
+		if n, err := ns.Get(ctx, w1); err != nil || n.Status != nodes.StatusRollingBack {
+			t.Errorf("w1 = %+v, %v; want it rolling back", n, err)
+		}
+		// Removing it again waits for that; another worker goes beside it
+		if _, err := store.DeleteNode(ctx, w1, false); err != ErrRollingBack {
+			t.Errorf("DeleteNode while it rolls back: err = %v", err)
+		}
+		if _, err := store.DeleteNode(ctx, w2, true); err != nil {
+			t.Errorf("w2 beside w1: %v", err)
+		}
+	})
+
+	t.Run("rolling its checks back first, undoing their fixes", func(t *testing.T) {
+		c := createCluster(t, pool, "checked")
+		w := worker(t, c, "w1")
+		run(t, pool, "precheck_runs", c.ID, "done")
+		r, err := store.DeleteNode(ctx, w, true)
+		if err != nil || r == nil || r.Step != rollback.StepChecks || !r.ThenDelete || !r.UndoFixes || *r.NodeID != w {
+			t.Fatalf("DeleteNode = %+v, %v", r, err)
+		}
+	})
+
+	t.Run("with nothing to roll back", func(t *testing.T) {
+		c := createCluster(t, pool, "fresh")
+		w := worker(t, c, "w1")
+		if r, err := store.DeleteNode(ctx, w, true); r != nil || err != nil {
+			t.Fatalf("DeleteNode = %+v, %v", r, err)
+		}
+		gone(t, w)
+	})
+
+	t.Run("while it, or its whole cluster, is busy", func(t *testing.T) {
+		c := createCluster(t, pool, "busy")
+		w := worker(t, c, "w1")
+		exec(t, `INSERT INTO precheck_runs (cluster_id, node_id, status) VALUES ($1, $2, 'running')`, c.ID, w)
+		if _, err := store.DeleteNode(ctx, w, false); err != ErrChecking {
+			t.Errorf("while it's checked: err = %v", err)
+		}
+		exec(t, `UPDATE precheck_runs SET status = 'done' WHERE cluster_id = $1`, c.ID)
+		run(t, pool, "setup_runs", c.ID, "queued")
+		if _, err := store.DeleteNode(ctx, w, true); err != ErrSettingUp {
+			t.Errorf("while the cluster is set up: err = %v", err)
+		}
+		exec(t, `UPDATE setup_runs SET status = 'done' WHERE cluster_id = $1`, c.ID)
+		exec(t, `INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup')`, c.ID)
+		if _, err := store.DeleteNode(ctx, w, false); err != ErrRollingBack {
+			t.Errorf("while the cluster is rolled back: err = %v", err)
+		}
+		if _, err := ns.Get(ctx, w); err != nil {
+			t.Errorf("after refusing: %v", err)
+		}
+	})
+}

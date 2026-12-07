@@ -147,9 +147,10 @@ func (s *Store) toUndo(ctx context.Context, clusterID uuid.UUID) (map[uuid.UUID]
 	return s.undoWhere(ctx, `r.cluster_id = $1`, clusterID)
 }
 
-// toUndoNode returns the changes of the node's own setups, newest first, as toUndo does for the cluster.
+// toUndoNode returns the node's changes from every setup it went through, its own or, for a node set up with its
+// cluster, the cluster's, newest first, as toUndo does for the cluster.
 func (s *Store) toUndoNode(ctx context.Context, nodeID uuid.UUID) ([]recorded, error) {
-	undo, err := s.undoWhere(ctx, `r.node_id = $1`, nodeID)
+	undo, err := s.undoWhere(ctx, `st.node_id = $1`, nodeID)
 	return undo[nodeID], err
 }
 
@@ -177,8 +178,9 @@ func (s *Store) dropUndone(ctx context.Context, nodeID uuid.UUID, r recorded) er
 	return err
 }
 
-// finishRollback marks the rollback done, removing the setups it rolled back, the cluster's or a node's own, or failed
-// with failure, and completes its job, in one transaction. A rollback done on the way to deleting the cluster queues the rollback of its checks next,
+// finishRollback marks the rollback done, removing the setups it rolled back, the cluster's, or a node's own and its
+// stages in the cluster's, or failed with failure, and completes its job, in one transaction. A node's, on the way to
+// removing it, queues the rollback of its checks next, which removes it, or removes it now when it has no checks. A rollback done on the way to deleting the cluster queues the rollback of its checks next,
 // undoing their fixes, which deletes it once it's done; or deletes it now, when it has no checks.
 func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs], r rollback.Rollback, failure string) error {
 	tx, err := s.pool.Begin(ctx)
@@ -186,12 +188,16 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if failure == "" {
-		del, id := `DELETE FROM setup_runs WHERE cluster_id = $1`, r.ClusterID
-		if r.NodeID != nil {
-			del, id = `DELETE FROM setup_runs WHERE node_id = $1`, *r.NodeID
+	if failure == "" && r.NodeID == nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE cluster_id = $1`, r.ClusterID); err != nil {
+			return err
 		}
-		if _, err := tx.Exec(ctx, del, id); err != nil {
+	}
+	if failure == "" && r.NodeID != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM setup_stages WHERE node_id = $1`, *r.NodeID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE node_id = $1`, *r.NodeID); err != nil {
 			return err
 		}
 	}
@@ -200,6 +206,9 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 	}
 	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
 		return err
+	}
+	if failure == "" && r.ThenDelete && r.NodeID != nil {
+		return s.removeNodeNext(ctx, tx, r)
 	}
 	if failure == "" && r.ThenDelete && r.NodeID == nil {
 		var checked bool
@@ -224,6 +233,35 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 		if _, err := jobs.InsertTx(ctx, tx, precheck.RollbackArgs{RollbackID: next.ID}, nil); err != nil {
 			return err
 		}
+	}
+	return tx.Commit(ctx)
+}
+
+// removeNodeNext queues the rollback of a node's checks, which removes the node once it's done, or removes it now when
+// no checks could have fixed it, and commits tx.
+func (s *Store) removeNodeNext(ctx context.Context, tx pgx.Tx, r rollback.Rollback) error {
+	var checked bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = $1 AND (node_id IS NULL OR node_id = $2))`,
+		r.ClusterID, *r.NodeID).Scan(&checked); err != nil {
+		return err
+	}
+	if !checked {
+		if _, err := tx.Exec(ctx, `DELETE FROM nodes WHERE id = $1`, *r.NodeID); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	next, err := rollback.Insert(ctx, tx, r.ClusterID, r.NodeID, rollback.StepChecks, true, true)
+	if err != nil {
+		return err
+	}
+	// The client working this job queues the next: the worker's store has none, as it's made before the client
+	jobs, err := river.ClientFromContextSafely[pgx.Tx](ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := jobs.InsertTx(ctx, tx, precheck.RollbackArgs{RollbackID: next.ID}, nil); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -392,8 +430,14 @@ func (w *RollbackWorker) workNode(ctx context.Context, job *river.Job[RollbackAr
 	}
 	if failure != "" {
 		log(uuid.Nil, runlog.Error, failure)
+		if r.ThenDelete {
+			log(uuid.Nil, runlog.Info, fmt.Sprintf("%s stays. Removing it again carries on from where this stopped.", n.Name))
+		}
 	} else {
 		log(uuid.Nil, runlog.Success, fmt.Sprintf("Finished: %s is as it was before setup, and no longer in %s.", n.Name, c.Name))
+		if r.ThenDelete {
+			log(uuid.Nil, runlog.Info, fmt.Sprintf("Removing %s next: first its checks roll back, undoing the fixes they ran.", n.Name))
+		}
 	}
 	if err := w.store.finishRollback(ctx, job, r, failure); err != nil {
 		return w.retryOrFail(ctx, job, err)

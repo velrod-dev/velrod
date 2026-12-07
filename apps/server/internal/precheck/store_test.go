@@ -358,6 +358,38 @@ func TestWorkerSkipsDeletedCluster(t *testing.T) {
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestRunStartsOnItsFirstAttempt(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	run, err := store.Start(ctx, createCluster(t, pool, "prod").ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := func() time.Time {
+		t.Helper()
+		if _, _, err := store.begin(ctx, run.ID); err != nil {
+			t.Fatal(err)
+		}
+		latest, err := store.Latest(ctx, run.ClusterID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return latest.StartedAt
+	}
+	// A retry keeps when the run started, which its fixes say they ran at and its duration counts from
+	first := started()
+	time.Sleep(10 * time.Millisecond)
+	if again := started(); !again.Equal(first) {
+		t.Errorf("started at %s, then %s on a retry", first, again)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestWorkerFailsRunOnLastAttempt(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	ctx := t.Context()

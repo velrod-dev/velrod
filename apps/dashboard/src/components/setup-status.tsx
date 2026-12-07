@@ -10,7 +10,7 @@ import { plural } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
 import { latestPrecheckQuery } from '@/lib/prechecks'
 import { latestRollbackQuery } from '@/lib/rollbacks'
-import { latestSetupQuery } from '@/lib/setups'
+import { latestSetupQuery, runtimeSteps } from '@/lib/setups'
 
 // The kubeconfig kubeadm init writes for the cluster's admin, which only root can read
 const adminConf = '/etc/kubernetes/admin.conf'
@@ -31,17 +31,7 @@ function setupStages(cluster: Cluster) {
   const version = cluster.kubernetesVersion
   const controlPlane = cluster.nodes.find((n) => n.role === 'control-plane')
   const workers = cluster.nodes.filter((n) => n.role === 'worker')
-  const runtime =
-    cluster.containerRuntime === 'cri-o'
-      ? [
-          `Adds the CRI-O project's apt repository for Kubernetes ${version}, unless it's there already.`,
-          `Installs CRI-O ${version} from it, which uses the systemd cgroup driver as it comes, and turns it on, now and at boot.`,
-        ]
-      : [
-          "Removes the distribution's containerd and runc, and Docker's containerd.io, where they're installed.",
-          "Downloads the latest releases of containerd and runc from their projects on GitHub, checks them against their published SHA-256 sums, and installs them under /usr/local, as containerd's guide does.",
-          "Writes containerd's default config, with its CRI service on and the systemd cgroup driver, and starts it with the systemd unit from its release, now and at boot.",
-        ]
+  const runtime = runtimeSteps(cluster)
   const networks = `the Pod network ${cluster.podNetworkCidr}, the Service network ${cluster.serviceCidr} and the DNS domain ${cluster.dnsDomain}`
   return [
     {
@@ -247,7 +237,7 @@ const stageIcons: Record<SetupStage['status'], ReactNode> = {
 // Each node down the side, each stage across the top, in columns of one width: where it is, and what it changed, or
 // during a rollback, what's left to undo. A stage a node's role doesn't go through says so. Where that's too narrow,
 // each node's stages stack under its name instead.
-function StageTable({ run, nodes, undoing }: { run: SetupRun; nodes: Cluster['nodes']; undoing: boolean }) {
+export function StageTable({ run, nodes, undoing }: { run: SetupRun; nodes: Cluster['nodes']; undoing: boolean }) {
   // Every stage any node goes through, in order: the control plane's come first
   const stages = run.nodes.flatMap((n) => n.stages).filter((s, i, all) => all.findIndex((t) => t.stage === s.stage) === i)
   return (

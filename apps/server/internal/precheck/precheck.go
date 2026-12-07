@@ -75,7 +75,7 @@ func CheckNodes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, know
 	var wg jobs.Group
 	for i, n := range c.Nodes {
 		wg.Go(func() {
-			reports[i], probed[i] = checkNode(ctx, signer, c, n, known[n.ID], log)
+			reports[i], probed[i] = checkNode(ctx, signer, c, n, known[n.ID], log, nil)
 		})
 	}
 	// Checks change nothing, so a bug fails the job, which tries again
@@ -102,47 +102,68 @@ func CheckNodes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, know
 
 // CheckJoiningNode checks one node joining c, a cluster that's set up, as CheckNodes checks the nodes of one that
 // isn't, and returns its report alone. It also reads the cluster's other nodes, changing nothing, to tell whether the
-// new one is a clone of any of them; one it can't read is left out of the comparison, which the results say. None
-// when the node is no longer in c.
+// new one is a clone of any of them; one it can't read is left out of the comparison, which the results say. From the
+// control plane it reads the API server the node joins through, which the node must reach, and the cluster's Nodes,
+// none of which may have its name. None when the node is no longer in c, or isn't one of its workers, the only nodes
+// that join.
 func CheckJoiningNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, nodeID uuid.UUID, known map[uuid.UUID]ssh.PublicKey,
 	log Logger) []NodeReport {
 	if log == nil {
 		log = func(uuid.UUID, Level, string) {}
 	}
 	i := slices.IndexFunc(c.Nodes, func(n nodes.Node) bool { return n.ID == nodeID })
-	if i == -1 {
+	cp := slices.IndexFunc(c.Nodes, func(n nodes.Node) bool { return n.Role == nodes.RoleControlPlane })
+	if i == -1 || cp == -1 || cp == i {
 		return nil
 	}
 	var report NodeReport
-	probed := make([]*facts, len(c.Nodes))
-	logins := make([]ssh.PublicKey, len(c.Nodes))
+	peers := make([]peer, len(c.Nodes))
+	cpRead := make(chan struct{})
+	// Once its own checks are done, the node waits for the control plane's read, which runs alongside them
+	join := func(ctx context.Context, client runner) []Result {
+		<-cpRead
+		if peers[cp].cluster == nil {
+			return unreadCluster(c.Nodes[cp], c.Nodes[i].Name, peers[cp].unread)
+		}
+		view := peers[cp].cluster
+		log(nodeID, LevelInfo, fmt.Sprintf("Connecting to the API server, at %s.", view.endpoint))
+		unreachable, err := reach(ctx, client, view.endpoint)
+		return []Result{checkAPIServer(view.endpoint, unreachable, err), checkNodeName(*view, c.Nodes[i].Name)}
+	}
 	// A bug on one node fails the job, rather than crash the worker
 	var wg jobs.Group
 	for j, n := range c.Nodes {
 		wg.Go(func() {
-			if j == i {
-				report, probed[j] = checkNode(ctx, signer, c, n, known[n.ID], log)
-				logins[j] = report.HostKey
-				return
+			switch j {
+			case i:
+				var f *facts
+				report, f = checkNode(ctx, signer, c, n, known[n.ID], log, join)
+				peers[j] = peer{facts: f, hostKey: report.HostKey}
+			case cp:
+				defer close(cpRead)
+				peers[j] = peerOf(ctx, signer, n, known[n.ID], log)
+			default:
+				peers[j] = peerOf(ctx, signer, n, known[n.ID], log)
 			}
-			probed[j], logins[j] = identityOf(ctx, signer, n, known[n.ID], log)
 		})
 	}
 	// Checks change nothing, so a bug fails the job, which tries again
 	if err := wg.Wait(); err != nil {
 		panic(err)
 	}
-	if probed[i] == nil {
+	if peers[i].facts == nil {
 		return []NodeReport{report}
 	}
 	var unread []string
+	probed := make([]*facts, len(c.Nodes))
 	hostKeys := make([][]string, len(c.Nodes))
-	for j, f := range probed {
-		if f == nil {
+	for j, p := range peers {
+		if p.facts == nil {
 			unread = append(unread, c.Nodes[j].Name)
 			continue
 		}
-		hostKeys[j] = append(slices.Clone(f.hostKeys), authorizedKey(logins[j]))
+		probed[j] = p.facts
+		hostKeys[j] = append(slices.Clone(p.facts.hostKeys), authorizedKey(p.hostKey))
 	}
 	identity, keys := checkIdentity(c.Nodes, probed, i), checkHostKeys(c.Nodes, hostKeys, i)
 	if len(unread) > 0 {
@@ -157,15 +178,29 @@ func CheckJoiningNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster
 	return []NodeReport{report}
 }
 
-// identityOf reads what tells node n apart from the others, logging in as the checks do and changing nothing, and
-// returns it with the host key n logged in with; nil, and a line in the log, when it can't.
-func identityOf(ctx context.Context, signer ssh.Signer, n nodes.Node, known ssh.PublicKey, log Logger) (*facts, ssh.PublicKey) {
+// peer is what Velrod read of a node of the cluster another node joins, changing nothing.
+type peer struct {
+	// facts tell the node apart from the joining one; nil when Velrod couldn't read them
+	facts   *facts
+	hostKey ssh.PublicKey
+	// cluster is what a control plane says of the cluster: nil on a worker, and on a control plane Velrod couldn't
+	// read, with unread saying why
+	cluster *clusterView
+	unread  string
+}
+
+// peerOf reads node n of a cluster another node joins, logging in as the checks do and changing nothing: what tells
+// it apart from the joining node, and the cluster as a control plane sees it. What it can't read is left out, with a
+// line in the log.
+func peerOf(ctx context.Context, signer ssh.Signer, n nodes.Node, known ssh.PublicKey, log Logger) peer {
 	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
 	defer cancel()
+	var p peer
 	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
-	unread := func(why string) (*facts, ssh.PublicKey) {
+	unread := func(why string) peer {
 		log(n.ID, LevelWarning, fmt.Sprintf("Couldn't read %s to compare the new node with it: %s", n.Name, why))
-		return nil, nil
+		p.unread = why
+		return p
 	}
 	log(n.ID, LevelInfo, fmt.Sprintf("Reading %s, to tell whether the new node is a clone of it.", n.Name))
 	client, err := remote.Dial(ctx, target, signer, known)
@@ -177,12 +212,23 @@ func identityOf(ctx context.Context, signer ssh.Signer, n nodes.Node, known ssh.
 	if sudo.Status == Failed {
 		return unread(sudo.Message)
 	}
+	if n.Role == nodes.RoleControlPlane {
+		log(n.ID, LevelInfo, fmt.Sprintf("Reading the API server's address and the cluster's nodes from %s.", n.Name))
+		if view, err := readCluster(ctx, client, root); err != nil {
+			p.unread = endSentence(err.Error())
+			log(n.ID, LevelWarning, fmt.Sprintf("Couldn't read the cluster from %s: %s", n.Name, p.unread))
+		} else {
+			p.cluster = &view
+		}
+	}
 	// Without the hosts setup downloads from, the script skips reaching them, which only the new node needs
 	f, err := probe(ctx, client, root, nil)
 	if err != nil {
-		return unread(sentence(err))
+		log(n.ID, LevelWarning, fmt.Sprintf("Couldn't read %s to compare the new node with it: %s", n.Name, sentence(err)))
+		return p
 	}
-	return &f, client.HostKey
+	p.facts, p.hostKey = &f, client.HostKey
+	return p
 }
 
 // probe runs probe.sh on the node as root, asking it to reach hosts, and reads what it found.
@@ -210,11 +256,15 @@ func sentence(err error) string {
 	if s == "" {
 		return s
 	}
-	s = strings.ToUpper(s[:1]) + s[1:]
-	if !strings.HasSuffix(s, ".") {
-		s += "."
+	return endSentence(strings.ToUpper(s[:1]) + s[1:])
+}
+
+// endSentence ends s with a full stop, unless it ends a sentence already.
+func endSentence(s string) string {
+	if s == "" || strings.ContainsAny(s[len(s)-1:], ".?!") {
+		return s
 	}
-	return s
+	return s + "."
 }
 
 // authorizedKey is key as its type and base64, the way an authorized_keys line or a .pub file starts.
@@ -222,7 +272,10 @@ func authorizedKey(key ssh.PublicKey) string {
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
 }
 
-func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nodes.Node, known ssh.PublicKey, log Logger) (NodeReport, *facts) {
+// checkNode checks node n of c, and returns its report and facts, nil if it couldn't read them. join, when given, adds
+// the checks of a node joining a cluster that's set up, which run on the node once the rest are done.
+func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nodes.Node, known ssh.PublicKey, log Logger,
+	join func(ctx context.Context, client runner) []Result) (NodeReport, *facts) {
 	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
 	defer cancel()
 	report := NodeReport{NodeID: n.ID}
@@ -259,6 +312,9 @@ func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nod
 	// The script reads the clock first, so the time it took to run barely counts
 	offset := time.Unix(f.now, 0).Sub(started.Truncate(time.Second))
 	report.add(log, evaluate(c, n, f, offset)...)
+	if join != nil {
+		report.add(log, join(ctx, client)...)
+	}
 	return report, &f
 }
 

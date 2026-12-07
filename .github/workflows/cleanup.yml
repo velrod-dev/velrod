@@ -19,39 +19,22 @@ on:
 
 permissions: {}
 
-# The action isn't safe to run twice at once against the same package
-concurrency:
-  group: image-cleanup
-
 jobs:
   cleanup:
     name: Old edge builds
     # A fork has no package of its own to clean
     if: github.repository == 'velrod-dev/velrod'
+    # One at a time with itself and CI's publish, whose new attestations it would take for orphans while GHCR catches up
+    concurrency:
+      group: ghcr-images
+      queue: max
     runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
-      actions: read # see whether CI is publishing
       packages: write # delete package versions
     steps:
-      # Orphaned attestations go whatever their age, so none of a publish's is taken for one while GHCR catches up
-      - name: No publish running
-        id: idle
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          busy=0
-          for status in queued in_progress; do
-            busy=$((busy + $(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=push&status=$status" --jq '.workflow_runs | length')))
-          done
-          if [ "$busy" -gt 0 ]; then
-            echo "::notice::CI is running on a push, which may publish, so the cleanup waits for its next run."
-            echo "busy=true" >> "$GITHUB_OUTPUT"
-          fi
       # An untagged image is an edge build a newer push replaced, deleted with its platform images and attestations
-      - if: steps.idle.outputs.busy != 'true'
-        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
+      - uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           delete-untagged: true
           delete-orphaned-images: true

@@ -48,9 +48,9 @@ func (s *server) StartNodePrecheck(ctx context.Context, req StartNodePrecheckReq
 	case errors.Is(err, precheck.ErrRollingBack):
 		return conflict(problem(http.StatusConflict, "Rolling back", "The node, or its whole cluster, is being rolled back, so it isn't checked until that's over."))
 	case errors.Is(err, precheck.ErrNodeSetUp):
-		return conflict(problem(http.StatusConflict, "Node set up", "The node is set up already, and the checks would take what setup changed for problems. Roll its setup back to check it again."))
+		return conflict(nodeSetUp())
 	case errors.Is(err, precheck.ErrNotSetUp):
-		return conflict(problem(http.StatusConflict, "Cluster not set up", "The node's cluster isn't set up yet, so the cluster's own checks cover it. Check the cluster's nodes from its page."))
+		return conflict(clusterNotSetUp())
 	case err != nil:
 		return nil, err
 	}
@@ -74,6 +74,14 @@ func (s *server) GetLatestNodePrecheck(ctx context.Context, req GetLatestNodePre
 
 func nodeNotFound() NotFoundApplicationProblemPlusJSONResponse {
 	return NotFoundApplicationProblemPlusJSONResponse(problem(http.StatusNotFound, "Node not found", "No node has this ID."))
+}
+
+func nodeSetUp() Problem {
+	return problem(http.StatusConflict, "Node set up", "The node is set up already, and the checks would take what setup changed for problems. Roll its setup back to check it again.")
+}
+
+func clusterNotSetUp() Problem {
+	return problem(http.StatusConflict, "Cluster not set up", "The node's cluster isn't set up yet, so the cluster's own checks cover it. Check the cluster's nodes from its page.")
 }
 
 func settingUp() Problem {
@@ -107,6 +115,13 @@ func (s *server) FixPrecheckIssues(ctx context.Context, req FixPrecheckIssuesReq
 	case errors.Is(err, precheck.ErrRunNotFound):
 		p := problem(http.StatusNotFound, "Run not found", "No run of the checks has this ID.")
 		return FixPrecheckIssues404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(p)}, nil
+	// A run of one node's fixes waits on what checking it alone does
+	case errors.Is(err, precheck.ErrNodeNotFound):
+		return FixPrecheckIssues404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
+	case errors.Is(err, precheck.ErrNodeSetUp):
+		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(nodeSetUp())}, nil
+	case errors.Is(err, precheck.ErrNotSetUp):
+		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(clusterNotSetUp())}, nil
 	case errors.Is(err, precheck.ErrRunning):
 		p := problem(http.StatusConflict, "Already checking", "The cluster's nodes are being checked already; follow that run instead.")
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil

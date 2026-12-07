@@ -321,6 +321,10 @@ func TestFixPrecheckIssues(t *testing.T) {
 		{name: "setting up", body: one, err: precheck.ErrSettingUp, wantStatus: http.StatusConflict, wantTitle: "Setting up"},
 		{name: "set up", body: one, err: precheck.ErrSetUp, wantStatus: http.StatusConflict, wantTitle: "Set up"},
 		{name: "rolling back", body: one, err: precheck.ErrRollingBack, wantStatus: http.StatusConflict, wantTitle: "Rolling back"},
+		// A run of one node's fixes waits on what checking it alone does
+		{name: "node gone", body: one, err: precheck.ErrNodeNotFound, wantStatus: http.StatusNotFound, wantTitle: "Node not found"},
+		{name: "node set up", body: one, err: precheck.ErrNodeSetUp, wantStatus: http.StatusConflict, wantTitle: "Node set up"},
+		{name: "cluster no longer set up", body: one, err: precheck.ErrNotSetUp, wantStatus: http.StatusConflict, wantTitle: "Cluster not set up"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

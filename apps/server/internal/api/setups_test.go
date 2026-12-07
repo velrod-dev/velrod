@@ -377,6 +377,51 @@ func (f *fakeDeletions) Delete(_ context.Context, clusterID uuid.UUID, rollBack 
 	return &rollback.Rollback{ID: uuid.New(), ClusterID: clusterID, Step: rollback.StepSetup, ThenDelete: true, Status: rollback.Queued}, nil
 }
 
+func (f *fakeDeletions) DeleteNode(_ context.Context, nodeID uuid.UUID, rollBack bool) (*rollback.Rollback, error) {
+	f.rollBack = rollBack
+	if f.err != nil || !rollBack {
+		return nil, f.err
+	}
+	return &rollback.Rollback{ID: uuid.New(), ClusterID: uuid.New(), NodeID: &nodeID, Step: rollback.StepSetup, ThenDelete: true, Status: rollback.Queued}, nil
+}
+
+func TestDeleteNode(t *testing.T) {
+	nodeID := uuid.New()
+	for _, tt := range []struct {
+		query      string
+		err        error
+		rollBack   bool
+		wantStatus int
+		wantTitle  string
+	}{
+		{"", nil, false, http.StatusNoContent, ""},
+		{"?rollBack=true", nil, true, http.StatusAccepted, ""},
+		{"", deletion.ErrNodeNotFound, false, http.StatusNotFound, "Node not found"},
+		{"?rollBack=true", deletion.ErrControlPlane, true, http.StatusConflict, "Control plane"},
+		{"?rollBack=true", deletion.ErrChecking, true, http.StatusConflict, "Checking"},
+		{"?rollBack=true", deletion.ErrSettingUp, true, http.StatusConflict, "Setting up"},
+		{"", deletion.ErrRollingBack, false, http.StatusConflict, "Rolling back"},
+	} {
+		store := &fakeDeletions{err: tt.err}
+		rec := do(t, handler(Stores{Deletions: store}), http.MethodDelete, "/api/v1/nodes/"+nodeID.String()+tt.query, "")
+		if rec.Code != tt.wantStatus || store.rollBack != tt.rollBack {
+			t.Errorf("%q, %v: status = %d, rollBack %v; want %d, %v", tt.query, tt.err, rec.Code, store.rollBack, tt.wantStatus, tt.rollBack)
+			continue
+		}
+		switch {
+		case tt.wantTitle != "":
+			if p := decodeProblem(t, rec); p.Title != tt.wantTitle {
+				t.Errorf("%v: title = %q, want %q", tt.err, p.Title, tt.wantTitle)
+			}
+		case rec.Code == http.StatusAccepted:
+			var r Rollback
+			if err := json.Unmarshal(rec.Body.Bytes(), &r); err != nil || r.NodeID == nil || *r.NodeID != nodeID || !r.ThenDelete {
+				t.Errorf("rollback = %+v, %v", r, err)
+			}
+		}
+	}
+}
+
 func TestDeleteCluster(t *testing.T) {
 	clusterID := uuid.New()
 	tests := []struct {

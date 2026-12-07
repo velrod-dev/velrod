@@ -19,6 +19,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 )
@@ -444,5 +445,100 @@ func TestWorkerRollsAJoinedNodeBack(t *testing.T) {
 	}
 	if last := lines[len(lines)-1].Message; last != "Finished: w2 is as it was before setup, and no longer in prod." {
 		t.Errorf("the log ends with %q", last)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestRemovingAnOriginalWorker(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod", 1)
+	cp, w1 := c.Nodes[0], c.Nodes[1]
+	key := newSigner(t).PublicKey()
+	for _, n := range c.Nodes {
+		if err := nodes.RecordHostKey(ctx, pool, n.ID, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checked(t, pool, c, "done", "passed", cp.ID, w1.ID)
+	cpMachine, w1Machine := newFakeNode(), newFakeNode()
+	var mu sync.Mutex
+	var ran []string
+	machines := map[string]session{cp.Address: recording{cpMachine, "cp-1", &mu, &ran}, w1.Address: recording{w1Machine, "worker-1", &mu, &ran}}
+	dial := func(_ context.Context, target remote.Target, _ ssh.Signer, _ ssh.PublicKey) (session, error) {
+		return machines[target.Address], nil
+	}
+	signer := newSigner(t)
+	keys := signerFunc(func() (ssh.Signer, error) { return signer, nil })
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), keys)
+	rw := NewRollbackWorker(NewStore(pool, nil), clusters.NewStore(pool), keys)
+	w.dial, rw.dial = dial, dial
+	next := work(t, pool, func(workers *river.Workers) {
+		river.AddWorker(workers, w)
+		river.AddWorker(workers, rw)
+		river.AddWorker(workers, precheck.NewRollbackWorker(precheck.NewStore(pool, nil), clusters.NewStore(pool), keys))
+	})
+
+	// The whole cluster set up, worker-1 joining it with its share of the cluster's setup
+	if _, err := store.Start(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("setup ended as %s", kind)
+	}
+	if latest, err := store.Latest(ctx, c.ID); err != nil || latest.Status != RunDone {
+		t.Fatalf("setup = %+v, %v", latest, err)
+	}
+	cpMachine.k8sNodes = []string{"cp-1", "worker-1"}
+
+	// Removing it rolls back its setup, then its checks, the last of which removes it, as deletion queues them
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := rollback.Insert(ctx, tx, c.ID, &w1.ID, rollback.StepSetup, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inserter.InsertTx(ctx, tx, RollbackArgs{RollbackID: r.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, job := range []string{"setup rollback", "checks rollback"} {
+		if kind := next(); kind != river.EventKindJobCompleted {
+			t.Fatalf("%s ended as %s", job, kind)
+		}
+	}
+	if _, err := nodes.NewStore(pool).Get(ctx, w1.ID); !errors.Is(err, nodes.ErrNotFound) {
+		t.Errorf("worker-1 is still in Velrod: %v", err)
+	}
+	at := func(machine, command string) int {
+		return slices.IndexFunc(ran, func(cmd string) bool { return strings.HasPrefix(cmd, machine+": ") && strings.Contains(cmd, command) })
+	}
+	// The name is quoted inside the quoted command
+	drained, reset, deleted := at("cp-1", " drain '\\''worker-1'\\'' "), at("worker-1", "kubeadm reset --force"), at("cp-1", " delete node '\\''worker-1'\\'' ")
+	if drained == -1 || reset == -1 || deleted == -1 || drained > reset || reset > deleted {
+		t.Errorf("drain at %d, reset at %d, delete at %d; want them in that order", drained, reset, deleted)
+	}
+	// The control plane only drains it and deletes its Node; nothing of its own is undone
+	if w1Machine.installed["kubelet"] != "" || slices.Contains(cpMachine.k8sNodes, "worker-1") || at("cp-1", "kubeadm reset") != -1 || cpMachine.installed["kubelet"] == "" {
+		t.Errorf("after removing it: kubelet %q on worker-1, Nodes %q; the control plane reset: %v, its kubelet %q", w1Machine.installed["kubelet"],
+			cpMachine.k8sNodes, at("cp-1", "kubeadm reset") != -1, cpMachine.installed["kubelet"])
+	}
+	// The cluster stays set up, on its control plane
+	got, err := clusters.NewStore(pool).Get(ctx, c.ID)
+	if err != nil || !got.SetUp || len(got.Nodes) != 1 || got.Nodes[0].Status != nodes.StatusSetUp {
+		t.Errorf("the cluster = %+v, %v", got, err)
+	}
+	if latest, err := store.Latest(ctx, c.ID); err != nil || len(latest.Nodes) != 1 || latest.Nodes[0].NodeID != cp.ID {
+		t.Errorf("the cluster's setup = %+v, %v; want the control plane's stages alone", latest, err)
 	}
 }

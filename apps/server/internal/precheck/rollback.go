@@ -164,16 +164,19 @@ func (s *Store) AppliedFixes(ctx context.Context, clusterID uuid.UUID) ([]Applie
 	return s.appliedFixes(ctx, `cluster_id = $1`, clusterID)
 }
 
-// AppliedNodeFixes returns the fixes the node's own checks ran and no rollback has undone, newest first, or
-// ErrNodeNotFound.
+// AppliedNodeFixes returns the fixes any checks ran on the node, its own or its cluster's, as for a node set up with
+// its cluster, and no rollback has undone, newest first, or ErrNodeNotFound.
 func (s *Store) AppliedNodeFixes(ctx context.Context, nodeID uuid.UUID) ([]AppliedFix, error) {
-	var exists bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM nodes WHERE id = $1)`, nodeID).Scan(&exists); err != nil {
-		return nil, err
-	} else if !exists {
+	var clusterID uuid.UUID
+	err := s.pool.QueryRow(ctx, `SELECT cluster_id FROM nodes WHERE id = $1`, nodeID).Scan(&clusterID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNodeNotFound
 	}
-	return s.appliedFixes(ctx, `node_id = $1`, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	all, err := s.appliedFixes(ctx, `cluster_id = $1`, clusterID)
+	return slices.DeleteFunc(all, func(a AppliedFix) bool { return a.NodeID != nodeID }), err
 }
 
 func (s *Store) appliedFixes(ctx context.Context, where string, id uuid.UUID) ([]AppliedFix, error) {
@@ -204,8 +207,8 @@ func (s *Store) markUndone(ctx context.Context, a AppliedFix) error {
 }
 
 // finishRollback marks the rollback done, removing the checks it rolled back, the cluster's or the node's own, or
-// failed with failure, and completes its job, in one transaction. A rollback done on the way to deleting the cluster
-// deletes it too, which takes the rollback and its log with it.
+// failed with failure, and completes its job, in one transaction. A rollback done on the way to deleting the cluster,
+// or removing the node, deletes it too, which takes the rollback and its log with it.
 func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs], r rollback.Rollback, failure string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -228,7 +231,11 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 		return err
 	}
 	if failure == "" && r.ThenDelete {
-		if _, err := tx.Exec(ctx, `DELETE FROM clusters WHERE id = $1`, r.ClusterID); err != nil {
+		del, id := `DELETE FROM clusters WHERE id = $1`, r.ClusterID
+		if r.NodeID != nil {
+			del, id = `DELETE FROM nodes WHERE id = $1`, *r.NodeID
+		}
+		if _, err := tx.Exec(ctx, del, id); err != nil {
 			return err
 		}
 	}
@@ -323,11 +330,16 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 		log(uuid.Nil, LevelInfo, fmt.Sprintf("Keeping the fixes Velrod ran on %s, as asked.", whose))
 	}
 	switch {
+	case failure != "" && r.ThenDelete && r.NodeID != nil:
+		log(uuid.Nil, LevelError, failure)
+		log(uuid.Nil, LevelInfo, fmt.Sprintf("%s stays. Removing it again carries on from where this stopped.", whose))
 	case failure != "":
 		log(uuid.Nil, LevelError, failure)
 		if r.ThenDelete {
 			log(uuid.Nil, LevelInfo, "The cluster stays. Deleting it again carries on from where this stopped.")
 		}
+	case r.ThenDelete && r.NodeID != nil:
+		log(uuid.Nil, LevelSuccess, fmt.Sprintf("Finished: %s's checks are rolled back too, so Velrod removes it from %s.", whose, c.Name))
 	case r.ThenDelete:
 		log(uuid.Nil, LevelSuccess, "Finished: the node checks are rolled back too, so Velrod deletes the cluster.")
 	default:

@@ -170,6 +170,41 @@ paths:
                 $ref: '#/components/schemas/Node'
         '404':
           $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteNode
+      tags: [nodes]
+      summary: Remove a worker from its cluster
+      description: >-
+        Removes a worker from its cluster in Velrod, with its checks and setups, and changes
+        nothing on the server. With rollBack, it first takes the node out of the cluster and
+        undoes what Velrod changed on it: it queues a rollback of the node's setup, its own or
+        its share of the cluster's, which drains it from the control plane, undoes every change
+        setup made on it and deletes its Node, then queues one of its checks, undoing the fixes
+        they ran on it, and that one removes the node as it finishes. Follow them with
+        getLatestNodeRollback; the node shows as rolling back meanwhile. If a rollback fails,
+        the node stays, and removing it again carries on from where it stopped. The control
+        plane goes only with its cluster. Other nodes go on beside it; it needs nothing waiting
+        or running on the node or its whole cluster.
+      parameters:
+        - name: rollBack
+          in: query
+          description: Whether to take the node out of the cluster, undoing what Velrod changed on it, before removing it.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '202':
+          description: The first rollback is queued, and the node goes once the rollbacks are done.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rollback'
+        '204':
+          description: The node is removed, with nothing to roll back first.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/nodes/{nodeId}/prechecks:
     parameters:

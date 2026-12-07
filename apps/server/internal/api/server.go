@@ -87,6 +87,7 @@ type SetupStore interface {
 // DeletionStore deletes clusters, rolling back what Velrod changed on their nodes first if asked.
 type DeletionStore interface {
 	Delete(ctx context.Context, clusterID uuid.UUID, rollBack bool) (*rollback.Rollback, error)
+	DeleteNode(ctx context.Context, nodeID uuid.UUID, rollBack bool) (*rollback.Rollback, error)
 }
 
 // RollbackStore reads rollbacks of any step, and their logs.
@@ -283,6 +284,32 @@ func (s *server) GetNode(ctx context.Context, req GetNodeRequestObject) (GetNode
 		return nil, err
 	}
 	return GetNode200JSONResponse(toAPINode(n)), nil
+}
+
+// DeleteNode removes a worker, or queues the rollbacks that remove it once they've taken it out of the cluster and
+// undone what Velrod changed on it.
+func (s *server) DeleteNode(ctx context.Context, req DeleteNodeRequestObject) (DeleteNodeResponseObject, error) {
+	r, err := s.Deletions.DeleteNode(ctx, req.NodeID, req.Params.RollBack != nil && *req.Params.RollBack)
+	conflict := func(title, detail string) DeleteNodeResponseObject {
+		return DeleteNode409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, title, detail))}
+	}
+	switch {
+	case errors.Is(err, deletion.ErrNodeNotFound):
+		return DeleteNode404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
+	case errors.Is(err, deletion.ErrControlPlane):
+		return conflict("Control plane", "The cluster runs on its control plane, so it goes only with the cluster. Delete the cluster instead."), nil
+	case errors.Is(err, deletion.ErrChecking):
+		return conflict("Checking", "The node, or its whole cluster, is being checked. Remove it once that's over."), nil
+	case errors.Is(err, deletion.ErrSettingUp):
+		return conflict("Setting up", "The node, or its whole cluster, is being set up. Remove it once that's over."), nil
+	case errors.Is(err, deletion.ErrRollingBack):
+		return conflict("Rolling back", "The node, or its whole cluster, is being rolled back. Remove it once that's over, unless the rollback removes it already."), nil
+	case err != nil:
+		return nil, err
+	case r == nil:
+		return DeleteNode204Response{}, nil
+	}
+	return DeleteNode202JSONResponse(toAPIRollback(*r)), nil
 }
 
 // CreateNode validates and records a new worker in an existing cluster.

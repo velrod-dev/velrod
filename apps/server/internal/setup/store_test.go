@@ -557,6 +557,62 @@ func TestWorkerFailsTheRunOnABug(t *testing.T) {
 	}
 }
 
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestWorkersGoOnWhenTheControlPlaneHitsABug(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "buggy", 1)
+	cp, w1 := c.Nodes[0], c.Nodes[1]
+	key := newSigner(t).PublicKey()
+	for _, n := range c.Nodes {
+		if err := nodes.RecordHostKey(t.Context(), pool, n.ID, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checked(t, pool, c, "done", "passed", cp.ID, w1.ID)
+	machines := map[string]*fakeNode{cp.Address: newFakeNode(), w1.Address: newFakeNode()}
+	signer := newSigner(t)
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	w.dial = func(_ context.Context, target remote.Target, _ ssh.Signer, _ ssh.PublicKey) (session, error) {
+		return machines[target.Address], nil
+	}
+	// The worker joins once the control plane's stage is done, which hits a bug
+	withStages(t, map[string]string{StagePackages: "Packages", StageJoin: "Join"}, map[nodes.Role][]string{
+		nodes.RoleControlPlane: {StagePackages}, nodes.RoleWorker: {StageJoin},
+	})
+	w.stage = func(_ context.Context, r stageRun, _ string) ([]Change, error) {
+		if r.node.ID == cp.ID {
+			var changes map[string]Change
+			changes["oops"] = Change{}
+		}
+		return nil, nil
+	}
+	run, err := store.Start(t.Context(), c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Far shorter than the job's real limit, which the worker would otherwise wait out
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	started := time.Now()
+	err = w.Work(ctx, &river.Job[Args]{JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: 3}, Args: Args{RunID: run.ID}})
+	if took := time.Since(started); err == nil || err.Error() != "a bug stopped it (assignment to entry in nil map)" || took > 10*time.Second {
+		t.Errorf("err = %v after %s, want the bug, at once", err, took.Round(time.Millisecond))
+	}
+	// Rather than wait on, the worker says why it can't join
+	latest, err := store.Latest(t.Context(), c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := latest.Nodes[1].Stages[0]; st.Status != StageFailed || st.Error != "The control plane, cp-1, isn't set up, so this node can't join the cluster." {
+		t.Errorf("worker's join = %+v", st)
+	}
+}
+
 func withStages(t *testing.T, titles map[string]string, byRole map[nodes.Role][]string) {
 	t.Helper()
 	before, beforeTitles := stages, stageTitles

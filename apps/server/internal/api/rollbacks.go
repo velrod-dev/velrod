@@ -35,6 +35,29 @@ func (s *server) StartSetupRollback(ctx context.Context, req StartSetupRollbackR
 	return StartSetupRollback202JSONResponse(toAPIRollback(r)), nil
 }
 
+// StartNodeSetupRollback queues a rollback of a joining node's own setup, which drains it and deletes its Node too.
+func (s *server) StartNodeSetupRollback(ctx context.Context, req StartNodeSetupRollbackRequestObject) (StartNodeSetupRollbackResponseObject, error) {
+	r, err := s.Setups.StartNodeRollback(ctx, req.NodeID)
+	conflict := func(title, detail string) StartNodeSetupRollbackResponseObject {
+		return StartNodeSetupRollback409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, title, detail))}
+	}
+	switch {
+	case errors.Is(err, setup.ErrNodeNotFound):
+		return StartNodeSetupRollback404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
+	case errors.Is(err, setup.ErrNoRun):
+		return conflict("Not set up", "The node hasn't been set up on its own, so there's nothing to roll back."), nil
+	case errors.Is(err, setup.ErrRunning):
+		return conflict("Setting up", "The node, or its whole cluster, is being set up. Roll it back once that's over."), nil
+	case errors.Is(err, setup.ErrChecking):
+		return conflict("Checking", "The node, or its whole cluster, is being checked. Roll setup back once that's over."), nil
+	case errors.Is(err, setup.ErrRollingBack):
+		return conflict("Already rolling back", "The node, or its whole cluster, is being rolled back already; follow that rollback instead."), nil
+	case err != nil:
+		return nil, err
+	}
+	return StartNodeSetupRollback202JSONResponse(toAPIRollback(r)), nil
+}
+
 // StartChecksRollback queues a rollback of the cluster's checks, which undoes their fixes too if asked.
 func (s *server) StartChecksRollback(ctx context.Context, req StartChecksRollbackRequestObject) (StartChecksRollbackResponseObject, error) {
 	if req.Body == nil {

@@ -81,6 +81,7 @@ type SetupStore interface {
 	Status(ctx context.Context, runID uuid.UUID) (setup.RunStatus, error)
 	Logs(ctx context.Context, runID uuid.UUID, after int64, limit int) ([]runlog.Line, error)
 	StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error)
+	StartNodeRollback(ctx context.Context, nodeID uuid.UUID) (rollback.Rollback, error)
 }
 
 // DeletionStore deletes clusters, rolling back what Velrod changed on their nodes first if asked.

@@ -86,6 +86,13 @@ func (f *fakeSetups) Start(_ context.Context, clusterID uuid.UUID) (setup.Run, e
 	return setup.Run{ID: uuid.New(), ClusterID: clusterID, Status: setup.RunQueued, CreatedAt: time.Now()}, nil
 }
 
+func (f *fakeSetups) StartNodeRollback(_ context.Context, nodeID uuid.UUID) (rollback.Rollback, error) {
+	if f.startErr != nil {
+		return rollback.Rollback{}, f.startErr
+	}
+	return rollback.Rollback{ID: uuid.New(), ClusterID: uuid.New(), NodeID: &nodeID, Step: rollback.StepSetup, Status: rollback.Queued, CreatedAt: time.Now()}, nil
+}
+
 func (f *fakeSetups) StartNode(_ context.Context, nodeID uuid.UUID) (setup.Run, error) {
 	if f.startErr != nil {
 		return setup.Run{}, f.startErr
@@ -194,6 +201,38 @@ func TestStartNodeSetup(t *testing.T) {
 		var run SetupRun
 		if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil || run.NodeID == nil || *run.NodeID != nodeID || run.Status != SetupRunStatusQueued {
 			t.Errorf("run = %+v, %v", run, err)
+		}
+	}
+}
+
+func TestStartNodeSetupRollback(t *testing.T) {
+	nodeID := uuid.New()
+	for _, tt := range []struct {
+		err        error
+		wantStatus int
+		wantTitle  string
+	}{
+		{nil, http.StatusAccepted, ""},
+		{setup.ErrNodeNotFound, http.StatusNotFound, "Node not found"},
+		{setup.ErrNoRun, http.StatusConflict, "Not set up"},
+		{setup.ErrRunning, http.StatusConflict, "Setting up"},
+		{setup.ErrChecking, http.StatusConflict, "Checking"},
+		{setup.ErrRollingBack, http.StatusConflict, "Already rolling back"},
+	} {
+		rec := do(t, handler(Stores{Setups: &fakeSetups{startErr: tt.err}}), http.MethodPost, "/api/v1/nodes/"+nodeID.String()+"/setups/rollback", "")
+		if rec.Code != tt.wantStatus {
+			t.Errorf("%v: status = %d, want %d", tt.err, rec.Code, tt.wantStatus)
+			continue
+		}
+		if tt.wantTitle != "" {
+			if p := decodeProblem(t, rec); p.Title != tt.wantTitle {
+				t.Errorf("%v: title = %q, want %q", tt.err, p.Title, tt.wantTitle)
+			}
+			continue
+		}
+		var r Rollback
+		if err := json.Unmarshal(rec.Body.Bytes(), &r); err != nil || r.NodeID == nil || *r.NodeID != nodeID || r.Step != RollbackStepSetup || r.UndoFixes != nil {
+			t.Errorf("rollback = %+v, %v", r, err)
 		}
 	}
 }

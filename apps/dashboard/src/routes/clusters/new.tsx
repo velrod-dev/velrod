@@ -186,8 +186,7 @@ function NewClusterPage() {
     }, 500)
   }
 
-  // A new worker takes the next free worker-N name and the SSH port of the node before it. Its SSH user starts
-  // empty: each server can have its own.
+  // A new worker takes the next free worker-N name and the SSH port of the node before it, and an empty SSH user
   const addWorker = () => {
     const entered = values()
     const previous = workers.length > 0 ? workerPrefix(workers.length - 1) : controlPlane

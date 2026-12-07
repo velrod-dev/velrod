@@ -67,8 +67,7 @@ func UndoFixes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, known
 
 // Applied is what running fixes did.
 type Applied struct {
-	// Ran are the fixes whose commands ran, in whole or in part, and Done those whose commands all succeeded, each by
-	// its place in the fixes given
+	// Ran are the fixes whose commands ran, even in part, and Done those whose commands all succeeded, by place in the fixes given
 	Ran, Done []int
 	// Renewed holds the new host keys of the nodes whose fixes made them, for Velrod to recognize them by from then on
 	Renewed map[uuid.UUID]ssh.PublicKey

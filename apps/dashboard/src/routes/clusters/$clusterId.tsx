@@ -305,8 +305,7 @@ function Runs({
     if (log && !pick) write((search) => ({ ...search, log: undefined }))
   }, [log, pick, write])
 
-  // The latest step's row is open and the other folded, as is a setup not yet started; what the person opens or folds
-  // holds until the step changes. A rollback belongs to the row of the step it rolls back.
+  // The latest step's row starts open and the other folded, until the step changes; a rollback shows in its step's row
   const step: Step = latest === 'rollback' && rollback ? rollback.step : latest === 'setup' ? 'setup' : 'checks'
   const [toggled, setToggled] = useState<{ step: Step; checks?: boolean; setup?: boolean }>({ step })
   const mine = toggled.step === step ? toggled : undefined

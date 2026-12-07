@@ -9,8 +9,7 @@ import (
 )
 
 const (
-	// The Kubernetes project's apt repository, one per minor version (kubernetes.io/docs/setup/production-environment/
-	// tools/kubeadm/install-kubeadm, checked 2026-12-04). Its key is kept armored, as CRI-O's is
+	// Kubernetes' apt repository, one per minor version, its key kept armored as CRI-O's is (kubernetes.io/docs/setup/production-environment/tools/kubeadm/install-kubeadm, checked 2026-12-04)
 	kubernetesKey     = "/etc/apt/keyrings/kubernetes-apt-keyring.asc"
 	kubernetesSources = "/etc/apt/sources.list.d/kubernetes.list"
 )

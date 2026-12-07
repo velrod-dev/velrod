@@ -18,20 +18,17 @@ import (
 )
 
 const (
-	// The CRI-O project's apt repository (github.com/cri-o/packaging, checked 2026-12-04). Its key is kept armored,
-	// which apt reads by the .asc name, so the node needs no gpg to unpack it
+	// CRI-O's apt repository, its key kept armored, which apt reads by the .asc name, so the node needs no gpg (github.com/cri-o/packaging, checked 2026-12-04)
 	crioKey     = "/etc/apt/keyrings/cri-o-apt-keyring.asc"
 	crioSources = "/etc/apt/sources.list.d/cri-o.list"
 
-	// Where containerd's getting-started guide puts the release binaries and the systemd unit
-	// (github.com/containerd/containerd/blob/main/docs/getting-started.md, checked 2026-12-05)
+	// Where containerd's getting-started guide puts the release binaries and the systemd unit (github.com/containerd/containerd/blob/main/docs/getting-started.md, checked 2026-12-05)
 	containerdBin    = "/usr/local/bin/containerd"
 	containerdUnit   = "/usr/local/lib/systemd/system/containerd.service"
 	containerdConfig = "/etc/containerd/config.toml"
 	runcBin          = "/usr/local/sbin/runc"
 
-	// curl gives up on a server that doesn't answer in 30 seconds, or a download that crawls below 1 kB/s for a minute,
-	// and tries again, three times, rather than wait out the stage (curl.se/docs/manpage.html, checked 2026-12-05)
+	// curl gives up after 30 s without an answer or a minute below 1 kB/s, and tries again three times (curl.se/docs/manpage.html, checked 2026-12-05)
 	curl = "curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60"
 
 	// apt-get without questions: it keeps config files changed on the server, and waits for another apt to finish

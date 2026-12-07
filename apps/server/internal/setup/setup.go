@@ -85,26 +85,20 @@ type Stage struct {
 // Change is one thing a stage changed on a node, with enough of what was there before to undo it.
 type Change struct {
 	Kind ChangeKind `json:"kind"`
-	// Path is the file a file change wrote, the directory a directory change made, the kubeconfig a kubeconfig change
-	// gave a user, or the socket of the runtime a control plane was created on
+	// Path is the file, directory or kubeconfig a change wrote, made or gave, or the runtime socket a control plane was created on
 	Path string `json:"path,omitempty"`
-	// Backup is where a file change kept the file it replaced, empty when it created the file; for a release, what's
-	// after the names of the files it replaced, where it kept them
+	// Backup is where a file change kept the file it replaced, empty if it created it; for a release, the suffix of those it replaced
 	Backup string `json:"backup,omitempty"`
-	// Files are the files a release installed, the directories a runtime made for its data, those creating a control
-	// plane made, which kubeadm reset leaves, those an installed package shares with the node from before it, which
-	// purging it must keep, or the ~/.kube a kubeconfig change made
+	// Files are a release's files, a runtime's or control plane's directories, a package's shared ones purging keeps, or a ~/.kube made
 	Files []string `json:"files,omitempty"`
 	// Images are the images the runtime held before a control plane was created, which undoing it keeps
 	Images []string `json:"images,omitempty"`
 	// Settings are the kernel settings the kubelet and kube-proxy change, as they were before a control plane was created
 	Settings map[string]string `json:"settings,omitempty"`
-	// Links are the node's virtual network links, never none since lo is one, and CNI the files in its CNI config and
-	// plugin directories, before a control plane was created, which undoing it keeps
+	// Links are the node's virtual network links, lo at least, and CNI its CNI config and plugin files, before a control plane; undoing keeps them
 	Links []string `json:"links,omitempty"`
 	CNI   []string `json:"cni,omitempty"`
-	// Rules are the node's routing rules before a control plane was created, as ip -4 rule and ip -6 rule list them,
-	// each after its family's flag, such as "-4 0:\tfrom all lookup local"
+	// Rules are the node's routing rules before a control plane, each after its family's flag, such as "-4 0:\tfrom all lookup local"
 	Rules []string `json:"rules,omitempty"`
 	// Manifest is what a Pod network change applied to the cluster
 	Manifest string `json:"manifest,omitempty"`
@@ -129,28 +123,21 @@ const (
 	ChangePackageRemoved ChangeKind = "package-removed"
 	// ChangePackageHeld held a package at version Value, so upgrades leave it; undoing it releases the hold
 	ChangePackageHeld ChangeKind = "package-held"
-	// ChangeRelease installed Name's release Value from its project, as Files, replacing Previous if there was one;
-	// undoing it removes them, or puts back the ones kept with Backup after their names
+	// ChangeRelease installed Name's release Value as Files, replacing Previous; undoing removes them, or puts back those kept with Backup
 	ChangeRelease ChangeKind = "release"
 	// ChangeService enabled a service at boot, which was Previous before, as systemctl is-enabled says; undoing it disables it
 	ChangeService ChangeKind = "service"
 	// ChangeDirectory made the directory at Path, for files setup writes; undoing it removes it, once it's empty again
 	ChangeDirectory ChangeKind = "directory"
-	// ChangeRuntimeData started the runtime Name for the first time, which made Files, the directories it keeps its data
-	// in; undoing it stops Name and removes them, with everything in them
+	// ChangeRuntimeData started runtime Name for the first time, making Files, its data directories; undoing stops it and removes them
 	ChangeRuntimeData ChangeKind = "runtime-data"
-	// ChangeControlPlane created the cluster's control plane, at Kubernetes version Value, with kubeadm init; undoing it
-	// resets the node with kubeadm reset, and cleans up what that leaves
+	// ChangeControlPlane created the control plane at Kubernetes Value with kubeadm init; undoing runs kubeadm reset and cleans up after it
 	ChangeControlPlane ChangeKind = "control-plane"
-	// ChangeJoin joined the node to the cluster whose API server is at Name, at Kubernetes version Value, with kubeadm
-	// join; undoing it resets the node, as undoing a control plane does
+	// ChangeJoin joined the cluster at API server Name, at Kubernetes Value, with kubeadm join; undoing resets the node, as for a control plane
 	ChangeJoin ChangeKind = "join"
-	// ChangePodNetwork installed Name's release Value as the cluster's Pod network, applying Manifest; undoing it deletes
-	// that from the cluster, and undoing the control plane after it removes what the network left on the node
+	// ChangePodNetwork applied Manifest, Name's release Value; undoing deletes it, and undoing the control plane removes what it left on the node
 	ChangePodNetwork ChangeKind = "pod-network"
-	// ChangeKubeconfig gave the user Name a copy of the cluster's admin kubeconfig at Path, keeping the one it replaced
-	// as Backup, and made Files, its ~/.kube, if it had none; undoing it removes the copy, or puts the backup back, and
-	// removes a ~/.kube it made, with what kubectl cached there, unless something else has been put in it
+	// ChangeKubeconfig gave user Name the admin kubeconfig at Path, keeping one it replaced as Backup and any ~/.kube made as Files; undoing reverses it
 	ChangeKubeconfig ChangeKind = "kubeconfig"
 )
 

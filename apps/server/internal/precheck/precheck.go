@@ -336,8 +336,7 @@ func identityFix(r Result, name string, me *facts, newMachineID, rename bool) Re
 		does = append(does, "gives this server a new machine ID")
 	}
 	if rename {
-		// Where /etc/hosts names the server on 127.0.1.1, as Debian's installer writes it, the name there changes too,
-		// with the file from before the first rename kept
+		// The name /etc/hosts gives 127.0.1.1, as Debian's installer writes it, changes too, keeping the file from before the first rename
 		commands = append(commands, "[ -e "+oldHosts+" ] || cp -p /etc/hosts "+oldHosts, "hostnamectl set-hostname "+shellQuote(name),
 			"sed -i -E "+shellQuote(`s/^(127\.0\.1\.1[[:space:]]+).*/\1`+name+"/")+" /etc/hosts")
 		undo = append(undo, "hostnamectl set-hostname "+shellQuote(me.hostname), "if [ -e "+oldHosts+" ]; then mv -f "+oldHosts+" /etc/hosts; fi")

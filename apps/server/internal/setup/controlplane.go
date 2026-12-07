@@ -18,13 +18,11 @@ import (
 )
 
 const (
-	// The runtimes' CRI sockets, as kubeadm names them
-	// (kubernetes.io/docs/setup/production-environment/container-runtimes, checked 2026-12-05)
+	// The runtimes' CRI sockets, as kubeadm names them (kubernetes.io/docs/setup/production-environment/container-runtimes, checked 2026-12-05)
 	containerdSocket = "unix:///var/run/containerd/containerd.sock"
 	crioSocket       = "unix:///var/run/crio/crio.sock"
 
-	// The kubeconfig kubeadm init writes for the cluster's admin, which kubectl uses on the node, keeping no cache in
-	// root's home
+	// The admin kubeconfig kubeadm init writes, which kubectl uses on the node, keeping no cache in root's home
 	adminConf = "/etc/kubernetes/admin.conf"
 	kubectl   = "kubectl --kubeconfig " + adminConf + " --cache-dir /dev/null --request-timeout 10s"
 
@@ -71,8 +69,7 @@ func createControlPlane(ctx context.Context, conn *node, c clusters.Cluster, n n
 
 func (s *stageChanges) createControlPlane(ctx context.Context, c clusters.Cluster, n nodes.Node) error {
 	socket := criSocket(c)
-	// The checks found no Kubernetes here before setup, so anything kubeadm left is from an earlier try of this stage,
-	// as when the worker stopped, and that try's record undoes it
+	// The checks found no Kubernetes before setup, so what kubeadm left is from an earlier try of this stage, whose record undoes it
 	if left, err := s.existing(ctx, []string{adminConf, "/etc/kubernetes/manifests/kube-apiserver.yaml"}); err != nil {
 		return err
 	} else if len(left) > 0 {

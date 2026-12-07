@@ -49,8 +49,7 @@ type facts struct {
 	firewalls          []string
 	// held are those of packages apt-mark holds
 	held map[string]bool
-	// ntp says whether the clock is synchronized, ntpOn whether time sync is turned on, and canNTP
-	// whether a time sync service is installed to turn on; each is yes or no
+	// ntp, ntpOn and canNTP say yes or no: the clock is synchronized, time sync is on, a time sync service can be turned on
 	ntp, ntpOn, canNTP string
 	// hostKeys are the SSH server's public host keys, each its type and key
 	hostKeys []string

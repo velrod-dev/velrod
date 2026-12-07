@@ -109,8 +109,7 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 		// Each fix is safe to run again, so a retried run runs them again rather than guess how far the last got
 		log(uuid.Nil, LevelInfo, fmt.Sprintf("Running %s, as allowed.", plural(len(fixes), "fix", "fixes")))
 		applied := w.fix(ctx, signer, c, known, fixes, log)
-		// Even when the worker is stopping, since a retry couldn't log in to a node whose new keys weren't recorded, and
-		// what ran is what a rollback undoes
+		// Even when the worker is stopping: a retry needs the nodes' new host keys to log in, and a rollback undoes what ran
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		for id, key := range applied.Renewed {
 			if err := nodes.ReplaceHostKey(record, w.store.pool, id, key); err != nil {

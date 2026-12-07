@@ -16,18 +16,13 @@ import (
 )
 
 const (
-	// Flannel's project, whose releases each carry the manifest its README applies
-	// (github.com/flannel-io/flannel, checked 2026-12-06)
+	// Flannel's releases each carry the manifest its README applies (github.com/flannel-io/flannel, checked 2026-12-06)
 	flannelRepo = "flannel-io/flannel"
-	// The Pod network in the manifest's net-conf.json, which the cluster's replaces, as the README says to, and the last
-	// of flanneld's arguments, after which one more picks its interface
-	// (github.com/flannel-io/flannel/blob/master/Documentation/configuration.md, checked 2026-12-06)
+	// The manifest's Pod network, which the cluster's replaces, and flanneld's last argument, which picking its interface follows (github.com/flannel-io/flannel/blob/master/Documentation/configuration.md, checked 2026-12-06)
 	flannelNetwork       = `"Network": "10.244.0.0/16"`
 	flannelSubnetManager = "        - --kube-subnet-mgr"
 
-	// Cilium's project, whose latest release names the version of its chart in its Helm repository, and Helm's, whose
-	// releases come from get.helm.sh with their SHA-256 sums (docs.cilium.io/en/stable/installation/k8s-install-helm,
-	// helm.sh/docs/intro/install, checked 2026-12-06)
+	// Cilium's latest release names its chart's version, and Helm's releases come from get.helm.sh with SHA-256 sums (docs.cilium.io/en/stable/installation/k8s-install-helm, helm.sh/docs/intro/install, checked 2026-12-06)
 	ciliumRepo  = "cilium/cilium"
 	ciliumChart = "https://helm.cilium.io"
 	helmRepo    = "helm/helm"
@@ -69,8 +64,7 @@ func (s *stageChanges) installFlannel(ctx context.Context, c clusters.Cluster, n
 	}
 	network := fmt.Sprintf(`"Network": %q`, c.PodNetworkCIDR.String())
 	manifest = strings.Replace(manifest, flannelNetwork, network, 1)
-	// Flannel talks between nodes from the interface of their default route, unless told another: with the control
-	// plane on an internal IP, each node uses the interface it reaches that through
+	// Flannel uses each node's default-route interface unless told: with the control plane on an internal IP, the one that reaches it
 	if cp := controlPlaneOf(c); cp.InternalIP.IsValid() {
 		if strings.Count(manifest, flannelSubnetManager) != 1 {
 			return fmt.Errorf("couldn't find where Flannel %s's manifest starts flanneld, in %s", version, url)

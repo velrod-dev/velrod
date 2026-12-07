@@ -203,8 +203,8 @@ function OwnChecks({
   const write = useSearchWriter()
   // Which run's row takes focus, when the person starts one from a button that then goes away
   const [started, setStarted] = useState<'checks' | 'setup'>()
-  // Set when a rollback finishes, which takes the checks with it, to say so
-  const [rolledBack, setRolledBack] = useState(false)
+  // Which step a rollback just removed, to say so
+  const [rolledBack, setRolledBack] = useState<Rollback['step']>()
   const refresh = (queryKey: readonly unknown[]) => {
     void queryClient.invalidateQueries({ queryKey })
     void queryClient.invalidateQueries({ queryKey: getGetNodeQueryKey(node.id) })
@@ -218,8 +218,10 @@ function OwnChecks({
   const checksLog = useRunLog(run ? getStreamPrecheckLogsUrl(run.id) : null, () => refresh(latestNodePrecheckQuery(node.id).queryKey))
   const setupLog = useRunLog(setup ? getStreamSetupLogsUrl(setup.id) : null, () => refresh(latestNodeSetupQuery(node.id).queryKey))
   const rollbackLog = useRunLog(rollback ? getStreamRollbackLogsUrl(rollback.id) : null, (end) => {
-    if (end === 'done') setRolledBack(true)
+    if (end === 'done' && rollback) setRolledBack(rollback.step)
+    // Done, it removed its step; either way, what's left of the step changed
     void queryClient.invalidateQueries({ queryKey: latestNodeRollbackQuery(node.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: latestNodeSetupQuery(node.id).queryKey })
     refresh(latestNodePrecheckQuery(node.id).queryKey)
   })
   const checksStatus = run ? displayStatus(run.status, checksLog.status) : undefined
@@ -227,8 +229,9 @@ function OwnChecks({
   const rollbackStatus = rollback ? displayStatus(rollback.status, rollbackLog.status) : undefined
   const settingUp = setupStatus === 'queued' || setupStatus === 'running'
   const rollingBack = rollbackStatus === 'queued' || rollbackStatus === 'running'
-  // What the server asks of a setup, so its button only shows when it would start one
+  // What the server asks of a setup and its rollback, so their buttons only show when they would start one
   const canSetUp = !!run && checksStatus === 'done' && tally(run.nodes.flatMap((n) => n.results)).failed === 0 && !settingUp && !rollingBack
+  const canRollBackSetup = !!setup && isFinished(setupStatus) && (!run || isFinished(checksStatus)) && !rollingBack
 
   // The latest run's log shows until the person picks another; a pick made before a reload holds for the runs there
   // were then, and lapses once another starts
@@ -257,7 +260,7 @@ function OwnChecks({
           start: rollback.startedAt ?? rollback.createdAt,
           label: 'Rollback log',
           what: 'rollback',
-          fileName: `${cluster.name}-${node.name}-checks-rollback-${rollback.id.slice(0, 8)}.log`,
+          fileName: `${cluster.name}-${node.name}-${rollback.step}-rollback-${rollback.id.slice(0, 8)}.log`,
         }
       : view === 'setup' && setup && setupStatus
         ? {
@@ -292,7 +295,9 @@ function OwnChecks({
           locked={
             settingUp
               ? "The node isn't checked or fixed while it's being set up."
-              : setup
+              : rollingBack && rollback?.step === 'setup'
+                ? "The node isn't checked or fixed while its setup is rolled back."
+                : setup
                 ? 'The checks ran before setup, which changed the node. Roll the setup back to check or fix it again.'
                 : undefined
           }
@@ -309,7 +314,10 @@ function OwnChecks({
           cluster={cluster}
           run={setup}
           status={setupStatus}
+          rollback={rollback?.step === 'setup' ? rollback : null}
+          rollbackStatus={rollback?.step === 'setup' ? rollbackStatus : undefined}
           canSetUp={canSetUp}
+          canRollBack={canRollBackSetup}
           focus={started === 'setup'}
           onStarted={() => setStarted('setup')}
         />
@@ -318,7 +326,13 @@ function OwnChecks({
       {setup && setupStatus ? <Announcement message={setupMessage(node, cluster, setup, setupStatus)} /> : null}
       {rollback && rollbackStatus ? <Announcement message={rollbackMessage(node, rollback, rollbackStatus)} /> : null}
       {rolledBack && !rollback ? (
-        <Announcement message={`Rollback finished: ${node.name}'s checks are removed, as if they never ran.`} />
+        <Announcement
+          message={
+            rolledBack === 'checks'
+              ? `Rollback finished: ${node.name}'s checks are removed, as if they never ran.`
+              : `Rollback finished: ${node.name} is as it was before setup, and no longer in ${cluster.name}.`
+          }
+        />
       ) : null}
       {following ? (
         <LogPanel
@@ -523,8 +537,11 @@ function setupMessage(node: Node, cluster: Cluster, setup: SetupRun, status: Run
 }
 
 function rollbackMessage(node: Node, rollback: Rollback, status: RunStatus) {
+  const what = rollback.step === 'setup' ? 'setup' : 'checks'
   if (status === 'queued') return "Waiting for Velrod's worker to start the rollback."
-  if (status === 'running') return `Rolling ${node.name}'s checks back.`
+  if (status === 'running') return `Rolling ${node.name}'s ${what} back.`
   if (status === 'failed') return `Rollback failed. ${rollback.error ?? ''}`
-  return `Rollback finished: ${node.name}'s checks are removed, as if they never ran.`
+  return rollback.step === 'setup'
+    ? `Rollback finished: ${node.name} is as it was before setup.`
+    : `Rollback finished: ${node.name}'s checks are removed, as if they never ran.`
 }

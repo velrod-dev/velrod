@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 import type { LogLine } from '@/api/api.gen'
+import { isFinished } from '@/lib/prechecks'
 
 export type LogConnection = 'connecting' | 'open' | 'reconnecting' | 'ended' | 'failed'
 
@@ -60,4 +61,11 @@ export function useRunLog(url: string | null, onEnd: (status: 'done' | 'failed')
   }, [url])
 
   return { lines: state.lines, status: state.status, connection: state.connection }
+}
+
+// A run as last fetched has its results, but the stream knows its status first
+export function displayStatus(fetched: RunStatus, streamed: RunStatus | undefined): RunStatus {
+  if (isFinished(fetched) || !streamed) return fetched
+  // Finished on the stream while its results load: still running, for a moment
+  return isFinished(streamed) ? 'running' : streamed
 }

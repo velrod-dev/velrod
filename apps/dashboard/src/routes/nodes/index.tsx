@@ -1,12 +1,7 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { LoaderCircleIcon, PlusIcon, ServerIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import {
-  getListClustersSuspenseQueryOptions,
-  useListClustersSuspense,
-  type Cluster,
-  type NodeRole,
-} from '@/api/api.gen'
+import { getListClustersSuspenseQueryOptions, useListClustersSuspense, type Cluster } from '@/api/api.gen'
 import {
   DataTable,
   DataTableBody,
@@ -16,7 +11,7 @@ import {
   DataTableRowHeader,
 } from '@/components/data-table'
 import { LoadError } from '@/components/load-error'
-import { busyStatuses, NodeStatusLabel } from '@/components/node-status'
+import { NodeStatusLabel } from '@/components/node-status'
 import { buttonVariants } from '@/components/ui/button'
 import {
   Empty,
@@ -28,6 +23,7 @@ import {
 } from '@/components/ui/empty'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { clusterSummary } from '@/lib/clusters'
+import { busyStatuses, roleLabels } from '@/lib/nodes'
 
 export const Route = createFileRoute('/nodes/')({
   staticData: { title: 'Nodes' },
@@ -42,8 +38,6 @@ export const Route = createFileRoute('/nodes/')({
   errorComponent: ({ error }) => <LoadError title="Couldn't load the nodes." error={error} />,
   component: NodesPage,
 })
-
-const roleLabels: Record<NodeRole, string> = { 'control-plane': 'Control plane', worker: 'Worker' }
 
 const addedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 

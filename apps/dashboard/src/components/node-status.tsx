@@ -31,9 +31,6 @@ const icons: Record<NodeStatus, ReactNode> = {
   'rollback-failed': failed,
 }
 
-// Statuses that change on their own as a run goes on, so a page showing them asks again
-export const busyStatuses: ReadonlySet<NodeStatus> = new Set(['checking', 'setting-up', 'rolling-back'])
-
 // Where a node is, as an icon and the word for it; the word carries the meaning, so the icon is hidden
 export function NodeStatusLabel({ status }: { status: NodeStatus }) {
   return (

@@ -1,6 +1,6 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, notFound, useNavigate } from '@tanstack/react-router'
-import { CircleCheckIcon, CircleXIcon, ClockIcon, DownloadIcon, LoaderCircleIcon, SearchIcon, TriangleAlertIcon } from 'lucide-react'
+import { CircleCheckIcon, CircleXIcon, ClockIcon, LoaderCircleIcon, TriangleAlertIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   getCluster,
@@ -10,44 +10,33 @@ import {
   getStreamSetupLogsUrl,
   useStartPrecheck,
   type Cluster,
-  type LogLine,
   type PrecheckRun,
   type Rollback,
   type SetupRun,
 } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
-import { CopyButton } from '@/components/copy-button'
+import { Announcement } from '@/components/announcement'
 import { Fold } from '@/components/fold'
 import { FormErrors } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
-import { LogTable } from '@/components/log-table'
+import { LogPanel } from '@/components/log-panel'
 import { PageBody } from '@/components/page-body'
 import { ResolveIssues } from '@/components/resolve-issues'
 import { RollBackChecks } from '@/components/rollback-checks'
 import { SetupStatus } from '@/components/setup-status'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { useRunLog, type LogConnection, type RunStatus } from '@/hooks/use-run-log'
+import { displayStatus, useRunLog, type RunStatus } from '@/hooks/use-run-log'
 import { useSearchWriter } from '@/hooks/use-search-writer'
 import { clusterSummary, cniLabels, nodeSummary, plural, runtimeLabels } from '@/lib/clusters'
-import { isSearchValue, searchValue, type SearchValue } from '@/lib/form-search'
 import { duration, finishedFormat, nameList } from '@/lib/format'
-import { downloadText, formatOffset, logsAsText, matchesFilter, type LogRow } from '@/lib/logs'
+import { validateLogSearch, type LogView } from '@/lib/logs'
 import { isFinished, issuesByNode, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
 import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestSetupQuery } from '@/lib/setups'
 
-const logViews = ['checks', 'setup', 'rollback'] as const
-type LogView = (typeof logViews)[number]
-
 export const Route = createFileRoute('/clusters/$clusterId')({
   staticData: { fill: true },
-  // The log the person picked, what they filter it by, and whether its lines wrap
-  validateSearch: (search: Record<string, unknown>): { log?: LogView; filter?: SearchValue; wrap?: false } => ({
-    log: logViews.find((view) => view === search.log),
-    filter: isSearchValue(search.filter) ? search.filter : undefined,
-    wrap: search.wrap === false ? false : undefined,
-  }),
+  validateSearch: validateLogSearch,
   loader: async ({ context: { queryClient }, params: { clusterId } }) => {
     const [res] = await Promise.all([
       queryClient.query(getGetClusterSuspenseQueryOptions(clusterId)).catch((err: unknown) => {
@@ -212,13 +201,6 @@ function NotChecked({ cluster, onStarted }: { cluster: Cluster; onStarted: () =>
   )
 }
 
-// A run as last fetched has its results, but the stream knows its status first
-function displayStatus(fetched: RunStatus, streamed: RunStatus | undefined): RunStatus {
-  if (isFinished(fetched) || !streamed) return fetched
-  // Finished on the stream while its results load: still running, for a moment
-  return isFinished(streamed) ? 'running' : streamed
-}
-
 type Step = 'checks' | 'setup'
 
 // The latest check and setup, each with its row, and the log of whichever the person follows
@@ -292,7 +274,8 @@ function Runs({
   const runs = `${run.id}/${setup?.id ?? ''}/${rollback?.id ?? ''}`
   const views: LogView[] = [...(rollback ? (['rollback'] as const) : []), ...(setup ? (['setup'] as const) : []), 'checks']
   // A log picked before a reload holds for the runs there are when the page opens
-  const { log } = Route.useSearch()
+  const search = Route.useSearch()
+  const { log } = search
   const write = useSearchWriter()
   const [picked, setPicked] = useState(() => (log ? { view: log, runs } : undefined))
   const pick = picked?.runs === runs && views.includes(picked.view) ? picked.view : undefined
@@ -369,7 +352,8 @@ function Runs({
       {setup && setupStatus ? <Announcement message={setupMessage(cluster, setup, setupStatus)} /> : null}
       {rollback && rollbackStatus ? <Announcement message={rollbackMessage(cluster, rollback, rollbackStatus)} /> : null}
       <LogPanel
-        cluster={cluster}
+        names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
+        search={search}
         lines={following.log.lines}
         connection={following.log.connection}
         status={following.status}
@@ -522,7 +506,7 @@ function RunStatus({
         // Pinned to the summary line, so the text below it can use the full width; on phones, in a row below it
         <div className="flex gap-2 px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">
           {rollBack ? <RollBackChecks cluster={cluster} label={rollBack} onStarted={onStarted} /> : null}
-          {issues.length > 0 ? <ResolveIssues clusterId={cluster.id} run={run} nodes={issues} onStarted={onStarted} /> : null}
+          {issues.length > 0 ? <ResolveIssues latestKey={latestPrecheckQuery(cluster.id).queryKey} run={run} nodes={issues} onStarted={onStarted} /> : null}
           <Button type="button" size="sm" variant="outline" onClick={checkNodes} disabled={pending}>
             {pending ? 'Starting…' : 'Check again'}
           </Button>
@@ -566,160 +550,3 @@ function rollbackMessage(cluster: Cluster, rollback: Rollback, status: RunStatus
     ? 'Rollback finished: the node checks are removed, as if they never ran.'
     : 'Rollback finished: every node is as it was before setup, and the setup is removed.'
 }
-
-// Says what happened at each turn of a run, without reading out every line of the log
-function Announcement({ message }: { message: string }) {
-  const ref = useRef<HTMLParagraphElement>(null)
-  // A live region that appears with text already in it isn't announced reliably, so it fills in after mounting
-  useEffect(() => {
-    if (ref.current) ref.current.textContent = message
-  }, [message])
-  return <p ref={ref} role="status" className="sr-only" />
-}
-
-const logViewLabels: Record<LogView, string> = { rollback: 'Rollback', setup: 'Setup', checks: 'Checks' }
-
-// A run's log as a table, which can be filtered, then copied or downloaded as shown. With a setup, it can show the
-// setup's log, the checks', or a rollback's.
-function LogPanel({
-  cluster,
-  lines,
-  connection,
-  status,
-  start,
-  label,
-  what,
-  fileName,
-  view,
-}: {
-  cluster: Cluster
-  lines: LogLine[]
-  connection: LogConnection
-  status: RunStatus
-  // Times count from here, the start of the run, as in a build log
-  start: string
-  label: string
-  // What runs, for the empty log: "checks", "setup" or "rollback"
-  what: string
-  fileName: string
-  view?: { current: LogView; options: LogView[]; onChange: (view: LogView) => void }
-}) {
-  const search = Route.useSearch()
-  const write = useSearchWriter()
-  const [query, setQuery] = useState(String(search.filter ?? ''))
-  const [wrap, setWrap] = useState(search.wrap ?? true)
-  const names = new Map(cluster.nodes.map((n) => [n.id, n.name]))
-  const rows: LogRow[] = lines.map((l) => ({
-    id: l.id,
-    time: l.time,
-    level: l.level,
-    source: l.nodeId ? (names.get(l.nodeId) ?? 'node') : undefined,
-    message: l.message,
-  }))
-  const shown = rows.filter((r) => matchesFilter(r, query))
-  const last = lines.at(-1)
-  const longest = last ? formatOffset(last.time, start) : '00:00'
-
-  let empty: ReactNode
-  if (rows.length > 0) empty = <EmptyLog title="No matching lines" text="Clear the filter to see every line." />
-  else if (status === 'queued') empty = <EmptyLog title="Waiting for output" text={`The log appears here as the ${what} runs.`} />
-  else empty = <EmptyLog title="No lines yet" text="Velrod is connecting to the log." />
-
-  return (
-    // Short screens scroll the page rather than squeeze the log below a usable height
-    <section aria-labelledby="log-heading" className="flex min-h-72 flex-1 flex-col">
-      <h2 id="log-heading" className="sr-only">
-        Log
-      </h2>
-      <div className="flex shrink-0 items-center gap-2 border-b px-4 py-2">
-        {view ? (
-          // One pressed at a time: which run's log shows
-          <div role="group" aria-label="Which log" className="flex shrink-0 gap-0.5 rounded-lg border p-0.5">
-            {view.options.map((v) => (
-              <button
-                key={v}
-                type="button"
-                aria-pressed={view.current === v}
-                onClick={() => view.onChange(v)}
-                className="rounded-md px-2.5 py-1 text-sm text-muted-foreground outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted aria-pressed:font-medium aria-pressed:text-foreground"
-              >
-                {logViewLabels[v]}
-              </button>
-            ))}
-          </div>
-        ) : null}
-        <div className="relative min-w-0 flex-1">
-          <SearchIcon
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-          />
-          <Input
-            type="search"
-            value={query}
-            onChange={(e) => {
-              const filter = e.target.value
-              setQuery(filter)
-              write((prev) => ({ ...prev, filter: filter ? searchValue(filter) : undefined }))
-            }}
-            aria-label="Filter the log"
-            placeholder="Filter by a node or any text"
-            autoComplete="off"
-            spellCheck={false}
-            className="pl-9"
-          />
-        </div>
-        <CopyButton text={() => logsAsText(shown)} label="Copy the log" disabled={shown.length === 0} />
-        <Button
-          type="button"
-          size="icon"
-          variant="outline"
-          aria-label="Download the log"
-          title="Download the log"
-          disabled={shown.length === 0}
-          onClick={() => downloadText(fileName, `${logsAsText(shown)}\n`)}
-        >
-          <DownloadIcon aria-hidden="true" />
-        </Button>
-      </div>
-      <ConnectionNote connection={connection} />
-      <LogTable
-        rows={shown}
-        label={label}
-        formatTime={(time) => formatOffset(time, start)}
-        timeChars={longest.length}
-        sourceChars={Math.max(0, ...rows.map((r) => r.source?.length ?? 0))}
-        highlight={query}
-        wrap={wrap}
-        onWrapChange={(next) => {
-          setWrap(next)
-          write((prev) => ({ ...prev, wrap: next ? undefined : false }))
-        }}
-        empty={empty}
-      />
-    </section>
-  )
-}
-
-function EmptyLog({ title, text }: { title: string; text: string }) {
-  return (
-    <div className="flex h-full flex-col items-center justify-center gap-1 p-6 text-center">
-      <p className="text-sm font-medium">{title}</p>
-      <p className="text-sm text-muted-foreground">{text}</p>
-    </div>
-  )
-}
-
-function ConnectionNote({ connection }: { connection: LogConnection }) {
-  if (connection === 'reconnecting') {
-    return (
-      <p className="border-b px-4 py-2 text-sm text-muted-foreground">Lost the connection to Velrod. Reconnecting…</p>
-    )
-  }
-  if (connection === 'failed') {
-    return (
-      <p className="border-b px-4 py-2 text-sm text-destructive">Couldn't follow the log. Reload the page to try again.</p>
-    )
-  }
-  return null
-}
-

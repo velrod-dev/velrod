@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { CircleXIcon, RotateCcwIcon, TriangleAlertIcon } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useFixPrecheckIssues, type PrecheckFix, type PrecheckResult, type PrecheckRun } from '@/api/api.gen'
@@ -7,7 +7,7 @@ import { CommandBlock } from '@/components/command-block'
 import { FormErrors } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
 import { plural } from '@/lib/clusters'
-import { latestPrecheckQuery, type NodeIssues } from '@/lib/prechecks'
+import type { NodeIssues } from '@/lib/prechecks'
 
 type Step = 'pick' | 'confirm'
 
@@ -19,12 +19,13 @@ const fixKey = (nodeId: string, check: string) => `${nodeId}:${check}`
  * native modal dialog, so the browser keeps focus in it, closes it on Esc and returns focus to the button.
  */
 export function ResolveIssues({
-  clusterId,
+  latestKey,
   run,
   nodes,
   onStarted,
 }: {
-  clusterId: string
+  // The query of the latest run, the cluster's or a node's own, which the run the fixes start becomes
+  latestKey: QueryKey
   run: PrecheckRun
   nodes: NodeIssues[]
   onStarted: () => void
@@ -81,13 +82,13 @@ export function ResolveIssues({
       {
         onSuccess: (res) => {
           onStarted()
-          queryClient.setQueryData(latestPrecheckQuery(clusterId).queryKey, successData(res))
+          queryClient.setQueryData<PrecheckRun | null>(latestKey, successData(res))
           dialogRef.current?.close()
         },
         onError: (err) => {
           // Another run started or finished since these results: the page catches up, and the dialog says why
           if (err instanceof ApiError && err.status === 409) {
-            void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(clusterId).queryKey })
+            void queryClient.invalidateQueries({ queryKey: latestKey })
           }
           setError(err.problem?.detail ?? err.message)
         },
@@ -95,12 +96,14 @@ export function ResolveIssues({
     )
   }
 
+  // A node's own run, as it joins a cluster that's set up, fixes and checks that node alone
+  const own = run.nodeId ? (nodes[0]?.name ?? 'the node') : undefined
   let intro = `${plural(issues.length, 'issue', 'issues')} on ${plural(nodes.length, 'node', 'nodes')}.`
   if (fixable.length === 0) intro += ' None of them can be fixed from the server: each says what to do.'
   else if (fixable.length === issues.length)
-    intro += ' Velrod can fix each of them: pick the fixes to run, and it runs them as root on their nodes, then checks again.'
+    intro += ` Velrod can fix each of them: pick the fixes to run, and it runs them as root on ${own ?? 'their nodes'}, then checks again.`
   else
-    intro += ` Velrod can fix ${fixable.length} of them: pick the fixes to run, and it runs them as root on their nodes, then checks again. For the rest, each says what to do.`
+    intro += ` Velrod can fix ${fixable.length} of them: pick the fixes to run, and it runs them as root on ${own ?? 'their nodes'}, then checks again. For the rest, each says what to do.`
 
   return (
     <>
@@ -121,7 +124,9 @@ export function ResolveIssues({
           <p className="text-muted-foreground">
             {step === 'pick'
               ? intro
-              : 'Velrod logs in to each node over SSH and runs these commands as root, in this order. Then it checks every node again, and the log shows each command and what it printed.'}
+              : own
+                ? `Velrod logs in to ${own} over SSH and runs these commands as root, in this order. Then it checks ${own} again, and the log shows each command and what it printed.`
+                : 'Velrod logs in to each node over SSH and runs these commands as root, in this order. Then it checks every node again, and the log shows each command and what it printed.'}
           </p>
         </header>
         {/* Positioned, so the screen reader text in it is placed in it, rather than stretching the dialog */}

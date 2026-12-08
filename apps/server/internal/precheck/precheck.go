@@ -21,6 +21,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -153,9 +154,9 @@ func CheckJoiningNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster
 	}
 	identity, keys := checkIdentity(c.Nodes, probed, i), checkHostKeys(c.Nodes, hostKeys, i)
 	if len(unread) > 0 {
-		note := fmt.Sprintf(" Velrod couldn't read %s, so this server isn't compared with it.", joinAnd(unread))
+		note := fmt.Sprintf(" Velrod couldn't read %s, so this server isn't compared with it.", prose.JoinAnd(unread))
 		if len(unread) > 1 {
-			note = fmt.Sprintf(" Velrod couldn't read %s, so this server isn't compared with them.", joinAnd(unread))
+			note = fmt.Sprintf(" Velrod couldn't read %s, so this server isn't compared with them.", prose.JoinAnd(unread))
 		}
 		identity.Message += note
 		keys.Message += note
@@ -410,7 +411,7 @@ func checkIdentity(list []nodes.Node, probed []*facts, i int) Result {
 			fixes = append(fixes, "a new MAC address")
 		}
 		message := fmt.Sprintf("This server has the same %s as %s, so it's a clone of it or the same server. kubeadm needs every node to have its own: "+
-			"give the virtual machine %s in the hypervisor.", joinAnd(shared), joinAnd(clones), joinAnd(fixes))
+			"give the virtual machine %s in the hypervisor.", prose.JoinAnd(shared), prose.JoinAnd(clones), prose.JoinAnd(fixes))
 		if len(sameMachineID) > 0 {
 			message += " It has the same machine ID too. " + machineIDFix
 		}
@@ -421,11 +422,11 @@ func checkIdentity(list []nodes.Node, probed []*facts, i int) Result {
 	if len(sameMachineID) > 0 {
 		warnings = append(warnings, fmt.Sprintf("This server has the same machine ID, from /etc/machine-id, as %s, which a cloned virtual machine keeps unless it's cleared. "+
 			"Kubernetes doesn't need it to differ, but systemd expects every machine to have its own, and software that tells servers apart by it can mix them up. %s",
-			joinAnd(sameMachineID), machineIDFix))
+			prose.JoinAnd(sameMachineID), machineIDFix))
 	}
 	if len(sameHostname) > 0 {
 		warnings = append(warnings, fmt.Sprintf("This server has the same host name, %s, as %s. Velrod names each node itself, but the Kubernetes docs ask for unique host names, "+
-			"and tools that go by host name will mix the servers up.", me.hostname, joinAnd(sameHostname)))
+			"and tools that go by host name will mix the servers up.", me.hostname, prose.JoinAnd(sameHostname)))
 	}
 	if len(warnings) > 0 {
 		return identityFix(result(id, title, Warning, "%s", strings.Join(warnings, " ")), list[i].Name, me, newMachineID, rename)
@@ -455,9 +456,9 @@ func checkHostKeys(list []nodes.Node, keys [][]string, i int) Result {
 		return result(HostKeysCheck, title, Passed, "Its SSH host keys differ from the other nodes'.")
 	}
 	message := fmt.Sprintf("This server has the same SSH host keys as %s, which a cloned server keeps unless they're made again. "+
-		"Either could pose as the other to anything that logs in over SSH, Velrod included.", joinAnd(same))
+		"Either could pose as the other to anything that logs in over SSH, Velrod included.", prose.JoinAnd(same))
 	if len(later) == len(same) {
-		return result(HostKeysCheck, title, Warning, "%s Velrod's fix gives %s new ones, and this server keeps its own.", message, joinAnd(later))
+		return result(HostKeysCheck, title, Warning, "%s Velrod's fix gives %s new ones, and this server keeps its own.", message, prose.JoinAnd(later))
 	}
 	// The keys from before the first fix are kept, so undoing it can put them back
 	return result(HostKeysCheck, title, Warning, "%s", message).withFix("Makes this server new SSH host keys, keeping the old ones in "+oldHostKeys+

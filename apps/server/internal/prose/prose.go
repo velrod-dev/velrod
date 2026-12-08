@@ -1,0 +1,26 @@
+// Package prose writes the bits of English that Velrod's messages share: lists and counts.
+package prose
+
+import (
+	"fmt"
+	"strings"
+)
+
+// JoinAnd lists items as "a, b and c".
+func JoinAnd(items []string) string {
+	switch len(items) {
+	case 0:
+		return ""
+	case 1:
+		return items[0]
+	}
+	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+}
+
+// Plural counts n of something, as "1 node" or "3 nodes".
+func Plural(n int, one, many string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, one)
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}

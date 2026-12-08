@@ -14,6 +14,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -227,11 +228,11 @@ func (n *node) rebalanceCoreDNS(ctx context.Context, nodes int) error {
 		}
 		names := slices.Sorted(maps.Keys(on))
 		if len(on) >= min(len(pods), nodes) {
-			n.log(runlog.Info, fmt.Sprintf("CoreDNS runs on %s.", joinAnd(names)))
+			n.log(runlog.Info, fmt.Sprintf("CoreDNS runs on %s.", prose.JoinAnd(names)))
 			return nil
 		}
 		if moved == len(pods) {
-			return fmt.Errorf("its Pods still run on just %s after %d moves", joinAnd(names), moved)
+			return fmt.Errorf("its Pods still run on just %s after %d moves", prose.JoinAnd(names), moved)
 		}
 		crowded := slices.MaxFunc(names, func(a, b string) int { return cmp.Compare(len(on[a]), len(on[b])) })
 		n.log(runlog.Info, fmt.Sprintf("Moving one of the %d CoreDNS Pods on %s to a node without one.", len(on[crowded]), crowded))
@@ -373,5 +374,5 @@ func (s *stageChanges) nodeNotReady(ctx context.Context, name string) (string, e
 	case 1:
 		return fmt.Sprintf("%s is Ready, but its taint %s keeps Pods off it", name, taints[0]), nil
 	}
-	return fmt.Sprintf("%s is Ready, but its taints %s keep Pods off it", name, joinAnd(taints)), nil
+	return fmt.Sprintf("%s is Ready, but its taints %s keep Pods off it", name, prose.JoinAnd(taints)), nil
 }

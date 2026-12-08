@@ -12,6 +12,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -145,7 +146,7 @@ func (s *stageChanges) installCilium(ctx context.Context, c clusters.Cluster, n 
 	}
 
 	values := ciliumValues(c)
-	s.log(runlog.Info, fmt.Sprintf("Installing Cilium %s, its latest release, from its chart, with %s.", version, joinAnd(values)))
+	s.log(runlog.Info, fmt.Sprintf("Installing Cilium %s, its latest release, from its chart, with %s.", version, prose.JoinAnd(values)))
 	var sets []string
 	for _, v := range values {
 		sets = append(sets, "--set "+shellQuote(v))

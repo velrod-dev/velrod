@@ -14,6 +14,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -417,5 +418,5 @@ func (s *stageChanges) notReady(ctx context.Context, name string) (string, error
 	case 1:
 		return waiting[0] + " isn't ready", nil
 	}
-	return joinAnd(waiting) + " aren't ready", nil
+	return prose.JoinAnd(waiting) + " aren't ready", nil
 }

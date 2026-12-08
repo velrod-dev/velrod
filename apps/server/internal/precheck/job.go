@@ -15,6 +15,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 )
 
 // Args is the job that works one run.
@@ -109,7 +110,7 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 
 	if len(fixes) > 0 {
 		// Each fix is safe to run again, so a retried run runs them again rather than guess how far the last got
-		log(uuid.Nil, LevelInfo, fmt.Sprintf("Running %s, as allowed.", plural(len(fixes), "fix", "fixes")))
+		log(uuid.Nil, LevelInfo, fmt.Sprintf("Running %s, as allowed.", prose.Plural(len(fixes), "fix", "fixes")))
 		applied := w.fix(ctx, signer, c, known, fixes, log)
 		// Even when the worker is stopping: a retry needs the nodes' new host keys to log in, and a rollback undoes what ran
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -146,7 +147,7 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 	}
 	passed, warnings, failed := tally(reports)
 	// Before the run is marked done, which tells readers of the log that it's complete
-	log(uuid.Nil, summaryLevel(warnings, failed), fmt.Sprintf("Finished: %d passed, %s and %d failed.", passed, plural(warnings, "warning", "warnings"), failed))
+	log(uuid.Nil, summaryLevel(warnings, failed), fmt.Sprintf("Finished: %d passed, %s and %d failed.", passed, prose.Plural(warnings, "warning", "warnings"), failed))
 	if err := w.store.finish(ctx, job, reports); err != nil {
 		return w.retryOrFail(ctx, job, err)
 	}
@@ -160,7 +161,7 @@ func nodeNames(list []nodes.Node) string {
 	for i, n := range list {
 		names[i] = n.Name
 	}
-	return joinAnd(names)
+	return prose.JoinAnd(names)
 }
 
 func summaryLevel(warnings, failed int) Level {
@@ -171,13 +172,6 @@ func summaryLevel(warnings, failed int) Level {
 		return LevelWarning
 	}
 	return LevelSuccess
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return fmt.Sprintf("%d %s", n, one)
-	}
-	return fmt.Sprintf("%d %s", n, many)
 }
 
 // retryOrFail lets River retry after err, or marks the run failed on its last attempt.

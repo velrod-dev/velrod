@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/apt"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -89,7 +90,7 @@ func (s *stageChanges) installKubernetes(ctx context.Context, want string) error
 		reported = append(reported, versionIn(out))
 	}
 	if reported[0] != "v"+release || reported[1] != reported[0] || reported[2] != reported[0] {
-		return fmt.Errorf("kubelet, kubeadm and kubectl should all be at Kubernetes %s, but report %s", release, joinAnd(reported))
+		return fmt.Errorf("kubelet, kubeadm and kubectl should all be at Kubernetes %s, but report %s", release, prose.JoinAnd(reported))
 	}
 	s.log(runlog.Info, fmt.Sprintf("kubelet, kubeadm and kubectl are at %s, held there.", reported[0]))
 	return nil

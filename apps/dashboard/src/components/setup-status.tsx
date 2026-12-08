@@ -5,6 +5,7 @@ import { useStartSetup, useStartSetupRollback, type Cluster, type Rollback, type
 import { ApiError, successData } from '@/api/fetch'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Fold } from '@/components/fold'
+import { NodeLink } from '@/components/node-links'
 import type { RunStatus } from '@/hooks/use-run-log'
 import { plural } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
@@ -211,7 +212,7 @@ export function SetupStatus({
               </p>
             ) : null}
           </div>
-          {run ? <StageTable run={run} nodes={cluster.nodes} undoing={!!rollback} /> : null}
+          {run ? <StageTable run={run} nodes={cluster.nodes} undoing={!!rollback} linkNodes /> : null}
         </div>
       </Fold>
       {action || rollBack ? (
@@ -236,8 +237,18 @@ const stageIcons: Record<SetupStage['status'], ReactNode> = {
 
 // Each node down the side, each stage across the top, in columns of one width: where it is, and what it changed, or
 // during a rollback, what's left to undo. A stage a node's role doesn't go through says so. Where that's too narrow,
-// each node's stages stack under its name instead.
-export function StageTable({ run, nodes, undoing }: { run: SetupRun; nodes: Cluster['nodes']; undoing: boolean }) {
+// each node's stages stack under its name instead. linkNodes links each name to its node's page.
+export function StageTable({
+  run,
+  nodes,
+  undoing,
+  linkNodes = false,
+}: {
+  run: SetupRun
+  nodes: Cluster['nodes']
+  undoing: boolean
+  linkNodes?: boolean
+}) {
   // Every stage any node goes through, in order: the control plane's come first
   const stages = run.nodes.flatMap((n) => n.stages).filter((s, i, all) => all.findIndex((t) => t.stage === s.stage) === i)
   return (
@@ -265,7 +276,7 @@ export function StageTable({ run, nodes, undoing }: { run: SetupRun; nodes: Clus
                   scope="row"
                   className="border-b py-2 pr-4 text-left align-top font-normal @max-xl:block @max-xl:border-0 @max-xl:p-0 @max-xl:font-medium"
                 >
-                  {node?.name ?? 'node'}
+                  {node && linkNodes ? <NodeLink node={node} /> : (node?.name ?? 'node')}
                 </th>
                 {stages.map((column) => {
                   const s = n.stages.find((st) => st.stage === column.stage)

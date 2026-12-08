@@ -23,8 +23,11 @@ const choices: Choice<How>[] = [
   },
 ]
 
-// A cluster row's actions, whose Delete asks how to delete the cluster. onDeleted gets what to tell the person.
-export function ClusterMenu({ cluster, onDeleted }: { cluster: Cluster; onDeleted: (message: string) => void }) {
+// What a list does once a cluster is deleted, or its deletion starts
+export type DeletionHandlers = { onDeleted: (cluster: Cluster) => void; onDeleting: (cluster: Cluster) => void }
+
+// A cluster row's actions, whose Delete asks how to delete the cluster
+export function ClusterMenu({ cluster, ...handlers }: { cluster: Cluster } & DeletionHandlers) {
   const dialogRef = useRef<ConfirmDialogHandle>(null)
   return (
     <>
@@ -38,7 +41,7 @@ export function ClusterMenu({ cluster, onDeleted }: { cluster: Cluster; onDelete
           </>
         }
       />
-      <DeleteCluster ref={dialogRef} cluster={cluster} onDeleted={onDeleted} />
+      <DeleteCluster ref={dialogRef} cluster={cluster} {...handlers} />
     </>
   )
 }
@@ -51,11 +54,11 @@ function DeleteCluster({
   ref,
   cluster,
   onDeleted,
+  onDeleting,
 }: {
   ref: Ref<ConfirmDialogHandle>
   cluster: Cluster
-  onDeleted: (message: string) => void
-}) {
+} & DeletionHandlers) {
   const queryClient = useQueryClient()
   const remove = useDeleteCluster()
   const [error, setError] = useState<string>()
@@ -72,11 +75,8 @@ function DeleteCluster({
       { clusterId: cluster.id, params: { rollBack: how === 'roll-back' } },
       {
         onSuccess: (res) => {
-          onDeleted(
-            res.status === 204
-              ? `Deleted ${cluster.name}.`
-              : `Deleting ${cluster.name}: Velrod rolls its nodes back first. Its page shows how that goes.`,
-          )
+          if (res.status === 204) onDeleted(cluster)
+          else onDeleting(cluster)
           void queryClient.invalidateQueries({ queryKey: getListClustersQueryKey() })
           closeRef.current?.()
           // The row's menu button goes, deleted or deleting, so focus goes to the page's heading, above the notice

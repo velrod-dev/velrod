@@ -66,8 +66,17 @@ export function NodeFields({
   )
 }
 
-// Where and as whom Velrod logs in to a server over SSH. lastField says the SSH user ends the form, for its Enter key.
-export function LoginFields({ lastField = true, ...props }: FieldsProps & { lastField?: boolean }) {
+type LoginKey = 'address' | 'sshPort' | 'sshUser'
+
+/**
+ * Where and as whom Velrod logs in to a server over SSH, prefilled with defaults where given. lastField says the SSH
+ * user ends the form, for its Enter key.
+ */
+export function LoginFields({
+  lastField = true,
+  defaults = {},
+  ...props
+}: FieldsProps & { lastField?: boolean; defaults?: Partial<Record<LoginKey, string>> }) {
   const hint = (text: string) => (props.compact ? undefined : text)
   return (
     <>
@@ -75,6 +84,7 @@ export function LoginFields({ lastField = true, ...props }: FieldsProps & { last
         {...fieldProps(props, 'address')}
         hint={hint('The host name or IP address Velrod connects to, without a port.')}
         constraintMessage="Enter a host name or an IP address."
+        defaultValue={defaults.address}
         maxLength={253}
         enterKeyHint="next"
       />
@@ -82,7 +92,7 @@ export function LoginFields({ lastField = true, ...props }: FieldsProps & { last
         {...fieldProps(props, 'sshPort')}
         hint={hint('The port the SSH server listens on, usually 22.')}
         constraintMessage="Enter a port number from 1 to 65535."
-        defaultValue="22"
+        defaultValue={defaults.sshPort ?? '22'}
         inputMode="numeric"
         maxLength={5}
         pattern="([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
@@ -92,6 +102,7 @@ export function LoginFields({ lastField = true, ...props }: FieldsProps & { last
         {...fieldProps(props, 'sshUser')}
         hint={hint('The Linux user Velrod logs in as. It must be root or have passwordless sudo.')}
         constraintMessage="Enter a Linux user name: lowercase letters, digits, underscores or hyphens, starting with a letter or an underscore."
+        defaultValue={defaults.sshUser}
         maxLength={32}
         pattern="[a-z_][a-z0-9_\-]{0,31}"
         enterKeyHint={lastField ? 'done' : 'next'}

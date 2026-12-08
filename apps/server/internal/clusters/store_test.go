@@ -179,3 +179,20 @@ func TestStoreSaysWhenAClusterIsSetUp(t *testing.T) {
 	exec(`INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'setup', 'failed')`)
 	setUp("the whole setup's rollback failed part way", false)
 }
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStoreSaysAConnectedClusterIsSetUp(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	ctx := t.Context()
+	c, err := store.Create(ctx, validNew())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE nodes SET connected = true WHERE cluster_id = $1`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Get(ctx, c.ID); err != nil || !got.SetUp {
+		t.Errorf("Get = SetUp %v, %v; want set up, with no setup of Velrod's", got.SetUp, err)
+	}
+}

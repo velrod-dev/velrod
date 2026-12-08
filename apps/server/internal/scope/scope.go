@@ -32,6 +32,11 @@ const Own = `cluster_id = $1 AND ($2::uuid IS NULL OR node_id = $2)`
 const SetUp = `EXISTS (SELECT 1 FROM setup_runs r WHERE r.cluster_id = $1
 	AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM setup_stages st WHERE st.run_id = r.id AND st.node_id = $2)))`
 
+// Connected is SQL that's true when what the scope covers was set up by someone else, and in its cluster when Velrod
+// connected it: for a cluster, a connected one; for a node, one it had then. Velrod neither checks nor sets them up,
+// and unlike SetUp, has nothing of its own to undo on them.
+const Connected = `EXISTS (SELECT 1 FROM nodes WHERE cluster_id = $1 AND ($2::uuid IS NULL OR id = $2) AND connected)`
+
 var (
 	ErrClusterNotFound = errors.New("the cluster doesn't exist")
 	ErrNodeNotFound    = errors.New("the node doesn't exist")

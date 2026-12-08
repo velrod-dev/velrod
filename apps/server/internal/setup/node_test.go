@@ -177,6 +177,38 @@ func TestStartNodeSetsUpAWorkerJoiningOnItsOwn(t *testing.T) {
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestConnectedClusterSetsUpOnlyTheWorkersAddedToIt(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod", 1)
+	if _, err := pool.Exec(ctx, `UPDATE nodes SET connected = true WHERE cluster_id = $1`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Even with every node checked, setting up what someone else set up would reset its control plane
+	checked(t, pool, c, "done", "passed", c.Nodes[0].ID, c.Nodes[1].ID)
+	if _, err := store.Start(ctx, c.ID); !errors.Is(err, ErrSetUp) {
+		t.Errorf("the whole cluster: err = %v, want ErrSetUp", err)
+	}
+	for _, n := range c.Nodes {
+		nodeChecked(t, pool, c, n.ID, "done", "passed")
+		if _, err := store.StartNode(ctx, n.ID); !errors.Is(err, ErrNodeSetUp) {
+			t.Errorf("%s, which it came with: err = %v, want ErrNodeSetUp", n.Name, err)
+		}
+	}
+	w2 := joiningNode(t, pool, c, "w2")
+	nodeChecked(t, pool, c, w2.ID, "done", "passed")
+	if run, err := store.StartNode(ctx, w2.ID); err != nil || run.NodeID == nil || *run.NodeID != w2.ID {
+		t.Errorf("a worker added to it: StartNode = %+v, %v; want a run of w2", run, err)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestWorkerSetsUpAJoiningNodeAtTheAPIServersRelease(t *testing.T) {
 	quickNetwork(t, time.Minute)
 	pool := databasetest.NewMigrated(t)

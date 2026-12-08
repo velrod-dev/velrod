@@ -13,6 +13,21 @@ type How = 'roll-back' | 'forget'
 
 function choices(node: Node): Choice<How>[] {
   const stopped = node.status === 'rollback-failed' || node.status === 'rolling-back'
+  // One a connected cluster came with has nothing of Velrod's to undo: it leaves the cluster as kubeadm removes a node
+  if (node.connected) {
+    return [
+      {
+        value: 'roll-back',
+        label: 'Take out of the cluster, then remove',
+        description: `${stopped ? 'Velrod picks up where the last removal stopped. ' : ''}Velrod moves its Pods to the other nodes, resets it with kubeadm reset and deletes its Node from ${node.clusterName}. Its packages, runtime and settings stay as they are.`,
+      },
+      {
+        value: 'forget',
+        label: 'Remove from Velrod only',
+        description: `It stays in ${node.clusterName} as it is, and Velrod removes it from its records.`,
+      },
+    ]
+  }
   const joined = !checkedOnly.has(node.status)
   return [
     {
@@ -87,7 +102,11 @@ export function RemoveNode({
       ref={ref}
       label={label}
       title={`Remove ${node.name}?`}
-      intro={`Choose whether Velrod puts ${node.name} back as it was before removing it.`}
+      intro={
+        node.connected
+          ? `Choose whether Velrod takes ${node.name} out of ${node.clusterName} before removing it.`
+          : `Choose whether Velrod puts ${node.name} back as it was before removing it.`
+      }
       confirm={`Remove ${node.name}`}
       destructive
       pending={remove.isPending}
@@ -116,7 +135,9 @@ export function RemoveNode({
           legend="How to remove it"
           choices={choices(node)}
           required
-          constraintMessage="Choose whether to roll the node back first."
+          constraintMessage={
+            node.connected ? 'Choose whether to take the node out of the cluster first.' : 'Choose whether to roll the node back first.'
+          }
         />
         {/* Announces errors that appear when the person leaves the choice */}
         <div ref={announcerRef} aria-live="polite" className="sr-only" />

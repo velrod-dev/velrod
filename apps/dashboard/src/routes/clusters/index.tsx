@@ -10,7 +10,7 @@ import {
   DataTableRow,
   DataTableRowHeader,
 } from '@/components/data-table'
-import { ClusterMenu } from '@/components/cluster-menu'
+import { ClusterMenu, type DeletionHandlers } from '@/components/cluster-menu'
 import { LoadError } from '@/components/load-error'
 import { buttonVariants } from '@/components/ui/button'
 import {
@@ -60,6 +60,14 @@ function ClustersPage() {
 
   // A cluster that was deleting has gone, or stayed because its rollback failed
   const deleting = useRef(new Map(clusters.filter((c) => c.deleting).map((c) => [c.id, c.name])))
+  const handlers: DeletionHandlers = {
+    onDeleted: (cluster) => setNotice(`Deleted ${cluster.name}.`),
+    onDeleting: (cluster) => {
+      // Followed from now, as a cluster with little to undo can be gone before the list sees it deleting
+      deleting.current.set(cluster.id, cluster.name)
+      setNotice(`Deleting ${cluster.name}: Velrod rolls its nodes back first. Its page shows how that goes.`)
+    },
+  }
   useEffect(() => {
     for (const [id, name] of deleting.current) {
       const now = clusters.find((c) => c.id === id)
@@ -72,7 +80,7 @@ function ClustersPage() {
   return (
     <div className="flex flex-col gap-4">
       <Notice message={notice} />
-      {clusters.length === 0 ? <EmptyClusters /> : <ClusterList clusters={clusters} onDeleted={setNotice} />}
+      {clusters.length === 0 ? <EmptyClusters /> : <ClusterList clusters={clusters} handlers={handlers} />}
     </div>
   )
 }
@@ -125,7 +133,7 @@ function EmptyClusters() {
   )
 }
 
-function ClusterList({ clusters, onDeleted }: { clusters: Cluster[]; onDeleted: (message: string) => void }) {
+function ClusterList({ clusters, handlers }: { clusters: Cluster[]; handlers: DeletionHandlers }) {
   return (
     <div className="flex flex-col gap-4">
       <ClusterActions className="justify-end" />
@@ -172,7 +180,7 @@ function ClusterList({ clusters, onDeleted }: { clusters: Cluster[]; onDeleted: 
                 <time dateTime={cluster.createdAt}>{createdFormat.format(new Date(cluster.createdAt))}</time>
               </DataTableCell>
               <DataTableCell label="Actions" className="px-4 py-1 text-end @max-xl:py-1">
-                {cluster.deleting ? null : <ClusterMenu cluster={cluster} onDeleted={onDeleted} />}
+                {cluster.deleting ? null : <ClusterMenu cluster={cluster} {...handlers} />}
               </DataTableCell>
             </DataTableRow>
           ))}

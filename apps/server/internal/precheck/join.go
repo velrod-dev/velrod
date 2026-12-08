@@ -9,7 +9,10 @@ import (
 	"net/url"
 	"strings"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
 
 // clusterView is what a control plane says of its cluster, for a node that joins it.
@@ -78,6 +81,31 @@ func parseCluster(out []byte) (clusterView, error) {
 
 // reachTimeout is how long the node waits for the API server to accept a connection
 const reachTimeout = "5"
+
+// joinChecks checks what joining the cluster takes, as its control plane cpNode, read as cp, tells it: that node n
+// reaches the API server, logging in to it again for that, pinned to hostKey, the key its checks saw; and that no Node
+// in the cluster has its name.
+func joinChecks(ctx context.Context, signer ssh.Signer, n, cpNode nodes.Node, hostKey ssh.PublicKey, cp peer, log Logger) []Result {
+	if cp.cluster == nil {
+		return unreadCluster(cpNode, n.Name, cp.unread)
+	}
+	view := *cp.cluster
+	log(n.ID, LevelInfo, fmt.Sprintf("Connecting to the API server, at %s.", view.endpoint))
+	unreachable, err := reachFrom(ctx, signer, n, hostKey, view.endpoint)
+	return []Result{checkAPIServer(view.endpoint, unreachable, err), checkNodeName(view, n.Name)}
+}
+
+// reachFrom logs in to n, pinned to hostKey, and reaches endpoint from it, as reach does.
+func reachFrom(ctx context.Context, signer ssh.Signer, n nodes.Node, hostKey ssh.PublicKey, endpoint string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
+	defer cancel()
+	client, err := remote.Dial(ctx, remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}, signer, hostKey)
+	if err != nil {
+		return "", err
+	}
+	defer client.Close()
+	return reach(ctx, client, endpoint)
+}
 
 // reach connects to endpoint, a host and port, from the node, as kubeadm join will, and returns why it can't; empty
 // when it can.

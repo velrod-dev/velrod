@@ -1,7 +1,6 @@
 package setup
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -22,14 +21,12 @@ var kubernetesPackages = []string{"kubelet", "kubeadm", "kubectl"}
 // a control plane pulled when it's undone. kubeadm no longer brings it
 const criTools = "cri-tools"
 
-// installKubernetes installs kubelet, kubeadm and kubectl at the cluster's Kubernetes version, holds them there so
-// upgrades leave them to kubeadm, and turns the kubelet on at boot. kubeadm starts it when it sets the node up. It
-// installs crictl beside them. Given a release, like 1.37.3, it installs exactly that, from its minor version's
-// repository, rather than the latest patch, going down to it if the node has a newer one.
-func (s *stageChanges) installKubernetes(ctx context.Context, version, release string) error {
-	if release != "" {
-		version = minorOf(release)
-	}
+// installKubernetes installs kubelet, kubeadm and kubectl at want, holds them there so upgrades leave them to kubeadm,
+// and turns the kubelet on at boot. kubeadm starts it when it sets the node up. It installs crictl beside them. want is
+// a minor version, like 1.37, for its newest patch release, or a release, like 1.37.3, for exactly that, going down to
+// it if the node has a newer one; either way from the minor version's repository.
+func (s *stageChanges) installKubernetes(ctx context.Context, want string) error {
+	version := minorOf(want)
 	repo := "https://pkgs.k8s.io/core:/stable:/v" + version + "/deb/"
 	if _, configured, err := s.read(ctx, "grep -rqs "+shellQuote("pkgs.k8s.io/core:/stable:/v"+version+"/deb")+" /etc/apt/sources.list /etc/apt/sources.list.d"); err != nil {
 		return err
@@ -59,18 +56,19 @@ func (s *stageChanges) installKubernetes(ctx context.Context, version, release s
 	if err := s.change(ctx, aptGet+" update", ""); err != nil {
 		return err
 	}
-	install := "install " + strings.Join(kubernetesPackages, " ") + " " + criTools
-	if release == "" {
-		s.log(runlog.Info, fmt.Sprintf("Installing kubelet, kubeadm and kubectl %s, and crictl.", version))
-	} else {
-		pinned, err := s.pinned(ctx, release)
-		if err != nil {
+	release := want
+	if want == version {
+		var err error
+		if release, err = s.newestRelease(ctx, version); err != nil {
 			return err
 		}
-		s.log(runlog.Info, fmt.Sprintf("Installing kubelet, kubeadm and kubectl %s, and crictl.", release))
-		install = "install --allow-downgrades " + strings.Join(pinned, " ") + " " + criTools
 	}
-	if err := s.apt(ctx, install); err != nil {
+	pinned, err := s.pinned(ctx, release)
+	if err != nil {
+		return err
+	}
+	s.log(runlog.Info, fmt.Sprintf("Installing kubelet, kubeadm and kubectl %s, and crictl.", release))
+	if err := s.apt(ctx, "install --allow-downgrades "+strings.Join(pinned, " ")+" "+criTools); err != nil {
 		return err
 	}
 	if err := s.hold(ctx, kubernetesPackages...); err != nil {
@@ -89,10 +87,8 @@ func (s *stageChanges) installKubernetes(ctx context.Context, version, release s
 		}
 		reported = append(reported, versionIn(out))
 	}
-	want := cmp.Or(release, version)
-	if (release == "" && !strings.HasPrefix(reported[0], "v"+version+".")) || (release != "" && reported[0] != "v"+release) ||
-		reported[1] != reported[0] || reported[2] != reported[0] {
-		return fmt.Errorf("kubelet, kubeadm and kubectl should all be at Kubernetes %s, but report %s", want, joinAnd(reported))
+	if reported[0] != "v"+release || reported[1] != reported[0] || reported[2] != reported[0] {
+		return fmt.Errorf("kubelet, kubeadm and kubectl should all be at Kubernetes %s, but report %s", release, joinAnd(reported))
 	}
 	s.log(runlog.Info, fmt.Sprintf("kubelet, kubeadm and kubectl are at %s, held there.", reported[0]))
 	return nil
@@ -108,28 +104,49 @@ func minorOf(release string) string {
 }
 
 // pinned names each Kubernetes package at the release, as apt-get install takes it, with the revision its repository
-// gives that release, like kubelet=1.37.3-1.1, which apt-cache madison lists as "kubelet | 1.37.3-1.1 | <repository>".
+// gives that release, like kubelet=1.37.3-1.1.
 func (s *stageChanges) pinned(ctx context.Context, release string) ([]string, error) {
 	var pinned []string
 	for _, pkg := range kubernetesPackages {
-		out, _, err := s.read(ctx, "apt-cache madison "+pkg)
+		version, err := s.offered(ctx, pkg, release+"-")
 		if err != nil {
 			return nil, err
 		}
-		version := ""
-		for line := range strings.SplitSeq(out, "\n") {
-			fields := strings.Split(line, "|")
-			if len(fields) >= 2 && strings.HasPrefix(strings.TrimSpace(fields[1]), release+"-") {
-				version = strings.TrimSpace(fields[1])
-				break
-			}
-		}
 		if version == "" {
-			return nil, fmt.Errorf("Kubernetes' apt repository has no %s %s, the version the API server runs", pkg, release)
+			return nil, fmt.Errorf("Kubernetes' apt repository has no %s %s", pkg, release)
 		}
 		pinned = append(pinned, pkg+"="+version)
 	}
 	return pinned, nil
+}
+
+// newestRelease is the newest patch release of a minor version, like 1.37.3 for 1.37, that the repository has.
+func (s *stageChanges) newestRelease(ctx context.Context, version string) (string, error) {
+	newest, err := s.offered(ctx, kubernetesPackages[0], version+".")
+	if err != nil {
+		return "", err
+	}
+	if newest == "" {
+		return "", fmt.Errorf("Kubernetes' apt repository has no %s %s", kubernetesPackages[0], version)
+	}
+	release, _, _ := strings.Cut(newest, "-")
+	return release, nil
+}
+
+// offered is the newest version of the package the repository offers that starts with prefix, as apt-cache madison lists
+// them, newest first, like "kubelet | 1.37.3-1.1 | <repository>", or empty when it offers none.
+func (s *stageChanges) offered(ctx context.Context, pkg, prefix string) (string, error) {
+	out, _, err := s.read(ctx, "apt-cache madison "+pkg)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Split(line, "|")
+		if len(fields) >= 2 && strings.HasPrefix(strings.TrimSpace(fields[1]), prefix) {
+			return strings.TrimSpace(fields[1]), nil
+		}
+	}
+	return "", nil
 }
 
 // versionIn is the first version, like v1.37.3, in what a command printed, or "nothing" if there's none.

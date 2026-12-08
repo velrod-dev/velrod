@@ -197,8 +197,8 @@ func NewRollbackWorker(store *Store, clusters ClusterGetter, keys SignerSource) 
 	return &RollbackWorker{store: store, clusters: clusters, keys: keys, dial: dialSSH}
 }
 
-// Timeout leaves a minute beyond the nodes' own limit, which they share since they run in parallel, and a node rolled
-// back on its own takes as long again to drain first.
+// Timeout leaves a minute beyond the nodes' own limit, which they share since they run in parallel, and a node leaving a
+// cluster that stays up, rolled back on its own or as one Velrod connected is, takes as long again to drain first.
 func (w *RollbackWorker) Timeout(*river.Job[RollbackArgs]) time.Duration {
 	return drainTimeout + nodeTimeout + time.Minute
 }
@@ -263,6 +263,17 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 	} else {
 		log(uuid.Nil, runlog.Info, fmt.Sprintf("Rolling setup back on %s.", joinAnd(names)))
 	}
+	rollBack := func(n nodes.Node) (bool, error) { return w.rollBackNode(ctx, n, signer, known[n.ID], undo[n.ID], log) }
+	if c.Connected {
+		// A connected cluster stays up: each node leaves it as kubeadm removes one, through its control plane, listed first
+		rollBack = func(n nodes.Node) (bool, error) {
+			failure, err := w.removeNode(ctx, c, c.Nodes[0], n, signer, known, undo[n.ID], log)
+			if failure != "" {
+				log(n.ID, runlog.Error, failure)
+			}
+			return failure == "", err
+		}
+	}
 	var mu sync.Mutex
 	var failed []string
 	var storeErr error
@@ -273,7 +284,7 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 			continue
 		}
 		wg.Go(func() {
-			ok, err := w.rollBackNode(ctx, n, signer, known[n.ID], undo[n.ID], log)
+			ok, err := rollBack(n)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -296,7 +307,7 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 			log(uuid.Nil, runlog.Info, "The cluster stays. Deleting it again carries on from where this stopped.")
 		}
 	} else {
-		log(uuid.Nil, runlog.Success, "Finished: every node is as it was before setup, and the setup is removed.")
+		log(uuid.Nil, runlog.Success, "Finished: the nodes setup changed are as they were before it, and the setup is removed.")
 		if r.ThenDelete {
 			log(uuid.Nil, runlog.Info, "Deleting the cluster next: first its node checks roll back, undoing the fixes they ran.")
 		}

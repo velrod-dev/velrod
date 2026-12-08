@@ -32,6 +32,9 @@ type progress struct {
 // status reads the node's status from its progress. A setup comes after the checks, and a rollback undoes either.
 func (p progress) status() Status {
 	switch {
+	case p.connected:
+		// Velrod found it set up: it neither checks nor sets it up, and its cluster's rollbacks leave it as it is
+		return StatusSetUp
 	case p.rollback == "queued" || p.rollback == "running":
 		return StatusRollingBack
 	case p.stages > 0:
@@ -44,9 +47,6 @@ func (p progress) status() Status {
 			return StatusSetupFailed
 		}
 		return StatusSettingUp
-	case p.connected:
-		// Velrod neither checks nor sets up a node it found set up
-		return StatusSetUp
 	case p.check == "":
 		return StatusNotChecked
 	case p.rollback == "failed" && p.rollbackStep == "checks" && p.rollbackAfterCheck:

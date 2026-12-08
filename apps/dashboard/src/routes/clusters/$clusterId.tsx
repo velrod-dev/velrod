@@ -5,9 +5,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   getCluster,
   getGetClusterSuspenseQueryOptions,
-  getStreamPrecheckLogsUrl,
-  getStreamRollbackLogsUrl,
-  getStreamSetupLogsUrl,
   useStartPrecheck,
   type Cluster,
   type PrecheckRun,
@@ -16,7 +13,6 @@ import {
 } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { Announcement } from '@/components/announcement'
-import { Fold } from '@/components/fold'
 import { FormErrors } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
 import { LogPanel } from '@/components/log-panel'
@@ -25,13 +21,15 @@ import { PageBody } from '@/components/page-body'
 import { ResolveIssues } from '@/components/resolve-issues'
 import { RollBackChecks } from '@/components/rollback-checks'
 import { SetupStatus } from '@/components/setup-status'
+import { StatusRow } from '@/components/status-row'
 import { Button } from '@/components/ui/button'
-import { displayStatus, useRunLog, type RunStatus } from '@/hooks/use-run-log'
-import { useSearchWriter } from '@/hooks/use-search-writer'
+import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
+import { useRunViews } from '@/hooks/use-run-views'
 import { clusterSummary, cniLabels, plural, runtimeLabels } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
-import { validateLogSearch, type LogView } from '@/lib/logs'
+import { validateLogSearch } from '@/lib/logs'
 import { isFinished, issuesByNode, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
+import { clusterScope } from '@/lib/run-scope'
 import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestSetupQuery } from '@/lib/setups'
 
@@ -130,21 +128,16 @@ function Settings({ cluster }: { cluster: Cluster }) {
   ]
   // Closed to one line, so the log keeps the room
   return (
-    <div className="shrink-0 border-b">
-      <Fold
-        label="Settings"
-        summary={<span className="min-w-0 truncate text-muted-foreground">{clusterSummary(cluster)}</span>}
-      >
-        <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 pt-1 text-sm">
-          {rows.map(({ term, value }) => (
-            <div key={term} className="flex min-w-0 flex-col gap-0.5">
-              <dt className="text-muted-foreground">{term}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-        </dl>
-      </Fold>
-    </div>
+    <StatusRow label="Settings" title={<span className="min-w-0 truncate text-muted-foreground">{clusterSummary(cluster)}</span>}>
+      <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 pt-1 text-sm">
+        {rows.map(({ term, value }) => (
+          <div key={term} className="flex min-w-0 flex-col gap-0.5">
+            <dt className="text-muted-foreground">{term}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </StatusRow>
   )
 }
 
@@ -227,38 +220,35 @@ function Runs({
 }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  // A rollback shows while it waits, runs or has failed, until its step runs again; one that's done removed its step
-  const since = latestRollback?.step === 'setup' ? setup?.createdAt : run.createdAt
-  const rollback =
-    latestRollback && latestRollback.status !== 'done' && since && Date.parse(latestRollback.createdAt) > Date.parse(since)
-      ? latestRollback
-      : null
-  const checksLog = useRunLog(getStreamPrecheckLogsUrl(run.id), () => {
-    void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
-  })
-  const setupLog = useRunLog(setup ? getStreamSetupLogsUrl(setup.id) : null, () => {
+  const search = Route.useSearch()
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
     void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
+  }
+  const { rollback, logs, settingUp, rollingBack, latest, following } = useRunViews({
+    checks: run,
+    setup,
+    rollback: latestRollback,
+    search,
+    onEnd: {
+      checks: () => void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey }),
+      setup: () => void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey }),
+      rollback: (end, rollback) => {
+        // Done, it removed its step; either way, what's left of the step changed
+        if (end === 'done') onRolledBack(rollback.step)
+        if (end !== 'done' || !rollback.thenDelete) return refresh()
+        // On the way to deleting the cluster: the last rollback takes it with it, one before that queues the next
+        getCluster(cluster.id).then(refresh, (err: unknown) => {
+          if (err instanceof ApiError && err.status === 404) void navigate({ to: '/clusters', search: { deleted: cluster.name } })
+          else refresh()
+        })
+      },
+    },
   })
-  const rollbackLog = useRunLog(rollback ? getStreamRollbackLogsUrl(rollback.id) : null, (end) => {
-    if (end === 'done' && rollback) onRolledBack(rollback.step)
-    // Done, it removed its step; either way, what's left of the step changed
-    const refresh = () => {
-      void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
-      void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
-      void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
-    }
-    if (end !== 'done' || !rollback?.thenDelete) return refresh()
-    // On the way to deleting the cluster: the last rollback takes it with it, one before that queues the next
-    getCluster(cluster.id).then(refresh, (err: unknown) => {
-      if (err instanceof ApiError && err.status === 404) void navigate({ to: '/clusters', search: { deleted: cluster.name } })
-      else refresh()
-    })
-  })
-  const status = displayStatus(run.status, checksLog.status)
-  const setupStatus = setup ? displayStatus(setup.status, setupLog.status) : undefined
-  const rollbackStatus = rollback ? displayStatus(rollback.status, rollbackLog.status) : undefined
-  const settingUp = setupStatus === 'queued' || setupStatus === 'running'
-  const rollingBack = rollbackStatus === 'queued' || rollbackStatus === 'running'
+  const status = displayStatus(run.status, logs.checks.status)
+  const setupStatus = setup ? displayStatus(setup.status, logs.setup.status) : undefined
+  const rollbackStatus = rollback ? displayStatus(rollback.status, logs.rollback.status) : undefined
   const totals = tally(run.nodes.flatMap((n) => n.results))
   const checked = new Set(run.nodes.map((n) => n.nodeId))
   // What the server asks of a setup and a rollback, so their buttons only show when they would start one
@@ -268,27 +258,6 @@ function Runs({
   // The checks once nothing rests on them: a setup is rolled back first
   const canRollBackChecks = !setup && isFinished(status) && !rollingBack
 
-  // The latest run's log shows until the person picks another; a new run shows its own
-  const times: [LogView, string | undefined][] = [
-    ['checks', run.createdAt],
-    ['setup', setup?.createdAt],
-    ['rollback', rollback?.createdAt],
-  ]
-  const latest = times.reduce((a, b) => (b[1] && Date.parse(b[1]) > Date.parse(a[1]!) ? b : a))[0]
-  const runs = `${run.id}/${setup?.id ?? ''}/${rollback?.id ?? ''}`
-  const views: LogView[] = [...(rollback ? (['rollback'] as const) : []), ...(setup ? (['setup'] as const) : []), 'checks']
-  // A log picked before a reload holds for the runs there are when the page opens
-  const search = Route.useSearch()
-  const { log } = search
-  const write = useSearchWriter()
-  const [picked, setPicked] = useState(() => (log ? { view: log, runs } : undefined))
-  const pick = picked?.runs === runs && views.includes(picked.view) ? picked.view : undefined
-  const view = pick ?? latest
-  // The URL forgets a pick that has lapsed, as the page does
-  useEffect(() => {
-    if (log && !pick) write((search) => ({ ...search, log: undefined }))
-  }, [log, pick, write])
-
   // The latest step's row starts open and the other folded, until the step changes; a rollback shows in its step's row
   const step: Step = latest === 'rollback' && rollback ? rollback.step : latest === 'setup' ? 'setup' : 'checks'
   const [toggled, setToggled] = useState<{ step: Step; checks?: boolean; setup?: boolean }>({ step })
@@ -297,19 +266,6 @@ function Runs({
   const setupOpen = mine?.setup ?? (step === 'setup' || !setup)
   const toggle = (row: Step) => (open: boolean) =>
     setToggled((t) => ({ ...(t.step === step ? t : undefined), step, [row]: open }))
-  const following =
-    view === 'rollback' && rollback
-      ? {
-          log: rollbackLog,
-          status: rollbackStatus!,
-          label: 'Rollback log',
-          what: 'rollback',
-          start: rollback.startedAt ?? rollback.createdAt,
-          id: rollback.id,
-        }
-      : view === 'setup' && setup
-        ? { log: setupLog, status: setupStatus!, label: 'Setup log', what: 'setup', start: setup.startedAt ?? setup.createdAt, id: setup.id }
-        : { log: checksLog, status, label: 'Node checks log', what: 'checks', start: run.startedAt ?? run.createdAt, id: run.id }
 
   return (
     <>
@@ -355,29 +311,13 @@ function Runs({
       <Announcement message={checksMessage(cluster, run, status, totals)} />
       {setup && setupStatus ? <Announcement message={setupMessage(cluster, setup, setupStatus)} /> : null}
       {rollback && rollbackStatus ? <Announcement message={rollbackMessage(cluster, rollback, rollbackStatus)} /> : null}
-      <LogPanel
-        names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
-        search={search}
-        lines={following.log.lines}
-        connection={following.log.connection}
-        status={following.status}
-        start={following.start}
-        label={following.label}
-        what={following.what}
-        fileName={`${cluster.name}-${{ setup: 'setup', rollback: 'setup-rollback' }[following.what] ?? 'node-checks'}-${following.id.slice(0, 8)}.log`}
-        view={
-          views.length > 1
-            ? {
-                current: view,
-                options: views,
-                onChange: (v) => {
-                  setPicked({ view: v, runs })
-                  write((search) => ({ ...search, log: v }))
-                },
-              }
-            : undefined
-        }
-      />
+      {following ? (
+        <LogPanel
+          {...following.panel}
+          names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
+          fileName={`${cluster.name}-${{ setup: 'setup', rollback: 'setup-rollback', checks: 'node-checks' }[following.view]}-${following.id.slice(0, 8)}.log`}
+        />
+      ) : null}
     </>
   )
 }
@@ -472,56 +412,43 @@ function RunStatus({
   }
 
   const issues = status === 'done' ? issuesByNode(cluster, run) : []
+  const scope = clusterScope(cluster)
   const actions = isFinished(status) && !locked
   const rollBack = canRollBack ? (rollbackStatus === 'failed' ? 'Roll back again' : 'Roll back') : null
-  const buttons = actions ? (issues.length > 0 ? 2 : 1) + (rollBack ? 1 : 0) : 0
 
-  // The buttons and any error stay outside the fold, so folding never hides them
   return (
-    <div className="relative shrink-0 border-b">
-      <h2 className="sr-only">Node checks</h2>
-      <Fold
-        label="Node checks"
-        summary={
-          <span className="flex min-w-0 items-start gap-1.5">
-            <span className="mt-0.5 shrink-0">{icon}</span>
-            {title}
-          </span>
-        }
-        open={open}
-        onOpenChange={onOpenChange}
-        summaryRef={summaryRef}
-        // Room for the buttons pinned beside it, from sm up
-        summaryClassName={(['', 'sm:pr-32', 'sm:pr-64', 'sm:pr-96'] as const)[buttons] || undefined}
-      >
-        <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
-          <p>{text}</p>
-          {status === 'done' && run.startedAt && run.finishedAt ? (
-            <p>
-              {run.fixes.length > 0 ? `Ran ${plural(run.fixes.length, 'fix', 'fixes')}, then checked ` : 'Checked '}
-              <time dateTime={run.finishedAt}>{finishedFormat.format(new Date(run.finishedAt))}</time>, in{' '}
-              {duration(run.startedAt, run.finishedAt)}.
-            </p>
-          ) : null}
-          {locked ? <p>{locked}</p> : null}
-        </div>
-      </Fold>
-      {actions ? (
-        // Pinned to the summary line, so the text below it can use the full width; on phones, in a row below it
-        <div className="flex gap-2 px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">
-          {rollBack ? <RollBackChecks cluster={cluster} label={rollBack} onStarted={onStarted} /> : null}
-          {issues.length > 0 ? <ResolveIssues latestKey={latestPrecheckQuery(cluster.id).queryKey} run={run} nodes={issues} onStarted={onStarted} /> : null}
-          <Button type="button" size="sm" variant="outline" onClick={checkNodes} disabled={pending}>
-            {pending ? 'Starting…' : 'Check again'}
-          </Button>
-        </div>
+    <StatusRow
+      label="Node checks"
+      icon={icon}
+      title={title}
+      open={open}
+      onOpenChange={onOpenChange}
+      summaryRef={summaryRef}
+      actions={
+        actions ? (
+          <>
+            {rollBack ? <RollBackChecks cluster={cluster} scope={scope} label={rollBack} onStarted={onStarted} /> : null}
+            {issues.length > 0 ? <ResolveIssues scope={scope} run={run} nodes={issues} onStarted={onStarted} /> : null}
+            <Button type="button" size="sm" variant="outline" onClick={checkNodes} disabled={pending}>
+              {pending ? 'Starting…' : 'Check again'}
+            </Button>
+          </>
+        ) : undefined
+      }
+      error={error ? <FormErrors title="Couldn't start the checks." errors={[error]} /> : undefined}
+    >
+      <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
+      <p>{text}</p>
+      {status === 'done' && run.startedAt && run.finishedAt ? (
+        <p>
+          {run.fixes.length > 0 ? `Ran ${plural(run.fixes.length, 'fix', 'fixes')}, then checked ` : 'Checked '}
+          <time dateTime={run.finishedAt}>{finishedFormat.format(new Date(run.finishedAt))}</time>, in{' '}
+          {duration(run.startedAt, run.finishedAt)}.
+        </p>
       ) : null}
-      {error ? (
-        <div className="px-4 pb-3">
-          <FormErrors title="Couldn't start the checks." errors={[error]} />
-        </div>
-      ) : null}
-    </div>
+      {locked ? <p>{locked}</p> : null}
+      </div>
+    </StatusRow>
   )
 }
 

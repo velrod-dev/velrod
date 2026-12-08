@@ -1,79 +1,57 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RotateCcwIcon } from 'lucide-react'
 import { useId, useState } from 'react'
-import {
-  getGetNodeQueryKey,
-  getListAppliedFixesQueryOptions,
-  getListNodeAppliedFixesQueryOptions,
-  useStartChecksRollback,
-  useStartNodeChecksRollback,
-  type AppliedFix,
-  type Cluster,
-  type Node,
-  type Rollback,
-} from '@/api/api.gen'
-import { ApiError, successData } from '@/api/fetch'
+import type { AppliedFix, Cluster, Rollback } from '@/api/api.gen'
+import type { ApiError } from '@/api/fetch'
 import { CommandBlock } from '@/components/command-block'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { plural } from '@/lib/clusters'
-import { latestNodePrecheckQuery, latestPrecheckQuery } from '@/lib/prechecks'
-import { latestNodeRollbackQuery, latestRollbackQuery } from '@/lib/rollbacks'
-import { latestSetupQuery } from '@/lib/setups'
+import type { RunScope } from '@/lib/run-scope'
 
 /**
- * The button that rolls the node checks back, and the dialog that says what that removes first: the whole cluster's, or
- * with node, that node's own, as it joins a cluster that's set up. A checkbox, off to begin with, says whether the fixes
- * the checks ran are undone too, and with it on, the dialog shows what undoing each one runs on its node.
+ * The button that rolls the node checks back, and the dialog that says what that removes first: the checks of what
+ * scope covers, the whole cluster or one node joining it. A checkbox, off to begin with, says whether the fixes the
+ * checks ran are undone too, and with it on, the dialog shows what undoing each one runs on its node.
  */
 export function RollBackChecks({
   cluster,
-  node,
+  scope,
   label,
   onStarted,
 }: {
   cluster: Cluster
-  node?: Node
+  scope: RunScope
   label: string
   onStarted: () => void
 }) {
   const queryClient = useQueryClient()
-  const startCluster = useStartChecksRollback()
-  const startNode = useStartNodeChecksRollback()
+  const start = useMutation<Rollback, ApiError, boolean>({ mutationFn: scope.startChecksRollback })
   const [error, setError] = useState<string>()
   const [opened, setOpened] = useState(false)
   const [undo, setUndo] = useState(false)
   const checkboxId = useId()
-  // Fetched when the dialog opens, so it shows the fixes as they are then; only the one in scope is ever asked
-  const clusterFixes = useQuery({ ...getListAppliedFixesQueryOptions(cluster.id), enabled: opened && !node, select: successData, staleTime: 0 })
-  const nodeFixes = useQuery({ ...getListNodeAppliedFixesQueryOptions(node?.id ?? ''), enabled: opened && !!node, select: successData, staleTime: 0 })
-  const fixes = node ? nodeFixes : clusterFixes
+  // Fetched when the dialog opens, so it shows the fixes as they are then
+  const fixes = useQuery({ ...scope.appliedFixes, enabled: opened, staleTime: 0 })
   const list = fixes.data?.fixes ?? []
   const undoable = list.filter((f) => f.undo.length > 0)
   const undoing = undo && undoable.length > 0
+  const { node } = scope
   const where = node ? node.name : 'these nodes'
 
   const confirm = (close: () => void) => {
     setError(undefined)
-    const started = (rollback: Rollback) => {
-      onStarted()
-      queryClient.setQueryData((node ? latestNodeRollbackQuery(node.id) : latestRollbackQuery(cluster.id)).queryKey, rollback)
-      close()
-    }
-    const failed = (err: ApiError) => {
-      if (err.status === 409) {
+    start.mutate(undoing, {
+      onSuccess: (rollback) => {
+        onStarted()
+        queryClient.setQueryData(scope.latestRollback, rollback)
+        close()
+      },
+      onError: (err) => {
         // Something started or finished since the page last looked, which it catches up with
-        const stale = node
-          ? [latestNodePrecheckQuery(node.id).queryKey, latestNodeRollbackQuery(node.id).queryKey, getGetNodeQueryKey(node.id)]
-          : [latestPrecheckQuery(cluster.id).queryKey, latestSetupQuery(cluster.id).queryKey, latestRollbackQuery(cluster.id).queryKey]
-        for (const queryKey of stale) void queryClient.invalidateQueries({ queryKey })
-      }
-      setError(err.problem?.detail ?? err.message)
-    }
-    if (node) {
-      startNode.mutate({ nodeId: node.id, data: { undoFixes: undoing } }, { onSuccess: (res) => started(successData(res)), onError: failed })
-    } else {
-      startCluster.mutate({ clusterId: cluster.id, data: { undoFixes: undoing } }, { onSuccess: (res) => started(successData(res)), onError: failed })
-    }
+        if (err.status === 409) for (const queryKey of scope.stale) void queryClient.invalidateQueries({ queryKey })
+        setError(err.problem?.detail ?? err.message)
+      },
+    })
   }
 
   let body
@@ -97,11 +75,11 @@ export function RollBackChecks({
             <span className="block text-muted-foreground">
               {undoable.length === 0
                 ? "None of them can be undone, so they stay."
-                : `Velrod undoes ${plural(undoable.length, 'fix', 'fixes')}, newest first, as root on ${node ? node.name : 'each node'}. Left unticked, the fixes stay, and only the checks go.`}
+                : `Velrod undoes ${plural(undoable.length, 'fix', 'fixes')}, newest first, as root on ${node?.name ?? 'each node'}. Left unticked, the fixes stay, and only the checks go.`}
             </span>
           </label>
         </div>
-        {(node ? [node] : cluster.nodes).map((n) => {
+        {scope.nodes.map((n) => {
           const mine = list.filter((f) => f.nodeId === n.id)
           return mine.length > 0 ? <NodeFixes key={n.id} name={n.name} fixes={mine} undo={undoing} /> : null
         })}
@@ -120,7 +98,7 @@ export function RollBackChecks({
       }
       confirm={undoing ? `Roll back and undo ${plural(undoable.length, 'fix', 'fixes')}` : 'Roll back'}
       destructive
-      pending={startCluster.isPending || startNode.isPending}
+      pending={start.isPending}
       error={error}
       errorTitle="The rollback didn't start."
       onOpen={() => {

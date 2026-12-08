@@ -11,6 +11,7 @@ import {
   DataTableRowHeader,
 } from '@/components/data-table'
 import { LoadError } from '@/components/load-error'
+import { NodeLink } from '@/components/node-links'
 import { NodeStatusLabel } from '@/components/node-status'
 import { NodeMenu, type RemovalHandlers } from '@/components/remove-node'
 import { buttonVariants } from '@/components/ui/button'
@@ -198,13 +199,7 @@ function ClusterNodes({ cluster, handlers }: { cluster: Cluster; handlers: Remov
           {cluster.nodes.map((node) => (
             <DataTableRow key={node.id}>
               <DataTableRowHeader>
-                <Link
-                  to="/nodes/$nodeId"
-                  params={{ nodeId: node.id }}
-                  className="rounded-sm underline-offset-4 outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
-                >
-                  {node.name}
-                </Link>
+                <NodeLink node={node} />
               </DataTableRowHeader>
               <DataTableCell label="Role">{roleLabels[node.role]}</DataTableCell>
               <DataTableCell label="Status">

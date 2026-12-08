@@ -20,6 +20,7 @@ import { Fold } from '@/components/fold'
 import { FormErrors } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
 import { LogPanel } from '@/components/log-panel'
+import { NodeLinks } from '@/components/node-links'
 import { PageBody } from '@/components/page-body'
 import { ResolveIssues } from '@/components/resolve-issues'
 import { RollBackChecks } from '@/components/rollback-checks'
@@ -27,7 +28,7 @@ import { SetupStatus } from '@/components/setup-status'
 import { Button } from '@/components/ui/button'
 import { displayStatus, useRunLog, type RunStatus } from '@/hooks/use-run-log'
 import { useSearchWriter } from '@/hooks/use-search-writer'
-import { clusterSummary, cniLabels, nodeSummary, plural, runtimeLabels } from '@/lib/clusters'
+import { clusterSummary, cniLabels, plural, runtimeLabels } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
 import { validateLogSearch, type LogView } from '@/lib/logs'
 import { isFinished, issuesByNode, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
@@ -110,11 +111,14 @@ function ClusterPage() {
 }
 
 function Settings({ cluster }: { cluster: Cluster }) {
+  const controlPlanes = cluster.nodes.filter((n) => n.role === 'control-plane')
+  const workers = cluster.nodes.filter((n) => n.role === 'worker')
   const rows: { term: string; value: ReactNode }[] = [
     { term: 'Kubernetes', value: cluster.kubernetesVersion },
     { term: 'Container runtime', value: runtimeLabels[cluster.containerRuntime] },
     { term: 'Pod network add-on', value: cniLabels[cluster.cni] },
-    { term: 'Nodes', value: nodeSummary(cluster.nodes) },
+    { term: controlPlanes.length > 1 ? 'Control planes' : 'Control plane', value: <NodeLinks nodes={controlPlanes} /> },
+    { term: 'Workers', value: workers.length > 0 ? <NodeLinks nodes={workers} /> : 'None' },
     { term: 'Pod network', value: <Mono>{cluster.podNetworkCidr}</Mono> },
     { term: 'Service network', value: <Mono>{cluster.serviceCidr}</Mono> },
     { term: 'DNS domain', value: <Mono>{cluster.dnsDomain}</Mono> },

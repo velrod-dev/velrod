@@ -8,11 +8,12 @@
 
 </div>
 
-**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, joins more workers to them later, and rolls any of it back.
+**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, and rolls any of it back.
 
 ## Features
 
 - **Guided cluster creation**: Five steps with a review, for Kubernetes 1.37, 1.36 or 1.35, containerd or CRI-O, and Flannel or Cilium.
+- **Connecting existing clusters**: Read a kubeadm cluster from its control plane over SSH, see every reason Velrod can't manage it, and connect it with a login for each node.
 - **Node checks over SSH**: Read-only checks for everything that would make kubeadm fail, in a live log.
 - **Fixes you approve**: Velrod shows the exact commands for what it can fix, and runs only the ones you pick.
 - **Setup in recorded stages**: Runtime and Kubernetes packages, kubeadm init, the Pod network and kubeadm join, with every change recorded.
@@ -56,8 +57,8 @@ To build the image yourself, run `docker buildx build -t velrod .` in this repos
 ## Screenshots
 
 <div align="center">
-  <h3> Create Cluster </h3>
-  <img src="./.github/images/create-cluster.png" alt="The first of five steps of creating a cluster: its name, Kubernetes version and container runtime" width="100%"/>
+  <h3> Connect Cluster </h3>
+  <img src="./.github/images/connect-cluster.png" alt="A cluster as its control plane describes it, while connecting it: its settings, its four Ready nodes and the name Velrod will show it by" width="100%"/>
 </div>
 
 <div align="center">

@@ -18,6 +18,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -531,7 +532,7 @@ func (m *fakeNode) read(c string) remote.Output {
 				`"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
 		}
 		return ok(`{"status":{"conditions":[{"type":"Ready","status":"True"}],"nodeInfo":` + m.nodeInfo() + `}}`)
-	case c == "cat /etc/machine-id && { cat /sys/class/dmi/id/product_uuid 2>/dev/null || true; }":
+	case c == nodes.IdentityCommand:
 		return ok(m.machineID + "\n" + m.systemUUID + "\n")
 	case c == "ip -4 rule", c == "ip -6 rule":
 		return ok(strings.Join(m.ipRules[strings.Fields(c)[1]], "\n") + "\n")

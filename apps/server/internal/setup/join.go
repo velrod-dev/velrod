@@ -299,25 +299,25 @@ func (s *stageChanges) joinCluster(ctx context.Context, c clusters.Cluster, n no
 	if err != nil {
 		return err
 	}
-	if id.machineID == "" {
+	if id.MachineID == "" {
 		s.log(runlog.Info, fmt.Sprintf("Velrod couldn't read which server runs %s's Node: removing it later asks the server itself.", n.Name))
 		return nil
 	}
-	s.changes[recorded].MachineID, s.changes[recorded].SystemUUID = id.machineID, id.systemUUID
-	s.log(runlog.Info, fmt.Sprintf("Its Node runs on the server with machine ID %s, so removing %s later takes only this Node.", id.machineID, n.Name))
+	s.changes[recorded].MachineID, s.changes[recorded].SystemUUID = id.MachineID, id.SystemUUID
+	s.log(runlog.Info, fmt.Sprintf("Its Node runs on the server with machine ID %s, so removing %s later takes only this Node.", id.MachineID, n.Name))
 	return nil
 }
 
 // nodeIdentity reads which server runs the node's Node, as the API server reports it to the node's own kubelet; it's
 // empty when that can't be read.
-func (s *stageChanges) nodeIdentity(ctx context.Context, name string) (identity, error) {
+func (s *stageChanges) nodeIdentity(ctx context.Context, name string) (nodes.Identity, error) {
 	out, ok, err := s.read(ctx, "kubectl --kubeconfig "+kubeletConf+" --cache-dir /dev/null --request-timeout 10s get --raw "+shellQuote("/api/v1/nodes/"+name))
 	if err != nil || !ok {
-		return identity{}, err
+		return nodes.Identity{}, err
 	}
 	var k kubeNode
 	if json.Unmarshal([]byte(out), &k) != nil {
-		return identity{}, nil
+		return nodes.Identity{}, nil
 	}
 	return k.identity(), nil
 }

@@ -181,8 +181,12 @@ func TestRollbackOfTheChecksWaits(t *testing.T) {
 		t.Errorf("during a check: err = %v, want scope.ErrChecking", err)
 	}
 	exec(`UPDATE precheck_runs SET status = 'done'`)
+	exec(`INSERT INTO setup_runs (cluster_id, status) VALUES ($1, 'running')`, c.ID)
+	if _, err := store.StartRollback(ctx, c.ID, false); err != scope.ErrSettingUp {
+		t.Errorf("during a setup: err = %v, want scope.ErrSettingUp", err)
+	}
 	// A setup rests on the checks, so it's rolled back first
-	exec(`INSERT INTO setup_runs (cluster_id, status) VALUES ($1, 'done')`, c.ID)
+	exec(`UPDATE setup_runs SET status = 'done'`)
 	if _, err := store.StartRollback(ctx, c.ID, false); err != ErrSetUp {
 		t.Errorf("with a setup: err = %v, want ErrSetUp", err)
 	}

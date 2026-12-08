@@ -35,10 +35,12 @@ type Node struct {
 	Status Status
 	// Removing is whether a rollback that removes the node once it's done waits or runs
 	Removing bool
-	Name     string
-	Address  string
-	SSHPort  int
-	SSHUser  string
+	// Connected is whether the node came with a cluster Velrod connected, set up by someone else
+	Connected bool
+	Name      string
+	Address   string
+	SSHPort   int
+	SSHUser   string
 	// InternalIP is the node's IP inside the cluster; when zero, kubeadm uses its default route's
 	InternalIP netip.Addr
 	CreatedAt  time.Time

@@ -44,6 +44,8 @@ var (
 	ErrChecking    = errors.New("the nodes are being checked")
 	ErrSettingUp   = errors.New("the nodes are being set up")
 	ErrRollingBack = errors.New("the nodes are being rolled back")
+	// ErrConnected means what the scope covers is Connected: Velrod neither checks it nor sets it up
+	ErrConnected = errors.New("someone else set it up, and Velrod connected it")
 )
 
 // Busy is what of a scope's waits or runs, of the runs Sees takes in.

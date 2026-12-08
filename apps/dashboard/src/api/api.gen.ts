@@ -118,6 +118,8 @@ export interface Node {
   status: NodeStatus;
   /** Whether a rollback that removes the node once it's done waits or runs. */
   removing: boolean;
+  /** Whether the node came with a cluster Velrod connected, set up by someone else. Velrod neither checks nor sets it up. */
+  connected: boolean;
   name: string;
   address: string;
   sshPort: number;
@@ -211,8 +213,10 @@ export interface Cluster {
   createdAt: string;
   /** Whether a rollback that deletes the cluster once it's done waits or runs. */
   deleting: boolean;
-  /** Whether the cluster's own setup is done, with no rollback of it since. Workers added to it then join it on their own; before, they're set up with the rest of the cluster. */
+  /** Whether the cluster's own setup is done, with no rollback of it since, or the cluster is connected. Workers added to it then join it on their own; before, they're set up with the rest of the cluster. */
   setUp: boolean;
+  /** Whether Velrod connected the cluster, set up by someone else, rather than created it. Velrod neither checks nor sets up the cluster or the nodes it came with, and its settings are as Velrod read them; kubectlForSshUser is always false. */
+  connected: boolean;
   /** Control planes first, then workers, each in the order they were added. */
   nodes: Node[];
 }

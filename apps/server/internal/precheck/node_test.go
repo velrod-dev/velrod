@@ -136,12 +136,12 @@ func TestConnectedClusterChecksOnlyTheWorkersAddedToIt(t *testing.T) {
 	}
 
 	// Set up by someone else, the checks would take what runs there for problems
-	if _, err := store.Start(ctx, c.ID); !errors.Is(err, ErrSetUp) {
-		t.Errorf("the whole cluster: err = %v, want ErrSetUp", err)
+	if _, err := store.Start(ctx, c.ID); !errors.Is(err, scope.ErrConnected) {
+		t.Errorf("the whole cluster: err = %v, want scope.ErrConnected", err)
 	}
 	for _, n := range c.Nodes {
-		if _, err := store.StartNode(ctx, n.ID); !errors.Is(err, ErrNodeSetUp) {
-			t.Errorf("%s, which it came with: err = %v, want ErrNodeSetUp", n.Name, err)
+		if _, err := store.StartNode(ctx, n.ID); !errors.Is(err, scope.ErrConnected) {
+			t.Errorf("%s, which it came with: err = %v, want scope.ErrConnected", n.Name, err)
 		}
 	}
 	w2 := joining(t, pool, c, "w2")

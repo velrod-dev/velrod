@@ -147,6 +147,7 @@ func TestStartSetup(t *testing.T) {
 		{setup.ErrClusterNotFound, http.StatusNotFound, "Cluster not found"},
 		{scope.ErrSettingUp, http.StatusConflict, "Already setting up"},
 		{setup.ErrSetUp, http.StatusConflict, "Already set up"},
+		{scope.ErrConnected, http.StatusConflict, "Connected"},
 		{scope.ErrChecking, http.StatusConflict, "Checking"},
 		{setup.ErrNotChecked, http.StatusConflict, "Not checked"},
 		{setup.ErrChecksFailed, http.StatusConflict, "Checks failed"},
@@ -185,6 +186,7 @@ func TestStartNodeSetup(t *testing.T) {
 		{scope.ErrRollingBack, http.StatusConflict, "Rolling back"},
 		{setup.ErrClusterNotSetUp, http.StatusConflict, "Cluster not set up"},
 		{setup.ErrNodeSetUp, http.StatusConflict, "Already set up"},
+		{scope.ErrConnected, http.StatusConflict, "Connected"},
 		{setup.ErrNotChecked, http.StatusConflict, "Not checked"},
 		{setup.ErrChecksFailed, http.StatusConflict, "Checks failed"},
 	} {

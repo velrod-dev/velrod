@@ -138,3 +138,17 @@ func TestNormalizeReportsEveryProblemAtOnce(t *testing.T) {
 		t.Fatalf("fields = %v, want %v", got, want)
 	}
 }
+
+func TestCheckNodesChecksAsCreateDoes(t *testing.T) {
+	list := validNew().Nodes
+	list[1].Address = " Worker1.Example.com "
+	got, err := CheckNodes(list)
+	if err != nil || got[1].Address != "worker1.example.com" {
+		t.Fatalf("CheckNodes = %+v, %v; want the nodes normalized", got, err)
+	}
+	list[1].Role, list[1].SSHPort = nodes.RoleControlPlane, 0
+	_, err = CheckNodes(list)
+	if got, want := fields(t, err), []string{"nodes", "nodes[1].sshPort"}; !slices.Equal(got, want) {
+		t.Errorf("fields = %v, want %v", got, want)
+	}
+}

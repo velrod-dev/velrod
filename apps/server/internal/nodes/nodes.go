@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
@@ -53,6 +54,10 @@ type New struct {
 	SSHUser   string
 	// InternalIP is optional; empty means the node's default-route IP
 	InternalIP string
+	// Connected is whether someone else set the node up, in a cluster Velrod connected
+	Connected bool
+	// HostKey is the SSH host key the node presented when Velrod logged in to it, nil until it has
+	HostKey ssh.PublicKey
 }
 
 var userRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)

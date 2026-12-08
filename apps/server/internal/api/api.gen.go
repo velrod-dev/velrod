@@ -383,6 +383,22 @@ type ClusterList struct {
 	Items []Cluster `json:"items"`
 }
 
+// ClusterName Letters, digits, hyphens, underscores and dots, starting and ending with a letter or digit. It keeps its case, but must be unique ignoring case. kubeadm uses the name of a cluster Velrod creates in its kubeconfig, as the cluster and the kubernetes-admin@<name> context.
+//
+// Examples: Production
+type ClusterName = string
+
+// ConnectCluster A cluster to connect, with a login for each of its Nodes.
+type ConnectCluster struct {
+	// Name Letters, digits, hyphens, underscores and dots, starting and ending with a letter or digit. It keeps its case, but must be unique ignoring case. kubeadm uses the name of a cluster Velrod creates in its kubeconfig, as the cluster and the kubernetes-admin@<name> context.
+	//
+	// Examples: Production
+	Name ClusterName `json:"name"`
+
+	// Nodes A login for every Node of the cluster, by its name and role, as discovering the cluster gives them. Velrod reads the cluster through the control plane's.
+	Nodes []NodeLogin `json:"nodes"`
+}
+
 // ContainerRuntime The container runtime every node of the cluster runs.
 type ContainerRuntime string
 
@@ -516,10 +532,10 @@ type NewCluster struct {
 	KubectlForSSHUser *bool              `json:"kubectlForSshUser,omitempty"`
 	KubernetesVersion *KubernetesVersion `json:"kubernetesVersion,omitempty"`
 
-	// Name Letters, digits, hyphens, underscores and dots, starting and ending with a letter or digit. It keeps its case, but must be unique ignoring case. kubeadm uses it in the kubeconfig, as the cluster and the kubernetes-admin@<name> context.
+	// Name Letters, digits, hyphens, underscores and dots, starting and ending with a letter or digit. It keeps its case, but must be unique ignoring case. kubeadm uses the name of a cluster Velrod creates in its kubeconfig, as the cluster and the kubernetes-admin@<name> context.
 	//
 	// Examples: Production
-	Name string `json:"name"`
+	Name ClusterName `json:"name"`
 
 	// Nodes Exactly one control plane node, and any number of workers.
 	Nodes []NewClusterNode `json:"nodes"`
@@ -614,6 +630,28 @@ type NodeAddress = string
 // NodeList defines model for NodeList.
 type NodeList struct {
 	Items []Node `json:"items"`
+}
+
+// NodeLogin A Node of a cluster to connect, and where and as whom Velrod logs in to the server that runs it.
+type NodeLogin struct {
+	// Address The host name or IP address Velrod connects to over SSH.
+	//
+	// Examples: 203.0.113.10
+	Address NodeAddress `json:"address"`
+
+	// Name A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit. Unique within the cluster.
+	//
+	// Examples: control-plane-1
+	Name NodeName `json:"name"`
+
+	// Role A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
+	Role    NodeRole `json:"role"`
+	SSHPort *SSHPort `json:"sshPort,omitempty"`
+
+	// SSHUser The Linux user Velrod logs in as. It must be root or have passwordless sudo.
+	//
+	// Examples: root
+	SSHUser SSHUser `json:"sshUser"`
 }
 
 // NodeName A short label: lowercase letters, digits and hyphens, starting and ending with a letter or digit. Unique within the cluster.
@@ -723,7 +761,7 @@ type Problem struct {
 	// Detail What went wrong in this particular request.
 	Detail *string `json:"detail,omitempty"`
 
-	// Errors The fields that failed validation, when the problem is invalid input.
+	// Errors The fields that failed validation, when the problem is invalid input, or the nodes whose logins failed, for a cluster Velrod didn't connect.
 	Errors *[]FieldError `json:"errors,omitempty"`
 
 	// Status The HTTP status code.
@@ -867,6 +905,9 @@ type BadRequest = Problem
 // Conflict An error, as RFC 9457 problem details.
 type Conflict = Problem
 
+// NotConnected An error, as RFC 9457 problem details.
+type NotConnected = Problem
+
 // NotFound An error, as RFC 9457 problem details.
 type NotFound = Problem
 
@@ -906,6 +947,9 @@ type StreamSetupLogsParams struct {
 // CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
 type CreateClusterJSONRequestBody = NewCluster
 
+// ConnectClusterJSONRequestBody defines body for ConnectCluster for application/json ContentType.
+type ConnectClusterJSONRequestBody = ConnectCluster
+
 // DiscoverClusterJSONRequestBody defines body for DiscoverCluster for application/json ContentType.
 type DiscoverClusterJSONRequestBody = ControlPlaneLogin
 
@@ -929,6 +973,9 @@ type ServerInterface interface {
 	// CreateCluster Create a cluster
 	// (POST /api/v1/clusters)
 	CreateCluster(w http.ResponseWriter, r *http.Request)
+	// ConnectCluster Connect a cluster Velrod didn't create
+	// (POST /api/v1/clusters/connect)
+	ConnectCluster(w http.ResponseWriter, r *http.Request)
 	// DiscoverCluster Read a cluster Velrod didn't create
 	// (POST /api/v1/clusters/discover)
 	DiscoverCluster(w http.ResponseWriter, r *http.Request)
@@ -1049,6 +1096,20 @@ func (siw *ServerInterfaceWrapper) CreateCluster(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateCluster(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ConnectCluster operation middleware
+func (siw *ServerInterfaceWrapper) ConnectCluster(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ConnectCluster(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1995,6 +2056,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters", wrapper.ListClusters)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters", wrapper.CreateCluster)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/discover", wrapper.DiscoverCluster)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/connect", wrapper.ConnectCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes", wrapper.ListNodes)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes", wrapper.CreateNode)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/nodes/{nodeId}", wrapper.DeleteNode)
@@ -2029,6 +2091,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 type BadRequestApplicationProblemPlusJSONResponse Problem
 
 type ConflictApplicationProblemPlusJSONResponse Problem
+
+type NotConnectedApplicationProblemPlusJSONResponse Problem
 
 type NotFoundApplicationProblemPlusJSONResponse Problem
 
@@ -2105,6 +2169,76 @@ func (response CreateCluster409ApplicationProblemPlusJSONResponse) VisitCreateCl
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectClusterRequestObject struct {
+	Body *ConnectClusterJSONRequestBody
+}
+
+type ConnectClusterResponseObject interface {
+	VisitConnectClusterResponse(w http.ResponseWriter) error
+}
+
+type ConnectCluster201JSONResponse Cluster
+
+func (response ConnectCluster201JSONResponse) VisitConnectClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectCluster400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ConnectCluster400ApplicationProblemPlusJSONResponse) VisitConnectClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectCluster409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ConnectCluster409ApplicationProblemPlusJSONResponse) VisitConnectClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectCluster422ApplicationProblemPlusJSONResponse struct {
+	NotConnectedApplicationProblemPlusJSONResponse
+}
+
+func (response ConnectCluster422ApplicationProblemPlusJSONResponse) VisitConnectClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotConnectedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -3561,6 +3695,9 @@ type StrictServerInterface interface {
 	// CreateCluster Create a cluster
 	// (POST /api/v1/clusters)
 	CreateCluster(ctx context.Context, request CreateClusterRequestObject) (CreateClusterResponseObject, error)
+	// ConnectCluster Connect a cluster Velrod didn't create
+	// (POST /api/v1/clusters/connect)
+	ConnectCluster(ctx context.Context, request ConnectClusterRequestObject) (ConnectClusterResponseObject, error)
 	// DiscoverCluster Read a cluster Velrod didn't create
 	// (POST /api/v1/clusters/discover)
 	DiscoverCluster(ctx context.Context, request DiscoverClusterRequestObject) (DiscoverClusterResponseObject, error)
@@ -3743,6 +3880,37 @@ func (sh *strictHandler) CreateCluster(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CreateClusterResponseObject); ok {
 		if err := validResponse.VisitCreateClusterResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ConnectCluster operation middleware
+func (sh *strictHandler) ConnectCluster(w http.ResponseWriter, r *http.Request) {
+	var request ConnectClusterRequestObject
+
+	var body ConnectClusterJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ConnectCluster(ctx, request.(ConnectClusterRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ConnectCluster")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ConnectClusterResponseObject); ok {
+		if err := validResponse.VisitConnectClusterResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

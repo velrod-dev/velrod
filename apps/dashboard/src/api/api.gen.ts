@@ -164,14 +164,16 @@ export const Cni = {
   cilium: 'cilium',
 } as const;
 
+/**
+ * Letters, digits, hyphens, underscores and dots, starting and ending with a letter or digit. It keeps its case, but must be unique ignoring case. kubeadm uses the name of a cluster Velrod creates in its kubeconfig, as the cluster and the kubernetes-admin@<name> context.
+ * @minLength 1
+ * @maxLength 63
+ * @pattern ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$
+ */
+export type ClusterName = string;
+
 export interface NewCluster {
-  /**
-     * Letters, digits, hyphens, underscores and dots, starting and ending with a letter or digit. It keeps its case, but must be unique ignoring case. kubeadm uses it in the kubeconfig, as the cluster and the kubernetes-admin@<name> context.
-     * @minLength 1
-     * @maxLength 63
-     * @pattern ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$
-     */
-  name: string;
+  name: ClusterName;
   kubernetesVersion?: KubernetesVersion;
   containerRuntime?: ContainerRuntime;
   cni: Cni;
@@ -222,6 +224,29 @@ export interface ControlPlaneLogin {
   address: NodeAddress;
   sshPort?: SSHPort;
   sshUser: SSHUser;
+}
+
+/**
+ * A Node of a cluster to connect, and where and as whom Velrod logs in to the server that runs it.
+ */
+export interface NodeLogin {
+  role: NodeRole;
+  name: NodeName;
+  address: NodeAddress;
+  sshPort?: SSHPort;
+  sshUser: SSHUser;
+}
+
+/**
+ * A cluster to connect, with a login for each of its Nodes.
+ */
+export interface ConnectCluster {
+  name: ClusterName;
+  /**
+     * A login for every Node of the cluster, by its name and role, as discovering the cluster gives them. Velrod reads the cluster through the control plane's.
+     * @minItems 1
+     */
+  nodes: NodeLogin[];
 }
 
 export interface DiscoveredNode {
@@ -544,7 +569,7 @@ export interface Problem {
   status: number;
   /** What went wrong in this particular request. */
   detail?: string;
-  /** The fields that failed validation, when the problem is invalid input. */
+  /** The fields that failed validation, when the problem is invalid input, or the nodes whose logins failed, for a cluster Velrod didn't connect. */
   errors?: FieldError[];
 }
 
@@ -562,6 +587,11 @@ export type BadRequestResponse = Problem;
  * It clashes with something that already exists.
  */
 export type ConflictResponse = Problem;
+
+/**
+ * Velrod didn't connect the cluster: it couldn't read it from its control plane, as discovering it says, or something keeps Velrod from managing it, or its Nodes aren't the ones the request names, or Velrod couldn't log in to a node as root, or a login reaches a server other than the one that runs its Node. The detail says which, and what to do; errors names each node with a login that failed, such as nodes[1], with a sentence that says why.
+ */
+export type NotConnectedResponse = Problem;
 
 /**
  * Velrod couldn't read a cluster from the server it was given: it couldn't log in, or run commands as root, the server isn't a kubeadm control plane, or the API server didn't answer. The detail says which, and what to do.
@@ -1401,6 +1431,111 @@ export const useDiscoverCluster = <TError = ErrorType<BadRequestResponse | Unrea
         TContext
       > => {
       return useMutation(getDiscoverClusterMutationOptions(options), queryClient);
+    }
+
+export type connectClusterResponse201 = {
+  data: Cluster
+  status: 201
+}
+
+export type connectClusterResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type connectClusterResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type connectClusterResponse422 = {
+  data: NotConnectedResponse
+  status: 422
+}
+
+export type connectClusterResponseSuccess = (connectClusterResponse201) & {
+  headers: Headers;
+};
+export type connectClusterResponseError = (connectClusterResponse400 | connectClusterResponse409 | connectClusterResponse422) & {
+  headers: Headers;
+};
+
+export type connectClusterResponse = (connectClusterResponseSuccess | connectClusterResponseError)
+
+export const getConnectClusterUrl = () => {
+
+
+
+
+  return `/api/v1/clusters/connect`
+}
+
+/**
+ * Reads the cluster again from its control plane, as discovering it does, then logs in to each of its other nodes, where Velrod needs root too, or passwordless sudo, and checks that each login reaches the server that runs its Node, going by the machine ID and system UUID the Node reports. It then records the cluster and its nodes in one step, or none of it, keeping the SSH host key each node presented. The cluster is set up already, so Velrod changes nothing on its nodes and starts no checks: it checks and sets up only the workers added to it later. Connecting takes a minute and a half at most.
+ * @summary Connect a cluster Velrod didn't create
+ */
+export const connectCluster = async (connectClusterBody: ConnectCluster, options?: Parameters<typeof apiFetch>[1]): Promise<connectClusterResponse> => {
+
+  return apiFetch<connectClusterResponse>(getConnectClusterUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(connectClusterBody)
+  }
+);}
+
+
+
+
+
+export const getConnectClusterMutationKey = () => ['connectCluster'] as const;
+
+export const getConnectClusterMutationOptions = <TError = ErrorType<BadRequestResponse | ConflictResponse | NotConnectedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof connectCluster>>, TError,ConnectClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof connectCluster>>, TError,ConnectClusterMutationVariables, TContext> => {
+
+const mutationKey = getConnectClusterMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof connectCluster>>, ConnectClusterMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  connectCluster(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ConnectClusterMutationResult = NonNullable<Awaited<ReturnType<typeof connectCluster>>>
+    export type ConnectClusterMutationBody = ConnectCluster
+    export type ConnectClusterMutationError = ErrorType<BadRequestResponse | ConflictResponse | NotConnectedResponse>
+    export type ConnectClusterMutationVariables = {data: ConnectCluster}
+
+    /**
+ * Reads the cluster again from its control plane, as discovering it does, then logs in to each of its other nodes, where Velrod needs root too, or passwordless sudo, and checks that each login reaches the server that runs its Node, going by the machine ID and system UUID the Node reports. It then records the cluster and its nodes in one step, or none of it, keeping the SSH host key each node presented. The cluster is set up already, so Velrod changes nothing on its nodes and starts no checks: it checks and sets up only the workers added to it later. Connecting takes a minute and a half at most.
+ * @summary Connect a cluster Velrod didn't create
+ */
+export const useConnectCluster = <TError = ErrorType<BadRequestResponse | ConflictResponse | NotConnectedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof connectCluster>>, TError,ConnectClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof connectCluster>>,
+        TError,
+        ConnectClusterMutationVariables,
+        TContext
+      > => {
+      return useMutation(getConnectClusterMutationOptions(options), queryClient);
     }
 
 export type listNodesResponse200 = {

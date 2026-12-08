@@ -1,11 +1,14 @@
 package clusters
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
@@ -185,17 +188,41 @@ func TestStoreSaysAConnectedClusterIsSetUp(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	store := NewStore(pool)
 	ctx := t.Context()
-	c, err := store.Create(ctx, validNew())
-	if err != nil || c.Connected {
-		t.Fatalf("Create = Connected %v, %v; want a cluster Velrod created", c.Connected, err)
+	if c, err := store.Create(ctx, validNew()); err != nil || c.Connected || c.SetUp {
+		t.Fatalf("Create = Connected %v, SetUp %v, %v; want a cluster Velrod created, not set up yet", c.Connected, c.SetUp, err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE nodes SET connected = true WHERE cluster_id = $1`, c.ID); err != nil {
-		t.Fatal(err)
+
+	n := validNew()
+	n.Name = "found"
+	keys := []string{"AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl", "AAAAC3NzaC1lZDI1NTE5AAAAILYMx5ThlBUbQ9Tl5fb9lCnZ1Ep3Ov8xg0Nfvj/kSMDg"}
+	for i := range n.Nodes {
+		n.Nodes[i].Address = fmt.Sprintf("10.0.1.%d", i+1)
+		n.Nodes[i].Connected = true
+		key, _, _, _, err := ssh.ParseAuthorizedKey([]byte("ssh-ed25519 " + keys[i]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.Nodes[i].HostKey = key
 	}
-	if got, err := store.Get(ctx, c.ID); err != nil || !got.SetUp || !got.Connected {
-		t.Errorf("Get = SetUp %v, Connected %v, %v; want it connected and set up, with no setup of Velrod's", got.SetUp, got.Connected, err)
+	c, err := store.Create(ctx, n)
+	if err != nil || !c.Connected || !c.SetUp {
+		t.Fatalf("Create = Connected %v, SetUp %v, %v; want it connected and set up, with no setup of Velrod's", c.Connected, c.SetUp, err)
 	}
-	if all, err := store.List(ctx); err != nil || len(all) != 1 || !all[0].Connected {
-		t.Errorf("List = %+v, %v; want it connected", all, err)
+	for _, node := range c.Nodes {
+		if node.Status != nodes.StatusSetUp {
+			t.Errorf("%s is %s, want set up", node.Name, node.Status)
+		}
+	}
+	got, err := nodes.HostKeys(ctx, pool, c.ID)
+	if err != nil || len(got) != len(c.Nodes) {
+		t.Fatalf("HostKeys = %v, %v; want one for each node", got, err)
+	}
+	for i, node := range c.Nodes {
+		if !bytes.Equal(got[node.ID].Marshal(), n.Nodes[i].HostKey.Marshal()) {
+			t.Errorf("%s's host key is %s, want the one it presented", node.Name, ssh.FingerprintSHA256(got[node.ID]))
+		}
+	}
+	if all, err := store.List(ctx); err != nil || len(all) != 2 || all[0].Connected || !all[1].Connected {
+		t.Errorf("List = %+v, %v; want only the second connected", all, err)
 	}
 }

@@ -123,12 +123,12 @@ func (s *Store) AddWorker(ctx context.Context, n New) (Node, error) {
 func Insert(ctx context.Context, q Querier, n New) (Node, error) {
 	rows, _ := q.Query(ctx,
 		`WITH n AS (
-			INSERT INTO nodes (cluster_id, role, name, address, ssh_port, ssh_user, internal_ip)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			INSERT INTO nodes (cluster_id, role, name, address, ssh_port, ssh_user, internal_ip, connected, ssh_host_key)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''))
 			RETURNING *
 		)
 		SELECT `+nodeColumns+` FROM n JOIN clusters c ON c.id = n.cluster_id`+progressJoins,
-		n.ClusterID, n.Role, n.Name, n.Address, n.SSHPort, n.SSHUser, n.internalIP())
+		n.ClusterID, n.Role, n.Name, n.Address, n.SSHPort, n.SSHUser, n.internalIP(), n.Connected, hostKeyLine(n.HostKey))
 	node, err := pgx.CollectExactlyOneRow(rows, scanNode)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.ConstraintName {
@@ -189,15 +189,21 @@ func HostKeys(ctx context.Context, q Querier, clusterID uuid.UUID) (map[uuid.UUI
 // ReplaceHostKey records a node's new SSH host key, one Velrod made it with the person's permission and read back
 // over a login it trusted.
 func ReplaceHostKey(ctx context.Context, q Querier, nodeID uuid.UUID, key ssh.PublicKey) error {
-	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
-	_, err := q.Exec(ctx, `UPDATE nodes SET ssh_host_key = $1 WHERE id = $2`, line, nodeID)
+	_, err := q.Exec(ctx, `UPDATE nodes SET ssh_host_key = $1 WHERE id = $2`, hostKeyLine(key), nodeID)
 	return err
 }
 
 // RecordHostKey keeps the SSH host key a node presented at Velrod's first login. A key recorded
 // earlier stays, since only a person can tell whether a changed key is expected.
 func RecordHostKey(ctx context.Context, q Querier, nodeID uuid.UUID, key ssh.PublicKey) error {
-	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
-	_, err := q.Exec(ctx, `UPDATE nodes SET ssh_host_key = $2 WHERE id = $1 AND ssh_host_key IS NULL`, nodeID, line)
+	_, err := q.Exec(ctx, `UPDATE nodes SET ssh_host_key = $2 WHERE id = $1 AND ssh_host_key IS NULL`, nodeID, hostKeyLine(key))
 	return err
+}
+
+// hostKeyLine is key as a line of authorized_keys, as nodes keep it, or empty without a key.
+func hostKeyLine(key ssh.PublicKey) string {
+	if key == nil {
+		return ""
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
 }

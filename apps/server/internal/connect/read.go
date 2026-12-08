@@ -26,15 +26,11 @@ type runner interface {
 	Run(ctx context.Context, cmd string, stdin io.Reader) (remote.Output, error)
 }
 
-// Read reads the cluster whose control plane r is logged in to, running read.sh as root, through sudo unless the
-// login is root's. It returns an error when it couldn't read a cluster, as when the server isn't a kubeadm control
-// plane or the API server doesn't answer; what keeps Velrod from taking the cluster in is in the Found's Problems.
-func Read(ctx context.Context, r runner, root bool) (Found, error) {
-	cmd := "bash -s"
-	if !root {
-		cmd = "sudo -n " + cmd
-	}
-	out, err := r.Run(ctx, cmd, strings.NewReader(readScript))
+// readCluster reads the cluster whose control plane l is logged in to, running read.sh as root. It returns an error
+// when it couldn't read a cluster, as when the server isn't a kubeadm control plane or the API server doesn't answer;
+// what keeps Velrod from taking the cluster in is in the Found's Problems.
+func readCluster(ctx context.Context, l *login) (Found, error) {
+	out, err := l.asRoot(ctx, readScript)
 	if err != nil {
 		return Found{}, err
 	}
@@ -45,6 +41,7 @@ func Read(ctx context.Context, r runner, root bool) (Found, error) {
 	if err != nil {
 		return Found{}, err
 	}
+	c.login = l.server
 	return c.found(), nil
 }
 
@@ -98,7 +95,7 @@ func parse(out string) (cluster, error) {
 	if v := s["version"]; v.status != 0 {
 		return cluster{}, fmt.Errorf("Velrod couldn't read the cluster with kubectl: %s", lastLine(v.out))
 	}
-	c := cluster{machineID: strings.TrimSpace(s["machine-id"].out), apt: s["apt"].status == 0}
+	c := cluster{apt: s["apt"].status == 0}
 	var version struct {
 		GitVersion string `json:"gitVersion"`
 	}

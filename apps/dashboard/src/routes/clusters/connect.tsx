@@ -1,13 +1,20 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute } from '@tanstack/react-router'
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { CircleAlertIcon, CircleCheckIcon, CircleDashedIcon, InfoIcon, LoaderCircleIcon } from 'lucide-react'
-import { useRef, useState, type FormEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   KubernetesVersion,
   getGetSSHKeySuspenseQueryOptions,
+  getListClustersQueryKey,
+  getListNodesQueryKey,
+  useConnectCluster,
+  type ConnectCluster,
   type ControlPlaneLogin,
   type DiscoveredCluster,
+  type DiscoveredNode,
 } from '@/api/api.gen'
+import { successData } from '@/api/fetch'
+import { ClusterNameField, clusterNameLabel } from '@/components/cluster-name-field'
 import {
   DataTable,
   DataTableBody,
@@ -28,9 +35,17 @@ import { useFieldValidity } from '@/hooks/use-field-validity'
 import { useServerErrors } from '@/hooks/use-server-errors'
 import { useSteps } from '@/hooks/use-steps'
 import { cniLabels, runtimeLabels } from '@/lib/clusters'
-import { discoveredClusterQuery } from '@/lib/connect'
-import { formSearch } from '@/lib/form-search'
+import {
+  asControlPlaneErrors,
+  discoveredClusterQuery,
+  loginPrefix,
+  nodeProblems,
+  toConnectCluster,
+  toLogin,
+} from '@/lib/connect'
+import { formSearch, restoreValues } from '@/lib/form-search'
 import { nodeFieldLabels } from '@/lib/forms'
+import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 import { roleLabels } from '@/lib/nodes'
 
 export const Route = createFileRoute('/clusters/connect')({
@@ -48,18 +63,16 @@ export const Route = createFileRoute('/clusters/connect')({
 const steps = [
   { id: 'control-plane', title: 'Control plane' },
   { id: 'cluster', title: 'Cluster' },
+  { id: 'workers', title: 'Workers' },
+  { id: 'review', title: 'Review' },
 ] as const
 
 const clusterStep = 1
+const workersStep = 2
+const reviewStep = steps.length - 1
 
-// Each message from the API continues its field's name
-const labels = nodeFieldLabels()
-
-// The login the first step's values make, by control name
-function toLogin(values: Map<string, string>): ControlPlaneLogin {
-  const text = (name: string) => values.get(name) ?? ''
-  return { address: text('address'), sshPort: Number(text('sshPort')), sshUser: text('sshUser') }
-}
+// No login yet: a key for the query, which waits for one
+const noLogin: ControlPlaneLogin = { address: '', sshUser: '' }
 
 // "1.35, 1.36 or 1.37", oldest first
 const minor = (version: KubernetesVersion) => Number(version.split('.')[1])
@@ -67,24 +80,53 @@ const versionList = new Intl.ListFormat('en-GB', { type: 'disjunction' }).format
   Object.values(KubernetesVersion).toSorted((a, b) => minor(a) - minor(b)),
 )
 
+const release = (cluster: DiscoveredCluster) => cluster.release.replace(/^v/, '')
+
 function ConnectClusterPage() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const connectCluster = useConnectCluster()
   const rootRef = useRef<HTMLDivElement>(null)
   const announcerRef = useRef<HTMLDivElement>(null)
   useFieldValidity(rootRef, announcerRef)
-  const serverErrors = useServerErrors(labels)
-  const [formErrors, setFormErrors] = useState<string[]>([])
+  const search = Route.useSearch()
+  const { snapshot, values, show, openFirstInvalid, step, form, stepOf, stepperProps } = useSteps(steps, search)
+  // The login the later steps show the cluster of, as the steps held when the current one opened
+  const login = snapshot ? toLogin(snapshot) : undefined
+  // Read once the form is past its first step, which reads it itself; a reload there reads it again
+  const found = useQuery({
+    ...discoveredClusterQuery(login ?? noLogin),
+    enabled: login !== undefined && stepperProps.current > 0,
+  })
+  const cluster = found.data
+  const serverErrors = useServerErrors({
+    name: clusterNameLabel,
+    ...Object.assign({}, ...(cluster?.nodes ?? [undefined]).map((_, i) => nodeFieldLabels(loginPrefix(i)))),
+  })
+  const [readErrors, setReadErrors] = useState<string[]>([])
+  const [connectErrors, setConnectErrors] = useState<string[]>([])
+  // Why each node's login failed, by its index, when the server last refused to connect the cluster
+  const [problems, setProblems] = useState(new Map<number, string>())
   // The server Velrod is reading the cluster from, while it is
   const [reading, setReading] = useState<string>()
-  const { snapshot, values, show, step, stepperProps } = useSteps(steps, Route.useSearch())
-  // The login the cluster step shows the cluster of, as the steps held when it opened
-  const login = snapshot ? toLogin(snapshot) : undefined
+
+  // Fields drawn from what was read come after useSteps restored the form, so they take their saved values once read
+  const [opened] = useState(search)
+  const restored = useRef(false)
+  useLayoutEffect(() => {
+    if (!cluster || restored.current) return
+    restored.current = true
+    for (const index of [clusterStep, workersStep]) {
+      const stepForm = form(index)
+      if (stepForm) restoreValues(stepForm, opened)
+    }
+  }, [cluster, form, opened])
 
   const read = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     // The button stays focusable while reading, so Enter in a field could submit again
     if (reading) return
-    setFormErrors([])
+    setReadErrors([])
     const next = toLogin(values())
     setReading(next.address)
     try {
@@ -92,13 +134,65 @@ function ConnectClusterPage() {
       await queryClient.fetchQuery({ ...discoveredClusterQuery(next), staleTime: 0 })
       show(clusterStep)
     } catch (err) {
-      if (rootRef.current && err instanceof Error) setFormErrors(serverErrors.show(rootRef.current, err))
+      if (rootRef.current && err instanceof Error) {
+        setReadErrors(serverErrors.show(rootRef.current, asControlPlaneErrors(err)))
+      }
     } finally {
       setReading(undefined)
     }
   }
 
-  const cluster = step(clusterStep)
+  const connect = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    // As with reading, the button stays focusable while connecting
+    if (connectCluster.isPending || !cluster) return
+    setConnectErrors([])
+    setProblems(new Map())
+    if (openFirstInvalid(reviewStep)) return
+
+    connectCluster.mutate(
+      { data: toConnectCluster(values(), cluster) },
+      {
+        onSuccess: async (res) => {
+          // Both lists are off screen, so refetch them now rather than show stale ones first
+          await Promise.all(
+            [getListClustersQueryKey(), getListNodesQueryKey()].map((queryKey) =>
+              queryClient.invalidateQueries({ queryKey, refetchType: 'all' }),
+            ),
+          )
+          // On to the cluster, in the form's place, so going back doesn't reopen it filled in
+          await navigate({ to: '/clusters/$clusterId', params: { clusterId: successData(res).id }, replace: true })
+          // The submit button is gone, so start the new page from its title
+          document.getElementById(MAIN_CONTENT_ID)?.focus()
+        },
+        onError: (err) => {
+          // A login that failed is down to the server, not the fields, so it's said beside the node without blocking them
+          const failed = nodeProblems(err)
+          if (failed.size > 0) {
+            setProblems(failed)
+            setConnectErrors([...failed].map(([i, why]) => `${cluster.nodes[i]?.name ?? `Node ${i + 1}`}: ${why}`))
+            return
+          }
+          if (!rootRef.current) return
+          // Each rejected field opens on its own step
+          const reveal = (control: HTMLElement) => {
+            const index = stepOf(control)
+            if (index !== -1) show(index, false)
+          }
+          setConnectErrors(serverErrors.show(rootRef.current, err, reveal))
+        },
+      },
+    )
+  }
+
+  const draft = snapshot && cluster ? toConnectCluster(snapshot, cluster) : undefined
+  const errorProps = { errors: serverErrors.errors, onEdit: serverErrors.clear }
+  // The control plane's SSH settings, which each worker starts with
+  const controlPlane = { sshPort: String(login?.sshPort ?? 22), sshUser: login?.sshUser }
+  // Waiting for the cluster, or why it couldn't be read, on a step that shows it
+  const pending = (
+    <ReadState found={found} address={login?.address ?? ''} open={stepperProps.current >= clusterStep} />
+  )
 
   return (
     <div ref={rootRef} className="mx-auto flex w-full max-w-2xl flex-col gap-6">
@@ -117,14 +211,70 @@ function ConnectClusterPage() {
       >
         <ConnectNotice />
         <SSHKeySection instructions="Velrod logs in with its own key. On the control plane, run this as the SSH user you enter below:" />
-        <LoginFields idPrefix="control-plane" errors={serverErrors.errors} onEdit={serverErrors.clear} />
-        <FormErrors title="Couldn't read the cluster." errors={formErrors} />
-        {/* There from the start, so what it says once a read starts is announced */}
-        <div role="status">{reading ? <ReadingStatus address={reading} /> : null}</div>
+        <LoginFields idPrefix="control-plane" namePrefix={loginPrefix(0)} {...errorProps} />
+        <FormErrors title="Couldn't read the cluster." errors={readErrors} />
+        {/* There from the start, so what it says once a read starts is announced; out of the flow while empty */}
+        <div role="status" className="empty:sr-only">
+          {reading ? <Busy>Logging in to {reading} and reading its cluster. This can take up to a minute.</Busy> : null}
+        </div>
       </Step>
 
-      <Step {...cluster} cancelTo="/clusters" submit={null}>
-        {login ? <FoundCluster login={login} open={!cluster.hidden} /> : null}
+      {/* A cluster Velrod can't connect, or not read yet, has no way on */}
+      <Step
+        {...step(clusterStep)}
+        cancelTo="/clusters"
+        submit={cluster && cluster.problems.length === 0 ? undefined : null}
+      >
+        {cluster && login ? (
+          <>
+            <FoundCluster cluster={cluster} address={login.address} />
+            {cluster.problems.length === 0 ? (
+              <ClusterNameField
+                hint={
+                  <>
+                    The name Velrod shows the cluster by. kubeadm calls it <Mono>{cluster.name}</Mono>.
+                  </>
+                }
+                defaultValue={cluster.name}
+                serverError={serverErrors.errors.name}
+                onEdit={serverErrors.clear}
+              />
+            ) : null}
+          </>
+        ) : (
+          pending
+        )}
+      </Step>
+
+      <Step {...step(workersStep)} cancelTo="/clusters">
+        {cluster ? (
+          <Workers nodes={cluster.nodes} defaults={controlPlane} problems={problems} {...errorProps} />
+        ) : (
+          pending
+        )}
+      </Step>
+
+      <Step
+        {...step(reviewStep)}
+        cancelTo="/clusters"
+        onSubmit={connect}
+        submit={
+          <Button type="submit" aria-disabled={connectCluster.isPending} className="aria-disabled:opacity-50">
+            {connectCluster.isPending ? 'Connecting cluster…' : 'Connect cluster'}
+          </Button>
+        }
+      >
+        {cluster && draft ? <Review cluster={cluster} draft={draft} onEdit={show} /> : pending}
+        <FormErrors title="Couldn't connect the cluster." errors={connectErrors} />
+        <p className="text-sm text-muted-foreground">
+          Velrod then logs in to each node as root, checks that it's the server its Node runs on, and records the
+          cluster as set up. It changes nothing on the nodes, and checks and sets up only the workers you add later.
+        </p>
+        <div role="status" className="empty:sr-only">
+          {connectCluster.isPending ? (
+            <Busy>Logging in to each node and connecting the cluster. This can take up to a minute and a half.</Busy>
+          ) : null}
+        </div>
       </Step>
 
       {/* Announces errors that appear when the user leaves a field */}
@@ -155,18 +305,17 @@ function ConnectNotice() {
   )
 }
 
-function ReadingStatus({ address }: { address: string }) {
+function Busy({ children }: { children: ReactNode }) {
   return (
     <p className="flex items-center gap-2 text-sm text-muted-foreground">
       <LoaderCircleIcon aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
-      Logging in to {address} and reading its cluster. This can take up to a minute.
+      <span>{children}</span>
     </p>
   )
 }
 
-// What the control plane says of its cluster, read again when the page reloads on this step
-function FoundCluster({ login, open }: { login: ControlPlaneLogin; open: boolean }) {
-  const found = useQuery({ ...discoveredClusterQuery(login), enabled: open })
+// Reading the cluster again, as after a reload part way through, or why it couldn't be
+function ReadState({ found, address, open }: { found: UseQueryResult<DiscoveredCluster>; address: string; open: boolean }) {
   if (found.isError) {
     return (
       <>
@@ -175,16 +324,18 @@ function FoundCluster({ login, open }: { login: ControlPlaneLogin; open: boolean
       </>
     )
   }
-  if (!found.data) return open ? <ReadingStatus address={login.address} /> : null
+  return open ? <Busy>Logging in to {address} and reading its cluster. This can take up to a minute.</Busy> : null
+}
 
-  const cluster = found.data
+// What the control plane says of its cluster
+function FoundCluster({ cluster, address }: { cluster: DiscoveredCluster; address: string }) {
   return (
     <>
       {cluster.problems.length > 0 ? (
         <Problems problems={cluster.problems} />
       ) : (
         <p className="text-sm text-muted-foreground">
-          This is the cluster as <Mono>{login.address}</Mono> describes it. Velrod read it without changing anything.
+          This is the cluster as <Mono>{address}</Mono> describes it. Velrod read it without changing anything.
         </p>
       )}
       <ReviewSection title="Settings" rows={settingRows(cluster)} />
@@ -221,8 +372,8 @@ const unknown = 'Unknown'
 function settingRows(cluster: DiscoveredCluster) {
   const network = (cidr?: string) => (cidr ? <Mono>{cidr}</Mono> : unknown)
   return [
-    { term: 'Cluster name', value: cluster.name },
-    { term: 'Kubernetes version', value: cluster.release.replace(/^v/, '') },
+    { term: clusterNameLabel, value: cluster.name },
+    { term: 'Kubernetes version', value: release(cluster) },
     { term: 'Container runtime', value: cluster.containerRuntime ? runtimeLabels[cluster.containerRuntime] : unknown },
     { term: 'Pod network add-on', value: cluster.cni ? cniLabels[cluster.cni] : unknown },
     { term: 'Pod network', value: network(cluster.podNetworkCidr) },
@@ -239,7 +390,7 @@ function settingRows(cluster: DiscoveredCluster) {
   ]
 }
 
-function FoundNodes({ nodes }: { nodes: DiscoveredCluster['nodes'] }) {
+function FoundNodes({ nodes }: { nodes: DiscoveredNode[] }) {
   return (
     // The table is a named region of its own, so this is no landmark
     <div className="flex flex-col gap-2">
@@ -280,6 +431,162 @@ function FoundNodes({ nodes }: { nodes: DiscoveredCluster['nodes'] }) {
           ))}
         </DataTableBody>
       </DataTable>
+    </div>
+  )
+}
+
+// A login for each worker, which starts at its internal IP with the control plane's SSH settings
+function Workers({
+  nodes,
+  defaults,
+  problems,
+  errors,
+  onEdit,
+}: {
+  nodes: DiscoveredNode[]
+  defaults: { sshPort: string; sshUser?: string }
+  problems: Map<number, string>
+  errors: Record<string, string>
+  onEdit: (name: string) => void
+}) {
+  // The control plane comes first, and its login is the first step's
+  const workers = nodes.slice(1)
+  if (workers.length === 0) {
+    return (
+      <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+        The cluster has no workers, so the control plane's login is the only one Velrod needs.
+      </p>
+    )
+  }
+  return (
+    <>
+      <p className="text-sm text-muted-foreground">
+        Velrod logs in to each worker as root, or with passwordless sudo, and checks that it's the server its Node runs
+        on. Each login is filled in with the Node's internal IP and the control plane's SSH port and user.
+      </p>
+      <SSHKeySection instructions="Velrod logs in to each worker with its own key. On each one, run this as the SSH user you enter for it:" />
+      {/* An explicit role, since Safari drops the list semantics of a styled list */}
+      <ol role="list" className="flex flex-col gap-3">
+        {workers.map((node, i) => (
+          <WorkerLogin
+            key={node.name}
+            node={node}
+            index={i + 1}
+            defaults={{ ...defaults, address: node.internalIp }}
+            problem={problems.get(i + 1)}
+            errors={errors}
+            onEdit={onEdit}
+          />
+        ))}
+      </ol>
+    </>
+  )
+}
+
+function WorkerLogin({
+  node,
+  index,
+  defaults,
+  problem,
+  errors,
+  onEdit,
+}: {
+  node: DiscoveredNode
+  // Its place among the cluster's Nodes, which names its fields
+  index: number
+  defaults: { address?: string; sshPort: string; sshUser?: string }
+  problem?: string
+  errors: Record<string, string>
+  onEdit: (name: string) => void
+}) {
+  const headingId = `worker-${node.name}-heading`
+  const problemId = `worker-${node.name}-problem`
+  return (
+    <li>
+      {/* Why its login failed is read on entering the card, beside the fields it may not be about */}
+      <div
+        role="group"
+        aria-labelledby={headingId}
+        aria-describedby={problem ? problemId : undefined}
+        className="flex flex-col gap-4 rounded-lg border p-4"
+      >
+        <h3 id={headingId} className="text-sm font-medium">
+          {node.name}
+        </h3>
+        {problem ? (
+          <p id={problemId} className="flex items-start gap-1.5 text-sm text-destructive">
+            <CircleAlertIcon role="img" aria-label="Error" className="mt-0.5 size-4 shrink-0" />
+            <span>{problem}</span>
+          </p>
+        ) : null}
+        {/* The first step explained each field, so these go without hints, two to a row */}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <LoginFields
+            idPrefix={`worker-${node.name}`}
+            namePrefix={loginPrefix(index)}
+            compact
+            defaults={defaults}
+            errors={errors}
+            onEdit={onEdit}
+          />
+        </div>
+      </div>
+    </li>
+  )
+}
+
+function Review({
+  cluster,
+  draft,
+  onEdit,
+}: {
+  cluster: DiscoveredCluster
+  draft: ConnectCluster
+  onEdit: (step: number) => void
+}) {
+  const [controlPlane, ...workers] = draft.nodes
+  const ssh = (node: ConnectCluster['nodes'][number]) => (
+    <>
+      <Mono>{node.sshUser}</Mono> on port {node.sshPort}
+    </>
+  )
+  return (
+    <div className="flex flex-col gap-3">
+      <ReviewSection
+        title="Cluster"
+        onEdit={() => onEdit(clusterStep)}
+        rows={[
+          { term: clusterNameLabel, value: draft.name },
+          { term: 'Kubernetes version', value: release(cluster) },
+          {
+            term: 'Container runtime',
+            value: cluster.containerRuntime ? runtimeLabels[cluster.containerRuntime] : unknown,
+          },
+          { term: 'Pod network add-on', value: cluster.cni ? cniLabels[cluster.cni] : unknown },
+        ]}
+      />
+      <ReviewSection
+        title="Control plane"
+        onEdit={() => onEdit(0)}
+        rows={[
+          { term: 'Node name', value: controlPlane.name },
+          { term: 'Address', value: <Mono>{controlPlane.address}</Mono> },
+          { term: 'SSH', value: ssh(controlPlane) },
+        ]}
+      />
+      <ReviewSection
+        title="Workers"
+        onEdit={() => onEdit(workersStep)}
+        rows={workers.map((worker) => ({
+          term: worker.name,
+          value: (
+            <>
+              <Mono>{worker.address}</Mono>, {ssh(worker)}
+            </>
+          ),
+        }))}
+        empty="None."
+      />
     </div>
   )
 }

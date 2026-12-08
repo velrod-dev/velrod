@@ -80,15 +80,16 @@ func NewWorker(store *Store, clusters ClusterGetter, keys SignerSource) *Worker 
 func runStage(ctx context.Context, r stageRun, stage string) ([]Change, error) {
 	switch stage {
 	case StagePackages:
-		release := ""
+		// The cluster's version, or for a node joining a cluster that's set up, the release its API server runs
+		kubernetes := r.cluster.KubernetesVersion
 		if r.joining {
 			var err error
-			if release, err = r.controlPlane.serverVersion(ctx); err != nil {
+			if kubernetes, err = r.controlPlane.serverVersion(ctx); err != nil {
 				return nil, err
 			}
-			r.conn.log(runlog.Info, fmt.Sprintf("The API server runs Kubernetes %s, so the node gets exactly that: the kubelet must not be newer than the API server.", release))
+			r.conn.log(runlog.Info, fmt.Sprintf("The API server runs Kubernetes %s, so the node gets exactly that: the kubelet must not be newer than the API server.", kubernetes))
 		}
-		return installPackages(ctx, r.conn, r.cluster, r.runID, release)
+		return installPackages(ctx, r.conn, r.cluster, r.runID, kubernetes)
 	case StageControlPlane:
 		return createControlPlane(ctx, r.conn, r.cluster, r.node, r.runID)
 	case StagePodNetwork:

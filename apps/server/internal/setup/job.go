@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -212,7 +211,7 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 		inCluster = 0
 		if len(joined) > 0 {
 			if inCluster, err = cp.nodeCount(ctx); err != nil {
-				log(first.ID, runlog.Warning, "Velrod couldn't count the cluster's nodes, so CoreDNS keeps running where it is: "+sentence(err))
+				log(first.ID, runlog.Warning, "Velrod couldn't count the cluster's nodes, so CoreDNS keeps running where it is: "+prose.Sentence(err))
 			}
 		}
 	}
@@ -250,7 +249,7 @@ func (w *Worker) setUpNode(ctx context.Context, r stageRun, signer ssh.Signer, k
 	conn, err := connect(ctx, w.dial, target, signer, known, nodeLog)
 	if err != nil {
 		// Nothing runs without a login, so the first stage left carries the failure
-		message := sentence(err)
+		message := prose.Sentence(err)
 		nodeLog(runlog.Error, message)
 		if err := w.store.startStage(ctx, runID, n.ID, left[0]); err != nil {
 			return false, err
@@ -266,7 +265,7 @@ func (w *Worker) setUpNode(ctx context.Context, r stageRun, signer ssh.Signer, k
 		if stage == StageJoin {
 			nodeLog(runlog.Info, title+": waiting for the control plane to be set up.")
 			if err := cp.wait(ctx); err != nil {
-				message := sentence(err)
+				message := prose.Sentence(err)
 				nodeLog(runlog.Error, title+": "+message)
 				if err := w.store.startStage(ctx, runID, n.ID, stage); err != nil {
 					return false, err
@@ -286,7 +285,7 @@ func (w *Worker) setUpNode(ctx context.Context, r stageRun, signer ssh.Signer, k
 		}
 		failure := ""
 		if err != nil {
-			failure = sentence(err)
+			failure = prose.Sentence(err)
 			nodeLog(runlog.Error, title+": "+failure)
 		} else if len(changes) == 0 {
 			nodeLog(runlog.Success, title+": ready, with nothing to change.")
@@ -347,18 +346,4 @@ func inOrder(c clusters.Cluster, names []string) []string {
 		}
 	}
 	return out
-}
-
-// sentence makes an error read as a sentence: capitalized, ending in a full stop.
-func sentence(err error) string {
-	s := err.Error()
-	if s == "" {
-		return s
-	}
-	s = strings.ToUpper(s[:1]) + s[1:]
-	// kubectl's own sentences can end in a question mark
-	if !strings.ContainsAny(s[len(s)-1:], ".?!") {
-		s += "."
-	}
-	return s
 }

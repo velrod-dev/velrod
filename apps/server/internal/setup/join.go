@@ -193,7 +193,7 @@ func (cp *controlPlane) finish(ctx context.Context, nodes int) {
 		err := cp.conn.change(del, "kubeadm token delete "+id, "")
 		cancel()
 		if err != nil {
-			cp.conn.log(runlog.Warning, fmt.Sprintf("Velrod couldn't delete the workers' join token, which expires in %s anyway: %s", joinTokenTTL, sentence(err)))
+			cp.conn.log(runlog.Warning, fmt.Sprintf("Velrod couldn't delete the workers' join token, which expires in %s anyway: %s", joinTokenTTL, prose.Sentence(err)))
 		}
 	}
 	// Stopping, the next try rebalances
@@ -202,7 +202,7 @@ func (cp *controlPlane) finish(ctx context.Context, nodes int) {
 	}
 	cp.conn.log(runlog.Info, "Rebalancing CoreDNS across the nodes, now that workers have joined.")
 	if err := cp.conn.rebalanceCoreDNS(ctx, nodes); err != nil {
-		cp.conn.log(runlog.Warning, "CoreDNS didn't finish rebalancing across the nodes, and keeps running where it is: "+sentence(err))
+		cp.conn.log(runlog.Warning, "CoreDNS didn't finish rebalancing across the nodes, and keeps running where it is: "+prose.Sentence(err))
 	}
 }
 

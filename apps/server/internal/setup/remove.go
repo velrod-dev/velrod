@@ -14,6 +14,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
@@ -75,7 +76,7 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 	cpLog(runlog.Info, fmt.Sprintf("Connecting to %s, the control plane, on port %d as %s.", target.Address, target.Port, target.User))
 	conn, err := connect(ctx, w.dial, target, signer, known[controlPlane.ID], cpLog)
 	if err != nil {
-		cpLog(runlog.Error, sentence(err))
+		cpLog(runlog.Error, prose.Sentence(err))
 		return fmt.Sprintf("Velrod couldn't log in to %s, the control plane, to drain %s and delete its Node.", controlPlane.Name, n.Name), nil
 	}
 	defer conn.close()
@@ -95,7 +96,7 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 			// Joined before Velrod kept a record, or an earlier try undid the join with its record: the server says
 			want, err = w.serverIdentity(ctx, n, signer, known[n.ID], log)
 			if err != nil {
-				return fmt.Sprintf("Velrod couldn't tell whether the Node named %s in %s runs on %s, so it stopped before changing anything. %s", n.Name, c.Name, n.Name, sentence(err)), nil
+				return fmt.Sprintf("Velrod couldn't tell whether the Node named %s in %s runs on %s, so it stopped before changing anything. %s", n.Name, c.Name, n.Name, prose.Sentence(err)), nil
 			}
 		}
 		ours = want.same(k8s)
@@ -105,7 +106,7 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 			cpLog(runlog.Info, fmt.Sprintf("Draining %s: no new Pods go to it, and its Pods move to other nodes, all but those DaemonSets run there.", n.Name))
 			drain := fmt.Sprintf("%s drain %s --ignore-daemonsets --delete-emptydir-data --force --timeout=%s", kubectl, shellQuote(n.Name), drainTimeout)
 			if err := conn.change(ctx, drain, ""); err != nil {
-				cpLog(runlog.Error, sentence(err))
+				cpLog(runlog.Error, prose.Sentence(err))
 				return fmt.Sprintf("Velrod couldn't drain %s, so it's left as it is, set up. The log says which Pods wouldn't leave; once they can, roll back again.", n.Name), nil
 			}
 		}
@@ -141,7 +142,7 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 	if found {
 		cpLog(runlog.Info, fmt.Sprintf("Deleting %s's Node from the cluster.", n.Name))
 		if err := conn.change(ctx, kubectl+" delete node "+shellQuote(n.Name)+" --ignore-not-found", ""); err != nil {
-			cpLog(runlog.Error, sentence(err))
+			cpLog(runlog.Error, prose.Sentence(err))
 			return fmt.Sprintf("%s is as it was before setup, but Velrod couldn't delete its Node from %s. Roll back again to delete it.", n.Name, c.Name), nil
 		}
 	}

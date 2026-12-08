@@ -297,6 +297,9 @@ func loginFailed(t remote.Target, err error) Result {
 	if dnsErr, ok := errors.AsType[*net.DNSError](err); ok && dnsErr.IsNotFound {
 		return result(id, title, Failed, "Couldn't find %s: no such host. Check the node's address.", t.Address)
 	}
+	if errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
+		return result(id, title, Failed, "There's no route to %s on the network. Check the address, and that the server is running.", t.Address)
+	}
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return result(id, title, Failed, "%s refused the connection. Check the address and SSH port, and that the SSH server is running.", where)
 	}

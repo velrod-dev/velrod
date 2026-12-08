@@ -116,6 +116,8 @@ export interface Node {
   clusterName: string;
   role: NodeRole;
   status: NodeStatus;
+  /** Whether a rollback that removes the node once it's done waits or runs. */
+  removing: boolean;
   name: string;
   address: string;
   sshPort: number;

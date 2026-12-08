@@ -472,7 +472,7 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 	case strings.TrimSpace(out) == "":
 		cpLog(runlog.Info, fmt.Sprintf("%s isn't in the cluster, so there's nothing to drain.", n.Name))
 	default:
-		cpLog(runlog.Info, fmt.Sprintf("Draining %s: its Pods move to other nodes, but for DaemonSets', and no new ones go to it.", n.Name))
+		cpLog(runlog.Info, fmt.Sprintf("Draining %s: no new Pods go to it, and its Pods move to other nodes, all but those DaemonSets run there.", n.Name))
 		drain := fmt.Sprintf("%s drain %s --ignore-daemonsets --delete-emptydir-data --force --timeout=%s", kubectl, shellQuote(n.Name), drainTimeout)
 		if err := conn.change(ctx, drain, ""); err != nil {
 			cpLog(runlog.Error, sentence(err))

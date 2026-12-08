@@ -55,12 +55,13 @@ func NewStore(pool *pgxpool.Pool) *Store {
 }
 
 // The nodes table joined with clusters (as c), for each node's cluster name, and with progressJoins, for its status
-const nodeColumns = "n.id, n.cluster_id, c.name, n.role, n.name, n.address, n.ssh_port, n.ssh_user, n.internal_ip, n.created_at, " + progressColumns
+const nodeColumns = `n.id, n.cluster_id, c.name, n.role, n.name, n.address, n.ssh_port, n.ssh_user, n.internal_ip, n.created_at,
+	EXISTS (SELECT 1 FROM rollbacks r WHERE r.node_id = n.id AND r.then_delete AND r.status IN ('queued', 'running')), ` + progressColumns
 
 func scanNode(row pgx.CollectableRow) (Node, error) {
 	var n Node
 	var p progress
-	err := row.Scan(&n.ID, &n.ClusterID, &n.ClusterName, &n.Role, &n.Name, &n.Address, &n.SSHPort, &n.SSHUser, &n.InternalIP, &n.CreatedAt,
+	err := row.Scan(&n.ID, &n.ClusterID, &n.ClusterName, &n.Role, &n.Name, &n.Address, &n.SSHPort, &n.SSHUser, &n.InternalIP, &n.CreatedAt, &n.Removing,
 		&p.rollback, &p.rollbackStep, &p.rollbackAfterSetup, &p.rollbackAfterCheck,
 		&p.setup, &p.stages, &p.stagesDone, &p.stagesFailed, &p.check, &p.results, &p.resultsFailed)
 	n.Status = p.status()

@@ -1,11 +1,12 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { Link, createFileRoute, notFound } from '@tanstack/react-router'
+import { Link, createFileRoute, notFound, useNavigate } from '@tanstack/react-router'
 import { CircleCheckIcon, CircleDashedIcon, CircleXIcon, ClockIcon, LoaderCircleIcon, TriangleAlertIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   getGetClusterSuspenseQueryOptions,
   getGetNodeQueryKey,
   getGetNodeSuspenseQueryOptions,
+  getNode,
   getStreamPrecheckLogsUrl,
   getStreamRollbackLogsUrl,
   getStreamSetupLogsUrl,
@@ -25,6 +26,7 @@ import { LogPanel } from '@/components/log-panel'
 import { NodeSetupStatus } from '@/components/node-setup'
 import { NodeStatusLabel } from '@/components/node-status'
 import { PageBody } from '@/components/page-body'
+import { RemoveNode } from '@/components/remove-node'
 import { ResolveIssues } from '@/components/resolve-issues'
 import { RollBackChecks } from '@/components/rollback-checks'
 import { Button } from '@/components/ui/button'
@@ -33,7 +35,7 @@ import { useSearchWriter } from '@/hooks/use-search-writer'
 import { plural } from '@/lib/clusters'
 import { duration, finishedFormat } from '@/lib/format'
 import { validateLogSearch, type LogView } from '@/lib/logs'
-import { roleLabels } from '@/lib/nodes'
+import { busyStatuses, roleLabels } from '@/lib/nodes'
 import { isFinished, issuesByNode, latestNodePrecheckQuery, tally } from '@/lib/prechecks'
 import { latestNodeRollbackQuery } from '@/lib/rollbacks'
 import { latestNodeSetupQuery, latestSetupQuery } from '@/lib/setups'
@@ -78,14 +80,46 @@ function NodePage() {
   const { data: run } = useSuspenseQuery(latestNodePrecheckQuery(nodeId))
   const { data: setup } = useSuspenseQuery(latestNodeSetupQuery(nodeId))
   const { data: rollback } = useSuspenseQuery(latestNodeRollbackQuery(nodeId))
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
   // A worker added once its cluster is set up joins on its own; the rest are checked and set up with their cluster
   const joins = !!run || (cluster.setUp && !clusterSetup?.nodes.some((n) => n.nodeId === node.id))
+  // A removal shows from when it waits until the node is gone, or until it fails and the node is removed again
+  const removal = rollback?.thenDelete && rollback.status !== 'done' ? rollback : null
+  // Its summary takes focus once a removal starts from the dialog, whose button then goes away
+  const [removeStarted, setRemoveStarted] = useState(false)
+  // The control plane goes only with its cluster, and a node only once nothing runs on it or the cluster
+  const canRemove =
+    node.role === 'worker' &&
+    !node.removing &&
+    !busyStatuses.has(node.status) &&
+    !cluster.deleting &&
+    (!removal || removal.status === 'failed')
 
   // The log takes whatever height the settings and the row above it leave
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <Settings node={node} cluster={cluster} />
-      {joins ? (
+      <Settings
+        node={node}
+        cluster={cluster}
+        remove={
+          canRemove ? (
+            <RemoveNode
+              label="Remove node"
+              node={node}
+              onRemoved={() => void navigate({ to: '/nodes', search: { removed: node.name } })}
+              onRemoving={(started) => {
+                queryClient.setQueryData(latestNodeRollbackQuery(node.id).queryKey, started)
+                void queryClient.invalidateQueries({ queryKey: getGetNodeQueryKey(node.id) })
+                setRemoveStarted(true)
+              }}
+            />
+          ) : undefined
+        }
+      />
+      {removal ? (
+        <Removal key={removal.id} node={node} cluster={cluster} rollback={removal} focus={removeStarted} />
+      ) : joins ? (
         <OwnChecks key={node.id} node={node} cluster={cluster} run={run} setup={setup} rollback={rollback} />
       ) : (
         <div className="border-b px-4 py-3">
@@ -115,11 +149,12 @@ const Mono = ({ children }: { children: ReactNode }) => (
   <span className="font-mono text-[0.8125rem] wrap-anywhere">{children}</span>
 )
 
-function Settings({ node, cluster }: { node: Node; cluster: Cluster }) {
+// The node's settings, with the button that removes it beside them
+function Settings({ node, cluster, remove }: { node: Node; cluster: Cluster; remove: ReactNode }) {
   const rows: { term: string; value: ReactNode }[] = [
     { term: 'Cluster', value: <ClusterLink cluster={cluster} /> },
     { term: 'Role', value: roleLabels[node.role] },
-    { term: 'Status', value: <NodeStatusLabel status={node.status} /> },
+    { term: 'Status', value: <NodeStatusLabel status={node.status} removing={node.removing} /> },
     { term: 'Address', value: <Mono>{node.address}</Mono> },
     { term: 'SSH user', value: <Mono>{node.sshUser}</Mono> },
     { term: 'SSH port', value: <span className="tabular-nums">{node.sshPort}</span> },
@@ -128,7 +163,7 @@ function Settings({ node, cluster }: { node: Node; cluster: Cluster }) {
   ]
   // Closed to one line, so the log keeps the room
   return (
-    <div className="shrink-0 border-b">
+    <div className="relative shrink-0 border-b">
       <Fold
         label="Settings"
         summary={
@@ -136,6 +171,8 @@ function Settings({ node, cluster }: { node: Node; cluster: Cluster }) {
             {roleLabels[node.role]} of {cluster.name} · {node.address}
           </span>
         }
+        // Room for the button pinned beside it, from sm up
+        summaryClassName={remove ? 'sm:pr-36' : undefined}
       >
         <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 pt-1 text-sm">
           {rows.map(({ term, value }) => (
@@ -146,7 +183,95 @@ function Settings({ node, cluster }: { node: Node; cluster: Cluster }) {
           ))}
         </dl>
       </Fold>
+      {remove ? (
+        // Pinned to the summary line; on phones, in a row below it
+        <div className="flex px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">{remove}</div>
+      ) : null}
     </div>
+  )
+}
+
+// A worker's removal: the rollback of its setup, then of its checks, each with its log, the last of which removes it.
+// Once it's gone, the Nodes list says so.
+function Removal({ node, cluster, rollback, focus }: { node: Node; cluster: Cluster; rollback: Rollback; focus: boolean }) {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const search = Route.useSearch()
+  const [open, setOpen] = useState(true)
+  const summaryRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (focus) summaryRef.current?.focus()
+  }, [focus])
+  const log = useRunLog(getStreamRollbackLogsUrl(rollback.id), (end) => {
+    const refresh = () => {
+      void queryClient.invalidateQueries({ queryKey: latestNodeRollbackQuery(node.id).queryKey })
+      void queryClient.invalidateQueries({ queryKey: latestNodeSetupQuery(node.id).queryKey })
+      void queryClient.invalidateQueries({ queryKey: latestNodePrecheckQuery(node.id).queryKey })
+      void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
+      void queryClient.invalidateQueries({ queryKey: getGetNodeQueryKey(node.id) })
+    }
+    if (end !== 'done') return refresh()
+    // The last rollback takes the node with it; one before that queues the next
+    getNode(node.id).then(refresh, (err: unknown) => {
+      if (err instanceof ApiError && err.status === 404) void navigate({ to: '/nodes', search: { removed: node.name } })
+      else refresh()
+    })
+  })
+  const status = displayStatus(rollback.status, log.status)
+
+  let icon: ReactNode
+  let title: string
+  let text: string
+  if (status === 'queued') {
+    icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+    title = 'Waiting for the worker'
+    text = "The removal starts once Velrod's worker picks it up. If it doesn't, make sure velrod worker is running."
+  } else if (status === 'failed') {
+    icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
+    title = `${node.name} isn't removed`
+    text = `${rollback.error ?? 'Something went wrong.'} The log says what went wrong. Fix that, then remove it again: it picks up where it stopped.`
+  } else if (rollback.step === 'setup') {
+    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
+    title = `Taking ${node.name} out of ${cluster.name}`
+    text = `Velrod drains it, undoes every change setup made on it, newest first, and deletes its Node from ${cluster.name}. Then it undoes the fixes the checks ran on it, and removes it. The log shows each step.`
+  } else {
+    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
+    title = `Undoing the fixes on ${node.name}`
+    text = `Velrod undoes the fixes the checks ran on it, newest first, and the log shows each one. Once they are, it removes ${node.name}.`
+  }
+
+  return (
+    <>
+      <div className="shrink-0 border-b">
+        <h2 className="sr-only">Removal</h2>
+        <Fold
+          label="Removal"
+          summary={
+            <span className="flex min-w-0 items-start gap-1.5">
+              <span className="mt-0.5 shrink-0">{icon}</span>
+              {title}
+            </span>
+          }
+          open={open}
+          onOpenChange={setOpen}
+          summaryRef={summaryRef}
+        >
+          <p className="text-sm text-muted-foreground">{text}</p>
+        </Fold>
+      </div>
+      <Announcement message={removalMessage(node, cluster, rollback, status)} />
+      <LogPanel
+        names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
+        search={search}
+        lines={log.lines}
+        connection={log.connection}
+        status={status}
+        start={rollback.startedAt ?? rollback.createdAt}
+        label="Removal log"
+        what="removal"
+        fileName={`${cluster.name}-${node.name}-removal-${rollback.step}-${rollback.id.slice(0, 8)}.log`}
+      />
+    </>
   )
 }
 
@@ -544,4 +669,11 @@ function rollbackMessage(node: Node, rollback: Rollback, status: RunStatus) {
   return rollback.step === 'setup'
     ? `Rollback finished: ${node.name} is as it was before setup.`
     : `Rollback finished: ${node.name}'s checks are removed, as if they never ran.`
+}
+
+function removalMessage(node: Node, cluster: Cluster, rollback: Rollback, status: RunStatus) {
+  if (status === 'queued') return "Waiting for Velrod's worker to start the removal."
+  if (status === 'failed') return `Removal failed. ${rollback.error ?? ''}`
+  if (status === 'running') return rollback.step === 'setup' ? `Taking ${node.name} out of ${cluster.name}.` : `Undoing the fixes on ${node.name}.`
+  return rollback.step === 'setup' ? `${node.name} is out of ${cluster.name}.` : `Removing ${node.name}.`
 }

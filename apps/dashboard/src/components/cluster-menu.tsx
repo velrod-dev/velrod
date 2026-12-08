@@ -1,11 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { EllipsisIcon, Trash2Icon } from 'lucide-react'
+import { Trash2Icon } from 'lucide-react'
 import { useId, useRef, useState, type Ref } from 'react'
 import { getListClustersQueryKey, useDeleteCluster, type Cluster } from '@/api/api.gen'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
-import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { RowMenu } from '@/components/row-menu'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 
@@ -24,38 +23,21 @@ const choices: Choice<How>[] = [
   },
 ]
 
-/**
- * A cluster row's actions: a button that opens a menu, whose Delete asks how to delete the cluster. onDeleted gets what
- * to tell the person.
- */
+// A cluster row's actions, whose Delete asks how to delete the cluster. onDeleted gets what to tell the person.
 export function ClusterMenu({ cluster, onDeleted }: { cluster: Cluster; onDeleted: (message: string) => void }) {
   const dialogRef = useRef<ConfirmDialogHandle>(null)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  // Delete opens the dialog once the menu has closed
-  const deleteChosen = useRef(false)
-
   return (
     <>
-      <DropdownMenu
-        onOpenChangeComplete={(open) => {
-          if (open || !deleteChosen.current) return
-          deleteChosen.current = false
-          // A menu closed by a pointer leaves focus nowhere, so the dialog would have nothing to return it to
-          triggerRef.current?.focus()
-          dialogRef.current?.open()
-        }}
-      >
-        <DropdownMenuTrigger ref={triggerRef} render={<Button variant="ghost" size="icon-sm" />}>
-          <EllipsisIcon aria-hidden="true" />
-          <span className="sr-only">Actions for {cluster.name}</span>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem variant="destructive" onClick={() => (deleteChosen.current = true)}>
+      <RowMenu
+        name={cluster.name}
+        dialogRef={dialogRef}
+        item={
+          <>
             <Trash2Icon aria-hidden="true" />
             Delete…
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+          </>
+        }
+      />
       <DeleteCluster ref={dialogRef} cluster={cluster} onDeleted={onDeleted} />
     </>
   )

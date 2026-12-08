@@ -46,13 +46,13 @@ func TestConnectedClusterSetsUpOnlyTheWorkersAddedToIt(t *testing.T) {
 
 	// Even with every node checked, setting up what someone else set up would reset its control plane
 	checked(t, pool, c, "done", "passed", c.Nodes[0].ID, c.Nodes[1].ID)
-	if _, err := store.Start(ctx, c.ID); !errors.Is(err, ErrSetUp) {
-		t.Errorf("the whole cluster: err = %v, want ErrSetUp", err)
+	if _, err := store.Start(ctx, c.ID); !errors.Is(err, scope.ErrConnected) {
+		t.Errorf("the whole cluster: err = %v, want scope.ErrConnected", err)
 	}
 	for _, n := range c.Nodes {
 		nodeChecked(t, pool, c, n.ID, "done", "passed")
-		if _, err := store.StartNode(ctx, n.ID); !errors.Is(err, ErrNodeSetUp) {
-			t.Errorf("%s, which it came with: err = %v, want ErrNodeSetUp", n.Name, err)
+		if _, err := store.StartNode(ctx, n.ID); !errors.Is(err, scope.ErrConnected) {
+			t.Errorf("%s, which it came with: err = %v, want scope.ErrConnected", n.Name, err)
 		}
 	}
 	w2 := joiningNode(t, pool, c, "w2")

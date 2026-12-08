@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/connect"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
@@ -203,4 +205,27 @@ func TestConnectClusterErrors(t *testing.T) {
 			t.Errorf("status %d, body %s; want a 500 that keeps the cause to the server", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+func TestClustersSayWhetherVelrodConnectedThem(t *testing.T) {
+	node := func(connected bool) nodes.Node {
+		return nodes.Node{ID: uuid.New(), Role: nodes.RoleControlPlane, Name: "cp-1", Status: nodes.StatusSetUp, Connected: connected}
+	}
+	for _, connected := range []bool{true, false} {
+		c := clusters.Cluster{ID: uuid.New(), Name: "Lab", SetUp: true, Connected: connected, Nodes: []nodes.Node{node(connected)}}
+		rec := do(t, handler(Stores{Clusters: &fakeClusters{list: []clusters.Cluster{c}}}), http.MethodGet, "/api/v1/clusters/"+c.ID.String(), "")
+		var got struct {
+			Connected *bool `json:"connected"`
+			Nodes     []struct {
+				Connected *bool `json:"connected"`
+			} `json:"nodes"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		// Always there, false included, as the contract requires
+		if got.Connected == nil || *got.Connected != connected || len(got.Nodes) != 1 || got.Nodes[0].Connected == nil || *got.Nodes[0].Connected != connected {
+			t.Errorf("connected %v: body %s", connected, rec.Body.String())
+		}
+	}
 }

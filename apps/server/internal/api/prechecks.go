@@ -23,6 +23,8 @@ func (s *server) StartPrecheck(ctx context.Context, req StartPrecheckRequestObje
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
 	case errors.Is(err, scope.ErrSettingUp):
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(settingUp())}, nil
+	case errors.Is(err, scope.ErrConnected):
+		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(connected())}, nil
 	case errors.Is(err, precheck.ErrSetUp):
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(setUp())}, nil
 	case errors.Is(err, scope.ErrRollingBack):
@@ -48,6 +50,8 @@ func (s *server) StartNodePrecheck(ctx context.Context, req StartNodePrecheckReq
 		return conflict(problem(http.StatusConflict, "Setting up", "The node, or its whole cluster, is being set up, so it isn't checked until that's over."))
 	case errors.Is(err, scope.ErrRollingBack):
 		return conflict(problem(http.StatusConflict, "Rolling back", "The node, or its whole cluster, is being rolled back, so it isn't checked until that's over."))
+	case errors.Is(err, scope.ErrConnected):
+		return conflict(connected())
 	case errors.Is(err, precheck.ErrNodeSetUp):
 		return conflict(nodeSetUp())
 	case errors.Is(err, precheck.ErrNotSetUp):
@@ -93,6 +97,12 @@ func setUp() Problem {
 	return problem(http.StatusConflict, "Set up", "The checks ran before the cluster's setup, whose changes they'd take for problems now. Try the setup again, or roll it back to check or fix the nodes again.")
 }
 
+// connected says why Velrod neither checks nor sets up a cluster it connected, or the nodes it came with
+func connected() Problem {
+	return problem(http.StatusConflict, "Connected", "Someone else set this cluster up, and Velrod connected it, so Velrod doesn't check or set up "+
+		"the cluster or the nodes it came with. Add workers to it instead: Velrod checks and sets up each one, which then joins the cluster.")
+}
+
 func rollingBack() Problem {
 	return problem(http.StatusConflict, "Rolling back", "The cluster is being rolled back, so its nodes aren't checked, fixed or set up until that's over.")
 }
@@ -119,6 +129,8 @@ func (s *server) FixPrecheckIssues(ctx context.Context, req FixPrecheckIssuesReq
 	// A run of one node's fixes waits on what checking it alone does
 	case errors.Is(err, precheck.ErrNodeNotFound):
 		return FixPrecheckIssues404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
+	case errors.Is(err, scope.ErrConnected):
+		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(connected())}, nil
 	case errors.Is(err, precheck.ErrNodeSetUp):
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(nodeSetUp())}, nil
 	case errors.Is(err, precheck.ErrNotSetUp):

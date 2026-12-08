@@ -353,6 +353,9 @@ type Cluster struct {
 	// Cni The Pod network add-on the cluster runs.
 	Cni CNI `json:"cni"`
 
+	// Connected Whether Velrod connected the cluster, set up by someone else, rather than created it. Velrod neither checks nor sets up the cluster or the nodes it came with, and its settings are as Velrod read them; kubectlForSshUser is always false.
+	Connected bool `json:"connected"`
+
 	// ContainerRuntime The container runtime every node of the cluster runs.
 	ContainerRuntime     ContainerRuntime `json:"containerRuntime"`
 	ControlPlaneEndpoint *string          `json:"controlPlaneEndpoint,omitempty"`
@@ -374,7 +377,7 @@ type Cluster struct {
 	ScheduleOnControlPlane bool   `json:"scheduleOnControlPlane"`
 	ServiceCidr            string `json:"serviceCidr"`
 
-	// SetUp Whether the cluster's own setup is done, with no rollback of it since. Workers added to it then join it on their own; before, they're set up with the rest of the cluster.
+	// SetUp Whether the cluster's own setup is done, with no rollback of it since, or the cluster is connected. Workers added to it then join it on their own; before, they're set up with the rest of the cluster.
 	SetUp bool `json:"setUp"`
 }
 
@@ -605,10 +608,13 @@ type Node struct {
 	Address     string             `json:"address"`
 	ClusterID   openapi_types.UUID `json:"clusterId"`
 	ClusterName string             `json:"clusterName"`
-	CreatedAt   time.Time          `json:"createdAt"`
-	ID          openapi_types.UUID `json:"id"`
-	InternalIP  *string            `json:"internalIp,omitempty"`
-	Name        string             `json:"name"`
+
+	// Connected Whether the node came with a cluster Velrod connected, set up by someone else. Velrod neither checks nor sets it up.
+	Connected  bool               `json:"connected"`
+	CreatedAt  time.Time          `json:"createdAt"`
+	ID         openapi_types.UUID `json:"id"`
+	InternalIP *string            `json:"internalIp,omitempty"`
+	Name       string             `json:"name"`
 
 	// Removing Whether a rollback that removes the node once it's done waits or runs.
 	Removing bool `json:"removing"`

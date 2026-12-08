@@ -225,6 +225,7 @@ func TestStartPrecheck(t *testing.T) {
 		{name: "already running", err: scope.ErrChecking, wantStatus: http.StatusConflict, wantTitle: "Already checking"},
 		{name: "setting up", err: scope.ErrSettingUp, wantStatus: http.StatusConflict, wantTitle: "Setting up"},
 		{name: "set up", err: precheck.ErrSetUp, wantStatus: http.StatusConflict, wantTitle: "Set up"},
+		{name: "connected", err: scope.ErrConnected, wantStatus: http.StatusConflict, wantTitle: "Connected"},
 		{name: "rolling back", err: scope.ErrRollingBack, wantStatus: http.StatusConflict, wantTitle: "Rolling back"},
 	}
 	for _, tt := range tests {
@@ -268,6 +269,7 @@ func TestStartNodePrecheck(t *testing.T) {
 		{name: "setting up", err: scope.ErrSettingUp, wantStatus: http.StatusConflict, wantTitle: "Setting up"},
 		{name: "rolling back", err: scope.ErrRollingBack, wantStatus: http.StatusConflict, wantTitle: "Rolling back"},
 		{name: "node set up", err: precheck.ErrNodeSetUp, wantStatus: http.StatusConflict, wantTitle: "Node set up"},
+		{name: "came with a connected cluster", err: scope.ErrConnected, wantStatus: http.StatusConflict, wantTitle: "Connected"},
 		{name: "cluster not set up", err: precheck.ErrNotSetUp, wantStatus: http.StatusConflict, wantTitle: "Cluster not set up"},
 	}
 	for _, tt := range tests {
@@ -344,6 +346,7 @@ func TestFixPrecheckIssues(t *testing.T) {
 		// A run of one node's fixes waits on what checking it alone does
 		{name: "node gone", body: one, err: precheck.ErrNodeNotFound, wantStatus: http.StatusNotFound, wantTitle: "Node not found"},
 		{name: "node set up", body: one, err: precheck.ErrNodeSetUp, wantStatus: http.StatusConflict, wantTitle: "Node set up"},
+		{name: "connected", body: one, err: scope.ErrConnected, wantStatus: http.StatusConflict, wantTitle: "Connected"},
 		{name: "cluster no longer set up", body: one, err: precheck.ErrNotSetUp, wantStatus: http.StatusConflict, wantTitle: "Cluster not set up"},
 	}
 	for _, tt := range tests {

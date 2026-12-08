@@ -94,20 +94,22 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	if err := busy.Err(); err != nil {
 		return Run{}, err
 	}
-	var setUp, checked, failed bool
+	var connected, setUp, checked, failed bool
 	err = tx.QueryRow(ctx, `WITH latest AS (
 			SELECT id, status FROM precheck_runs WHERE cluster_id = $1 AND node_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 1
 		)
-		SELECT
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = $1 AND node_id IS NULL AND status = 'done') OR `+scope.Connected+`,
+		SELECT `+scope.Connected+`,
+			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = $1 AND node_id IS NULL AND status = 'done'),
 			EXISTS (SELECT 1 FROM latest WHERE status = 'done') AND NOT EXISTS (
 				SELECT 1 FROM nodes n WHERE n.cluster_id = $1
 					AND NOT EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.node_id = n.id)),
 			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed')`,
-		sc.Args()...).Scan(&setUp, &checked, &failed)
+		sc.Args()...).Scan(&connected, &setUp, &checked, &failed)
 	switch {
 	case err != nil:
 		return Run{}, err
+	case connected:
+		return Run{}, scope.ErrConnected
 	case setUp:
 		return Run{}, ErrSetUp
 	case !checked:
@@ -177,21 +179,22 @@ func (s *Store) StartNode(ctx context.Context, nodeID uuid.UUID) (Run, error) {
 		return Run{}, err
 	}
 	clusterID := sc.Cluster
-	var clusterSetUp, nodeSetUp, checked, failed bool
+	var connected, clusterSetUp, nodeSetUp, checked, failed bool
 	err = tx.QueryRow(ctx, `WITH latest AS (
 			SELECT id, status, created_at FROM precheck_runs WHERE node_id = $2 ORDER BY created_at DESC, id DESC LIMIT 1
 		)
-		SELECT `+nodes.ClusterSetUp("$1")+`,
-			EXISTS (SELECT 1 FROM setup_stages st JOIN setup_runs r ON r.id = st.run_id WHERE st.node_id = $2 AND (r.node_id IS NULL OR r.status = 'done'))
-				OR `+scope.Connected+`,
+		SELECT `+scope.Connected+`, `+nodes.ClusterSetUp("$1")+`,
+			EXISTS (SELECT 1 FROM setup_stages st JOIN setup_runs r ON r.id = st.run_id WHERE st.node_id = $2 AND (r.node_id IS NULL OR r.status = 'done')),
 			EXISTS (SELECT 1 FROM latest WHERE status = 'done'
 				AND EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = latest.id AND r.node_id = $2)
 				AND NOT EXISTS (SELECT 1 FROM rollbacks b WHERE b.node_id = $2 AND b.step = 'checks' AND b.created_at > latest.created_at)),
 			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed')`,
-		sc.Args()...).Scan(&clusterSetUp, &nodeSetUp, &checked, &failed)
+		sc.Args()...).Scan(&connected, &clusterSetUp, &nodeSetUp, &checked, &failed)
 	switch {
 	case err != nil:
 		return Run{}, err
+	case connected:
+		return Run{}, scope.ErrConnected
 	case !clusterSetUp:
 		return Run{}, ErrClusterNotSetUp
 	case nodeSetUp:

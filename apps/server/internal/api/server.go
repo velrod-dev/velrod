@@ -422,6 +422,7 @@ func toAPICluster(c clusters.Cluster) Cluster {
 		CreatedAt:              c.CreatedAt.UTC(),
 		Deleting:               c.Deleting,
 		SetUp:                  c.SetUp,
+		Connected:              c.Connected,
 		Nodes:                  make([]Node, len(c.Nodes)),
 	}
 	if c.ControlPlaneEndpoint != "" {
@@ -441,6 +442,7 @@ func toAPINode(n nodes.Node) Node {
 		Role:        NodeRole(n.Role),
 		Status:      NodeStatus(n.Status),
 		Removing:    n.Removing,
+		Connected:   n.Connected,
 		Name:        n.Name,
 		Address:     n.Address,
 		SSHPort:     n.SSHPort,

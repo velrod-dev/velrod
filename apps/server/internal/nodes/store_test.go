@@ -358,6 +358,10 @@ func TestStoreTakesAConnectedClusterAsSetUp(t *testing.T) {
 		if n.Status != want[n.Name] {
 			t.Errorf("%s is %s, want %s", n.Name, n.Status, want[n.Name])
 		}
+		// Only the node it came with
+		if n.Connected != (n.Name == "cp") {
+			t.Errorf("%s: Connected = %v", n.Name, n.Connected)
+		}
 	}
 }
 

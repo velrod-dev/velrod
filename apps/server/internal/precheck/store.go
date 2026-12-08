@@ -164,11 +164,14 @@ func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, sc scope.Scope, busy s
 	}
 	// A cluster is checked until it's set up; a node joining it on its own, from then until its own setup. What Velrod
 	// connected was set up by someone else, and is never checked
-	var setUp, clusterSetUp bool
-	if err := tx.QueryRow(ctx, `SELECT `+scope.SetUp+` OR `+scope.Connected+`, `+nodes.ClusterSetUp("$1"), sc.Args()...).Scan(&setUp, &clusterSetUp); err != nil {
+	var connected, setUp, clusterSetUp bool
+	if err := tx.QueryRow(ctx, `SELECT `+scope.Connected+`, `+scope.SetUp+`, `+nodes.ClusterSetUp("$1"), sc.Args()...).
+		Scan(&connected, &setUp, &clusterSetUp); err != nil {
 		return Run{}, err
 	}
 	switch {
+	case connected:
+		return Run{}, scope.ErrConnected
 	case sc.Node == nil && setUp:
 		return Run{}, ErrSetUp
 	case sc.Node != nil && setUp:

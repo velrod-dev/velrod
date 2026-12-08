@@ -23,6 +23,8 @@ func (s *server) StartSetup(ctx context.Context, req StartSetupRequestObject) (S
 		return StartSetup404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
 	case errors.Is(err, scope.ErrSettingUp):
 		return conflict("Already setting up", "The cluster is being set up already; follow that setup instead."), nil
+	case errors.Is(err, scope.ErrConnected):
+		return StartSetup409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(connected())}, nil
 	case errors.Is(err, setup.ErrSetUp):
 		return conflict("Already set up", "The cluster is set up already. To set it up again, roll the setup back first."), nil
 	case errors.Is(err, scope.ErrChecking):
@@ -56,6 +58,8 @@ func (s *server) StartNodeSetup(ctx context.Context, req StartNodeSetupRequestOb
 		return conflict("Rolling back", "The node, or its whole cluster, is being rolled back, so it isn't set up until that's over."), nil
 	case errors.Is(err, setup.ErrClusterNotSetUp):
 		return conflict("Cluster not set up", "The node's cluster isn't set up yet, so the cluster's own setup covers it. Set the cluster up from its page."), nil
+	case errors.Is(err, scope.ErrConnected):
+		return StartNodeSetup409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(connected())}, nil
 	case errors.Is(err, setup.ErrNodeSetUp):
 		return conflict("Already set up", "The node is set up already, on its own or with its cluster."), nil
 	case errors.Is(err, setup.ErrNotChecked):

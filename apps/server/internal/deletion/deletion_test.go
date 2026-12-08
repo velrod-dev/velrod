@@ -113,6 +113,17 @@ func TestDelete(t *testing.T) {
 		gone(t, c.ID)
 	})
 
+	t.Run("connected, with nothing of Velrod's to roll back", func(t *testing.T) {
+		c := createCluster(t, pool, "found")
+		if _, err := pool.Exec(ctx, `UPDATE nodes SET connected = true WHERE cluster_id = $1`, c.ID); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := store.Delete(ctx, c.ID, true); r != nil || err != nil {
+			t.Fatalf("Delete = %+v, %v; want it gone now, its nodes left as someone else set them up", r, err)
+		}
+		gone(t, c.ID)
+	})
+
 	t.Run("while something runs on the nodes", func(t *testing.T) {
 		c := createCluster(t, pool, "busy")
 		run(t, pool, "precheck_runs", c.ID, "running")

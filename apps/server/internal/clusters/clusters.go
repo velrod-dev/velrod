@@ -58,8 +58,12 @@ type Cluster struct {
 	CreatedAt         time.Time
 	// Deleting is whether a rollback that deletes the cluster once it's done waits or runs
 	Deleting bool
-	// SetUp is whether the cluster's own setup is done, with no rollback of it since; workers added then join on their own
+	// SetUp is whether the cluster's own setup is done, with no rollback of it since, or it's connected; workers added then
+	// join on their own
 	SetUp bool
+	// Connected is whether Velrod connected the cluster, set up by someone else, rather than created it: the cluster
+	// stays up whatever Velrod undoes, and Velrod sets up only the workers it adds
+	Connected bool
 	// Nodes lists control planes first, then workers, each in the order they were added
 	Nodes []nodes.Node
 }

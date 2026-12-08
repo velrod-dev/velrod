@@ -29,10 +29,16 @@ var (
 	ErrNotFound = errors.New("the node doesn't exist")
 )
 
+// ClusterConnected is SQL that's true when the cluster whose ID is the column given is one Velrod connected, set up by
+// someone else, rather than created.
+func ClusterConnected(id string) string {
+	return `EXISTS (SELECT 1 FROM nodes cn WHERE cn.cluster_id = ` + id + ` AND cn.connected)`
+}
+
 // ClusterSetUp is SQL that's true once the cluster whose ID is the column given is set up: connected, as Velrod found
 // it set up, or with its own setup done and no rollback of its whole setup after. Workers added then join it on their own.
 func ClusterSetUp(id string) string {
-	return `(EXISTS (SELECT 1 FROM nodes cn WHERE cn.cluster_id = ` + id + ` AND cn.connected)
+	return `(` + ClusterConnected(id) + `
 		OR EXISTS (SELECT 1 FROM setup_runs r WHERE r.cluster_id = ` + id + ` AND r.node_id IS NULL AND r.status = 'done'
 			AND NOT EXISTS (SELECT 1 FROM rollbacks b WHERE b.cluster_id = ` + id + ` AND b.node_id IS NULL AND b.step = 'setup'
 				AND b.created_at > r.created_at)))`

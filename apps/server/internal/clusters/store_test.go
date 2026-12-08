@@ -186,13 +186,16 @@ func TestStoreSaysAConnectedClusterIsSetUp(t *testing.T) {
 	store := NewStore(pool)
 	ctx := t.Context()
 	c, err := store.Create(ctx, validNew())
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || c.Connected {
+		t.Fatalf("Create = Connected %v, %v; want a cluster Velrod created", c.Connected, err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE nodes SET connected = true WHERE cluster_id = $1`, c.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := store.Get(ctx, c.ID); err != nil || !got.SetUp {
-		t.Errorf("Get = SetUp %v, %v; want set up, with no setup of Velrod's", got.SetUp, err)
+	if got, err := store.Get(ctx, c.ID); err != nil || !got.SetUp || !got.Connected {
+		t.Errorf("Get = SetUp %v, Connected %v, %v; want it connected and set up, with no setup of Velrod's", got.SetUp, got.Connected, err)
+	}
+	if all, err := store.List(ctx); err != nil || len(all) != 1 || !all[0].Connected {
+		t.Errorf("List = %+v, %v; want it connected", all, err)
 	}
 }

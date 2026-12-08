@@ -16,6 +16,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
 
@@ -123,7 +124,7 @@ func (f fixer) apply(ctx context.Context, c clusters.Cluster, known map[uuid.UUI
 		}
 	}
 	if gone > 0 {
-		f.log(uuid.Nil, LevelWarning, fmt.Sprintf("Left out %s for nodes removed from the cluster.", plural(gone, "fix", "fixes")))
+		f.log(uuid.Nil, LevelWarning, fmt.Sprintf("Left out %s for nodes removed from the cluster.", prose.Plural(gone, "fix", "fixes")))
 	}
 	// What the other nodes' fixes did is kept, so it's recorded: a host key put back that isn't would lock Velrod out
 	if err := wg.Wait(); err != nil {
@@ -161,7 +162,7 @@ func (f fixer) fixNode(ctx context.Context, n nodes.Node, known ssh.PublicKey, f
 		return nil, nil, nil
 	}
 	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
-	log(LevelInfo, fmt.Sprintf("Connecting to %s on port %d as %s, to %s %s.", target.Address, target.Port, target.User, verb, plural(len(fixes), "fix", "fixes")))
+	log(LevelInfo, fmt.Sprintf("Connecting to %s on port %d as %s, to %s %s.", target.Address, target.Port, target.User, verb, prose.Plural(len(fixes), "fix", "fixes")))
 	client, err := f.dial(ctx, target, f.signer, known)
 	if err != nil {
 		log(LevelError, notRun+loginFailed(target, err).Message)
@@ -327,7 +328,7 @@ func logOutput(log func(Level, string), out []byte) {
 	}
 	lines := strings.Split(text, "\n")
 	if left := len(lines) - maxOutputLines; left > 0 {
-		log(LevelInfo, fmt.Sprintf("  (%s of output left out)", plural(left, "line", "lines")))
+		log(LevelInfo, fmt.Sprintf("  (%s of output left out)", prose.Plural(left, "line", "lines")))
 		lines = lines[left:]
 	}
 	for _, line := range lines {

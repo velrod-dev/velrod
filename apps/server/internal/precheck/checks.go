@@ -13,6 +13,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 )
 
 // Status is how a check came out.
@@ -253,14 +254,14 @@ func (n node) checkKernelFeatures() Result {
 		kubeadm = append(kubeadm, "CONFIG_"+redirectOptions[0])
 	}
 	if len(kubeadm) > 0 {
-		problems = append(problems, fmt.Sprintf("kubeadm requires %s.", joinAnd(kubeadm)))
+		problems = append(problems, fmt.Sprintf("kubeadm requires %s.", prose.JoinAnd(kubeadm)))
 	}
 	cni, cniOptions := "Flannel", flannelKernelOptions
 	if n.cluster.CNI == clusters.CNICilium {
 		cni, cniOptions = "Cilium", ciliumKernelOptions
 	}
 	if missing := n.missingOptions(cniOptions); len(missing) > 0 {
-		problems = append(problems, fmt.Sprintf("%s requires %s.", cni, joinAnd(missing)))
+		problems = append(problems, fmt.Sprintf("%s requires %s.", cni, prose.JoinAnd(missing)))
 	}
 	if len(problems) > 0 {
 		return result(id, title, Failed, "The kernel was built without features Kubernetes needs: %s Use your distribution's standard kernel.", strings.Join(problems, " "))
@@ -489,7 +490,7 @@ func (n node) checkExistingKubernetes() Result {
 		}
 	}
 	if len(held) > 0 {
-		names := joinAnd(held)
+		names := prose.JoinAnd(held)
 		message := fmt.Sprintf("%s is held, so apt won't let setup bring it to the latest %s release.", names, want)
 		if len(held) > 1 {
 			message = fmt.Sprintf("%s are held, so apt won't let setup bring them to the latest %s release.", names, want)
@@ -523,7 +524,7 @@ func (n node) checkRuntime() Result {
 			}
 		}
 		if len(packaged) > 0 {
-			warnings = append(warnings, fmt.Sprintf("Setup removes %s, and installs containerd and runc from their projects' releases instead.", joinAnd(packaged)))
+			warnings = append(warnings, fmt.Sprintf("Setup removes %s, and installs containerd and runc from their projects' releases instead.", prose.JoinAnd(packaged)))
 		}
 		if slices.Contains(f.sockets, "/var/run/crio/crio.sock") {
 			warnings = append(warnings, "CRI-O is installed too. Setup points kubeadm and the kubelet at containerd.")
@@ -599,7 +600,7 @@ func (n node) checkPorts() Result {
 		}
 		return out
 	}
-	return result(id, title, Passed, "TCP %s, and UDP %s, are free.", joinAnd(numbers(tcp)), joinAnd(numbers(udp)))
+	return result(id, title, Passed, "TCP %s, and UDP %s, are free.", prose.JoinAnd(numbers(tcp)), prose.JoinAnd(numbers(udp)))
 }
 
 // address is the IP the node uses in the cluster, and the interface it's on.
@@ -631,7 +632,7 @@ func (n node) checkAddress() Result {
 			}
 		}
 		return result(id, title, Failed, "The node's internal IP, %s, isn't an address of this server, which has %s. Change the node's internal IP.",
-			n.node.InternalIP, cmp.Or(joinAnd(have), "no other addresses"))
+			n.node.InternalIP, cmp.Or(prose.JoinAnd(have), "no other addresses"))
 	case !ok:
 		return result(id, title, Failed, "This server has no default route, so kubeadm can't tell which of its addresses to use. Set the node's internal IP.")
 	case n.controlPlane() && a.dynamic:
@@ -694,13 +695,13 @@ func downloads(c clusters.Cluster) []download {
 		releases = append(releases, "containerd and runc")
 	}
 	if c.CNI == clusters.CNICilium {
-		list = append(list, download{"github.com", joinAnd(append(releases, "Cilium's latest version"))})
+		list = append(list, download{"github.com", prose.JoinAnd(append(releases, "Cilium's latest version"))})
 		if containerd {
 			list = append(list, download{"release-assets.githubusercontent.com", "containerd's and runc's downloads"})
 		}
 	} else {
-		list = append(list, download{"github.com", joinAnd(append(releases, "Flannel"))},
-			download{"release-assets.githubusercontent.com", joinAnd(append(releases, "Flannel's manifest"))})
+		list = append(list, download{"github.com", prose.JoinAnd(append(releases, "Flannel"))},
+			download{"release-assets.githubusercontent.com", prose.JoinAnd(append(releases, "Flannel's manifest"))})
 	}
 	if containerd {
 		list = append(list, download{"raw.githubusercontent.com", "containerd's systemd unit"})
@@ -744,9 +745,9 @@ func (n node) checkDownloads() Result {
 		}
 		return result(id, title, Warning, "Reaches %s, but looking up %s %s %s. That usually means one of the server's name servers didn't answer "+
 			"and the lookup waited for it, as lookups during setup will too. Check the name servers in /etc/resolv.conf.",
-			joinAnd(hosts), joinAnd(slow), took, formatDuration(slowest))
+			prose.JoinAnd(hosts), prose.JoinAnd(slow), took, formatDuration(slowest))
 	}
-	return result(id, title, Passed, "Reaches %s.", joinAnd(hosts))
+	return result(id, title, Passed, "Reaches %s.", prose.JoinAnd(hosts))
 }
 
 // Clocks further apart than this can make certificates look not yet valid, or expired
@@ -798,9 +799,9 @@ func (n node) checkFirewall() Result {
 		allow = append(allow, "TCP 4240")
 	}
 	allow = append(allow, "UDP 8472")
-	ports := joinAnd(allow)
+	ports := prose.JoinAnd(allow)
 	if len(n.f.firewalls) > 0 {
-		return result(id, title, Warning, "%s is active. Allow %s from the cluster's nodes, or they can't reach each other.", joinAnd(n.f.firewalls), ports)
+		return result(id, title, Warning, "%s is active. Allow %s from the cluster's nodes, or they can't reach each other.", prose.JoinAnd(n.f.firewalls), ports)
 	}
 	return result(id, title, Passed, "Neither ufw nor firewalld is active. Firewalls outside the server, like cloud security groups, must allow %s between the nodes.", ports)
 }
@@ -819,15 +820,4 @@ func formatDuration(d time.Duration) string {
 		return fmt.Sprintf("%d seconds", int(d.Round(time.Second).Seconds()))
 	}
 	return fmt.Sprintf("%d minutes", int(d.Round(time.Minute).Minutes()))
-}
-
-// joinAnd lists items as "a, b and c".
-func joinAnd(items []string) string {
-	switch len(items) {
-	case 0:
-		return ""
-	case 1:
-		return items[0]
-	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
 }

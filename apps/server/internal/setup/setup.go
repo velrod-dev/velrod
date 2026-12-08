@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 )
 
 // RunStatus is where a run of setup is.
@@ -179,7 +180,7 @@ func (c Change) Summary() string {
 	case ChangeDirectory:
 		return fmt.Sprintf("Created the directory %s.", c.Path)
 	case ChangeRuntimeData:
-		return fmt.Sprintf("Started %s for the first time, which made %s for its data.", c.Name, joinAnd(c.Files))
+		return fmt.Sprintf("Started %s for the first time, which made %s for its data.", c.Name, prose.JoinAnd(c.Files))
 	case ChangeControlPlane:
 		if c.Partial {
 			return fmt.Sprintf("Began creating the cluster's control plane, at Kubernetes %s, and stopped part way.", c.Value)
@@ -205,15 +206,15 @@ func (c Change) Summary() string {
 // filesList names files, as "/usr/local/bin/a, b and c" when they share a directory.
 func filesList(files []string) string {
 	if len(files) < 2 {
-		return joinAnd(files)
+		return prose.JoinAnd(files)
 	}
 	dir := path.Dir(files[0])
 	names := make([]string, len(files))
 	for i, f := range files {
 		if path.Dir(f) != dir {
-			return joinAnd(files)
+			return prose.JoinAnd(files)
 		}
 		names[i] = path.Base(f)
 	}
-	return dir + "/" + joinAnd(names)
+	return dir + "/" + prose.JoinAnd(names)
 }

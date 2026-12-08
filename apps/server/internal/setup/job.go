@@ -17,6 +17,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -159,7 +160,7 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 			names = append(names, n.Name)
 		}
 	}
-	log(uuid.Nil, runlog.Info, fmt.Sprintf("Setting up %s.", joinAnd(names)))
+	log(uuid.Nil, runlog.Info, fmt.Sprintf("Setting up %s.", prose.JoinAnd(names)))
 	// The cluster has one control plane, listed first; set up on an earlier try, it's ready for the workers already
 	first := c.Nodes[0]
 	cp := newControlPlane(first, func(ctx context.Context) (*node, error) {
@@ -224,10 +225,10 @@ func (w *Worker) work(ctx context.Context, job *river.Job[Args]) error {
 	failure := ""
 	if len(failed) > 0 {
 		// Nodes keep the order the cluster lists them in, whichever failed first
-		failure = fmt.Sprintf("Setup failed on %s.", joinAnd(inOrder(c, failed)))
+		failure = fmt.Sprintf("Setup failed on %s.", prose.JoinAnd(inOrder(c, failed)))
 		log(uuid.Nil, runlog.Error, failure)
 	} else if nodeID != nil {
-		log(uuid.Nil, runlog.Success, fmt.Sprintf("Finished: %s has joined %s.", joinAnd(names), c.Name))
+		log(uuid.Nil, runlog.Success, fmt.Sprintf("Finished: %s has joined %s.", prose.JoinAnd(names), c.Name))
 	} else {
 		log(uuid.Nil, runlog.Success, "Finished: every node is ready.")
 	}
@@ -290,7 +291,7 @@ func (w *Worker) setUpNode(ctx context.Context, r stageRun, signer ssh.Signer, k
 		} else if len(changes) == 0 {
 			nodeLog(runlog.Success, title+": ready, with nothing to change.")
 		} else {
-			nodeLog(runlog.Success, fmt.Sprintf("%s: ready, after %s.", title, plural(len(changes), "change", "changes")))
+			nodeLog(runlog.Success, fmt.Sprintf("%s: ready, after %s.", title, prose.Plural(len(changes), "change", "changes")))
 		}
 		// Recorded even as the worker stops, since what the stage changed is what undoing it needs
 		if err := w.store.finishStage(context.WithoutCancel(ctx), runID, n.ID, stage, changes, failure); err != nil {
@@ -360,22 +361,4 @@ func sentence(err error) string {
 		s += "."
 	}
 	return s
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return fmt.Sprintf("%d %s", n, one)
-	}
-	return fmt.Sprintf("%d %s", n, many)
-}
-
-// joinAnd lists items as "a, b and c".
-func joinAnd(items []string) string {
-	switch len(items) {
-	case 0:
-		return ""
-	case 1:
-		return items[0]
-	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
 }

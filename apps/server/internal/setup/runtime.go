@@ -15,6 +15,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -160,7 +161,7 @@ done; done`, start, quoteAll(pkgs)))
 		return nil, err
 	}
 	if !ok {
-		return nil, fmt.Errorf("couldn't list the directories %s ship", joinAnd(pkgs))
+		return nil, fmt.Errorf("couldn't list the directories %s ship", prose.JoinAnd(pkgs))
 	}
 	kept := map[string][]string{}
 	for line := range strings.SplitSeq(out, "\n") {
@@ -223,7 +224,7 @@ func (s *stageChanges) ensure(ctx context.Context, names ...string) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	s.log(runlog.Info, fmt.Sprintf("Installing %s, which adding the repository needs.", joinAnd(missing)))
+	s.log(runlog.Info, fmt.Sprintf("Installing %s, which adding the repository needs.", prose.JoinAnd(missing)))
 	if err := s.change(ctx, apt.Get+" update", ""); err != nil {
 		return err
 	}
@@ -279,7 +280,7 @@ func (s *stageChanges) installContainerd(ctx context.Context) error {
 		}
 	}
 	if len(conflicts) > 0 {
-		s.log(runlog.Info, fmt.Sprintf("Removing %s, which would put a second containerd or runc beside the ones from their projects' releases.", joinAnd(conflicts)))
+		s.log(runlog.Info, fmt.Sprintf("Removing %s, which would put a second containerd or runc beside the ones from their projects' releases.", prose.JoinAnd(conflicts)))
 		if err := s.apt(ctx, "remove "+strings.Join(conflicts, " ")); err != nil {
 			return err
 		}

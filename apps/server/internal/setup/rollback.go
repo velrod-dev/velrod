@@ -24,6 +24,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
@@ -262,7 +263,7 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 	if len(names) == 0 {
 		log(uuid.Nil, runlog.Info, "Setup changed nothing on the nodes, so there's nothing to undo.")
 	} else {
-		log(uuid.Nil, runlog.Info, fmt.Sprintf("Rolling setup back on %s.", joinAnd(names)))
+		log(uuid.Nil, runlog.Info, fmt.Sprintf("Rolling setup back on %s.", prose.JoinAnd(names)))
 	}
 	rollBack := func(n nodes.Node) (bool, error) { return w.rollBackNode(ctx, n, signer, known[n.ID], undo[n.ID], log) }
 	if c.Connected {
@@ -302,7 +303,7 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 
 	failure := ""
 	if len(failed) > 0 {
-		failure = fmt.Sprintf("Rollback failed on %s.", joinAnd(inOrder(c, failed)))
+		failure = fmt.Sprintf("Rollback failed on %s.", prose.JoinAnd(inOrder(c, failed)))
 		log(uuid.Nil, runlog.Error, failure)
 		if r.ThenDelete {
 			log(uuid.Nil, runlog.Info, "The cluster stays. Deleting it again carries on from where this stopped.")
@@ -341,7 +342,7 @@ func (w *RollbackWorker) rollBackNode(ctx context.Context, n nodes.Node, signer 
 	}
 	defer conn.close()
 
-	nodeLog(runlog.Info, fmt.Sprintf("Undoing %s, newest first.", plural(len(changes), "change", "changes")))
+	nodeLog(runlog.Info, fmt.Sprintf("Undoing %s, newest first.", prose.Plural(len(changes), "change", "changes")))
 	u := &undoer{node: conn}
 	for len(changes) > 0 {
 		batch := nextBatch(changes)
@@ -770,7 +771,7 @@ func (u *undoer) purge(ctx context.Context, names, kept []string) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("apt can't purge %s: %s", joinAnd(names), lastLine(out))
+		return fmt.Errorf("apt can't purge %s: %s", prose.JoinAnd(names), lastLine(out))
 	}
 	ours := map[string]bool{}
 	for _, name := range names {
@@ -784,7 +785,7 @@ func (u *undoer) purge(ctx context.Context, names, kept []string) error {
 		}
 	}
 	if len(others) > 0 {
-		return fmt.Errorf("purging %s would also remove %s, which setup didn't install; remove what needs them first, or keep them", joinAnd(names), joinAnd(others))
+		return fmt.Errorf("purging %s would also remove %s, which setup didn't install; remove what needs them first, or keep them", prose.JoinAnd(names), prose.JoinAnd(others))
 	}
 	var markers []string
 	for _, dir := range slices.Compact(slices.Sorted(slices.Values(kept))) {
@@ -838,7 +839,7 @@ func (c Change) Undone() string {
 	case ChangeDirectory:
 		return fmt.Sprintf("Removed the directory %s.", c.Path)
 	case ChangeRuntimeData:
-		return fmt.Sprintf("Removed %s's data: %s.", c.Name, joinAnd(c.Files))
+		return fmt.Sprintf("Removed %s's data: %s.", c.Name, prose.JoinAnd(c.Files))
 	case ChangeControlPlane:
 		return "Reset the control plane with kubeadm reset, then removed what that leaves: iptables rules, images, network links and routing rules, " +
 			"CNI files, mounts and directories, and put back the kernel settings the cluster changed."

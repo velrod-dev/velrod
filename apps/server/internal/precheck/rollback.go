@@ -19,6 +19,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
@@ -326,7 +327,7 @@ func (w *RollbackWorker) undoFixes(ctx context.Context, c clusters.Cluster, node
 	if err != nil {
 		return "", err
 	}
-	log(uuid.Nil, LevelInfo, fmt.Sprintf("Undoing %s, newest first.", plural(len(undo), "fix", "fixes")))
+	log(uuid.Nil, LevelInfo, fmt.Sprintf("Undoing %s, newest first.", prose.Plural(len(undo), "fix", "fixes")))
 	result := w.undo(ctx, signer, c, known, undo, log)
 
 	// Even when the worker is stopping: a host key put back that isn't recorded would lock Velrod out of its node
@@ -355,7 +356,7 @@ func (w *RollbackWorker) undoFixes(ctx context.Context, c clusters.Cluster, node
 		}
 	}
 	if len(failed) > 0 {
-		return fmt.Sprintf("Rollback failed on %s.", joinAnd(failed)), nil
+		return fmt.Sprintf("Rollback failed on %s.", prose.JoinAnd(failed)), nil
 	}
 	return "", nil
 }

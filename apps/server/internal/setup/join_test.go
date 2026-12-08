@@ -13,6 +13,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -165,7 +166,7 @@ func TestRebalanceCoreDNS(t *testing.T) {
 			if moves != tc.moves || !slices.Equal(dnsNodes(m), tc.on) {
 				t.Errorf("%d moves, CoreDNS on %q\n%s", moves, m.dns, strings.Join(log, "\n"))
 			}
-			if tc.err == "" && log[len(log)-1] != "info CoreDNS runs on "+joinAnd(tc.on)+"." {
+			if tc.err == "" && log[len(log)-1] != "info CoreDNS runs on "+prose.JoinAnd(tc.on)+"." {
 				t.Errorf("log:\n%s", strings.Join(log, "\n"))
 			}
 		})

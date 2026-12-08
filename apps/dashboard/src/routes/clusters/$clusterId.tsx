@@ -547,7 +547,7 @@ function rollbackMessage(cluster: Cluster, rollback: Rollback, status: RunStatus
     const then = rollback.thenDelete ? `, to delete ${cluster.name}` : ''
     return rollback.step === 'checks'
       ? `Rolling the node checks back${then}.`
-      : `Rolling setup back on ${plural(cluster.nodes.length, 'node', 'nodes')}${then}.`
+      : `Rolling setup back${then}.`
   }
   if (status === 'failed') return `Rollback failed. ${rollback.error ?? ''}`
   return rollback.step === 'checks'

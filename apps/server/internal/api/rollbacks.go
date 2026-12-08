@@ -77,6 +77,8 @@ func (s *server) StartChecksRollback(ctx context.Context, req StartChecksRollbac
 		return conflict("Not checked", "The cluster's nodes haven't been checked, so there's nothing to roll back."), nil
 	case errors.Is(err, scope.ErrChecking):
 		return conflict("Checking", "The cluster's nodes are being checked. Roll the checks back once that's over."), nil
+	case errors.Is(err, scope.ErrSettingUp):
+		return conflict("Setting up", "The cluster is being set up, and its setup rests on its checks: once that's over, roll the setup back first."), nil
 	case errors.Is(err, precheck.ErrSetUp):
 		return conflict("Set up", "The cluster's setup rests on its checks, so roll the setup back first."), nil
 	case errors.Is(err, scope.ErrRollingBack):

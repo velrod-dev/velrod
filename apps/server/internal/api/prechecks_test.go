@@ -593,6 +593,7 @@ func TestStartChecksRollback(t *testing.T) {
 		{`{"undoFixes":true}`, precheck.ErrClusterNotFound, http.StatusNotFound, "Cluster not found"},
 		{`{"undoFixes":true}`, precheck.ErrNoRun, http.StatusConflict, "Not checked"},
 		{`{"undoFixes":true}`, scope.ErrChecking, http.StatusConflict, "Checking"},
+		{`{"undoFixes":true}`, scope.ErrSettingUp, http.StatusConflict, "Setting up"},
 		{`{"undoFixes":true}`, precheck.ErrSetUp, http.StatusConflict, "Set up"},
 		{`{"undoFixes":true}`, scope.ErrRollingBack, http.StatusConflict, "Already rolling back"},
 	} {

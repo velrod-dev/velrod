@@ -184,6 +184,15 @@ func parseNetwork(errs *validation.Errors, field, s string) (netip.Prefix, bool)
 	return netip.Prefix{}, false
 }
 
+// CheckNodes normalizes each node and checks the cluster's shape, as Create does, so the nodes of a cluster to connect
+// are checked before Velrod logs in to them. It reports every problem in one *validation.Error, with each node's fields
+// under its index, such as "nodes[1].address".
+func CheckNodes(list []nodes.New) ([]nodes.New, error) {
+	var errs validation.Errors
+	list = checkNodes(&errs, list)
+	return list, errs.Err()
+}
+
 // checkNodes normalizes each node and checks the cluster's shape: exactly one control plane for
 // now, and no name or SSH endpoint used twice.
 func checkNodes(errs *validation.Errors, list []nodes.New) []nodes.New {

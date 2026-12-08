@@ -101,9 +101,10 @@ type RollbackStore interface {
 	Logs(ctx context.Context, id uuid.UUID, after int64, limit int) ([]runlog.Line, error)
 }
 
-// Connector reads clusters Velrod didn't create from their control planes.
+// Connector reads clusters Velrod didn't create from their control planes, and logs in to their nodes to connect them.
 type Connector interface {
 	Discover(ctx context.Context, login remote.Target) (connect.Found, error)
+	Connect(ctx context.Context, n clusters.New) (clusters.New, error)
 }
 
 // Stores are what the API reads and writes.

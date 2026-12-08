@@ -11,6 +11,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
 // Found is a cluster as its control plane describes it, and why Velrod can't take it in, if it can't.
@@ -38,15 +39,15 @@ type FoundNode struct {
 	Role nodes.Role
 	// InternalIP is its IPv4 InternalIP, empty without one
 	InternalIP string
-	// MachineID and SystemUUID say which server runs it, as its kubelet reports them
-	MachineID, SystemUUID string
-	Ready                 bool
+	// Identity is the server that runs it, as its kubelet reports it
+	Identity nodes.Identity
+	Ready    bool
 }
 
 // cluster is what read.sh read of a cluster on its control plane.
 type cluster struct {
-	// machineID is that of the server Velrod logged in to
-	machineID string
+	// login is the server Velrod logged in to
+	login nodes.Identity
 	// apt is whether that server has apt-get
 	apt bool
 	// release is the API server's, as v1.37.3
@@ -143,13 +144,18 @@ func (c cluster) found() Found {
 }
 
 // foundNodes lists the cluster's Nodes, the control plane first, and says whether workloads may run on it. A cluster
-// needs one control plane, which must be the server Velrod logged in to.
+// needs one control plane, which must be the server Velrod logged in to, and Nodes named as Velrod names nodes.
 func (c cluster) foundNodes(p *problems) ([]FoundNode, bool) {
 	var controlPlanes, workers []FoundNode
+	var misnamed []string
 	schedule := false
 	for _, n := range c.nodes {
-		fn := FoundNode{Name: n.Metadata.Name, Role: nodes.RoleWorker, InternalIP: n.internalIP(), MachineID: n.Status.NodeInfo.MachineID,
-			SystemUUID: n.Status.NodeInfo.SystemUUID, Ready: n.ready()}
+		fn := FoundNode{Name: n.Metadata.Name, Role: nodes.RoleWorker, InternalIP: n.internalIP(), Identity: nodes.Identity{
+			MachineID: n.Status.NodeInfo.MachineID, SystemUUID: n.Status.NodeInfo.SystemUUID}, Ready: n.ready()}
+		// Kubernetes allows a Node's name dots, as in a host name, and up to 253 characters
+		if !validation.IsDNSLabel(fn.Name) {
+			misnamed = append(misnamed, fn.Name)
+		}
 		if _, ok := n.Metadata.Labels[controlPlaneRole]; !ok {
 			workers = append(workers, fn)
 			continue
@@ -166,8 +172,8 @@ func (c cluster) foundNodes(p *problems) ([]FoundNode, bool) {
 	case 0:
 		p.add("No Node in the cluster has the control plane's role, %s.", controlPlaneRole)
 	case 1:
-		if !strings.EqualFold(controlPlanes[0].MachineID, c.machineID) {
-			p.add("Velrod logged in to a server other than the cluster's control plane, %s, going by their machine IDs.", controlPlanes[0].Name)
+		if !controlPlanes[0].Identity.Same(c.login) {
+			p.add("Velrod logged in to a server other than the cluster's control plane, %s, going by the machine ID and system UUID its Node reports.", controlPlanes[0].Name)
 		}
 	default:
 		names := make([]string, len(controlPlanes))
@@ -175,6 +181,13 @@ func (c cluster) foundNodes(p *problems) ([]FoundNode, bool) {
 			names[i] = n.Name
 		}
 		p.add("The cluster has %d control planes, %s, and Velrod manages clusters with one for now.", len(controlPlanes), prose.JoinAnd(names))
+	}
+	if len(misnamed) > 0 {
+		subject := "The Node " + misnamed[0] + " has a name"
+		if len(misnamed) > 1 {
+			subject = "The Nodes " + prose.JoinAnd(misnamed) + " have names"
+		}
+		p.add("%s with dots, or longer than 63 characters, and Velrod names nodes with up to 63 lowercase letters, digits and hyphens.", subject)
 	}
 	return append(controlPlanes, workers...), schedule
 }

@@ -22,7 +22,6 @@ cilium_config() {
   [ -z "$ns" ] || k -n "$ns" get configmap cilium-config --ignore-not-found -o json
 }
 
-section machine-id cat /etc/machine-id
 section apt command -v apt-get
 section admin.conf test -r /etc/kubernetes/admin.conf
 section version k get --raw /version

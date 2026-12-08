@@ -70,14 +70,14 @@ func (s *Store) Create(ctx context.Context, n New) (Cluster, error) {
 	// A no-op once committed
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	rows, _ := tx.Query(ctx,
+	var id uuid.UUID
+	err = tx.QueryRow(ctx,
 		`INSERT INTO clusters (name, kubernetes_version, container_runtime, cni, pod_network_cidr, service_cidr,
 			dns_domain, control_plane_endpoint, schedule_on_control_plane, kubectl_for_ssh_user)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9, $10)
-		 RETURNING `+clusterColumns,
+		 RETURNING id`,
 		v.Name, v.KubernetesVersion, v.ContainerRuntime, v.CNI, v.podNetwork, v.services,
-		v.DNSDomain, v.ControlPlaneEndpoint, v.ScheduleOnControlPlane, v.KubectlForSSHUser)
-	c, err := pgx.CollectExactlyOneRow(rows, scanCluster)
+		v.DNSDomain, v.ControlPlaneEndpoint, v.ScheduleOnControlPlane, v.KubectlForSSHUser).Scan(&id)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "clusters_name_key" {
 		return Cluster{}, ErrNameTaken
 	}
@@ -85,18 +85,25 @@ func (s *Store) Create(ctx context.Context, n New) (Cluster, error) {
 		return Cluster{}, err
 	}
 
+	created := make([]nodes.Node, len(v.Nodes))
 	for i, node := range v.Nodes {
-		node.ClusterID = c.ID
-		created, err := nodes.Insert(ctx, tx, node)
+		node.ClusterID = id
+		created[i], err = nodes.Insert(ctx, tx, node)
 		if errors.Is(err, nodes.ErrAddressTaken) {
 			return Cluster{}, &NodeError{Index: i, Err: err}
 		}
 		if err != nil {
 			return Cluster{}, err
 		}
-		c.Nodes = append(c.Nodes, created)
+	}
+	// Read once its nodes are in, which say whether it's connected, and so set up
+	rows, _ := tx.Query(ctx, `SELECT `+clusterColumns+` FROM clusters WHERE id = $1`, id)
+	c, err := pgx.CollectExactlyOneRow(rows, scanCluster)
+	if err != nil {
+		return Cluster{}, err
 	}
 	// Control planes come first, as everywhere else clusters are listed
+	c.Nodes = created
 	sortNodes(c.Nodes)
 
 	// The database checks at commit that the cluster has a control plane

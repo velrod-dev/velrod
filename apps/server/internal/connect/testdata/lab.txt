@@ -1,5 +1,3 @@
-=== machine-id 0
-65d793efbf794534bf0976ebd8397976
 === apt 0
 /usr/bin/apt-get
 === admin.conf 0

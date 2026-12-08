@@ -140,6 +140,39 @@ paths:
         '422':
           $ref: '#/components/responses/Unreadable'
 
+  /api/v1/clusters/connect:
+    post:
+      operationId: connectCluster
+      tags: [clusters]
+      summary: Connect a cluster Velrod didn't create
+      description: >-
+        Reads the cluster again from its control plane, as discovering it does, then logs in to
+        each of its other nodes, where Velrod needs root too, or passwordless sudo, and checks that
+        each login reaches the server that runs its Node, going by the machine ID and system UUID
+        the Node reports. It then records the cluster and its nodes in one step, or none of it,
+        keeping the SSH host key each node presented. The cluster is set up already, so Velrod
+        changes nothing on its nodes and starts no checks: it checks and sets up only the workers
+        added to it later. Connecting takes a minute and a half at most.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectCluster'
+      responses:
+        '201':
+          description: The cluster was connected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cluster'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/NotConnected'
+
   /api/v1/nodes:
     get:
       operationId: listNodes
@@ -998,21 +1031,24 @@ components:
       description: The Pod network add-on the cluster runs.
       enum: [flannel, cilium]
 
+    ClusterName:
+      type: string
+      description: >-
+        Letters, digits, hyphens, underscores and dots, starting and ending with a letter or digit.
+        It keeps its case, but must be unique ignoring case. kubeadm uses the name of a cluster
+        Velrod creates in its kubeconfig, as the cluster and the kubernetes-admin@<name> context.
+      minLength: 1
+      maxLength: 63
+      pattern: '^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$'
+      examples: [Production]
+
     NewCluster:
       type: object
       additionalProperties: false
       required: [name, cni, nodes]
       properties:
         name:
-          type: string
-          description: >-
-            Letters, digits, hyphens, underscores and dots, starting and ending with a letter or
-            digit. It keeps its case, but must be unique ignoring case. kubeadm uses it in the
-            kubeconfig, as the cluster and the kubernetes-admin@<name> context.
-          minLength: 1
-          maxLength: 63
-          pattern: '^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$'
-          examples: [Production]
+          $ref: '#/components/schemas/ClusterName'
         kubernetesVersion:
           allOf: [$ref: '#/components/schemas/KubernetesVersion']
           default: '1.37'
@@ -1124,6 +1160,40 @@ components:
       description: Where and as whom Velrod logs in to a cluster's control plane.
       required: [address, sshUser]
       properties:
+        address:
+          $ref: '#/components/schemas/NodeAddress'
+        sshPort:
+          $ref: '#/components/schemas/SSHPort'
+        sshUser:
+          $ref: '#/components/schemas/SSHUser'
+
+    ConnectCluster:
+      type: object
+      additionalProperties: false
+      description: A cluster to connect, with a login for each of its Nodes.
+      required: [name, nodes]
+      properties:
+        name:
+          $ref: '#/components/schemas/ClusterName'
+        nodes:
+          type: array
+          description: >-
+            A login for every Node of the cluster, by its name and role, as discovering the cluster
+            gives them. Velrod reads the cluster through the control plane's.
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/NodeLogin'
+
+    NodeLogin:
+      type: object
+      additionalProperties: false
+      description: A Node of a cluster to connect, and where and as whom Velrod logs in to the server that runs it.
+      required: [role, name, address, sshUser]
+      properties:
+        role:
+          $ref: '#/components/schemas/NodeRole'
+        name:
+          $ref: '#/components/schemas/NodeName'
         address:
           $ref: '#/components/schemas/NodeAddress'
         sshPort:
@@ -1617,7 +1687,9 @@ components:
           description: What went wrong in this particular request.
         errors:
           type: array
-          description: The fields that failed validation, when the problem is invalid input.
+          description: >-
+            The fields that failed validation, when the problem is invalid input, or the nodes
+            whose logins failed, for a cluster Velrod didn't connect.
           items:
             $ref: '#/components/schemas/FieldError'
 
@@ -1666,6 +1738,18 @@ components:
             $ref: '#/components/schemas/Problem'
     Conflict:
       description: It clashes with something that already exists.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotConnected:
+      description: >-
+        Velrod didn't connect the cluster: it couldn't read it from its control plane, as
+        discovering it says, or something keeps Velrod from managing it, or its Nodes aren't the
+        ones the request names, or Velrod couldn't log in to a node as root, or a login reaches a
+        server other than the one that runs its Node. The detail says which, and what to do;
+        errors names each node with a login that failed, such as nodes[1], with a sentence that
+        says why.
       content:
         application/problem+json:
           schema:

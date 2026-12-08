@@ -46,7 +46,7 @@ func TestDiscoverOnRealServers(t *testing.T) {
 				f.Name, f.KubernetesVersion, f.Release, f.ContainerRuntime, f.CNI, f.PodNetworkCIDR, f.ServiceCIDR, f.DNSDomain,
 				f.ControlPlaneEndpoint, f.ScheduleOnControlPlane)
 			for _, n := range f.Nodes {
-				t.Logf("  %-14s %-8s %-15s ready=%v machine=%s", n.Role, n.Name, n.InternalIP, n.Ready, n.MachineID)
+				t.Logf("  %-14s %-8s %-15s ready=%v machine=%s", n.Role, n.Name, n.InternalIP, n.Ready, n.Identity.MachineID)
 			}
 			for _, problem := range f.Problems {
 				t.Logf("  problem: %s", problem)

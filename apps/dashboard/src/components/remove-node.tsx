@@ -1,17 +1,15 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Trash2Icon } from 'lucide-react'
 import { useId, useRef, useState, type Ref } from 'react'
-import { getListClustersQueryKey, useDeleteNode, type Node, type NodeStatus, type Rollback } from '@/api/api.gen'
+import { getListClustersQueryKey, useDeleteNode, type Node, type Rollback } from '@/api/api.gen'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { RowMenu } from '@/components/row-menu'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
+import { checkedOnly } from '@/lib/nodes'
 
 type How = 'roll-back' | 'forget'
-
-// A node only checks have changed, which nothing took into its cluster
-const checkedOnly: ReadonlySet<NodeStatus> = new Set(['not-checked', 'checking', 'checks-failed', 'checked'])
 
 function choices(node: Node): Choice<How>[] {
   const stopped = node.status === 'rollback-failed' || node.status === 'rolling-back'

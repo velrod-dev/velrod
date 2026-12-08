@@ -4,3 +4,6 @@ export const roleLabels: Record<NodeRole, string> = { 'control-plane': 'Control 
 
 // Statuses that change on their own as a run goes on, so a page showing them asks again
 export const busyStatuses: ReadonlySet<NodeStatus> = new Set(['checking', 'setting-up', 'rolling-back'])
+
+// Statuses of a node only checks have changed, which no setup has reached
+export const checkedOnly: ReadonlySet<NodeStatus> = new Set(['not-checked', 'checking', 'checks-failed', 'checked'])

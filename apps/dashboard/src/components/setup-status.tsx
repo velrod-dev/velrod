@@ -9,6 +9,7 @@ import { NodeLink } from '@/components/node-links'
 import type { RunStatus } from '@/hooks/use-run-log'
 import { plural } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
+import { checkedOnly } from '@/lib/nodes'
 import { latestPrecheckQuery } from '@/lib/prechecks'
 import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestSetupQuery, runtimeSteps } from '@/lib/setups'
@@ -143,7 +144,8 @@ export function SetupStatus({
     text = "The rollback starts once Velrod's worker picks it up. If it doesn't, make sure velrod worker is running."
   } else if (rollback && rollbackStatus === 'running') {
     icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
-    title = `Rolling setup back on ${nodes}`
+    // Every node shows rolling back now, so which have setup to undo is the log's to say
+    title = 'Rolling setup back'
     text = rollback.thenDelete
       ? `Velrod undoes every change setup made on each node, newest first, and the log shows each one. Then it rolls the node checks back, undoing the fixes they ran, and deletes ${cluster.name}.`
       : 'Velrod undoes every change setup made on each node, newest first, and the log shows each one. Once every node is as it was, the setup is removed, as if it never ran.'
@@ -414,7 +416,8 @@ function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label:
   const queryClient = useQueryClient()
   const start = useStartSetupRollback()
   const [error, setError] = useState<string>()
-  const nodes = plural(cluster.nodes.length, 'node', 'nodes')
+  // Workers only checked so far, which no setup reached, have nothing to undo
+  const nodes = plural(cluster.nodes.filter((n) => !checkedOnly.has(n.status)).length, 'node', 'nodes')
 
   const confirm = (close: () => void) => {
     setError(undefined)

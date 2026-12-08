@@ -18,6 +18,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
@@ -354,7 +355,7 @@ func TestCreateNodeErrors(t *testing.T) {
 		{
 			name:       "cluster rolling back",
 			body:       `{"clusterId":"` + uuid.NewString() + `","name":"worker-2","address":"10.0.0.2","sshUser":"root"}`,
-			storeErr:   nodes.ErrRollingBack,
+			storeErr:   scope.ErrRollingBack,
 			wantStatus: http.StatusConflict,
 			wantTitle:  "Rolling back",
 			wantFields: []string{"clusterId"},

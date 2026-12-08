@@ -15,17 +15,14 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 var (
 	// ErrClusterNotFound means the cluster doesn't exist.
-	ErrClusterNotFound = errors.New("the cluster doesn't exist")
-	// ErrRunning means the cluster already has a setup waiting or in progress.
-	ErrRunning = errors.New("the cluster is being set up already")
+	ErrClusterNotFound = scope.ErrClusterNotFound
 	// ErrSetUp means a setup of the cluster is done; setting it up again would reset its control plane.
 	ErrSetUp = errors.New("the cluster is set up already")
-	// ErrChecking means the cluster's nodes are being checked, and setup waits for what the checks find.
-	ErrChecking = errors.New("the cluster's nodes are being checked")
 	// ErrNotChecked means the nodes haven't all been checked: never, or not since a node was added.
 	ErrNotChecked = errors.New("the cluster's nodes haven't all been checked")
 	// ErrChecksFailed means the latest check found something that would make setup fail.
@@ -35,7 +32,7 @@ var (
 	// ErrRunNotFound means no run has the ID.
 	ErrRunNotFound = errors.New("the run doesn't exist")
 	// ErrNodeNotFound means the node doesn't exist.
-	ErrNodeNotFound = errors.New("the node doesn't exist")
+	ErrNodeNotFound = scope.ErrNodeNotFound
 	// ErrClusterNotSetUp means the node's cluster isn't set up, so the cluster's own setup covers the node.
 	ErrClusterNotSetUp = errors.New("the node's cluster isn't set up")
 	// ErrNodeSetUp means the node is set up already, on its own or with its cluster.
@@ -76,10 +73,9 @@ func deref(t *time.Time) time.Time {
 }
 
 // Start queues a setup of the cluster's nodes; after one that failed, it carries on from where that stopped. Setup
-// needs a clean check first: it returns ErrNotChecked unless the
-// latest check finished and covered every node, ErrChecksFailed if it found a failure, ErrChecking while one runs,
-// ErrRunning while a setup waits or runs, ErrSetUp once one is done, ErrRollingBack while a rollback runs, and
-// ErrClusterNotFound for an unknown cluster.
+// needs a clean check first: it returns ErrNotChecked unless the latest check finished and covered every node,
+// ErrChecksFailed if it found a failure, ErrSetUp once a setup is done, ErrClusterNotFound for an unknown cluster, and
+// scope.ErrChecking, ErrSettingUp or ErrRollingBack while anything of the cluster's waits or runs.
 func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -88,43 +84,33 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	// A no-op once committed
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Locks the cluster, as starting a check or a rollback does, so none of them can start together
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, clusterID); err != nil {
+	_, busy, err := scope.LockCluster(ctx, tx, clusterID)
+	if err != nil {
 		return Run{}, err
 	}
-	// In a statement of its own, which sees what committed while the lock waited
-	var checking, rollingBack, setUp, checked, failed, settingUp bool
+	if err := busy.Err(); err != nil {
+		return Run{}, err
+	}
+	var setUp, checked, failed bool
 	err = tx.QueryRow(ctx, `WITH latest AS (
 			SELECT id, status FROM precheck_runs WHERE cluster_id = $1 AND node_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 1
 		)
 		SELECT
-			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND node_id IS NULL AND status = 'done'),
+			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = $1 AND node_id IS NULL AND status = 'done'),
 			EXISTS (SELECT 1 FROM latest WHERE status = 'done') AND NOT EXISTS (
-				SELECT 1 FROM nodes n WHERE n.cluster_id = c.id
+				SELECT 1 FROM nodes n WHERE n.cluster_id = $1
 					AND NOT EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.node_id = n.id)),
-			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed'),
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND status IN ('queued', 'running'))
-		FROM clusters c WHERE c.id = $1`, clusterID).Scan(&checking, &rollingBack, &setUp, &checked, &failed, &settingUp)
+			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed')`,
+		clusterID).Scan(&setUp, &checked, &failed)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return Run{}, ErrClusterNotFound
 	case err != nil:
 		return Run{}, err
-	case checking:
-		return Run{}, ErrChecking
-	case rollingBack:
-		return Run{}, ErrRollingBack
 	case setUp:
 		return Run{}, ErrSetUp
 	case !checked:
 		return Run{}, ErrNotChecked
 	case failed:
 		return Run{}, ErrChecksFailed
-	case settingUp:
-		// The index allows one of the cluster's and one per node, so this sees a node's too
-		return Run{}, ErrRunning
 	}
 
 	// A failed setup is picked up where it stopped, unless a rollback since may have undone some of it
@@ -140,7 +126,7 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	rows, _ := tx.Query(ctx, `INSERT INTO setup_runs (cluster_id) VALUES ($1) RETURNING `+runColumns, clusterID)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "setup_runs_one_active" {
-		return Run{}, ErrRunning
+		return Run{}, scope.ErrSettingUp
 	}
 	if err != nil {
 		return Run{}, err
@@ -172,53 +158,36 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 // stopped. Workers of the same cluster are set up side by side. It needs the node's own latest check to have finished
 // with no failures, and no rollback of it since: it returns ErrNotChecked or ErrChecksFailed otherwise. It returns
 // ErrNodeNotFound for an unknown node, ErrClusterNotSetUp until the cluster is set up, ErrNodeSetUp for a node set up
-// already, and ErrChecking, ErrRunning or ErrRollingBack while the node, or its whole cluster, is being checked, set up
-// or rolled back.
+// already, and scope.ErrChecking, ErrSettingUp or ErrRollingBack while the node, or its whole cluster, is being
+// checked, set up or rolled back.
 func (s *Store) StartNode(ctx context.Context, nodeID uuid.UUID) (Run, error) {
-	var clusterID uuid.UUID
-	err := s.pool.QueryRow(ctx, `SELECT cluster_id FROM nodes WHERE id = $1`, nodeID).Scan(&clusterID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Run{}, ErrNodeNotFound
-	}
-	if err != nil {
-		return Run{}, err
-	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Run{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Locks the cluster, as every start does, so nothing of the cluster's or the node's can start beside it
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, clusterID); err != nil {
+	sc, busy, err := scope.LockNode(ctx, tx, nodeID)
+	if err != nil {
 		return Run{}, err
 	}
-	var exists, clusterSetUp, nodeSetUp, checking, rollingBack, settingUp, checked, failed bool
+	if err := busy.Err(); err != nil {
+		return Run{}, err
+	}
+	clusterID := sc.Cluster
+	var clusterSetUp, nodeSetUp, checked, failed bool
 	err = tx.QueryRow(ctx, `WITH latest AS (
 			SELECT id, status, created_at FROM precheck_runs WHERE node_id = $2 ORDER BY created_at DESC, id DESC LIMIT 1
 		)
-		SELECT EXISTS (SELECT 1 FROM nodes WHERE id = $2 AND cluster_id = c.id), `+nodes.ClusterSetUp("c.id")+`,
+		SELECT `+nodes.ClusterSetUp("$1")+`,
 			EXISTS (SELECT 1 FROM setup_stages st JOIN setup_runs r ON r.id = st.run_id WHERE st.node_id = $2 AND (r.node_id IS NULL OR r.status = 'done')),
-			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id AND (node_id IS NULL OR node_id = $2) AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND (node_id IS NULL OR node_id = $2) AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND (node_id IS NULL OR node_id = $2) AND status IN ('queued', 'running')),
 			EXISTS (SELECT 1 FROM latest WHERE status = 'done'
 				AND EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = latest.id AND r.node_id = $2)
 				AND NOT EXISTS (SELECT 1 FROM rollbacks b WHERE b.node_id = $2 AND b.step = 'checks' AND b.created_at > latest.created_at)),
-			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed')
-		FROM clusters c WHERE c.id = $1`, clusterID, nodeID).Scan(&exists, &clusterSetUp, &nodeSetUp, &checking, &rollingBack, &settingUp, &checked, &failed)
+			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed')`,
+		sc.Args()...).Scan(&clusterSetUp, &nodeSetUp, &checked, &failed)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows), err == nil && !exists:
-		// Deleted, with its cluster or on its own, while the lock waited
-		return Run{}, ErrNodeNotFound
 	case err != nil:
 		return Run{}, err
-	case checking:
-		return Run{}, ErrChecking
-	case rollingBack:
-		return Run{}, ErrRollingBack
-	case settingUp:
-		return Run{}, ErrRunning
 	case !clusterSetUp:
 		return Run{}, ErrClusterNotSetUp
 	case nodeSetUp:
@@ -243,7 +212,7 @@ func (s *Store) StartNode(ctx context.Context, nodeID uuid.UUID) (Run, error) {
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.ConstraintName {
 		case "setup_runs_one_active", "setup_runs_one_active_per_node":
-			return Run{}, ErrRunning
+			return Run{}, scope.ErrSettingUp
 		case "setup_runs_node_id_fkey":
 			return Run{}, ErrNodeNotFound
 		}

@@ -22,6 +22,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // setUpCluster records a done setup of the whole cluster, with every node it has now through all of its stages.
@@ -103,7 +104,7 @@ func TestStartNodeSetsUpAWorkerJoiningOnItsOwn(t *testing.T) {
 	w3 := joiningNode(t, pool, c, "w3")
 	expect(w3.ID, ErrNotChecked, "never checked")
 	nodeChecked(t, pool, c, w3.ID, "running", "")
-	expect(w3.ID, ErrChecking, "while it's checked")
+	expect(w3.ID, scope.ErrChecking, "while it's checked")
 	exec(`UPDATE precheck_runs SET status = 'done' WHERE node_id = $1`, w3.ID)
 	nodeChecked(t, pool, c, w3.ID, "done", "failed")
 	expect(w3.ID, ErrChecksFailed, "its checks found a failure")
@@ -116,7 +117,7 @@ func TestStartNodeSetsUpAWorkerJoiningOnItsOwn(t *testing.T) {
 
 	// The whole cluster's rollback holds it back; then workers set up side by side, one run each
 	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'checks')`, c.ID)
-	expect(w3.ID, ErrRollingBack, "while the cluster is rolled back")
+	expect(w3.ID, scope.ErrRollingBack, "while the cluster is rolled back")
 	exec(`UPDATE rollbacks SET status = 'done' WHERE node_id IS NULL`)
 	run, err := store.StartNode(ctx, w3.ID)
 	if err != nil || run.NodeID == nil || *run.NodeID != w3.ID || run.Status != RunQueued {
@@ -129,7 +130,7 @@ func TestStartNodeSetsUpAWorkerJoiningOnItsOwn(t *testing.T) {
 	if _, err := store.StartNode(ctx, w4.ID); err != nil {
 		t.Errorf("w4 beside w3: %v", err)
 	}
-	expect(w3.ID, ErrRunning, "w3 again")
+	expect(w3.ID, scope.ErrSettingUp, "w3 again")
 
 	// Each node's latest is its own; the cluster's leaves them out
 	if latest, err := store.LatestNode(ctx, w3.ID); err != nil || latest.ID != run.ID {
@@ -293,13 +294,13 @@ func TestStartNodeRollbackOfASetup(t *testing.T) {
 	expect(c.Nodes[0].ID, ErrNoRun, "a node set up with its cluster")
 
 	exec(`INSERT INTO setup_runs (cluster_id, node_id, status) VALUES ($1, $2, 'running')`, c.ID, w2.ID)
-	expect(w2.ID, ErrRunning, "while it's set up")
+	expect(w2.ID, scope.ErrSettingUp, "while it's set up")
 	exec(`UPDATE setup_runs SET status = 'failed' WHERE node_id = $1`, w2.ID)
 	exec(`INSERT INTO precheck_runs (cluster_id, node_id, status) VALUES ($1, $2, 'running')`, c.ID, w2.ID)
-	expect(w2.ID, ErrChecking, "while it's checked")
+	expect(w2.ID, scope.ErrChecking, "while it's checked")
 	exec(`UPDATE precheck_runs SET status = 'done'`)
 	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'checks')`, c.ID)
-	expect(w2.ID, ErrRollingBack, "while the whole cluster is rolled back")
+	expect(w2.ID, scope.ErrRollingBack, "while the whole cluster is rolled back")
 	exec(`UPDATE rollbacks SET status = 'done'`)
 
 	// A failed setup is rolled back too; nodes roll back side by side, each once at a time
@@ -311,9 +312,9 @@ func TestStartNodeRollbackOfASetup(t *testing.T) {
 	if _, err := store.StartNodeRollback(ctx, w3.ID); err != nil {
 		t.Errorf("w3 beside w2: %v", err)
 	}
-	expect(w2.ID, ErrRollingBack, "w2 again")
-	if _, err := store.StartRollback(ctx, c.ID); !errors.Is(err, ErrRollingBack) {
-		t.Errorf("the whole cluster's while nodes roll back: err = %v, want ErrRollingBack", err)
+	expect(w2.ID, scope.ErrRollingBack, "w2 again")
+	if _, err := store.StartRollback(ctx, c.ID); !errors.Is(err, scope.ErrRollingBack) {
+		t.Errorf("the whole cluster's while nodes roll back: err = %v, want scope.ErrRollingBack", err)
 	}
 }
 
@@ -676,7 +677,7 @@ func TestRemovingAnOriginalWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := rollback.Insert(ctx, tx, c.ID, &w1.ID, rollback.StepSetup, false, true)
+	r, err := rollback.Insert(ctx, tx, scope.Scope{Cluster: c.ID, Node: &w1.ID}, rollback.StepSetup, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}

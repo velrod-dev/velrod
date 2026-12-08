@@ -8,6 +8,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
 
@@ -20,13 +21,13 @@ func (s *server) StartSetup(ctx context.Context, req StartSetupRequestObject) (S
 	switch {
 	case errors.Is(err, setup.ErrClusterNotFound):
 		return StartSetup404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
-	case errors.Is(err, setup.ErrRunning):
+	case errors.Is(err, scope.ErrSettingUp):
 		return conflict("Already setting up", "The cluster is being set up already; follow that setup instead."), nil
 	case errors.Is(err, setup.ErrSetUp):
 		return conflict("Already set up", "The cluster is set up already. To set it up again, roll the setup back first."), nil
-	case errors.Is(err, setup.ErrChecking):
+	case errors.Is(err, scope.ErrChecking):
 		return conflict("Checking", "The cluster's nodes are being checked. Set them up once the checks pass."), nil
-	case errors.Is(err, setup.ErrRollingBack):
+	case errors.Is(err, scope.ErrRollingBack):
 		return StartSetup409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(rollingBack())}, nil
 	case errors.Is(err, setup.ErrNotChecked):
 		return conflict("Not checked", "Every node must pass a check before setup, and some haven't been checked, or not since they were added. Check the nodes first."), nil
@@ -47,11 +48,11 @@ func (s *server) StartNodeSetup(ctx context.Context, req StartNodeSetupRequestOb
 	switch {
 	case errors.Is(err, setup.ErrNodeNotFound):
 		return StartNodeSetup404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
-	case errors.Is(err, setup.ErrRunning):
+	case errors.Is(err, scope.ErrSettingUp):
 		return conflict("Already setting up", "The node, or its whole cluster, is being set up already; follow that setup instead."), nil
-	case errors.Is(err, setup.ErrChecking):
+	case errors.Is(err, scope.ErrChecking):
 		return conflict("Checking", "The node, or its whole cluster, is being checked. Set it up once the checks pass."), nil
-	case errors.Is(err, setup.ErrRollingBack):
+	case errors.Is(err, scope.ErrRollingBack):
 		return conflict("Rolling back", "The node, or its whole cluster, is being rolled back, so it isn't set up until that's over."), nil
 	case errors.Is(err, setup.ErrClusterNotSetUp):
 		return conflict("Cluster not set up", "The node's cluster isn't set up yet, so the cluster's own setup covers it. Set the cluster up from its page."), nil

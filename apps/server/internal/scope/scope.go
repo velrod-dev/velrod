@@ -1,0 +1,119 @@
+// Package scope says what a check, setup or rollback covers, a whole cluster or one node of it, and what stands in the
+// way of starting one. Every start locks its cluster first, so starts of the same cluster take turns.
+package scope
+
+import (
+	"context"
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// Scope is what a run covers: the whole cluster, or with Node, that one node of it. A node's runs go side by side with
+// other nodes', but not with the whole cluster's, nor with other runs of its own.
+type Scope struct {
+	Cluster uuid.UUID
+	Node    *uuid.UUID
+}
+
+// Args are the scope's arguments to Sees and Own: $1 the cluster, and $2 the node, or NULL.
+func (s Scope) Args() []any { return []any{s.Cluster, s.Node} }
+
+// Sees is the condition on a run table's rows that bear on a run of the scope: for a cluster, all of its runs, its
+// nodes' included; for a node, the whole cluster's and the node's own.
+const Sees = `cluster_id = $1 AND ($2::uuid IS NULL OR node_id IS NULL OR node_id = $2)`
+
+// Own is the condition on a run table's rows that are the scope's: for a cluster, all of its runs; for a node, its own.
+const Own = `cluster_id = $1 AND ($2::uuid IS NULL OR node_id = $2)`
+
+// SetUp is SQL that's true once a setup reached what the scope covers: for a cluster, any setup of it; for a node, one
+// with a stage of the node, its own or the cluster's.
+const SetUp = `EXISTS (SELECT 1 FROM setup_runs r WHERE r.cluster_id = $1
+	AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM setup_stages st WHERE st.run_id = r.id AND st.node_id = $2)))`
+
+var (
+	ErrClusterNotFound = errors.New("the cluster doesn't exist")
+	ErrNodeNotFound    = errors.New("the node doesn't exist")
+	// ErrChecking, ErrSettingUp and ErrRollingBack mean a run of that kind waits or runs, which another can't start beside
+	ErrChecking    = errors.New("the nodes are being checked")
+	ErrSettingUp   = errors.New("the nodes are being set up")
+	ErrRollingBack = errors.New("the nodes are being rolled back")
+)
+
+// Busy is what of a scope's waits or runs, of the runs Sees takes in.
+type Busy struct{ Checking, SettingUp, RollingBack bool }
+
+// Err is what stands in the way of starting another run, or nil when nothing does.
+func (b Busy) Err() error {
+	switch {
+	case b.Checking:
+		return ErrChecking
+	case b.SettingUp:
+		return ErrSettingUp
+	case b.RollingBack:
+		return ErrRollingBack
+	}
+	return nil
+}
+
+// LockCluster locks the cluster in tx, as every start does, and returns its scope and what of it waits or runs, or
+// ErrClusterNotFound.
+func LockCluster(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID) (Scope, Busy, error) {
+	s := Scope{Cluster: clusterID}
+	busy, err := Lock(ctx, tx, s)
+	return s, busy, err
+}
+
+// LockNode locks the node's cluster in tx, as every start does, and returns the node's scope and what of it waits or
+// runs, or ErrNodeNotFound.
+func LockNode(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (Scope, Busy, error) {
+	s := Scope{Node: &nodeID}
+	err := tx.QueryRow(ctx, `SELECT cluster_id FROM nodes WHERE id = $1`, nodeID).Scan(&s.Cluster)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Scope{}, Busy{}, ErrNodeNotFound
+	}
+	if err != nil {
+		return Scope{}, Busy{}, err
+	}
+	busy, err := Lock(ctx, tx, s)
+	return s, busy, err
+}
+
+// Lock locks the scope's cluster in tx, so nothing of the cluster's can start until tx ends, and returns what of the
+// scope waits or runs. It returns ErrClusterNotFound or ErrNodeNotFound for one that doesn't exist, or was deleted
+// while the lock waited.
+func Lock(ctx context.Context, tx pgx.Tx, s Scope) (Busy, error) {
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, s.Cluster); err != nil {
+		return Busy{}, err
+	}
+	active := func(table string) string {
+		return `EXISTS (SELECT 1 FROM ` + table + ` WHERE ` + Sees + ` AND status IN ('queued', 'running'))`
+	}
+	// In a statement of its own, which sees what committed while the lock waited
+	var exists bool
+	var b Busy
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM clusters WHERE id = $1)
+			AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM nodes WHERE id = $2 AND cluster_id = $1)), `+
+		active("precheck_runs")+`, `+active("setup_runs")+`, `+active("rollbacks"), s.Args()...).
+		Scan(&exists, &b.Checking, &b.SettingUp, &b.RollingBack)
+	switch {
+	case err != nil:
+		return Busy{}, err
+	case !exists && s.Node != nil:
+		return Busy{}, ErrNodeNotFound
+	case !exists:
+		return Busy{}, ErrClusterNotFound
+	}
+	return b, nil
+}
+
+// Delete deletes what the scope covers, the cluster or the node, with all that's theirs, in tx.
+func (s Scope) Delete(ctx context.Context, tx pgx.Tx) error {
+	if s.Node != nil {
+		_, err := tx.Exec(ctx, `DELETE FROM nodes WHERE id = $1`, *s.Node)
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM clusters WHERE id = $1`, s.Cluster)
+	return err
+}

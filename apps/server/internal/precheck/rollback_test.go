@@ -16,6 +16,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 func TestRollbackOfTheChecks(t *testing.T) {
@@ -176,8 +177,8 @@ func TestRollbackOfTheChecksWaits(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO precheck_runs (cluster_id, status) VALUES ($1, 'running')`, c.ID)
-	if _, err := store.StartRollback(ctx, c.ID, false); err != ErrRunning {
-		t.Errorf("during a check: err = %v, want ErrRunning", err)
+	if _, err := store.StartRollback(ctx, c.ID, false); err != scope.ErrChecking {
+		t.Errorf("during a check: err = %v, want scope.ErrChecking", err)
 	}
 	exec(`UPDATE precheck_runs SET status = 'done'`)
 	// A setup rests on the checks, so it's rolled back first
@@ -187,8 +188,8 @@ func TestRollbackOfTheChecksWaits(t *testing.T) {
 	}
 	exec(`DELETE FROM setup_runs`)
 	exec(`INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'setup', 'running')`, c.ID)
-	if _, err := store.StartRollback(ctx, c.ID, false); err != ErrRollingBack {
-		t.Errorf("during another rollback: err = %v, want ErrRollingBack", err)
+	if _, err := store.StartRollback(ctx, c.ID, false); err != scope.ErrRollingBack {
+		t.Errorf("during another rollback: err = %v, want scope.ErrRollingBack", err)
 	}
 	if _, err := store.StartRollback(ctx, uuid.New(), false); err != ErrClusterNotFound {
 		t.Errorf("an unknown cluster: err = %v", err)

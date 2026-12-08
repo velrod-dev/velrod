@@ -307,37 +307,6 @@ func (s *stageChanges) joinCluster(ctx context.Context, c clusters.Cluster, n no
 	return nil
 }
 
-// identity is the server behind a Node, as its kubelet reports it in the Node's status: the server's machine ID, and
-// the system UUID its firmware gives it, which tells apart cloned servers that share a machine ID.
-type identity struct{ machineID, systemUUID string }
-
-// same says whether a and b are one server. Both need a machine ID; system UUIDs count only when both have one, as a
-// server without firmware tables has none.
-func (a identity) same(b identity) bool {
-	norm := func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
-	if norm(a.machineID) == "" || norm(a.machineID) != norm(b.machineID) {
-		return false
-	}
-	return norm(a.systemUUID) == "" || norm(b.systemUUID) == "" || norm(a.systemUUID) == norm(b.systemUUID)
-}
-
-// kubeNode is the part of a Node that says which server runs it.
-type kubeNode struct {
-	Metadata struct {
-		Name string `json:"name"`
-	} `json:"metadata"`
-	Status struct {
-		NodeInfo struct {
-			MachineID  string `json:"machineID"`
-			SystemUUID string `json:"systemUUID"`
-		} `json:"nodeInfo"`
-	} `json:"status"`
-}
-
-func (k kubeNode) identity() identity {
-	return identity{k.Status.NodeInfo.MachineID, k.Status.NodeInfo.SystemUUID}
-}
-
 // nodeIdentity reads which server runs the node's Node, as the API server reports it to the node's own kubelet; it's
 // empty when that can't be read.
 func (s *stageChanges) nodeIdentity(ctx context.Context, name string) (identity, error) {

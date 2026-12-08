@@ -23,6 +23,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 func createCluster(t *testing.T, pool *pgxpool.Pool, name string, list ...nodes.New) clusters.Cluster {
@@ -131,8 +132,8 @@ func TestStartQueuesOneRunAtATime(t *testing.T) {
 		t.Errorf("job = %s %s, want precheck for run %s", kind, args, run.ID)
 	}
 
-	if _, err := store.Start(ctx, c.ID); !errors.Is(err, ErrRunning) {
-		t.Errorf("second Start: err = %v, want ErrRunning", err)
+	if _, err := store.Start(ctx, c.ID); !errors.Is(err, scope.ErrChecking) {
+		t.Errorf("second Start: err = %v, want scope.ErrChecking", err)
 	}
 	if _, err := store.Start(ctx, uuid.New()); !errors.Is(err, ErrClusterNotFound) {
 		t.Errorf("Start of an unknown cluster: err = %v, want ErrClusterNotFound", err)
@@ -572,8 +573,8 @@ func TestFixesRunFromTheLatestResults(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT coalesce((args->>'fixing')::bool, false) FROM river.river_job WHERE args->>'runId' = $1`, run.ID.String()).Scan(&fixing); err != nil || !fixing {
 		t.Errorf("the job's fixing = %v, %v; want true, for its longer timeout", fixing, err)
 	}
-	if _, err := store.StartFixes(ctx, first.ID, []FixPick{{worker.ID, "swap"}}); !errors.Is(err, ErrRunning) {
-		t.Errorf("StartFixes while a run waits: err = %v, want ErrRunning", err)
+	if _, err := store.StartFixes(ctx, first.ID, []FixPick{{worker.ID, "swap"}}); !errors.Is(err, scope.ErrChecking) {
+		t.Errorf("StartFixes while a run waits: err = %v, want scope.ErrChecking", err)
 	}
 	if kind := next(); kind != river.EventKindJobCompleted {
 		t.Fatalf("fix run ended as %s", kind)
@@ -658,7 +659,7 @@ func TestStartSeesASetupStartedWhileItWaits(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-started; !errors.Is(err, ErrSettingUp) {
-		t.Errorf("err = %v, want ErrSettingUp", err)
+	if err := <-started; !errors.Is(err, scope.ErrSettingUp) {
+		t.Errorf("err = %v, want scope.ErrSettingUp", err)
 	}
 }

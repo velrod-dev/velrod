@@ -15,6 +15,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // setUp records a done setup of the whole cluster, with every node it has now through all of its stages.
@@ -82,8 +83,8 @@ func TestStartNodeChecksAWorkerJoiningASetUpCluster(t *testing.T) {
 	if _, err := store.StartNode(ctx, w4); err != nil {
 		t.Errorf("w4 beside w3: %v", err)
 	}
-	if _, err := store.StartNode(ctx, w3); !errors.Is(err, ErrRunning) {
-		t.Errorf("w3 again: err = %v, want ErrRunning", err)
+	if _, err := store.StartNode(ctx, w3); !errors.Is(err, scope.ErrChecking) {
+		t.Errorf("w3 again: err = %v, want scope.ErrChecking", err)
 	}
 	if _, err := store.Start(ctx, c.ID); !errors.Is(err, ErrSetUp) {
 		t.Errorf("the whole cluster once set up: err = %v, want ErrSetUp", err)
@@ -92,8 +93,8 @@ func TestStartNodeChecksAWorkerJoiningASetUpCluster(t *testing.T) {
 
 	// Another node's rollback goes on beside them; the node's own, or the whole cluster's, holds it back
 	exec(`INSERT INTO rollbacks (cluster_id, node_id, step) VALUES ($1, $2, 'checks')`, c.ID, w4)
-	if _, err := store.StartNode(ctx, w4); !errors.Is(err, ErrRollingBack) {
-		t.Errorf("w4 while it's rolled back: err = %v, want ErrRollingBack", err)
+	if _, err := store.StartNode(ctx, w4); !errors.Is(err, scope.ErrRollingBack) {
+		t.Errorf("w4 while it's rolled back: err = %v, want scope.ErrRollingBack", err)
 	}
 	if _, err := store.StartNode(ctx, w3); err != nil {
 		t.Errorf("w3 while w4 is rolled back: %v", err)
@@ -101,8 +102,8 @@ func TestStartNodeChecksAWorkerJoiningASetUpCluster(t *testing.T) {
 	exec(`UPDATE precheck_runs SET status = 'done' WHERE cluster_id = $1`, c.ID)
 	exec(`UPDATE rollbacks SET status = 'done' WHERE cluster_id = $1`, c.ID)
 	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup')`, c.ID)
-	if _, err := store.StartNode(ctx, w3); !errors.Is(err, ErrRollingBack) {
-		t.Errorf("w3 while the cluster is rolled back: err = %v, want ErrRollingBack", err)
+	if _, err := store.StartNode(ctx, w3); !errors.Is(err, scope.ErrRollingBack) {
+		t.Errorf("w3 while the cluster is rolled back: err = %v, want scope.ErrRollingBack", err)
 	}
 
 	// Each node's latest is its own; the cluster's latest leaves them out
@@ -155,8 +156,8 @@ func TestNodeFixesCheckTheirNodeAgain(t *testing.T) {
 	if fixing.NodeID == nil || *fixing.NodeID != w2 || len(fixing.Fixes) != 1 || fixing.Fixes[0].NodeID != w2 {
 		t.Errorf("fixing run = %+v, want one of w2 with its fix", fixing)
 	}
-	if _, err := store.StartFixes(ctx, run.ID, []FixPick{{NodeID: w2, Check: "swap"}}); !errors.Is(err, ErrRunning) {
-		t.Errorf("fixing again while that runs: err = %v, want ErrRunning", err)
+	if _, err := store.StartFixes(ctx, run.ID, []FixPick{{NodeID: w2, Check: "swap"}}); !errors.Is(err, scope.ErrChecking) {
+		t.Errorf("fixing again while that runs: err = %v, want scope.ErrChecking", err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE precheck_runs SET status = 'done' WHERE id = $1`, fixing.ID); err != nil {
 		t.Fatal(err)

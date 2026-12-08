@@ -18,6 +18,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
@@ -87,8 +88,8 @@ func TestNodeRollbackOfTheChecks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartNodeRollback(w3) beside w2's: %v", err)
 	}
-	if _, err := store.StartNodeRollback(ctx, w2, true); !errors.Is(err, ErrRollingBack) {
-		t.Errorf("w2 again: err = %v, want ErrRollingBack", err)
+	if _, err := store.StartNodeRollback(ctx, w2, true); !errors.Is(err, scope.ErrRollingBack) {
+		t.Errorf("w2 again: err = %v, want scope.ErrRollingBack", err)
 	}
 	for range 2 {
 		if kind := next(); kind != river.EventKindJobCompleted {
@@ -200,13 +201,13 @@ func TestNodeRollbackOfTheChecksWaits(t *testing.T) {
 	expect(cp, ErrNoRun, "a node checked with its cluster")
 
 	exec(`INSERT INTO precheck_runs (cluster_id, node_id, status) VALUES ($1, $2, 'running')`, c.ID, w2)
-	expect(w2, ErrRunning, "while the node is checked")
+	expect(w2, scope.ErrChecking, "while the node is checked")
 	exec(`UPDATE precheck_runs SET status = 'done'`)
 	exec(`INSERT INTO precheck_runs (cluster_id, status) VALUES ($1, 'running')`, c.ID)
-	expect(w2, ErrRunning, "while the whole cluster is checked")
+	expect(w2, scope.ErrChecking, "while the whole cluster is checked")
 	exec(`UPDATE precheck_runs SET status = 'done'`)
 	exec(`INSERT INTO setup_runs (cluster_id, node_id, status) VALUES ($1, $2, 'running')`, c.ID, w2)
-	expect(w2, ErrSettingUp, "while the node is set up")
+	expect(w2, scope.ErrSettingUp, "while the node is set up")
 	exec(`UPDATE setup_runs SET status = 'done' WHERE node_id = $1`, w2)
 	exec(`INSERT INTO setup_stages (run_id, node_id, stage, position, status) SELECT id, $1, 'packages', 0, 'done' FROM setup_runs WHERE node_id = $1`, w2)
 	expect(w2, ErrNodeSetUp, "once the node has a setup, which rests on its checks")
@@ -217,7 +218,7 @@ func TestNodeRollbackOfTheChecksWaits(t *testing.T) {
 	expect(w2, nil, "beside w3's rollback")
 	exec(`UPDATE rollbacks SET status = 'done'`)
 	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup')`, c.ID)
-	expect(w2, ErrRollingBack, "while the whole cluster is rolled back")
+	expect(w2, scope.ErrRollingBack, "while the whole cluster is rolled back")
 
 	// And the whole cluster's waits for any node's
 	exec(`UPDATE rollbacks SET status = 'done'`)
@@ -227,7 +228,7 @@ func TestNodeRollbackOfTheChecksWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := rollback.Insert(ctx, tx, c.ID, nil, rollback.StepSetup, false, false); !errors.Is(err, rollback.ErrActive) {
+	if _, err := rollback.Insert(ctx, tx, scope.Scope{Cluster: c.ID}, rollback.StepSetup, false, false); !errors.Is(err, scope.ErrRollingBack) {
 		t.Errorf("the whole cluster's while w3's runs: err = %v, want ErrActive", err)
 	}
 }
@@ -274,7 +275,7 @@ func TestRemovingAWorkerUndoesTheFixesOnIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := rollback.Insert(ctx, tx, c.ID, &worker.ID, rollback.StepChecks, true, true)
+	r, err := rollback.Insert(ctx, tx, scope.Scope{Cluster: c.ID, Node: &worker.ID}, rollback.StepChecks, true, true)
 	if err != nil {
 		t.Fatal(err)
 	}

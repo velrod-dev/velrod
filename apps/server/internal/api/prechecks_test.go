@@ -21,6 +21,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // fakePrechecks keeps runs in memory. Its run's status and log can change while a stream reads them.
@@ -221,10 +222,10 @@ func TestStartPrecheck(t *testing.T) {
 	}{
 		{name: "queued", wantStatus: http.StatusAccepted},
 		{name: "unknown cluster", err: precheck.ErrClusterNotFound, wantStatus: http.StatusNotFound, wantTitle: "Cluster not found"},
-		{name: "already running", err: precheck.ErrRunning, wantStatus: http.StatusConflict, wantTitle: "Already checking"},
-		{name: "setting up", err: precheck.ErrSettingUp, wantStatus: http.StatusConflict, wantTitle: "Setting up"},
+		{name: "already running", err: scope.ErrChecking, wantStatus: http.StatusConflict, wantTitle: "Already checking"},
+		{name: "setting up", err: scope.ErrSettingUp, wantStatus: http.StatusConflict, wantTitle: "Setting up"},
 		{name: "set up", err: precheck.ErrSetUp, wantStatus: http.StatusConflict, wantTitle: "Set up"},
-		{name: "rolling back", err: precheck.ErrRollingBack, wantStatus: http.StatusConflict, wantTitle: "Rolling back"},
+		{name: "rolling back", err: scope.ErrRollingBack, wantStatus: http.StatusConflict, wantTitle: "Rolling back"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -263,9 +264,9 @@ func TestStartNodePrecheck(t *testing.T) {
 	}{
 		{name: "queued", wantStatus: http.StatusAccepted},
 		{name: "unknown node", err: precheck.ErrNodeNotFound, wantStatus: http.StatusNotFound, wantTitle: "Node not found"},
-		{name: "already running", err: precheck.ErrRunning, wantStatus: http.StatusConflict, wantTitle: "Already checking"},
-		{name: "setting up", err: precheck.ErrSettingUp, wantStatus: http.StatusConflict, wantTitle: "Setting up"},
-		{name: "rolling back", err: precheck.ErrRollingBack, wantStatus: http.StatusConflict, wantTitle: "Rolling back"},
+		{name: "already running", err: scope.ErrChecking, wantStatus: http.StatusConflict, wantTitle: "Already checking"},
+		{name: "setting up", err: scope.ErrSettingUp, wantStatus: http.StatusConflict, wantTitle: "Setting up"},
+		{name: "rolling back", err: scope.ErrRollingBack, wantStatus: http.StatusConflict, wantTitle: "Rolling back"},
 		{name: "node set up", err: precheck.ErrNodeSetUp, wantStatus: http.StatusConflict, wantTitle: "Node set up"},
 		{name: "cluster not set up", err: precheck.ErrNotSetUp, wantStatus: http.StatusConflict, wantTitle: "Cluster not set up"},
 	}
@@ -335,11 +336,11 @@ func TestFixPrecheckIssues(t *testing.T) {
 			wantStatus: http.StatusBadRequest, wantTitle: "Invalid fixes"},
 		{name: "no such fix", body: one, err: fmt.Errorf("%w: the swap check", precheck.ErrNoFix), wantStatus: http.StatusBadRequest, wantTitle: "Invalid fixes"},
 		{name: "unknown run", body: one, err: precheck.ErrRunNotFound, wantStatus: http.StatusNotFound, wantTitle: "Run not found"},
-		{name: "already running", body: one, err: precheck.ErrRunning, wantStatus: http.StatusConflict, wantTitle: "Already checking"},
+		{name: "already running", body: one, err: scope.ErrChecking, wantStatus: http.StatusConflict, wantTitle: "Already checking"},
 		{name: "checked again since", body: one, err: precheck.ErrStale, wantStatus: http.StatusConflict, wantTitle: "Checked again since"},
-		{name: "setting up", body: one, err: precheck.ErrSettingUp, wantStatus: http.StatusConflict, wantTitle: "Setting up"},
+		{name: "setting up", body: one, err: scope.ErrSettingUp, wantStatus: http.StatusConflict, wantTitle: "Setting up"},
 		{name: "set up", body: one, err: precheck.ErrSetUp, wantStatus: http.StatusConflict, wantTitle: "Set up"},
-		{name: "rolling back", body: one, err: precheck.ErrRollingBack, wantStatus: http.StatusConflict, wantTitle: "Rolling back"},
+		{name: "rolling back", body: one, err: scope.ErrRollingBack, wantStatus: http.StatusConflict, wantTitle: "Rolling back"},
 		// A run of one node's fixes waits on what checking it alone does
 		{name: "node gone", body: one, err: precheck.ErrNodeNotFound, wantStatus: http.StatusNotFound, wantTitle: "Node not found"},
 		{name: "node set up", body: one, err: precheck.ErrNodeSetUp, wantStatus: http.StatusConflict, wantTitle: "Node set up"},
@@ -591,9 +592,9 @@ func TestStartChecksRollback(t *testing.T) {
 		{``, nil, http.StatusBadRequest, "Malformed request"},
 		{`{"undoFixes":true}`, precheck.ErrClusterNotFound, http.StatusNotFound, "Cluster not found"},
 		{`{"undoFixes":true}`, precheck.ErrNoRun, http.StatusConflict, "Not checked"},
-		{`{"undoFixes":true}`, precheck.ErrRunning, http.StatusConflict, "Checking"},
+		{`{"undoFixes":true}`, scope.ErrChecking, http.StatusConflict, "Checking"},
 		{`{"undoFixes":true}`, precheck.ErrSetUp, http.StatusConflict, "Set up"},
-		{`{"undoFixes":true}`, precheck.ErrRollingBack, http.StatusConflict, "Already rolling back"},
+		{`{"undoFixes":true}`, scope.ErrRollingBack, http.StatusConflict, "Already rolling back"},
 	} {
 		store := &fakePrechecks{rollbackErr: tt.err}
 		rec := do(t, handler(Stores{Prechecks: store}), http.MethodPost, url, tt.body)
@@ -630,10 +631,10 @@ func TestStartNodeChecksRollback(t *testing.T) {
 		{``, nil, http.StatusBadRequest, "Malformed request"},
 		{`{"undoFixes":true}`, precheck.ErrNodeNotFound, http.StatusNotFound, "Node not found"},
 		{`{"undoFixes":true}`, precheck.ErrNoRun, http.StatusConflict, "Not checked"},
-		{`{"undoFixes":true}`, precheck.ErrRunning, http.StatusConflict, "Checking"},
-		{`{"undoFixes":true}`, precheck.ErrSettingUp, http.StatusConflict, "Setting up"},
+		{`{"undoFixes":true}`, scope.ErrChecking, http.StatusConflict, "Checking"},
+		{`{"undoFixes":true}`, scope.ErrSettingUp, http.StatusConflict, "Setting up"},
 		{`{"undoFixes":true}`, precheck.ErrNodeSetUp, http.StatusConflict, "Node set up"},
-		{`{"undoFixes":true}`, precheck.ErrRollingBack, http.StatusConflict, "Already rolling back"},
+		{`{"undoFixes":true}`, scope.ErrRollingBack, http.StatusConflict, "Already rolling back"},
 	} {
 		store := &fakePrechecks{rollbackErr: tt.err}
 		rec := do(t, handler(Stores{Prechecks: store}), http.MethodPost, url, tt.body)

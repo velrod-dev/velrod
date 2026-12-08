@@ -19,6 +19,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
@@ -302,7 +303,7 @@ func TestRollbackThatDeletesTheCluster(t *testing.T) {
 
 	// The worker's packages can't be purged, so the rollback fails, and the cluster stays, no longer deleting
 	worker := machines[w1.Address]
-	purge := aptGet + " purge kubernetes-cni kubelet kubectl kubeadm cri-tools"
+	purge := apt.Get + " purge kubernetes-cni kubelet kubectl kubeadm cri-tools"
 	worker.fail[purge] = "E: Sub-process /usr/bin/dpkg returned an error code (1)\n"
 	rollbacks := rollback.NewStore(pool)
 	first := startDeleting(t, pool, inserter, c.ID)
@@ -394,7 +395,7 @@ func TestRollbackWorker(t *testing.T) {
 
 	// The worker's packages can't be purged the first time, so the rollback stops there
 	worker := machines[w1.Address]
-	purge := aptGet + " purge kubernetes-cni kubelet kubectl kubeadm cri-tools"
+	purge := apt.Get + " purge kubernetes-cni kubelet kubectl kubeadm cri-tools"
 	worker.fail[purge] = "E: Sub-process /usr/bin/dpkg returned an error code (1)\n"
 	rollbacks := rollback.NewStore(pool)
 	rb, err := store.StartRollback(ctx, c.ID)
@@ -435,6 +436,10 @@ func TestRollbackWorker(t *testing.T) {
 		if !slices.Contains(log, line) {
 			t.Errorf("log lacks %q:\n%s", line, strings.Join(log, "\n"))
 		}
+	}
+	// Released once no other package manager holds dpkg's lock
+	if !slices.ContainsFunc(log, func(l string) bool { return strings.HasPrefix(l, "info # "+apt.WaitForLock("apt-mark unhold ")) }) {
+		t.Errorf("the hold wasn't released once dpkg's lock is free:\n%s", strings.Join(log, "\n"))
 	}
 
 	// The next try undoes what's left, then removes the setup

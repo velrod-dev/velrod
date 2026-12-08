@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -87,14 +88,18 @@ func TestInstallKubernetes(t *testing.T) {
 		t.Errorf("log:\n%s", strings.Join(log, "\n"))
 	}
 	// The minor version's newest patch release, pinned, as a release is
-	if !slices.Contains(m.changed, aptGet+" install --allow-downgrades kubelet=1.37.3-1.1 kubeadm=1.37.3-1.1 kubectl=1.37.3-1.1 cri-tools") {
+	if !slices.Contains(m.changed, apt.Get+" install --allow-downgrades kubelet=1.37.3-1.1 kubeadm=1.37.3-1.1 kubectl=1.37.3-1.1 cri-tools") {
 		t.Errorf("ran %q", m.changed)
+	}
+	// Held as apt-get installs, once no other package manager holds dpkg's lock
+	if !slices.ContainsFunc(m.changed, func(c string) bool { return strings.HasPrefix(c, apt.WaitForLock("apt-mark hold ")) }) {
+		t.Errorf("didn't hold the packages once dpkg's lock is free: ran %q", m.changed)
 	}
 
 	// Again, on the node as it's left: nothing to change
 	m.changed = nil
 	changes, err, _ = installKubernetesOn(t, m)
-	if err != nil || len(changes) != 0 || slices.ContainsFunc(m.changed, func(c string) bool { return strings.HasPrefix(c, "apt-mark hold") }) {
+	if err != nil || len(changes) != 0 || slices.ContainsFunc(m.changed, func(c string) bool { return strings.Contains(c, "apt-mark hold") }) {
 		t.Errorf("second run: changes %+v, err %v, ran %q", changes, err, m.changed)
 	}
 
@@ -134,7 +139,7 @@ func TestInstallKubernetesFailures(t *testing.T) {
 	})
 	t.Run("apt fails", func(t *testing.T) {
 		m := newFakeNode()
-		m.fail[aptGet+" install --allow-downgrades kubelet=1.37.3-1.1 kubeadm=1.37.3-1.1 kubectl=1.37.3-1.1 cri-tools"] = "E: Unable to locate package kubelet\n"
+		m.fail[apt.Get+" install --allow-downgrades kubelet=1.37.3-1.1 kubeadm=1.37.3-1.1 kubectl=1.37.3-1.1 cri-tools"] = "E: Unable to locate package kubelet\n"
 		changes, err, _ := installKubernetesOn(t, m)
 		if err == nil || !strings.Contains(err.Error(), "exited with status 100: E: Unable to locate package kubelet") || len(changes) != 2 {
 			t.Errorf("changes = %+v, err = %v", changes, err)
@@ -172,7 +177,7 @@ func TestInstallKubernetesAtARelease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("installKubernetes: %v\n%s", err, strings.Join(log, "\n"))
 	}
-	if !slices.Contains(m.changed, aptGet+" install --allow-downgrades kubelet=1.37.2-1.1 kubeadm=1.37.2-1.1 kubectl=1.37.2-1.1 cri-tools") {
+	if !slices.Contains(m.changed, apt.Get+" install --allow-downgrades kubelet=1.37.2-1.1 kubeadm=1.37.2-1.1 kubectl=1.37.2-1.1 cri-tools") {
 		t.Errorf("ran %q", m.changed)
 	}
 	for _, name := range kubernetesPackages {

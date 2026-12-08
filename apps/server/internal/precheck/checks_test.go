@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
@@ -297,7 +298,7 @@ func TestFixes(t *testing.T) {
 	}{
 		{"interrupted install", "packages", func(f *facts, _ *time.Duration) { f.dpkgBroken = true }, &Fix{
 			Summary:      "Finishes the interrupted installation, keeping any config files changed on the server.",
-			Commands:     []string{"DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold"},
+			Commands:     []string{apt.WaitForLock("DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold")},
 			Irreversible: "An installation, once finished, can't be interrupted again.",
 		}},
 		// Undoing it holds them again, after setup's rollback releases the hold it made
@@ -305,8 +306,8 @@ func TestFixes(t *testing.T) {
 			f.packages["kubeadm"], f.packages["kubectl"], f.held["kubeadm"], f.held["kubectl"] = "1.37.1-1.1", "1.37.1-1.1", true, true
 		}, &Fix{
 			Summary:  "Releases the hold on kubeadm and kubectl, which setup puts back once it's installed them.",
-			Commands: []string{"apt-mark unhold kubeadm kubectl"},
-			Undo:     []string{"apt-mark hold kubeadm kubectl"},
+			Commands: []string{apt.WaitForLock("apt-mark unhold kubeadm kubectl")},
+			Undo:     []string{apt.WaitForLock("apt-mark hold kubeadm kubectl")},
 		}},
 		{"Kubernetes from another release", "existing-kubernetes", func(f *facts, _ *time.Duration) { f.packages["kubeadm"] = "1.36.7-1.1" }, nil},
 		// Undoing it turns back on the swap that was on, and uncomments just the entries it commented out
@@ -377,8 +378,8 @@ func TestFixes(t *testing.T) {
 		}},
 		{"no time sync service", "clock", func(f *facts, _ *time.Duration) { f.ntp, f.ntpOn, f.canNTP = "no", "no", "no" }, &Fix{
 			Summary:  "Installs systemd-timesyncd and turns time sync on.",
-			Commands: []string{"apt-get update", "DEBIAN_FRONTEND=noninteractive apt-get install -y systemd-timesyncd", "timedatectl set-ntp true"},
-			Undo:     []string{"timedatectl set-ntp false", "DEBIAN_FRONTEND=noninteractive apt-get purge -y systemd-timesyncd"},
+			Commands: []string{apt.Get + " update", apt.Get + " install systemd-timesyncd", "timedatectl set-ntp true"},
+			Undo:     []string{"timedatectl set-ntp false", apt.Get + " purge systemd-timesyncd"},
 		}},
 		{"clock off with time sync off", "clock", func(f *facts, offset *time.Duration) { *offset, f.ntpOn = time.Hour, "no" }, &Fix{
 			Summary: "Turns time sync on.", Commands: []string{"timedatectl set-ntp true"}, Undo: []string{"timedatectl set-ntp false"},

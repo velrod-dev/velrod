@@ -19,6 +19,7 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
@@ -429,7 +430,7 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 	}
 	switch c := batch[0].change; undoKind(c) {
 	case "unhold":
-		return u.change(ctx, "apt-mark unhold "+strings.Join(names, " "), "")
+		return u.change(ctx, apt.WaitForLock("apt-mark unhold "+strings.Join(names, " ")), "")
 	case "purge":
 		var kept []string
 		for _, r := range batch {
@@ -438,7 +439,7 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 		return u.purge(ctx, names, kept)
 	case "reinstall":
 		if !u.updated {
-			if err := u.change(ctx, aptGet+" update", ""); err != nil {
+			if err := u.change(ctx, apt.Get+" update", ""); err != nil {
 				return err
 			}
 			u.updated = true
@@ -447,7 +448,7 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 		for _, r := range batch {
 			versions = append(versions, r.change.Name+"="+r.change.Previous)
 		}
-		return u.change(ctx, aptGet+" install --allow-downgrades "+strings.Join(versions, " "), "")
+		return u.change(ctx, apt.Get+" install --allow-downgrades "+strings.Join(versions, " "), "")
 	}
 
 	switch c := batch[0].change; c.Kind {
@@ -790,12 +791,12 @@ func (u *undoer) purge(ctx context.Context, names, kept []string) error {
 		markers = append(markers, dir+"/.velrod-keep")
 	}
 	if len(markers) == 0 {
-		return u.change(ctx, aptGet+" purge "+strings.Join(names, " "), "")
+		return u.change(ctx, apt.Get+" purge "+strings.Join(names, " "), "")
 	}
 	if err := u.change(ctx, "for f in "+quoteAll(markers)+`; do if [ -d "${f%/*}" ]; then touch "$f"; fi; done`, ""); err != nil {
 		return err
 	}
-	purged := u.change(ctx, aptGet+" purge "+strings.Join(names, " "), "")
+	purged := u.change(ctx, apt.Get+" purge "+strings.Join(names, " "), "")
 	return cmp.Or(purged, u.change(context.WithoutCancel(ctx), "rm -f "+quoteAll(markers), ""))
 }
 

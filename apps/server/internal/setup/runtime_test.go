@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
@@ -266,6 +267,8 @@ func (m *fakeNode) Run(_ context.Context, cmd string, stdin io.Reader) (remote.O
 	inner = unquote(inner)
 	if c, ok := strings.CutPrefix(inner, "exec 2>&1\n"); ok {
 		m.changed = append(m.changed, c)
+		// Nothing else holds the fake's dpkg lock, so a command waiting for it runs at once
+		c = strings.TrimPrefix(c, apt.WaitForLock(""))
 		if out, fails := m.fail[c]; fails {
 			return remote.Output{Stdout: []byte(out), ExitCode: 100}, nil
 		}
@@ -564,7 +567,7 @@ func (m *fakeNode) read(c string) remote.Output {
 }
 
 func (m *fakeNode) change(c, stdin string) remote.Output {
-	if args, ok := strings.CutPrefix(c, aptGet+" "); ok {
+	if args, ok := strings.CutPrefix(c, apt.Get+" "); ok {
 		verb, names, _ := strings.Cut(args, " ")
 		switch verb {
 		case "update":
@@ -1216,7 +1219,7 @@ func TestInstallRuntimeFailures(t *testing.T) {
 	})
 	t.Run("apt fails", func(t *testing.T) {
 		m := newFakeNode()
-		install := aptGet + " install cri-o"
+		install := apt.Get + " install cri-o"
 		m.fail[install] = "E: Failed to fetch https://download.opensuse.org/repositories/isv:/cri-o:/stable:/v1.37/deb/Packages  404  Not Found\n"
 		changes, err, log := runStageOn(t, m, clusters.RuntimeCRIO)
 		if err == nil || !strings.Contains(err.Error(), "exited with status 100: E: Failed to fetch") {

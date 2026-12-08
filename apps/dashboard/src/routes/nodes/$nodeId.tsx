@@ -1,7 +1,7 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { Link, createFileRoute, notFound, useNavigate } from '@tanstack/react-router'
 import { CircleCheckIcon, CircleDashedIcon, CircleXIcon, ClockIcon, LoaderCircleIcon, TriangleAlertIcon } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import {
   getGetClusterSuspenseQueryOptions,
   getGetNodeQueryKey,
@@ -202,21 +202,26 @@ function Removal({ node, cluster, rollback, focus }: { node: Node; cluster: Clus
   useEffect(() => {
     if (focus) summaryRef.current?.focus()
   }, [focus])
-  const log = useRunLog(getStreamRollbackLogsUrl(rollback.id), (end) => {
-    const refresh = () => {
-      void queryClient.invalidateQueries({ queryKey: latestNodeRollbackQuery(node.id).queryKey })
-      void queryClient.invalidateQueries({ queryKey: latestNodeSetupQuery(node.id).queryKey })
-      void queryClient.invalidateQueries({ queryKey: latestNodePrecheckQuery(node.id).queryKey })
-      void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
-      void queryClient.invalidateQueries({ queryKey: getGetNodeQueryKey(node.id) })
-    }
-    if (end !== 'done') return refresh()
-    // The last rollback takes the node with it; one before that queues the next
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: latestNodeRollbackQuery(node.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: latestNodeSetupQuery(node.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: latestNodePrecheckQuery(node.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: getGetNodeQueryKey(node.id) })
+  }
+  // The last rollback takes the node with it; one before that queues the next
+  const leaveIfGone = () =>
     getNode(node.id).then(refresh, (err: unknown) => {
       if (err instanceof ApiError && err.status === 404) void navigate({ to: '/nodes', search: { removed: node.name } })
       else refresh()
     })
-  })
+  const log = useRunLog(getStreamRollbackLogsUrl(rollback.id), (end) => (end === 'done' ? void leaveIfGone() : refresh()))
+  // A quick removal can be over before its log opens, and the log can't open once the rollback is gone with the node
+  const lost = log.connection === 'failed'
+  const onLost = useEffectEvent(() => void leaveIfGone())
+  useEffect(() => {
+    if (lost) onLost()
+  }, [lost])
   const status = displayStatus(rollback.status, log.status)
 
   let icon: ReactNode

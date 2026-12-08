@@ -1,16 +1,13 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { Link, createFileRoute, notFound, useNavigate } from '@tanstack/react-router'
-import { CircleCheckIcon, CircleDashedIcon, CircleXIcon, ClockIcon, LoaderCircleIcon, TriangleAlertIcon } from 'lucide-react'
+import { CircleXIcon, ClockIcon, LoaderCircleIcon } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import {
   getGetClusterSuspenseQueryOptions,
   getGetNodeQueryKey,
   getGetNodeSuspenseQueryOptions,
   getNode,
-  getStreamPrecheckLogsUrl,
   getStreamRollbackLogsUrl,
-  getStreamSetupLogsUrl,
-  useStartNodePrecheck,
   type Cluster,
   type Node,
   type PrecheckRun,
@@ -19,24 +16,20 @@ import {
 } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { Announcement } from '@/components/announcement'
-import { Fold } from '@/components/fold'
-import { FormErrors } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
 import { LogPanel } from '@/components/log-panel'
+import { NodeChecksStatus, NotChecked } from '@/components/node-checks'
 import { NodeSetupStatus } from '@/components/node-setup'
 import { NodeStatusLabel } from '@/components/node-status'
 import { PageBody } from '@/components/page-body'
 import { RemoveNode } from '@/components/remove-node'
-import { ResolveIssues } from '@/components/resolve-issues'
-import { RollBackChecks } from '@/components/rollback-checks'
-import { Button } from '@/components/ui/button'
+import { StatusRow } from '@/components/status-row'
 import { displayStatus, useRunLog, type RunStatus } from '@/hooks/use-run-log'
-import { useSearchWriter } from '@/hooks/use-search-writer'
+import { useRunViews } from '@/hooks/use-run-views'
 import { plural } from '@/lib/clusters'
-import { duration, finishedFormat } from '@/lib/format'
 import { validateLogSearch, type LogView } from '@/lib/logs'
 import { busyStatuses, roleLabels } from '@/lib/nodes'
-import { isFinished, issuesByNode, latestNodePrecheckQuery, tally } from '@/lib/prechecks'
+import { isFinished, latestNodePrecheckQuery, tally } from '@/lib/prechecks'
 import { latestNodeRollbackQuery } from '@/lib/rollbacks'
 import { latestNodeSetupQuery, latestSetupQuery } from '@/lib/setups'
 
@@ -164,31 +157,24 @@ function Settings({ node, cluster, remove }: { node: Node; cluster: Cluster; rem
   ]
   // Closed to one line, so the log keeps the room
   return (
-    <div className="relative shrink-0 border-b">
-      <Fold
-        label="Settings"
-        summary={
-          <span className="min-w-0 truncate text-muted-foreground">
-            {roleLabels[node.role]} of {cluster.name} · {node.address}
-          </span>
-        }
-        // Room for the button pinned beside it, from sm up
-        summaryClassName={remove ? 'sm:pr-36' : undefined}
-      >
-        <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 pt-1 text-sm">
-          {rows.map(({ term, value }) => (
-            <div key={term} className="flex min-w-0 flex-col gap-0.5">
-              <dt className="text-muted-foreground">{term}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-        </dl>
-      </Fold>
-      {remove ? (
-        // Pinned to the summary line; on phones, in a row below it
-        <div className="flex px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">{remove}</div>
-      ) : null}
-    </div>
+    <StatusRow
+      label="Settings"
+      title={
+        <span className="min-w-0 truncate text-muted-foreground">
+          {roleLabels[node.role]} of {cluster.name} · {node.address}
+        </span>
+      }
+      actions={remove}
+    >
+      <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 pt-1 text-sm">
+        {rows.map(({ term, value }) => (
+          <div key={term} className="flex min-w-0 flex-col gap-0.5">
+            <dt className="text-muted-foreground">{term}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </StatusRow>
   )
 }
 
@@ -248,23 +234,9 @@ function Removal({ node, cluster, rollback, focus }: { node: Node; cluster: Clus
 
   return (
     <>
-      <div className="shrink-0 border-b">
-        <h2 className="sr-only">Removal</h2>
-        <Fold
-          label="Removal"
-          summary={
-            <span className="flex min-w-0 items-start gap-1.5">
-              <span className="mt-0.5 shrink-0">{icon}</span>
-              {title}
-            </span>
-          }
-          open={open}
-          onOpenChange={setOpen}
-          summaryRef={summaryRef}
-        >
-          <p className="text-sm text-muted-foreground">{text}</p>
-        </Fold>
-      </div>
+      <StatusRow label="Removal" icon={icon} title={title} open={open} onOpenChange={setOpen} summaryRef={summaryRef}>
+        <p className="text-sm text-muted-foreground">{text}</p>
+      </StatusRow>
       <Announcement message={removalMessage(node, cluster, rollback, status)} />
       <LogPanel
         names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
@@ -279,39 +251,6 @@ function Removal({ node, cluster, rollback, focus }: { node: Node; cluster: Clus
       />
     </>
   )
-}
-
-// Starting a check, or noticing one already started, both end on the run the API is working
-function useCheckNode(node: Node, onStarted: () => void) {
-  const queryClient = useQueryClient()
-  const start = useStartNodePrecheck()
-  const [error, setError] = useState<string>()
-  const { queryKey } = latestNodePrecheckQuery(node.id)
-
-  const checkNode = () => {
-    setError(undefined)
-    start.mutate(
-      { nodeId: node.id },
-      {
-        onSuccess: (res) => {
-          onStarted()
-          queryClient.setQueryData(queryKey, successData(res))
-          void queryClient.invalidateQueries({ queryKey: getGetNodeQueryKey(node.id) })
-        },
-        onError: (err) => {
-          if (err instanceof ApiError && err.status === 409) {
-            void queryClient.invalidateQueries({ queryKey })
-            void queryClient.invalidateQueries({ queryKey: latestNodeRollbackQuery(node.id).queryKey })
-            void queryClient.invalidateQueries({ queryKey: getGetNodeQueryKey(node.id) })
-            // One already running is followed instead; anything else stands in the way, and says what
-            if (err.problem?.title === 'Already checking') return onStarted()
-          }
-          setError(err.message)
-        },
-      },
-    )
-  }
-  return { checkNode, pending: start.isPending, error }
 }
 
 // The node's own runs, as it joins a cluster that's set up: its latest check, its setup and a rollback, each with its
@@ -331,92 +270,44 @@ function OwnChecks({
 }) {
   const queryClient = useQueryClient()
   const search = Route.useSearch()
-  const write = useSearchWriter()
   // Which run's row takes focus, when the person starts one from a button that then goes away
   const [started, setStarted] = useState<'checks' | 'setup'>()
   // Which step a rollback just removed, to say so
   const [rolledBack, setRolledBack] = useState<Rollback['step']>()
-  const refresh = (queryKey: readonly unknown[]) => {
-    void queryClient.invalidateQueries({ queryKey })
-    void queryClient.invalidateQueries({ queryKey: getGetNodeQueryKey(node.id) })
+  const refresh = (...queryKeys: (readonly unknown[])[]) => {
+    for (const queryKey of [...queryKeys, getGetNodeQueryKey(node.id)]) void queryClient.invalidateQueries({ queryKey })
   }
-  // A rollback shows while it waits, runs or has failed, until its step runs again; one that's done removed its step
-  const since = latestRollback?.step === 'setup' ? setup?.createdAt : run?.createdAt
-  const rollback =
-    latestRollback && latestRollback.status !== 'done' && (!since || Date.parse(latestRollback.createdAt) > Date.parse(since))
-      ? latestRollback
-      : null
-  const checksLog = useRunLog(run ? getStreamPrecheckLogsUrl(run.id) : null, () => refresh(latestNodePrecheckQuery(node.id).queryKey))
-  const setupLog = useRunLog(setup ? getStreamSetupLogsUrl(setup.id) : null, () => refresh(latestNodeSetupQuery(node.id).queryKey))
-  const rollbackLog = useRunLog(rollback ? getStreamRollbackLogsUrl(rollback.id) : null, (end) => {
-    if (end === 'done' && rollback) setRolledBack(rollback.step)
-    // Done, it removed its step; either way, what's left of the step changed
-    void queryClient.invalidateQueries({ queryKey: latestNodeRollbackQuery(node.id).queryKey })
-    void queryClient.invalidateQueries({ queryKey: latestNodeSetupQuery(node.id).queryKey })
-    refresh(latestNodePrecheckQuery(node.id).queryKey)
+  const { rollback, logs, settingUp, rollingBack, following } = useRunViews({
+    checks: run,
+    setup,
+    rollback: latestRollback,
+    search,
+    onEnd: {
+      checks: () => refresh(latestNodePrecheckQuery(node.id).queryKey),
+      setup: () => refresh(latestNodeSetupQuery(node.id).queryKey),
+      rollback: (end, rollback) => {
+        if (end === 'done') setRolledBack(rollback.step)
+        // Done, it removed its step; either way, what's left of the step changed
+        refresh(latestNodeRollbackQuery(node.id).queryKey, latestNodeSetupQuery(node.id).queryKey, latestNodePrecheckQuery(node.id).queryKey)
+      },
+    },
   })
-  const checksStatus = run ? displayStatus(run.status, checksLog.status) : undefined
-  const setupStatus = setup ? displayStatus(setup.status, setupLog.status) : undefined
-  const rollbackStatus = rollback ? displayStatus(rollback.status, rollbackLog.status) : undefined
-  const settingUp = setupStatus === 'queued' || setupStatus === 'running'
-  const rollingBack = rollbackStatus === 'queued' || rollbackStatus === 'running'
+  const checksStatus = run ? displayStatus(run.status, logs.checks.status) : undefined
+  const setupStatus = setup ? displayStatus(setup.status, logs.setup.status) : undefined
+  const rollbackStatus = rollback ? displayStatus(rollback.status, logs.rollback.status) : undefined
   // What the server asks of a setup and its rollback, so their buttons only show when they would start one
   const canSetUp = !!run && checksStatus === 'done' && tally(run.nodes.flatMap((n) => n.results)).failed === 0 && !settingUp && !rollingBack
   const canRollBackSetup = !!setup && isFinished(setupStatus) && (!run || isFinished(checksStatus)) && !rollingBack
-
-  // The latest run's log shows until the person picks another; a pick made before a reload holds for the runs there
-  // were then, and lapses once another starts
-  const times: [LogView, string | undefined][] = [
-    ['checks', run?.createdAt],
-    ['setup', setup?.createdAt],
-    ['rollback', rollback?.createdAt],
-  ]
-  const views = times.filter(([, at]) => at).map(([view]) => view)
-  const latest = times.reduce((a, b) => (b[1] && (!a[1] || Date.parse(b[1]) > Date.parse(a[1])) ? b : a))[0]
-  const runs = `${run?.id ?? ''}/${setup?.id ?? ''}/${rollback?.id ?? ''}`
-  const [picked, setPicked] = useState(() => (search.log ? { view: search.log, runs } : undefined))
-  const pick = picked?.runs === runs && views.includes(picked.view) ? picked.view : undefined
-  const view = pick ?? latest
-  // The URL forgets a pick that has lapsed, as the page does
-  useEffect(() => {
-    if (search.log && !pick) write((prev) => ({ ...prev, log: undefined }))
-  }, [search.log, pick, write])
-  // Newest first, as the cluster page orders them
-  const order: LogView[] = ['rollback', 'setup', 'checks']
-  const following =
-    view === 'rollback' && rollback && rollbackStatus
-      ? {
-          log: rollbackLog,
-          status: rollbackStatus,
-          start: rollback.startedAt ?? rollback.createdAt,
-          label: 'Rollback log',
-          what: 'rollback',
-          fileName: `${cluster.name}-${node.name}-${rollback.step}-rollback-${rollback.id.slice(0, 8)}.log`,
-        }
-      : view === 'setup' && setup && setupStatus
-        ? {
-            log: setupLog,
-            status: setupStatus,
-            start: setup.startedAt ?? setup.createdAt,
-            label: 'Setup log',
-            what: 'setup',
-            fileName: `${cluster.name}-${node.name}-setup-${setup.id.slice(0, 8)}.log`,
-          }
-        : run && checksStatus
-          ? {
-              log: checksLog,
-              status: checksStatus,
-              start: run.startedAt ?? run.createdAt,
-              label: 'Node checks log',
-              what: 'checks',
-              fileName: `${cluster.name}-${node.name}-checks-${run.id.slice(0, 8)}.log`,
-            }
-          : undefined
+  const fileNames: Record<LogView, string> = {
+    checks: 'checks',
+    setup: 'setup',
+    rollback: `${rollback?.step ?? 'checks'}-rollback`,
+  }
 
   return (
     <>
       {run && checksStatus ? (
-        <RunRow
+        <NodeChecksStatus
           node={node}
           cluster={cluster}
           run={run}
@@ -467,187 +358,12 @@ function OwnChecks({
       ) : null}
       {following ? (
         <LogPanel
+          {...following.panel}
           names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
-          search={search}
-          lines={following.log.lines}
-          connection={following.log.connection}
-          status={following.status}
-          start={following.start}
-          label={following.label}
-          what={following.what}
-          fileName={following.fileName}
-          view={
-            views.length > 1
-              ? {
-                  current: view,
-                  options: order.filter((v) => views.includes(v)),
-                  onChange: (v) => {
-                    setPicked({ view: v, runs })
-                    write((prev) => ({ ...prev, log: v }))
-                  },
-                }
-              : undefined
-          }
+          fileName={`${cluster.name}-${node.name}-${fileNames[following.view]}-${following.id.slice(0, 8)}.log`}
         />
       ) : null}
     </>
-  )
-}
-
-function NotChecked({ node, cluster, onStarted }: { node: Node; cluster: Cluster; onStarted: () => void }) {
-  const { checkNode, pending, error } = useCheckNode(node, onStarted)
-  return (
-    <div className="flex flex-col items-start gap-3 border-b px-4 py-3">
-      <h2 className="flex items-center gap-1.5 text-sm font-medium">
-        <CircleDashedIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-        Not checked
-      </h2>
-      <p className="text-sm text-muted-foreground">
-        Velrod logs in to {node.name} over SSH and checks everything joining {cluster.name} needs, then compares it with{' '}
-        {cluster.name}'s other nodes, so it isn't a clone of one. The checks only read: they change nothing.
-      </p>
-      <Button type="button" onClick={checkNode} disabled={pending}>
-        {pending ? 'Starting…' : 'Check node'}
-      </Button>
-      <FormErrors title="Couldn't start the checks." errors={error ? [error] : []} />
-    </div>
-  )
-}
-
-function RunRow({
-  node,
-  cluster,
-  run,
-  status,
-  rollback,
-  rollbackStatus,
-  locked,
-  focus,
-  onStarted,
-}: {
-  node: Node
-  cluster: Cluster
-  run: PrecheckRun
-  status: RunStatus
-  // A rollback of the node's checks waiting, running or failed; one that's done removed the checks with it
-  rollback: Rollback | null
-  rollbackStatus: RunStatus | undefined
-  // Why the node isn't checked or fixed now, while a setup runs or stands
-  locked: string | undefined
-  focus: boolean
-  onStarted: () => void
-}) {
-  const { checkNode, pending, error } = useCheckNode(node, onStarted)
-  const [open, setOpen] = useState(true)
-  // Takes focus when a run starts from a button that then goes away
-  const summaryRef = useRef<HTMLElement>(null)
-  useEffect(() => {
-    if (focus) summaryRef.current?.focus()
-  }, [focus])
-
-  const totals = tally(run.nodes.flatMap((n) => n.results))
-  let icon: ReactNode
-  let title: string
-  let text: string
-  if (rollback && rollbackStatus === 'queued') {
-    icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-    title = 'Waiting for the worker'
-    text = "The rollback starts once Velrod's worker picks it up. If it doesn't, make sure velrod worker is running."
-  } else if (rollback && rollbackStatus === 'running') {
-    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
-    title = rollback.undoFixes ? `Undoing the fixes on ${node.name}` : 'Rolling the checks back'
-    text = rollback.undoFixes
-      ? 'Velrod undoes the fixes it ran, newest first, and the log shows each one. Once they are, the checks are removed, as if they never ran.'
-      : 'Velrod removes the checks, as if they never ran, and keeps the fixes it ran.'
-  } else if (rollback && rollbackStatus === 'failed') {
-    icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
-    title = "The checks aren't rolled back"
-    text = `${rollback.error ?? 'Something went wrong.'} The log says which fix couldn't be undone, and why. Fix that, then roll back again: it picks up where it stopped.`
-  } else if (status === 'queued') {
-    icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-    title = 'Waiting for the worker'
-    text = "The checks start once Velrod's worker picks them up. If they don't, make sure velrod worker is running."
-  } else if (status === 'running' && run.fixes.length > 0) {
-    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
-    title = `Running ${plural(run.fixes.length, 'fix', 'fixes')}, then checking ${node.name}`
-    text = 'Velrod runs the fixes you allowed as root, waits for the node to come back if it restarts, then checks it again. A restart takes a minute or so.'
-  } else if (status === 'running') {
-    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
-    title = `Checking ${node.name}`
-    text = `Velrod checks it, and reads ${cluster.name}'s other nodes, changing nothing, to compare it with them. A node that doesn't answer takes up to 15 seconds to give up on.`
-  } else if (status === 'failed') {
-    icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
-    title = "The checks couldn't run"
-    text = run.error ?? 'Something went wrong before the node was checked.'
-  } else if (totals.failed > 0) {
-    icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
-    title = `${node.name} needs fixing`
-    text = 'Resolve issues lists what to fix, and runs the fixes Velrod has once you allow them, then checks again.'
-  } else if (totals.warnings > 0) {
-    icon = <TriangleAlertIcon aria-hidden="true" className="size-4 text-warning" />
-    title = 'Ready, with warnings'
-    text = `Nothing keeps ${node.name} from joining ${cluster.name}, but read the warnings in Resolve issues: they say what to look at, or what setup will change.`
-  } else {
-    icon = <CircleCheckIcon aria-hidden="true" className="size-4 text-success" />
-    title = 'All checks passed'
-    // Once setup has started, the checks are what it went on
-    text = locked ? `They found nothing to keep ${node.name} from joining ${cluster.name}.` : `${node.name} is ready to join ${cluster.name}.`
-  }
-
-  const issues = status === 'done' ? issuesByNode(cluster, run) : []
-  const rollingBack = rollbackStatus === 'queued' || rollbackStatus === 'running'
-  const actions = isFinished(status) && !rollingBack && !locked
-  const rollBack = rollbackStatus === 'failed' ? 'Roll back again' : 'Roll back'
-  const buttons = actions ? (issues.length > 0 ? 3 : 2) : 0
-
-  // The buttons and any error stay outside the fold, so folding never hides them
-  return (
-    <div className="relative shrink-0 border-b">
-      <h2 className="sr-only">Node checks</h2>
-      <Fold
-        label="Node checks"
-        summary={
-          <span className="flex min-w-0 items-start gap-1.5">
-            <span className="mt-0.5 shrink-0">{icon}</span>
-            {title}
-          </span>
-        }
-        open={open}
-        onOpenChange={setOpen}
-        summaryRef={summaryRef}
-        // Room for the buttons pinned beside it, from sm up
-        summaryClassName={(['', 'sm:pr-32', 'sm:pr-64', 'sm:pr-96'] as const)[buttons] || undefined}
-      >
-        <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
-          <p>{text}</p>
-          {status === 'done' && run.startedAt && run.finishedAt ? (
-            <p>
-              {run.fixes.length > 0 ? `Ran ${plural(run.fixes.length, 'fix', 'fixes')}, then checked ` : 'Checked '}
-              <time dateTime={run.finishedAt}>{finishedFormat.format(new Date(run.finishedAt))}</time>, in{' '}
-              {duration(run.startedAt, run.finishedAt)}.
-            </p>
-          ) : null}
-          {locked ? <p>{locked}</p> : null}
-        </div>
-      </Fold>
-      {actions ? (
-        // Pinned to the summary line, so the text below it can use the full width; on phones, in a row below it
-        <div className="flex gap-2 px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">
-          <RollBackChecks cluster={cluster} node={node} label={rollBack} onStarted={onStarted} />
-          {issues.length > 0 ? (
-            <ResolveIssues latestKey={latestNodePrecheckQuery(node.id).queryKey} run={run} nodes={issues} onStarted={onStarted} />
-          ) : null}
-          <Button type="button" size="sm" variant="outline" onClick={checkNode} disabled={pending}>
-            {pending ? 'Starting…' : 'Check again'}
-          </Button>
-        </div>
-      ) : null}
-      {error ? (
-        <div className="px-4 pb-3">
-          <FormErrors title="Couldn't start the checks." errors={[error]} />
-        </div>
-      ) : null}
-    </div>
   )
 }
 

@@ -1,4 +1,4 @@
-import { useQueryClient, type QueryKey } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { CircleXIcon, RotateCcwIcon, TriangleAlertIcon } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useFixPrecheckIssues, type PrecheckFix, type PrecheckResult, type PrecheckRun } from '@/api/api.gen'
@@ -8,6 +8,7 @@ import { FormErrors } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
 import { plural } from '@/lib/clusters'
 import type { NodeIssues } from '@/lib/prechecks'
+import type { RunScope } from '@/lib/run-scope'
 
 type Step = 'pick' | 'confirm'
 
@@ -19,13 +20,13 @@ const fixKey = (nodeId: string, check: string) => `${nodeId}:${check}`
  * native modal dialog, so the browser keeps focus in it, closes it on Esc and returns focus to the button.
  */
 export function ResolveIssues({
-  latestKey,
+  scope,
   run,
   nodes,
   onStarted,
 }: {
-  // The query of the latest run, the cluster's or a node's own, which the run the fixes start becomes
-  latestKey: QueryKey
+  // What the run checked, whose latest run the one the fixes start becomes
+  scope: RunScope
   run: PrecheckRun
   nodes: NodeIssues[]
   onStarted: () => void
@@ -82,13 +83,13 @@ export function ResolveIssues({
       {
         onSuccess: (res) => {
           onStarted()
-          queryClient.setQueryData<PrecheckRun | null>(latestKey, successData(res))
+          queryClient.setQueryData<PrecheckRun | null>(scope.latestChecks, successData(res))
           dialogRef.current?.close()
         },
         onError: (err) => {
           // Another run started or finished since these results: the page catches up, and the dialog says why
           if (err instanceof ApiError && err.status === 409) {
-            void queryClient.invalidateQueries({ queryKey: latestKey })
+            void queryClient.invalidateQueries({ queryKey: scope.latestChecks })
           }
           setError(err.problem?.detail ?? err.message)
         },
@@ -97,7 +98,7 @@ export function ResolveIssues({
   }
 
   // A node's own run, as it joins a cluster that's set up, fixes and checks that node alone
-  const own = run.nodeId ? (nodes[0]?.name ?? 'the node') : undefined
+  const own = scope.node?.name
   let intro = `${plural(issues.length, 'issue', 'issues')} on ${plural(nodes.length, 'node', 'nodes')}.`
   if (fixable.length === 0) intro += ' None of them can be fixed from the server: each says what to do.'
   else if (fixable.length === issues.length)

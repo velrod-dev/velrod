@@ -4,8 +4,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useStartSetup, useStartSetupRollback, type Cluster, type Rollback, type SetupRun, type SetupStage } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { Fold } from '@/components/fold'
 import { NodeLink } from '@/components/node-links'
+import { StatusRow } from '@/components/status-row'
 import type { RunStatus } from '@/hooks/use-run-log'
 import { plural } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
@@ -187,44 +187,36 @@ export function SetupStatus({
   const rollBack = canRollBack ? (rollbackStatus === 'failed' ? 'Roll back again' : 'Roll back') : null
 
   return (
-    <div className="relative shrink-0 border-b">
-      <h2 className="sr-only">Setup</h2>
-      <Fold
-        label="Setup"
-        summary={
-          <span className="flex min-w-0 items-start gap-1.5">
-            <span className="mt-0.5 shrink-0">{icon}</span>
-            {title}
-          </span>
-        }
-        open={open}
-        onOpenChange={onOpenChange}
-        summaryRef={summaryRef}
-        // Room for the buttons pinned beside it, from sm up
-        summaryClassName={action && rollBack ? 'sm:pr-72' : action || rollBack ? 'sm:pr-40' : undefined}
-      >
-        <div className="flex flex-col gap-3 text-sm">
-          <div className="flex flex-col gap-0.5 text-muted-foreground">
-            <p>{text}</p>
-            {finished ? (
-              <p>
-                {status === 'done' ? 'Set up ' : 'Stopped '}
-                <time dateTime={run.finishedAt}>{finishedFormat.format(new Date(run.finishedAt!))}</time>, in{' '}
-                {duration(run.startedAt!, run.finishedAt!)}.
-              </p>
-            ) : null}
-          </div>
-          {run ? <StageTable run={run} nodes={cluster.nodes} undoing={!!rollback} linkNodes /> : null}
+    <StatusRow
+      label="Setup"
+      icon={icon}
+      title={title}
+      open={open}
+      onOpenChange={onOpenChange}
+      summaryRef={summaryRef}
+      actions={
+        action || rollBack ? (
+          <>
+            {rollBack ? <RollBackSetup cluster={cluster} label={rollBack} onStarted={onStarted} /> : null}
+            {action ? <StartSetup cluster={cluster} label={action} primary={!run} onStarted={onStarted} /> : null}
+          </>
+        ) : undefined
+      }
+    >
+      <div className="flex flex-col gap-3 text-sm">
+        <div className="flex flex-col gap-0.5 text-muted-foreground">
+          <p>{text}</p>
+          {finished ? (
+            <p>
+              {status === 'done' ? 'Set up ' : 'Stopped '}
+              <time dateTime={run.finishedAt}>{finishedFormat.format(new Date(run.finishedAt!))}</time>, in{' '}
+              {duration(run.startedAt!, run.finishedAt!)}.
+            </p>
+          ) : null}
         </div>
-      </Fold>
-      {action || rollBack ? (
-        // Pinned to the summary line, so the text below it can use the full width; on phones, in a row below it
-        <div className="flex gap-2 px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">
-          {rollBack ? <RollBackSetup cluster={cluster} label={rollBack} onStarted={onStarted} /> : null}
-          {action ? <StartSetup cluster={cluster} label={action} primary={!run} onStarted={onStarted} /> : null}
-        </div>
-      ) : null}
-    </div>
+        {run ? <StageTable run={run} nodes={cluster.nodes} undoing={!!rollback} linkNodes /> : null}
+      </div>
+    </StatusRow>
   )
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -53,7 +54,7 @@ func (s *stageChanges) installKubernetes(ctx context.Context, want string) error
 		}
 	}
 
-	if err := s.change(ctx, aptGet+" update", ""); err != nil {
+	if err := s.change(ctx, apt.Get+" update", ""); err != nil {
 		return err
 	}
 	release := want
@@ -178,7 +179,7 @@ func (s *stageChanges) hold(ctx context.Context, names ...string) error {
 	if len(hold) == 0 {
 		return nil
 	}
-	if err := s.change(ctx, "apt-mark hold "+strings.Join(hold, " "), ""); err != nil {
+	if err := s.change(ctx, apt.WaitForLock("apt-mark hold "+strings.Join(hold, " ")), ""); err != nil {
 		return err
 	}
 	for _, name := range hold {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -30,9 +31,6 @@ const (
 
 	// curl gives up after 30 s without an answer or a minute below 1 kB/s, and tries again three times (curl.se/docs/manpage.html, checked 2026-12-05)
 	curl = "curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60"
-
-	// apt-get without questions: it keeps config files changed on the server, and waits for another apt to finish
-	aptGet = "DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
 )
 
 // What containerd makes as it first starts: its root, its state and its opt plugin's directory, as its default config
@@ -101,7 +99,7 @@ func (s *stageChanges) apt(ctx context.Context, args string) error {
 	if err != nil {
 		return err
 	}
-	ran := s.change(ctx, aptGet+" "+args, "")
+	ran := s.change(ctx, apt.Get+" "+args, "")
 	// What it changed counts even when it failed part way
 	after, err := s.packages(ctx)
 	if err != nil {
@@ -226,7 +224,7 @@ func (s *stageChanges) ensure(ctx context.Context, names ...string) error {
 		return nil
 	}
 	s.log(runlog.Info, fmt.Sprintf("Installing %s, which adding the repository needs.", joinAnd(missing)))
-	if err := s.change(ctx, aptGet+" update", ""); err != nil {
+	if err := s.change(ctx, apt.Get+" update", ""); err != nil {
 		return err
 	}
 	return s.apt(ctx, "install "+strings.Join(missing, " "))
@@ -616,7 +614,7 @@ func (s *stageChanges) installCRIO(ctx context.Context, kubernetesVersion string
 		}
 	}
 	s.log(runlog.Info, fmt.Sprintf("Installing CRI-O %s, which uses the systemd cgroup driver as it comes.", kubernetesVersion))
-	if err := s.change(ctx, aptGet+" update", ""); err != nil {
+	if err := s.change(ctx, apt.Get+" update", ""); err != nil {
 		return err
 	}
 	if err := s.apt(ctx, "install cri-o"); err != nil {

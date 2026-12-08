@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 )
@@ -155,7 +156,7 @@ func (n node) checkPackages() Result {
 		// Without a terminal, dpkg can't ask about changed config files, so it keeps the server's own
 		return result(id, title, Failed, "A package installation on this server was interrupted. Finish it with dpkg --configure -a, then check again.").
 			withFix("Finishes the interrupted installation, keeping any config files changed on the server.", false,
-				"DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold").
+				apt.WaitForLock("DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold")).
 			irreversible("An installation, once finished, can't be interrupted again.")
 	}
 	return result(id, title, Passed, "Ready to install packages.")
@@ -494,8 +495,8 @@ func (n node) checkExistingKubernetes() Result {
 			message = fmt.Sprintf("%s are held, so apt won't let setup bring them to the latest %s release.", names, want)
 		}
 		return result(id, title, Failed, "%s", message).
-			withFix(fmt.Sprintf("Releases the hold on %s, which setup puts back once it's installed them.", names), false, "apt-mark unhold "+strings.Join(held, " ")).
-			undoneBy(false, "apt-mark hold "+strings.Join(held, " "))
+			withFix(fmt.Sprintf("Releases the hold on %s, which setup puts back once it's installed them.", names), false, apt.WaitForLock("apt-mark unhold "+strings.Join(held, " "))).
+			undoneBy(false, apt.WaitForLock("apt-mark hold "+strings.Join(held, " ")))
 	}
 	if found != "" {
 		return result(id, title, Passed, "%s is installed already, and no cluster is set up.", found)
@@ -780,8 +781,8 @@ func (n node) checkClock() Result {
 		return r
 	case n.f.canNTP == "no":
 		return r.withFix("Installs systemd-timesyncd and turns time sync on.", false,
-			"apt-get update", "DEBIAN_FRONTEND=noninteractive apt-get install -y systemd-timesyncd", "timedatectl set-ntp true").
-			undoneBy(false, "timedatectl set-ntp false", "DEBIAN_FRONTEND=noninteractive apt-get purge -y systemd-timesyncd")
+			apt.Get+" update", apt.Get+" install systemd-timesyncd", "timedatectl set-ntp true").
+			undoneBy(false, "timedatectl set-ntp false", apt.Get+" purge systemd-timesyncd")
 	}
 	return r.withFix("Turns time sync on.", false, "timedatectl set-ntp true").undoneBy(false, "timedatectl set-ntp false")
 }

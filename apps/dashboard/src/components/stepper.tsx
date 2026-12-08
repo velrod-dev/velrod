@@ -103,7 +103,7 @@ export function Step({
   next?: string
   // Where Cancel on the first step leads
   cancelTo: LinkProps['to']
-  // The last step's submit button, in place of Next
+  // The last step's submit button, in place of Next, or null for a step with no way on, like a cluster Velrod can't connect
   submit?: ReactNode
   children: ReactNode
 }) {
@@ -133,7 +133,7 @@ export function Step({
               Cancel
             </Link>
           )}
-          {submit ?? <Button type="submit">Next: {next}</Button>}
+          {submit === undefined ? <Button type="submit">Next: {next}</Button> : submit}
         </div>
       </FieldGroup>
     </form>

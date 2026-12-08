@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
@@ -77,10 +79,12 @@ type fakeNode struct {
 	dns     []string
 	dnsTo   []string
 	dnsLate bool
-	// clusterNodes is how many nodes a control plane's API server lists, 1 unless a test says, and k8sNodes the names of
-	// those a test looks up one by one
+	// clusterNodes is how many nodes a control plane's API server lists, 1 unless a test says, and k8sNodes the Nodes a
+	// test looks up one by one, by name, each with the fake server that runs it
 	clusterNodes int
-	k8sNodes     []string
+	k8sNodes     map[string]*fakeNode
+	// machineID and systemUUID tell this server from others, as its kubelet reports them
+	machineID, systemUUID string
 }
 
 // The join command a fake control plane prints for a token it creates
@@ -106,6 +110,14 @@ const crioArmoredKey = "-----BEGIN PGP PUBLIC KEY BLOCK-----\ncri-o\n-----END PG
 const kubernetesArmoredKey = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nkubernetes\n-----END PGP PUBLIC KEY BLOCK-----\n"
 const fakeContainerdUnit = "[Service]\nExecStart=/usr/local/bin/containerd\n"
 
+// nodeNames are the names of the Nodes the control plane has, for messages
+func (m *fakeNode) nodeNames() []string { return slices.Sorted(maps.Keys(m.k8sNodes)) }
+
+// nodeInfo is what the server's kubelet reports in its Node's status about which server it is
+func (m *fakeNode) nodeInfo() string {
+	return fmt.Sprintf(`{"machineID":%q,"systemUUID":%q,"kubeletVersion":"v1.37.3"}`, m.machineID, m.systemUUID)
+}
+
 func newFakeNode() *fakeNode {
 	m := &fakeNode{
 		installed: map[string]string{"ca-certificates": "20250419", "curl": "8.14.1-2", "runc": "1.1.15+ds1-2"},
@@ -127,6 +139,9 @@ func newFakeNode() *fakeNode {
 		},
 		files: map[string]string{"/etc/apt/sources.list.d/debian.sources": "URIs: http://deb.debian.org/debian\n"},
 		dns:   []string{"coredns-a@cp-1", "coredns-b@cp-1"},
+		// Each server its own
+		machineID:  strings.ReplaceAll(uuid.NewString(), "-", ""),
+		systemUUID: uuid.NewString(),
 		urls: map[string]string{
 			"https://download.opensuse.org/repositories/isv:/cri-o:/stable:/v1.37/deb/Release.key": crioArmoredKey,
 			"https://pkgs.k8s.io/core:/stable:/v1.37/deb/Release.key":                              kubernetesArmoredKey,
@@ -427,13 +442,13 @@ func (m *fakeNode) read(c string) remote.Output {
 			return remote.Output{ExitCode: 127}
 		}
 		return ok(strings.Join(m.images, "\n") + "\n")
-	case strings.HasPrefix(c, kubectl+" get node ") && strings.HasSuffix(c, " -o name --ignore-not-found 2>&1"):
-		name := unquote(strings.TrimSuffix(strings.TrimPrefix(c, kubectl+" get node "), " -o name --ignore-not-found 2>&1"))
+	case strings.HasPrefix(c, kubectl+" get node ") && strings.HasSuffix(c, " -o json --ignore-not-found 2>&1"):
+		name := unquote(strings.TrimSuffix(strings.TrimPrefix(c, kubectl+" get node "), " -o json --ignore-not-found 2>&1"))
 		if _, up := m.files[adminConf]; !up {
 			return failed
 		}
-		if slices.Contains(m.k8sNodes, name) {
-			return ok("node/" + name + "\n")
+		if server, there := m.k8sNodes[name]; there {
+			return ok(fmt.Sprintf(`{"kind":"Node","metadata":{"name":%q},"status":{"nodeInfo":%s}}`, name, server.nodeInfo()) + "\n")
 		}
 		return ok("")
 	case strings.HasPrefix(c, kubectl+" get --raw "):
@@ -512,7 +527,9 @@ func (m *fakeNode) read(c string) remote.Output {
 			return ok(`{"spec":{"taints":[{"key":"node.cilium.io/agent-not-ready","effect":"NoSchedule"},{"key":"example.com/prefer","effect":"PreferNoSchedule"}]},` +
 				`"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
 		}
-		return ok(`{"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
+		return ok(`{"status":{"conditions":[{"type":"Ready","status":"True"}],"nodeInfo":` + m.nodeInfo() + `}}`)
+	case c == "cat /etc/machine-id && { cat /sys/class/dmi/id/product_uuid 2>/dev/null || true; }":
+		return ok(m.machineID + "\n" + m.systemUUID + "\n")
 	case c == "ip -4 rule", c == "ip -6 rule":
 		return ok(strings.Join(m.ipRules[strings.Fields(c)[1]], "\n") + "\n")
 	case helmRe.MatchString(c):
@@ -824,8 +841,7 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 	case strings.HasPrefix(c, kubectl+" drain "):
 		// Its Pods leave it; the Node stays, cordoned
 	case strings.HasPrefix(c, kubectl+" delete node ") && strings.HasSuffix(c, " --ignore-not-found"):
-		name := unquote(strings.TrimSuffix(strings.TrimPrefix(c, kubectl+" delete node "), " --ignore-not-found"))
-		m.k8sNodes = slices.DeleteFunc(m.k8sNodes, func(n string) bool { return n == name })
+		delete(m.k8sNodes, unquote(strings.TrimSuffix(strings.TrimPrefix(c, kubectl+" delete node "), " --ignore-not-found")))
 	case c == kubectl+" delete --ignore-not-found --wait=false -f -":
 		if stdin == m.applied {
 			m.applied = ""

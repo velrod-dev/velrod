@@ -111,6 +111,10 @@ type Change struct {
 	// Value is the version a package change installed, and Previous the version before, or a service's state before
 	Value    string `json:"value,omitempty"`
 	Previous string `json:"previous,omitempty"`
+	// MachineID and SystemUUID are the server behind the Node a join made, as its kubelet reported it once Ready, which
+	// tells that Node from another server's that takes the node's name
+	MachineID  string `json:"machineId,omitempty"`
+	SystemUUID string `json:"systemUuid,omitempty"`
 }
 
 // ChangeKind says what a Change did.

@@ -15,6 +15,7 @@ import {
 } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
+import { ClusterNameField, clusterNameLabel } from '@/components/cluster-name-field'
 import { FormErrors, TextField } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
 import { NodeFields } from '@/components/node-fields'
@@ -77,7 +78,7 @@ const setValue = (id: string, value: string) => {
 
 // Each message from the API continues its field's name
 const labels: Record<string, string> = {
-  name: 'Cluster name',
+  name: clusterNameLabel,
   kubernetesVersion: 'Kubernetes version',
   containerRuntime: 'Container runtime',
   cni: 'Pod network add-on',
@@ -262,18 +263,10 @@ function NewClusterPage() {
       <Step {...stepProps(0)}>
         {/* Read once, before anything is filled in */}
         <KubeadmNotice />
-        <TextField
-          id="cluster-name"
-          name="name"
-          label={labels.name}
+        <ClusterNameField
           hint="Letters, digits, hyphens, underscores and dots, like Production or prod-eu."
-          constraintMessage="Use 1 to 63 letters, digits, hyphens, underscores or dots, starting and ending with a letter or digit."
           serverError={serverErrors.errors.name}
           onEdit={serverErrors.clear}
-          maxLength={63}
-          pattern="[A-Za-z0-9]([A-Za-z0-9._\-]*[A-Za-z0-9])?"
-          enterKeyHint="next"
-          {...identifierInput}
         />
         <ChoiceGroup
           id="cluster-kubernetesVersion"

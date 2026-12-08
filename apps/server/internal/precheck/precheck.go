@@ -202,7 +202,7 @@ func peerOf(ctx context.Context, signer ssh.Signer, n nodes.Node, known ssh.Publ
 	if n.Role == nodes.RoleControlPlane {
 		log(n.ID, LevelInfo, fmt.Sprintf("Reading the API server's address and the cluster's nodes from %s.", n.Name))
 		if view, err := readCluster(ctx, client, root); err != nil {
-			p.unread = endSentence(err.Error())
+			p.unread = prose.EndSentence(err.Error())
 			log(n.ID, LevelWarning, fmt.Sprintf("Couldn't read the cluster from %s: %s", n.Name, p.unread))
 		} else {
 			p.cluster = &view
@@ -211,7 +211,7 @@ func peerOf(ctx context.Context, signer ssh.Signer, n nodes.Node, known ssh.Publ
 	// Without the hosts setup downloads from, the script skips reaching them, which only the new node needs
 	f, err := probe(ctx, client, root, nil)
 	if err != nil {
-		log(n.ID, LevelWarning, fmt.Sprintf("Couldn't read %s to compare the new node with it: %s", n.Name, sentence(err)))
+		log(n.ID, LevelWarning, fmt.Sprintf("Couldn't read %s to compare the new node with it: %s", n.Name, prose.Sentence(err)))
 		return p
 	}
 	p.facts, p.hostKey = &f, client.HostKey
@@ -235,23 +235,6 @@ func probe(ctx context.Context, client runner, root bool, hosts []string) (facts
 		return facts{}, err
 	}
 	return parseFacts(out.Stdout), nil
-}
-
-// sentence makes an error read as a sentence: capitalized, ending in a full stop.
-func sentence(err error) string {
-	s := err.Error()
-	if s == "" {
-		return s
-	}
-	return endSentence(strings.ToUpper(s[:1]) + s[1:])
-}
-
-// endSentence ends s with a full stop, unless it ends a sentence already.
-func endSentence(s string) string {
-	if s == "" || strings.ContainsAny(s[len(s)-1:], ".?!") {
-		return s
-	}
-	return s + "."
 }
 
 // authorizedKey is key as its type and base64, the way an authorized_keys line or a .pub file starts.

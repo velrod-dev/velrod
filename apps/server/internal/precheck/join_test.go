@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
 
@@ -197,8 +198,8 @@ func TestUnreadCluster(t *testing.T) {
 
 func TestEndSentence(t *testing.T) {
 	for in, want := range map[string]string{"": "", "done": "done.", "done.": "done.", "right port?": "right port?"} {
-		if got := endSentence(in); got != want {
-			t.Errorf("endSentence(%q) = %q, want %q", in, got, want)
+		if got := prose.EndSentence(in); got != want {
+			t.Errorf("prose.EndSentence(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

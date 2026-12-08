@@ -337,7 +337,7 @@ func (w *RollbackWorker) rollBackNode(ctx context.Context, n nodes.Node, signer 
 	nodeLog(runlog.Info, fmt.Sprintf("Connecting to %s on port %d as %s.", target.Address, target.Port, target.User))
 	conn, err := connect(ctx, w.dial, target, signer, known, nodeLog)
 	if err != nil {
-		nodeLog(runlog.Error, sentence(err))
+		nodeLog(runlog.Error, prose.Sentence(err))
 		return false, nil
 	}
 	defer conn.close()
@@ -347,7 +347,7 @@ func (w *RollbackWorker) rollBackNode(ctx context.Context, n nodes.Node, signer 
 	for len(changes) > 0 {
 		batch := nextBatch(changes)
 		if err := u.undo(ctx, batch); err != nil {
-			nodeLog(runlog.Error, sentence(err))
+			nodeLog(runlog.Error, prose.Sentence(err))
 			return false, nil
 		}
 		for _, r := range batch {

@@ -1,4 +1,4 @@
-// Package prose writes the bits of English that Velrod's messages share: lists and counts.
+// Package prose writes the bits of English that Velrod's messages share: lists, counts and sentences.
 package prose
 
 import (
@@ -23,4 +23,21 @@ func Plural(n int, one, many string) string {
 		return fmt.Sprintf("%d %s", n, one)
 	}
 	return fmt.Sprintf("%d %s", n, many)
+}
+
+// Sentence makes err read as a sentence: capitalized, and ending as one.
+func Sentence(err error) string {
+	s := err.Error()
+	if s == "" {
+		return s
+	}
+	return EndSentence(strings.ToUpper(s[:1]) + s[1:])
+}
+
+// EndSentence ends s with a full stop, unless it ends a sentence already, as kubectl's can with a question mark.
+func EndSentence(s string) string {
+	if s == "" || strings.ContainsAny(s[len(s)-1:], ".?!") {
+		return s
+	}
+	return s + "."
 }

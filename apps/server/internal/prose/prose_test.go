@@ -1,6 +1,9 @@
 package prose
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestJoinAnd(t *testing.T) {
 	for _, tc := range []struct {
@@ -14,6 +17,20 @@ func TestJoinAnd(t *testing.T) {
 	} {
 		if got := JoinAnd(tc.items); got != tc.want {
 			t.Errorf("JoinAnd(%q) = %q, want %q", tc.items, got, tc.want)
+		}
+	}
+}
+
+func TestSentence(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                       "",
+		"the node refused":       "The node refused.",
+		"it's done.":             "It's done.",
+		"did you specify it?":    "Did you specify it?",
+		"Velrod couldn't log in": "Velrod couldn't log in.",
+	} {
+		if got := Sentence(errors.New(in)); got != want {
+			t.Errorf("Sentence(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

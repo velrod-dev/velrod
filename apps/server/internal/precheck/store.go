@@ -78,7 +78,8 @@ var (
 	ErrNodeNotFound = scope.ErrNodeNotFound
 	// ErrNotSetUp means the node's cluster isn't set up, so the cluster's own checks cover the node.
 	ErrNotSetUp = errors.New("the node's cluster isn't set up")
-	// ErrNodeSetUp means the node is part of a setup already, whose changes the checks would take for problems.
+	// ErrNodeSetUp means the node is part of a setup already, or was in its cluster when Velrod connected it, set up by
+	// someone else: the checks would take what's set up for problems.
 	ErrNodeSetUp = errors.New("the node is set up")
 	// ErrNoRun means the cluster's nodes haven't been checked yet.
 	ErrNoRun = errors.New("the cluster's nodes haven't been checked yet")
@@ -119,9 +120,9 @@ func scanRun(row pgx.CollectableRow) (Run, error) {
 	return r, err
 }
 
-// Start queues a run of the checks on the cluster's nodes. It returns ErrSetUp once the cluster has a setup,
-// ErrClusterNotFound for an unknown cluster, and scope.ErrChecking, ErrSettingUp or ErrRollingBack while anything of
-// the cluster's waits or runs.
+// Start queues a run of the checks on the cluster's nodes. It returns ErrSetUp once the cluster has a setup, or for one
+// Velrod connected, ErrClusterNotFound for an unknown cluster, and scope.ErrChecking, ErrSettingUp or ErrRollingBack
+// while anything of the cluster's waits or runs.
 func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -161,9 +162,10 @@ func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, sc scope.Scope, busy s
 	if err := (scope.Busy{SettingUp: busy.SettingUp, RollingBack: busy.RollingBack}).Err(); err != nil {
 		return Run{}, err
 	}
-	// A cluster is checked until it's set up; a node joining it on its own, from then until its own setup
+	// A cluster is checked until it's set up; a node joining it on its own, from then until its own setup. What Velrod
+	// connected was set up by someone else, and is never checked
 	var setUp, clusterSetUp bool
-	if err := tx.QueryRow(ctx, `SELECT `+scope.SetUp+`, `+nodes.ClusterSetUp("$1"), sc.Args()...).Scan(&setUp, &clusterSetUp); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT `+scope.SetUp+` OR `+scope.Connected+`, `+nodes.ClusterSetUp("$1"), sc.Args()...).Scan(&setUp, &clusterSetUp); err != nil {
 		return Run{}, err
 	}
 	switch {

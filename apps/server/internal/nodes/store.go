@@ -29,12 +29,13 @@ var (
 	ErrNotFound = errors.New("the node doesn't exist")
 )
 
-// ClusterSetUp is SQL that's true once the cluster whose ID is the column given has its own setup done, and no rollback
-// of its whole setup came after. Workers added then join it on their own.
+// ClusterSetUp is SQL that's true once the cluster whose ID is the column given is set up: connected, as Velrod found
+// it set up, or with its own setup done and no rollback of its whole setup after. Workers added then join it on their own.
 func ClusterSetUp(id string) string {
-	return `EXISTS (SELECT 1 FROM setup_runs r WHERE r.cluster_id = ` + id + ` AND r.node_id IS NULL AND r.status = 'done'
-		AND NOT EXISTS (SELECT 1 FROM rollbacks b WHERE b.cluster_id = ` + id + ` AND b.node_id IS NULL AND b.step = 'setup'
-			AND b.created_at > r.created_at))`
+	return `(EXISTS (SELECT 1 FROM nodes cn WHERE cn.cluster_id = ` + id + ` AND cn.connected)
+		OR EXISTS (SELECT 1 FROM setup_runs r WHERE r.cluster_id = ` + id + ` AND r.node_id IS NULL AND r.status = 'done'
+			AND NOT EXISTS (SELECT 1 FROM rollbacks b WHERE b.cluster_id = ` + id + ` AND b.node_id IS NULL AND b.step = 'setup'
+				AND b.created_at > r.created_at)))`
 }
 
 // Querier runs queries. A pool and a transaction both satisfy it, so nodes can be stored in the
@@ -56,13 +57,13 @@ func NewStore(pool *pgxpool.Pool) *Store {
 
 // The nodes table joined with clusters (as c), for each node's cluster name, and with progressJoins, for its status
 const nodeColumns = `n.id, n.cluster_id, c.name, n.role, n.name, n.address, n.ssh_port, n.ssh_user, n.internal_ip, n.created_at,
-	EXISTS (SELECT 1 FROM rollbacks r WHERE r.node_id = n.id AND r.then_delete AND r.status IN ('queued', 'running')), ` + progressColumns
+	EXISTS (SELECT 1 FROM rollbacks r WHERE r.node_id = n.id AND r.then_delete AND r.status IN ('queued', 'running')), n.connected, ` + progressColumns
 
 func scanNode(row pgx.CollectableRow) (Node, error) {
 	var n Node
 	var p progress
 	err := row.Scan(&n.ID, &n.ClusterID, &n.ClusterName, &n.Role, &n.Name, &n.Address, &n.SSHPort, &n.SSHUser, &n.InternalIP, &n.CreatedAt, &n.Removing,
-		&p.rollback, &p.rollbackStep, &p.rollbackAfterSetup, &p.rollbackAfterCheck,
+		&p.connected, &p.rollback, &p.rollbackStep, &p.rollbackAfterSetup, &p.rollbackAfterCheck,
 		&p.setup, &p.stages, &p.stagesDone, &p.stagesFailed, &p.check, &p.results, &p.resultsFailed)
 	n.Status = p.status()
 	return n, err

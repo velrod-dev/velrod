@@ -122,6 +122,35 @@ func TestStartNodeChecksAWorkerJoiningASetUpCluster(t *testing.T) {
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestConnectedClusterChecksOnlyTheWorkersAddedToIt(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	c := createCluster(t, pool, "prod")
+	if _, err := pool.Exec(ctx, `UPDATE nodes SET connected = true WHERE cluster_id = $1`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Set up by someone else, the checks would take what runs there for problems
+	if _, err := store.Start(ctx, c.ID); !errors.Is(err, ErrSetUp) {
+		t.Errorf("the whole cluster: err = %v, want ErrSetUp", err)
+	}
+	for _, n := range c.Nodes {
+		if _, err := store.StartNode(ctx, n.ID); !errors.Is(err, ErrNodeSetUp) {
+			t.Errorf("%s, which it came with: err = %v, want ErrNodeSetUp", n.Name, err)
+		}
+	}
+	w2 := joining(t, pool, c, "w2")
+	if run, err := store.StartNode(ctx, w2); err != nil || run.NodeID == nil || *run.NodeID != w2 {
+		t.Errorf("a worker added to it: StartNode = %+v, %v; want a run of w2", run, err)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestNodeFixesCheckTheirNodeAgain(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	ctx := t.Context()

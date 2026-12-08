@@ -21,7 +21,8 @@ import (
 var (
 	// ErrClusterNotFound means the cluster doesn't exist.
 	ErrClusterNotFound = scope.ErrClusterNotFound
-	// ErrSetUp means a setup of the cluster is done; setting it up again would reset its control plane.
+	// ErrSetUp means a setup of the cluster is done, or Velrod connected it set up; setting it up again would reset its
+	// control plane.
 	ErrSetUp = errors.New("the cluster is set up already")
 	// ErrNotChecked means the nodes haven't all been checked: never, or not since a node was added.
 	ErrNotChecked = errors.New("the cluster's nodes haven't all been checked")
@@ -35,7 +36,8 @@ var (
 	ErrNodeNotFound = scope.ErrNodeNotFound
 	// ErrClusterNotSetUp means the node's cluster isn't set up, so the cluster's own setup covers the node.
 	ErrClusterNotSetUp = errors.New("the node's cluster isn't set up")
-	// ErrNodeSetUp means the node is set up already, on its own or with its cluster.
+	// ErrNodeSetUp means the node is set up already, on its own or with its cluster, or by someone else, as it was in its
+	// cluster when Velrod connected it.
 	ErrNodeSetUp = errors.New("the node is set up already")
 	// errRunGone means the run was deleted, with its cluster, before the worker got to it
 	errRunGone = errors.New("the run no longer exists")
@@ -74,8 +76,9 @@ func deref(t *time.Time) time.Time {
 
 // Start queues a setup of the cluster's nodes; after one that failed, it carries on from where that stopped. Setup
 // needs a clean check first: it returns ErrNotChecked unless the latest check finished and covered every node,
-// ErrChecksFailed if it found a failure, ErrSetUp once a setup is done, ErrClusterNotFound for an unknown cluster, and
-// scope.ErrChecking, ErrSettingUp or ErrRollingBack while anything of the cluster's waits or runs.
+// ErrChecksFailed if it found a failure, ErrSetUp once a setup is done or for a cluster Velrod connected,
+// ErrClusterNotFound for an unknown cluster, and scope.ErrChecking, ErrSettingUp or ErrRollingBack while anything of
+// the cluster's waits or runs.
 func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -84,7 +87,7 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	// A no-op once committed
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	_, busy, err := scope.LockCluster(ctx, tx, clusterID)
+	sc, busy, err := scope.LockCluster(ctx, tx, clusterID)
 	if err != nil {
 		return Run{}, err
 	}
@@ -96,12 +99,12 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 			SELECT id, status FROM precheck_runs WHERE cluster_id = $1 AND node_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 1
 		)
 		SELECT
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = $1 AND node_id IS NULL AND status = 'done'),
+			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = $1 AND node_id IS NULL AND status = 'done') OR `+scope.Connected+`,
 			EXISTS (SELECT 1 FROM latest WHERE status = 'done') AND NOT EXISTS (
 				SELECT 1 FROM nodes n WHERE n.cluster_id = $1
 					AND NOT EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.node_id = n.id)),
 			EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = (SELECT id FROM latest) AND r.status = 'failed')`,
-		clusterID).Scan(&setUp, &checked, &failed)
+		sc.Args()...).Scan(&setUp, &checked, &failed)
 	switch {
 	case err != nil:
 		return Run{}, err
@@ -179,7 +182,8 @@ func (s *Store) StartNode(ctx context.Context, nodeID uuid.UUID) (Run, error) {
 			SELECT id, status, created_at FROM precheck_runs WHERE node_id = $2 ORDER BY created_at DESC, id DESC LIMIT 1
 		)
 		SELECT `+nodes.ClusterSetUp("$1")+`,
-			EXISTS (SELECT 1 FROM setup_stages st JOIN setup_runs r ON r.id = st.run_id WHERE st.node_id = $2 AND (r.node_id IS NULL OR r.status = 'done')),
+			EXISTS (SELECT 1 FROM setup_stages st JOIN setup_runs r ON r.id = st.run_id WHERE st.node_id = $2 AND (r.node_id IS NULL OR r.status = 'done'))
+				OR `+scope.Connected+`,
 			EXISTS (SELECT 1 FROM latest WHERE status = 'done'
 				AND EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = latest.id AND r.node_id = $2)
 				AND NOT EXISTS (SELECT 1 FROM rollbacks b WHERE b.node_id = $2 AND b.step = 'checks' AND b.created_at > latest.created_at)),

@@ -332,6 +332,35 @@ func TestStoreSeesASetupStartedWhileItWaits(t *testing.T) {
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStoreTakesAConnectedClusterAsSetUp(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	ctx := t.Context()
+	prod := newCluster(t, pool, "prod")
+	if _, err := pool.Exec(ctx, `UPDATE nodes SET connected = true WHERE cluster_id = $1`, prod); err != nil {
+		t.Fatal(err)
+	}
+
+	// The nodes it came with are set up; a worker added joins it on its own, once checked
+	if _, err := store.AddWorker(ctx, New{ClusterID: prod, Name: "w1", Address: "w1.example.com", SSHPort: 22, SSHUser: "root"}); err != nil {
+		t.Fatalf("adding a worker: %v", err)
+	}
+	got, err := store.InCluster(ctx, prod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]Status{"cp": StatusSetUp, "w1": StatusNotChecked}
+	if len(got) != len(want) {
+		t.Fatalf("got %d nodes, want %d", len(got), len(want))
+	}
+	for _, n := range got {
+		if n.Status != want[n.Name] {
+			t.Errorf("%s is %s, want %s", n.Name, n.Status, want[n.Name])
+		}
+	}
+}
+
 func TestStoreReadsEachNodesStatus(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	store := NewStore(pool)

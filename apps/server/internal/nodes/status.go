@@ -18,6 +18,8 @@ const (
 
 // progress is how far a node got in its cluster's latest rollback, setup and check; a status is empty without one.
 type progress struct {
+	// connected is whether the node was set up by someone else, and in its cluster when Velrod connected it
+	connected              bool
 	rollback, rollbackStep string
 	// Whether the latest rollback came after the latest setup, or check, so it's what the node was left by
 	rollbackAfterSetup, rollbackAfterCheck bool
@@ -42,6 +44,9 @@ func (p progress) status() Status {
 			return StatusSetupFailed
 		}
 		return StatusSettingUp
+	case p.connected:
+		// Velrod neither checks nor sets up a node it found set up
+		return StatusSetUp
 	case p.check == "":
 		return StatusNotChecked
 	case p.rollback == "failed" && p.rollbackStep == "checks" && p.rollbackAfterCheck:

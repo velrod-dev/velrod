@@ -10,18 +10,35 @@ import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 
 type How = 'roll-back' | 'forget'
 
-const choices: Choice<How>[] = [
-  {
-    value: 'roll-back',
-    label: 'Roll back, then delete',
-    description: 'Velrod undoes every change it made to the nodes while setting up the cluster, and puts them back as they were.',
-  },
-  {
-    value: 'forget',
-    label: 'Delete from Velrod only',
-    description: 'The cluster keeps running on your nodes, and Velrod deletes it from its records.',
-  },
-]
+const forget: Choice<How> = {
+  value: 'forget',
+  label: 'Delete from Velrod only',
+  description: 'The cluster keeps running on your nodes, and Velrod deletes it from its records.',
+}
+
+// A cluster Velrod created goes back to its nodes as they were; one it connected keeps the nodes it came with
+const choices = (cluster: Cluster): Choice<How>[] =>
+  cluster.connected
+    ? [
+        {
+          value: 'roll-back',
+          label: "Remove Velrod's workers, then delete",
+          description:
+            'Velrod removes the workers it added and set up, undoing what it changed on them. The nodes the cluster came with stay as they are, and it keeps running on them.',
+        },
+        {
+          ...forget,
+          description: 'The cluster keeps running on all its nodes, the workers Velrod added included, and Velrod deletes it from its records.',
+        },
+      ]
+    : [
+        {
+          value: 'roll-back',
+          label: 'Roll back, then delete',
+          description: 'Velrod undoes every change it made to the nodes while setting up the cluster, and puts them back as they were.',
+        },
+        forget,
+      ]
 
 // What a list does once a cluster is deleted, or its deletion starts
 export type DeletionHandlers = { onDeleted: (cluster: Cluster) => void; onDeleting: (cluster: Cluster) => void }
@@ -95,7 +112,11 @@ function DeleteCluster({
     <ConfirmDialog
       ref={ref}
       title={`Delete ${cluster.name}?`}
-      intro="Choose whether Velrod puts the nodes back as they were before it deletes the cluster."
+      intro={
+        cluster.connected
+          ? 'Choose whether Velrod removes the workers it added before it deletes the cluster.'
+          : 'Choose whether Velrod puts the nodes back as they were before it deletes the cluster.'
+      }
       confirm={`Delete ${cluster.name}`}
       destructive
       pending={remove.isPending}
@@ -122,9 +143,13 @@ function DeleteCluster({
           id={id}
           name="how"
           legend="How to delete it"
-          choices={choices}
+          choices={choices(cluster)}
           required
-          constraintMessage="Choose whether to roll the nodes back first."
+          constraintMessage={
+            cluster.connected
+              ? "Choose whether to remove Velrod's workers first."
+              : 'Choose whether to roll the nodes back first.'
+          }
         />
         {/* Announces errors that appear when the person leaves the choice */}
         <div ref={announcerRef} aria-live="polite" className="sr-only" />

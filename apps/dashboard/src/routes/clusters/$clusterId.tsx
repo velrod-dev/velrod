@@ -1,5 +1,5 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { createFileRoute, notFound, useNavigate } from '@tanstack/react-router'
+import { Link, createFileRoute, notFound, useNavigate } from '@tanstack/react-router'
 import { CircleCheckIcon, CircleXIcon, ClockIcon, LoaderCircleIcon, TriangleAlertIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -22,7 +22,7 @@ import { ResolveIssues } from '@/components/resolve-issues'
 import { RollBackChecks } from '@/components/rollback-checks'
 import { SetupStatus } from '@/components/setup-status'
 import { StatusRow } from '@/components/status-row'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
 import { useRunViews } from '@/hooks/use-run-views'
 import { clusterSummary, cniLabels, plural, runtimeLabels } from '@/lib/clusters'
@@ -76,7 +76,9 @@ function ClusterPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <Settings cluster={cluster} />
-      {run ? (
+      {cluster.connected ? (
+        <ConnectedCluster key={cluster.id} cluster={cluster} rollback={rollback} onRolledBack={setRolledBack} />
+      ) : run ? (
         <Runs
           key={cluster.id}
           cluster={cluster}
@@ -124,7 +126,8 @@ function Settings({ cluster }: { cluster: Cluster }) {
       term: 'Workloads',
       value: cluster.scheduleOnControlPlane ? 'Allowed on the control plane' : 'Kept off the control plane',
     },
-    { term: 'kubectl', value: kubectlUsers(cluster) },
+    // Velrod gives kubectl access only on a cluster it sets up
+    ...(cluster.connected ? [] : [{ term: 'kubectl', value: kubectlUsers(cluster) }]),
   ]
   // Closed to one line, so the log keeps the room
   return (
@@ -200,6 +203,110 @@ function NotChecked({ cluster, onStarted }: { cluster: Cluster; onStarted: () =>
 
 type Step = 'checks' | 'setup'
 
+// What a rollback's end changes: what's left of its step, or, on the way to deleting the cluster, the cluster itself
+function useRollbackEnd(cluster: Cluster, onRolledBack: (step: Rollback['step']) => void) {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
+  }
+  return (end: 'done' | 'failed', rollback: Rollback) => {
+    // Done, it removed its step; either way, what's left of the step changed
+    if (end === 'done') onRolledBack(rollback.step)
+    if (end !== 'done' || !rollback.thenDelete) return refresh()
+    // The last rollback takes the cluster with it, and one before that queues the next
+    getCluster(cluster.id).then(refresh, (err: unknown) => {
+      if (err instanceof ApiError && err.status === 404) void navigate({ to: '/clusters', search: { deleted: cluster.name } })
+      else refresh()
+    })
+  }
+}
+
+const noop = () => {}
+
+/**
+ * A cluster someone else set up, which Velrod connected. It has no checks or setup of its own: its one run removes the
+ * workers Velrod set up, when it's deleted with them rolled back, and shows here with its log while it waits, runs or
+ * has failed.
+ */
+function ConnectedCluster({
+  cluster,
+  rollback: latestRollback,
+  onRolledBack,
+}: {
+  cluster: Cluster
+  rollback: Rollback | null
+  onRolledBack: (step: Rollback['step']) => void
+}) {
+  const search = Route.useSearch()
+  const onRollbackEnd = useRollbackEnd(cluster, onRolledBack)
+  const { rollback, logs, following } = useRunViews({
+    checks: null,
+    setup: null,
+    rollback: latestRollback,
+    search,
+    onEnd: { checks: noop, setup: noop, rollback: onRollbackEnd },
+  })
+  const [open, setOpen] = useState(true)
+  const status = rollback ? displayStatus(rollback.status, logs.rollback.status) : undefined
+  if (!rollback || !status) return <ConnectedNotice cluster={cluster} />
+
+  let icon: ReactNode
+  let title: string
+  let text: string
+  if (status === 'queued') {
+    icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+    title = 'Waiting for the worker'
+    text = "Removing the workers starts once Velrod's worker picks it up. If it doesn't, make sure velrod worker is running."
+  } else if (status === 'failed') {
+    icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
+    title = "The workers Velrod set up aren't all removed"
+    text = `${rollback.error ?? 'Something went wrong.'} The log says why it stopped. Fix that, then delete ${cluster.name} again from the clusters list, which picks up where it stopped.`
+  } else {
+    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
+    title = 'Removing the workers Velrod set up'
+    text = `Velrod drains each worker it set up, undoes what setup changed on it and deletes its Node, then deletes ${cluster.name} from its records. The nodes the cluster came with stay as they are, and the cluster keeps running on them.`
+  }
+  return (
+    <>
+      <StatusRow label="Connected" icon={icon} title={title} open={open} onOpenChange={setOpen}>
+        <p className="text-sm text-muted-foreground">{text}</p>
+      </StatusRow>
+      <Announcement message={rollbackMessage(cluster, rollback, status)} />
+      {following ? (
+        <LogPanel
+          {...following.panel}
+          names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
+          fileName={`${cluster.name}-removing-workers-${following.id.slice(0, 8)}.log`}
+        />
+      ) : null}
+    </>
+  )
+}
+
+const connectedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
+
+function ConnectedNotice({ cluster }: { cluster: Cluster }) {
+  return (
+    <section aria-labelledby="connected-heading" className="flex flex-col items-start gap-3 border-b px-4 pt-3 pb-4">
+      <h2 id="connected-heading" className="text-sm font-medium">
+        Connected
+      </h2>
+      <p className="text-sm text-muted-foreground">
+        Someone else set {cluster.name} up, and Velrod connected it on{' '}
+        <time dateTime={cluster.createdAt}>{connectedFormat.format(new Date(cluster.createdAt))}</time>. Velrod doesn't
+        check or set up the nodes it came with, and changes nothing on them. Workers you add are checked and set up,
+        then join the cluster.
+      </p>
+      <Link to="/nodes/new" search={{ clusterId: cluster.id }} className={buttonVariants()}>
+        Add worker
+      </Link>
+    </section>
+  )
+}
+
 // The latest check and setup, each with its row, and the log of whichever the person follows
 function Runs({
   cluster,
@@ -219,13 +326,8 @@ function Runs({
   onRolledBack: (step: Rollback['step']) => void
 }) {
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
   const search = Route.useSearch()
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
-    void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
-    void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
-  }
+  const onRollbackEnd = useRollbackEnd(cluster, onRolledBack)
   const { rollback, logs, settingUp, rollingBack, latest, following } = useRunViews({
     checks: run,
     setup,
@@ -234,16 +336,7 @@ function Runs({
     onEnd: {
       checks: () => void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey }),
       setup: () => void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey }),
-      rollback: (end, rollback) => {
-        // Done, it removed its step; either way, what's left of the step changed
-        if (end === 'done') onRolledBack(rollback.step)
-        if (end !== 'done' || !rollback.thenDelete) return refresh()
-        // On the way to deleting the cluster: the last rollback takes it with it, one before that queues the next
-        getCluster(cluster.id).then(refresh, (err: unknown) => {
-          if (err instanceof ApiError && err.status === 404) void navigate({ to: '/clusters', search: { deleted: cluster.name } })
-          else refresh()
-        })
-      },
+      rollback: onRollbackEnd,
     },
   })
   const status = displayStatus(run.status, logs.checks.status)
@@ -470,6 +563,7 @@ function setupMessage(cluster: Cluster, setup: SetupRun, status: RunStatus) {
 
 function rollbackMessage(cluster: Cluster, rollback: Rollback, status: RunStatus) {
   if (status === 'queued') return "Waiting for Velrod's worker to start the rollback."
+  if (status === 'running' && cluster.connected) return `Removing the workers Velrod set up, to delete ${cluster.name}.`
   if (status === 'running') {
     const then = rollback.thenDelete ? `, to delete ${cluster.name}` : ''
     return rollback.step === 'checks'

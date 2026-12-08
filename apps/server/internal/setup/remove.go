@@ -44,7 +44,12 @@ func (w *RollbackWorker) workNode(ctx context.Context, job *river.Job[RollbackAr
 	if err != nil {
 		return w.retryOrFail(ctx, job, err)
 	}
-	log(uuid.Nil, runlog.Info, fmt.Sprintf("Rolling %s's setup back: draining it, undoing what setup changed on it, then deleting its Node from %s.", n.Name, c.Name))
+	if n.Connected {
+		log(uuid.Nil, runlog.Info, fmt.Sprintf("Removing %s from %s, as kubeadm removes a node: draining it, resetting it with kubeadm reset, then deleting its Node. "+
+			"It came with the cluster, so its packages, runtime and settings stay as they are.", n.Name, c.Name))
+	} else {
+		log(uuid.Nil, runlog.Info, fmt.Sprintf("Rolling %s's setup back: draining it, undoing what setup changed on it, then deleting its Node from %s.", n.Name, c.Name))
+	}
 	failure, err := w.removeNode(ctx, c, controlPlane, n, signer, known, undo, log)
 	if err := firstErr(ctx.Err(), err); err != nil {
 		return w.retryOrFail(ctx, job, err)
@@ -54,6 +59,8 @@ func (w *RollbackWorker) workNode(ctx context.Context, job *river.Job[RollbackAr
 		if r.ThenDelete {
 			log(uuid.Nil, runlog.Info, fmt.Sprintf("%s stays. Removing it again carries on from where this stopped.", n.Name))
 		}
+	} else if n.Connected {
+		log(uuid.Nil, runlog.Success, fmt.Sprintf("Finished: %s is no longer in %s, and Velrod removes it from its records.", n.Name, c.Name))
 	} else {
 		log(uuid.Nil, runlog.Success, fmt.Sprintf("Finished: %s is as it was before setup, and no longer in %s.", n.Name, c.Name))
 		if r.ThenDelete {
@@ -112,19 +119,26 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 		}
 	}
 
-	if len(undo) == 0 {
+	ok := true
+	switch {
+	// It came with the cluster: what it was before it joined was never recorded, so it leaves as kubeadm removes a node.
+	// A Node of another server's with its name means this server isn't in the cluster under it, and stays as it is.
+	case n.Connected && (ours || !found):
+		ok, err = w.leaveCluster(ctx, c, n, signer, known[n.ID], log)
+	case n.Connected:
+	case len(undo) == 0:
 		log(n.ID, runlog.Info, "Setup changed nothing on the node, so there's nothing to undo.")
-	} else {
-		ok, err := w.rollBackNode(ctx, n, signer, known[n.ID], undo, log)
-		if err != nil {
-			return "", err
+	default:
+		ok, err = w.rollBackNode(ctx, n, signer, known[n.ID], undo, log)
+	}
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		if ours {
+			return fmt.Sprintf("Rollback failed on %s. Its Node stays in %s, cordoned, so no new Pods go to it.", n.Name, c.Name), nil
 		}
-		if !ok {
-			if ours {
-				return fmt.Sprintf("Rollback failed on %s. Its Node stays in %s, cordoned, so no new Pods go to it.", n.Name, c.Name), nil
-			}
-			return fmt.Sprintf("Rollback failed on %s.", n.Name), nil
-		}
+		return fmt.Sprintf("Rollback failed on %s.", n.Name), nil
 	}
 	if !ours {
 		return "", nil
@@ -169,6 +183,30 @@ func readNode(ctx context.Context, conn *node, c clusters.Cluster, controlPlane,
 		return nodes.Identity{}, false, fmt.Sprintf("Velrod couldn't tell whether %s is in %s.", n.Name, c.Name), nil
 	}
 	return k.identity(), true, "", nil
+}
+
+// leaveCluster logs in to a node a connected cluster came with and resets it with kubeadm reset, as kubeadm removes a
+// node, keeping what it came with. It says why it failed in the log, and returns an error only when it couldn't record
+// how it went.
+func (w *RollbackWorker) leaveCluster(ctx context.Context, c clusters.Cluster, n nodes.Node, signer ssh.Signer, known ssh.PublicKey,
+	log runlog.Logger) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
+	defer cancel()
+	nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
+	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
+	nodeLog(runlog.Info, fmt.Sprintf("Connecting to %s on port %d as %s.", target.Address, target.Port, target.User))
+	conn, err := connect(ctx, w.dial, target, signer, known, nodeLog)
+	if err != nil {
+		nodeLog(runlog.Error, prose.Sentence(err))
+		return false, nil
+	}
+	defer conn.close()
+	if err := (&undoer{node: conn}).leave(ctx, criSocket(c)); err != nil {
+		nodeLog(runlog.Error, prose.Sentence(err))
+		return false, nil
+	}
+	nodeLog(runlog.Success, "Reset with kubeadm reset: the node has left the cluster, and its packages, runtime and settings stay as they were.")
+	return true, nil
 }
 
 // joinedAs is the server a join recorded behind the node's Node, if one of its changes did.

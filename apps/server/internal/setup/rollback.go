@@ -569,11 +569,7 @@ func (u *undoer) removeRuntimeData(ctx context.Context, c Change) error {
 // network's CNI files, links and routing rules, what they made and mounted, and the kubelet's slices for Pods. The Pods
 // are gone by then, so nothing needs their network any more.
 func (u *undoer) resetNode(ctx context.Context, c Change) error {
-	if err := u.change(ctx, "kubeadm reset --force --cri-socket "+c.Path+" --cleanup-tmp-dir", ""); err != nil {
-		return err
-	}
-	// Their chains are named KUBE-, FLANNEL-, CNI- and CILIUM_, as are the rules that lead to them; the rest stay
-	if err := u.change(ctx, `for t in iptables ip6tables; do if command -v "$t-save" >/dev/null; then "$t-save" | grep -v -e KUBE- -e FLANNEL- -e CNI- -e CILIUM_ | "$t-restore"; fi; done`, ""); err != nil {
+	if err := u.kubeadmReset(ctx, c.Path); err != nil {
 		return err
 	}
 	if err := u.restoreSettings(ctx, c.Settings); err != nil {
@@ -591,6 +587,31 @@ func (u *undoer) resetNode(ctx context.Context, c Change) error {
 	if err := u.removePaths(ctx, c.Files); err != nil {
 		return err
 	}
+	return u.stopPodSlices(ctx)
+}
+
+// leave takes a node someone else set up out of its cluster, as kubeadm removes a node: kubeadm reset, then what reset
+// leaves that's the cluster's alone. What it was before it joined was never recorded, so its packages, runtime,
+// settings, images and files stay as they are.
+func (u *undoer) leave(ctx context.Context, socket string) error {
+	if err := u.kubeadmReset(ctx, socket); err != nil {
+		return err
+	}
+	return u.stopPodSlices(ctx)
+}
+
+// kubeadmReset runs kubeadm reset with the runtime at socket, then removes the iptables rules kube-proxy, the kubelet
+// and the Pod network added, which reset leaves
+func (u *undoer) kubeadmReset(ctx context.Context, socket string) error {
+	if err := u.change(ctx, "kubeadm reset --force --cri-socket "+socket+" --cleanup-tmp-dir", ""); err != nil {
+		return err
+	}
+	// Their chains are named KUBE-, FLANNEL-, CNI- and CILIUM_, as are the rules that lead to them; the rest stay
+	return u.change(ctx, `for t in iptables ip6tables; do if command -v "$t-save" >/dev/null; then "$t-save" | grep -v -e KUBE- -e FLANNEL- -e CNI- -e CILIUM_ | "$t-restore"; fi; done`, "")
+}
+
+// stopPodSlices stops the kubelet's slices for Pods, which reset leaves; the Pods are gone by then
+func (u *undoer) stopPodSlices(ctx context.Context) error {
 	if _, active, err := u.read(ctx, "systemctl is-active --quiet kubepods.slice"); err != nil || !active {
 		return err
 	}

@@ -246,6 +246,26 @@ func TestDeleteNode(t *testing.T) {
 		}
 	})
 
+	t.Run("one a connected cluster came with, leaving it", func(t *testing.T) {
+		c := createCluster(t, pool, "found")
+		w := worker(t, c, "w1")
+		exec(t, `UPDATE nodes SET connected = true WHERE cluster_id = $1`, c.ID)
+		// Nothing of Velrod's to undo, but it leaves the cluster as kubeadm removes a node, through its setup's rollback
+		r, err := store.DeleteNode(ctx, w, true)
+		if err != nil || r == nil || r.Step != rollback.StepSetup || r.NodeID == nil || *r.NodeID != w || !r.ThenDelete {
+			t.Fatalf("DeleteNode = %+v, %v", r, err)
+		}
+		var kind string
+		if err := pool.QueryRow(ctx, `SELECT kind FROM river.river_job WHERE args->>'rollbackId' = $1`, r.ID.String()).Scan(&kind); err != nil || kind != "setup-rollback" {
+			t.Errorf("queued a %s job, %v", kind, err)
+		}
+		exec(t, `UPDATE rollbacks SET status = 'done' WHERE id = $1`, r.ID)
+		if r, err := store.DeleteNode(ctx, w, false); r != nil || err != nil {
+			t.Fatalf("from Velrod only: DeleteNode = %+v, %v", r, err)
+		}
+		gone(t, w)
+	})
+
 	t.Run("with nothing to roll back", func(t *testing.T) {
 		c := createCluster(t, pool, "fresh")
 		w := worker(t, c, "w1")

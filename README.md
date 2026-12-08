@@ -8,7 +8,7 @@
 
 </div>
 
-**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, and rolls any of it back.
+**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, joins more workers to them later, and rolls any of it back.
 
 ## Features
 
@@ -76,8 +76,8 @@ To build the image yourself, run `docker buildx build -t velrod .` in this repos
 </div>
 
 <div align="center">
-  <h3> Nodes </h3>
-  <img src="./.github/images/nodes.png" alt="Nodes grouped by their three clusters, each node with its status, and an Add node button per cluster" width="100%"/>
+  <h3> Joining a Node </h3>
+  <img src="./.github/images/join-node.png" alt="A worker joining a cluster that's set up, on its own: its checks passed, its setup running stage by stage, above the setup log" width="100%"/>
 </div>
 
 ## License

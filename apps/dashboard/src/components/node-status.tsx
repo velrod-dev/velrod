@@ -31,12 +31,13 @@ const icons: Record<NodeStatus, ReactNode> = {
   'rollback-failed': failed,
 }
 
-// Where a node is, as an icon and the word for it; the word carries the meaning, so the icon is hidden
-export function NodeStatusLabel({ status }: { status: NodeStatus }) {
+// Where a node is, as an icon and the word for it; the word carries the meaning, so the icon is hidden. A node rolled
+// back to be removed says so.
+export function NodeStatusLabel({ status, removing = false }: { status: NodeStatus; removing?: boolean }) {
   return (
     <span className="inline-flex items-center gap-1.5">
-      {icons[status]}
-      {labels[status]}
+      {removing ? busy : icons[status]}
+      {removing ? 'Removing' : labels[status]}
     </span>
   )
 }

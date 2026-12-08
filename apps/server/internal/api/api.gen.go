@@ -528,6 +528,9 @@ type Node struct {
 	InternalIP  *string            `json:"internalIp,omitempty"`
 	Name        string             `json:"name"`
 
+	// Removing Whether a rollback that removes the node once it's done waits or runs.
+	Removing bool `json:"removing"`
+
 	// Role A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
 	Role    NodeRole `json:"role"`
 	SSHPort int      `json:"sshPort"`

@@ -12,6 +12,7 @@ import {
 } from '@/components/data-table'
 import { LoadError } from '@/components/load-error'
 import { NodeStatusLabel } from '@/components/node-status'
+import { NodeMenu, type RemovalHandlers } from '@/components/remove-node'
 import { buttonVariants } from '@/components/ui/button'
 import {
   Empty,
@@ -28,9 +29,10 @@ import { busyStatuses, roleLabels } from '@/lib/nodes'
 export const Route = createFileRoute('/nodes/')({
   staticData: { title: 'Nodes' },
   head: () => ({ meta: [{ title: 'Nodes | Velrod' }] }),
-  // Set after adding a node, to confirm it on the list
-  validateSearch: (search: Record<string, unknown>): { added?: string } => ({
+  // Set after adding a node, or when its page sees it removed, to confirm it on the list
+  validateSearch: (search: Record<string, unknown>): { added?: string; removed?: string } => ({
     added: typeof search.added === 'string' ? search.added : undefined,
+    removed: typeof search.removed === 'string' ? search.removed : undefined,
   }),
   // The clusters come with their nodes, and with what each runs, which heads its group
   loader: ({ context }) =>
@@ -41,35 +43,65 @@ export const Route = createFileRoute('/nodes/')({
 
 const addedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-// How often the list asks again while something runs: a cluster being deleted, or a node being checked, set up or rolled back
+// How often the list asks again while something runs: a cluster being deleted, or a node being checked, set up, rolled
+// back or removed
 const busyPoll = 3000
 
 const busy = (cluster: Cluster) => cluster.deleting || cluster.nodes.some((node) => busyStatuses.has(node.status))
 
+const removingNodes = (clusters: Cluster[]) =>
+  new Map(clusters.flatMap((c) => c.nodes.filter((n) => n.removing).map((n) => [n.id, n.name])))
+
 function NodesPage() {
+  const { added, removed } = Route.useSearch()
   const { data: clusters } = useListClustersSuspense({
     query: {
       select: (res) => res.data.items,
       refetchInterval: (query) => (query.state.data?.data.items.some(busy) ? busyPoll : false),
     },
   })
+  const [notice, setNotice] = useState(added ? `Added ${added}.` : removed ? `Removed ${removed}.` : '')
+  // The notice leaves the URL once shown, so reloading the page doesn't say it again
+  const navigate = Route.useNavigate()
+  useEffect(() => {
+    if (added || removed) void navigate({ search: {}, replace: true })
+  }, [added, removed, navigate])
+
+  // A node that was being removed has gone, or stayed because rolling it back failed
+  const removing = useRef(removingNodes(clusters))
+  const handlers: RemovalHandlers = {
+    onRemoved: (node) => setNotice(`Removed ${node.name}.`),
+    onRemoving: (node) => {
+      // Followed from now, as a node with little to undo can be gone before the list sees it removing
+      removing.current.set(node.id, node.name)
+      setNotice(`Removing ${node.name}: Velrod rolls it back first. Its page shows how that goes.`)
+    },
+  }
+  useEffect(() => {
+    const nodes = new Map(clusters.flatMap((c) => c.nodes.map((n) => [n.id, n])))
+    for (const [id, name] of removing.current) {
+      const now = nodes.get(id)
+      if (!now) setNotice(`Removed ${name}.`)
+      else if (!now.removing) setNotice(`${name} isn't removed: rolling it back failed. Its page says why.`)
+    }
+    removing.current = removingNodes(clusters)
+  }, [clusters])
+
   // Every cluster has a control plane, so no clusters means no nodes
-  return clusters.length === 0 ? <EmptyNodes /> : <NodeGroups clusters={clusters} />
+  return (
+    <div className="flex flex-col gap-4">
+      <Notice message={notice} />
+      {clusters.length === 0 ? <EmptyNodes /> : <NodeGroups clusters={clusters} handlers={handlers} />}
+    </div>
+  )
 }
 
-// A live region that appears with text already in it isn't announced reliably, so it fills in after mounting. The
-// notice leaves the URL once shown, so reloading the page doesn't say it again.
-function AddedStatus() {
-  const { added } = Route.useSearch()
-  const navigate = Route.useNavigate()
-  const [message] = useState(added ? `Added ${added}.` : '')
+// A live region that appears with text already in it isn't announced reliably, so it fills in after mounting
+function Notice({ message }: { message: string }) {
   const ref = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
     if (ref.current) ref.current.textContent = message
   }, [message])
-  useEffect(() => {
-    if (added) void navigate({ search: {}, replace: true })
-  }, [added, navigate])
   // Visually hidden while empty so it takes no space
   return <p ref={ref} role="status" className="text-sm empty:sr-only" />
 }
@@ -100,21 +132,18 @@ function EmptyNodes() {
 }
 
 // One group per cluster, oldest first, as the API lists them; a node is added from the group of the cluster it joins
-function NodeGroups({ clusters }: { clusters: Cluster[] }) {
+function NodeGroups({ clusters, handlers }: { clusters: Cluster[]; handlers: RemovalHandlers }) {
   return (
-    <div className="flex flex-col gap-4">
-      <AddedStatus />
-      <div className="flex flex-col gap-8">
-        {clusters.map((cluster) => (
-          <ClusterNodes key={cluster.id} cluster={cluster} />
-        ))}
-      </div>
+    <div className="flex flex-col gap-8">
+      {clusters.map((cluster) => (
+        <ClusterNodes key={cluster.id} cluster={cluster} handlers={handlers} />
+      ))}
     </div>
   )
 }
 
 // A cluster's nodes, control planes first, under its name and what it runs
-function ClusterNodes({ cluster }: { cluster: Cluster }) {
+function ClusterNodes({ cluster, handlers }: { cluster: Cluster; handlers: RemovalHandlers }) {
   return (
     <section className="flex flex-col gap-3">
       <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
@@ -159,7 +188,10 @@ function ClusterNodes({ cluster }: { cluster: Cluster }) {
             <TableHead scope="col" className="w-[15%]">Address</TableHead>
             <TableHead scope="col" className="w-[9%]">SSH port</TableHead>
             <TableHead scope="col" className="w-[11%]">SSH user</TableHead>
-            <TableHead scope="col" className="px-4">Added</TableHead>
+            <TableHead scope="col">Added</TableHead>
+            <TableHead scope="col" className="w-16 px-4">
+              <span className="sr-only">Actions</span>
+            </TableHead>
           </TableRow>
         </DataTableHeader>
         <DataTableBody>
@@ -176,7 +208,7 @@ function ClusterNodes({ cluster }: { cluster: Cluster }) {
               </DataTableRowHeader>
               <DataTableCell label="Role">{roleLabels[node.role]}</DataTableCell>
               <DataTableCell label="Status">
-                <NodeStatusLabel status={node.status} />
+                <NodeStatusLabel status={node.status} removing={node.removing} />
               </DataTableCell>
               <DataTableCell label="Address">
                 <span className="font-mono">{node.address}</span>
@@ -187,8 +219,12 @@ function ClusterNodes({ cluster }: { cluster: Cluster }) {
               <DataTableCell label="SSH user">
                 <span className="font-mono">{node.sshUser}</span>
               </DataTableCell>
-              <DataTableCell label="Added" className="px-4">
+              <DataTableCell label="Added">
                 <time dateTime={node.createdAt}>{addedFormat.format(new Date(node.createdAt))}</time>
+              </DataTableCell>
+              {/* The control plane goes only with its cluster */}
+              <DataTableCell label="Actions" className="px-4 py-1 text-end @max-xl:py-1">
+                {node.role === 'worker' && !node.removing && !cluster.deleting ? <NodeMenu node={node} {...handlers} /> : null}
               </DataTableCell>
             </DataTableRow>
           ))}

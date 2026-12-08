@@ -908,7 +908,7 @@ components:
 
     Node:
       type: object
-      required: [id, clusterId, clusterName, role, status, name, address, sshPort, sshUser, createdAt]
+      required: [id, clusterId, clusterName, role, status, removing, name, address, sshPort, sshUser, createdAt]
       properties:
         id:
           type: string
@@ -922,6 +922,10 @@ components:
           $ref: '#/components/schemas/NodeRole'
         status:
           $ref: '#/components/schemas/NodeStatus'
+        removing:
+          type: boolean
+          description: >-
+            Whether a rollback that removes the node once it's done waits or runs.
         name:
           type: string
         address:

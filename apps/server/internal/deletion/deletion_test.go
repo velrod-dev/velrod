@@ -209,8 +209,11 @@ func TestDeleteNode(t *testing.T) {
 		if err := pool.QueryRow(ctx, `SELECT kind FROM river.river_job WHERE args->>'rollbackId' = $1`, r.ID.String()).Scan(&kind); err != nil || kind != "setup-rollback" {
 			t.Errorf("queued a %s job, %v", kind, err)
 		}
-		if n, err := ns.Get(ctx, w1); err != nil || n.Status != nodes.StatusRollingBack {
-			t.Errorf("w1 = %+v, %v; want it rolling back", n, err)
+		if n, err := ns.Get(ctx, w1); err != nil || n.Status != nodes.StatusRollingBack || !n.Removing {
+			t.Errorf("w1 = %+v, %v; want it rolling back to be removed", n, err)
+		}
+		if n, err := ns.Get(ctx, w2); err != nil || n.Removing {
+			t.Errorf("w2 = %+v, %v; want it staying", n, err)
 		}
 		// Removing it again waits for that; another worker goes beside it
 		if _, err := store.DeleteNode(ctx, w1, false); err != ErrRollingBack {
@@ -238,6 +241,25 @@ func TestDeleteNode(t *testing.T) {
 			t.Fatalf("DeleteNode = %+v, %v", r, err)
 		}
 		gone(t, w)
+	})
+
+	t.Run("only while its removal waits or runs", func(t *testing.T) {
+		c := createCluster(t, pool, "removing")
+		w := worker(t, c, "w1")
+		removing := func(t *testing.T, want bool) {
+			t.Helper()
+			if n, err := ns.Get(ctx, w); err != nil || n.Removing != want {
+				t.Errorf("removing = %v, %v; want %v", n.Removing, err, want)
+			}
+		}
+		// A rollback that keeps the node, or one of the whole cluster, isn't its removal
+		exec(t, `INSERT INTO rollbacks (cluster_id, node_id, step, status) VALUES ($1, $2, 'checks', 'running')`, c.ID, w)
+		exec(t, `INSERT INTO rollbacks (cluster_id, step, status, then_delete) VALUES ($1, 'checks', 'queued', true)`, c.ID)
+		removing(t, false)
+		exec(t, `UPDATE rollbacks SET then_delete = true WHERE node_id = $1`, w)
+		removing(t, true)
+		exec(t, `UPDATE rollbacks SET status = 'failed' WHERE node_id = $1`, w)
+		removing(t, false)
 	})
 
 	t.Run("while it, or its whole cluster, is busy", func(t *testing.T) {

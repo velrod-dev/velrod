@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -87,11 +88,10 @@ func TestReadThroughSudoAndItsFailures(t *testing.T) {
 	if _, err := Read(ctx, server, true); err == nil || !strings.Contains(err.Error(), "was refused") {
 		t.Errorf("API server down: err = %v", err)
 	}
-	// A server without kubeadm's admin.conf isn't a control plane Velrod can read through
+	// A server without kubeadm's admin.conf isn't a control plane Velrod can read a cluster through
 	server.out = remote.Output{Stdout: []byte(strings.Replace(lab(t), "=== admin.conf 0", "=== admin.conf 1", 1))}
-	got, err := Read(ctx, server, true)
-	if err != nil || len(got.Problems) != 1 || !strings.Contains(got.Problems[0], "/etc/kubernetes/admin.conf") {
-		t.Errorf("no admin.conf: %+v, %v", got, err)
+	if _, err := Read(ctx, server, true); !errors.Is(err, errNotKubeadm) {
+		t.Errorf("no admin.conf: err = %v, want errNotKubeadm", err)
 	}
 }
 

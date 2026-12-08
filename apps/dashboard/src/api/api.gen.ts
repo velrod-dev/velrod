@@ -215,6 +215,49 @@ export interface Cluster {
   nodes: Node[];
 }
 
+/**
+ * Where and as whom Velrod logs in to a cluster's control plane.
+ */
+export interface ControlPlaneLogin {
+  address: NodeAddress;
+  sshPort?: SSHPort;
+  sshUser: SSHUser;
+}
+
+export interface DiscoveredNode {
+  name: string;
+  role: NodeRole;
+  /** Its IPv4 InternalIP, which Velrod can usually log in to it by. */
+  internalIp?: string;
+  ready: boolean;
+}
+
+/**
+ * A cluster as its control plane describes it.
+ */
+export interface DiscoveredCluster {
+  /** kubeadm's name for the cluster, its clusterName. */
+  name: string;
+  /** The Kubernetes release the API server runs. */
+  release: string;
+  /** The release's minor version, which may be one Velrod doesn't manage. */
+  kubernetesVersion: string;
+  containerRuntime?: ContainerRuntime;
+  cni?: Cni;
+  /** The network Pods get their IPs from: kubeadm's, or with Cilium, its own pool unless its IPAM mode is kubernetes. Left out, like the container runtime and the CNI, when Velrod couldn't tell, which a problem then says. */
+  podNetworkCidr?: string;
+  serviceCidr: string;
+  dnsDomain: string;
+  /** kubeadm's control plane endpoint, left out when the cluster has none. */
+  controlPlaneEndpoint?: string;
+  /** Whether workloads may run on the control plane, as it has no NoSchedule taint. */
+  scheduleOnControlPlane: boolean;
+  /** The control plane first, then the workers by name. */
+  nodes: DiscoveredNode[];
+  /** What keeps Velrod from connecting the cluster, each a sentence. It can be connected once there are none. */
+  problems: string[];
+}
+
 export interface ClusterList {
   items: Cluster[];
 }
@@ -519,6 +562,11 @@ export type BadRequestResponse = Problem;
  * It clashes with something that already exists.
  */
 export type ConflictResponse = Problem;
+
+/**
+ * Velrod couldn't read a cluster from the server it was given: it couldn't log in, or run commands as root, the server isn't a kubeadm control plane, or the API server didn't answer. The detail says which, and what to do.
+ */
+export type UnreadableResponse = Problem;
 
 export type DeleteNodeParams = {
   /** Whether to take the node out of the cluster, undoing what Velrod changed on it, before removing it. */
@@ -1253,6 +1301,106 @@ export const useCreateCluster = <TError = ErrorType<BadRequestResponse | Conflic
         TContext
       > => {
       return useMutation(getCreateClusterMutationOptions(options), queryClient);
+    }
+
+export type discoverClusterResponse200 = {
+  data: DiscoveredCluster
+  status: 200
+}
+
+export type discoverClusterResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type discoverClusterResponse422 = {
+  data: UnreadableResponse
+  status: 422
+}
+
+export type discoverClusterResponseSuccess = (discoverClusterResponse200) & {
+  headers: Headers;
+};
+export type discoverClusterResponseError = (discoverClusterResponse400 | discoverClusterResponse422) & {
+  headers: Headers;
+};
+
+export type discoverClusterResponse = (discoverClusterResponseSuccess | discoverClusterResponseError)
+
+export const getDiscoverClusterUrl = () => {
+
+
+
+
+  return `/api/v1/clusters/discover`
+}
+
+/**
+ * Logs in to the control plane of a cluster kubeadm made, over SSH with Velrod's own key, and reads the cluster's settings and nodes, changing nothing. Velrod needs root there, or passwordless sudo, to read kubeadm's admin.conf. Problems lists what keeps Velrod from connecting the cluster; it can be connected once there are none. Reading takes a minute at most.
+ * @summary Read a cluster Velrod didn't create
+ */
+export const discoverCluster = async (controlPlaneLogin: ControlPlaneLogin, options?: Parameters<typeof apiFetch>[1]): Promise<discoverClusterResponse> => {
+
+  return apiFetch<discoverClusterResponse>(getDiscoverClusterUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(controlPlaneLogin)
+  }
+);}
+
+
+
+
+
+export const getDiscoverClusterMutationKey = () => ['discoverCluster'] as const;
+
+export const getDiscoverClusterMutationOptions = <TError = ErrorType<BadRequestResponse | UnreadableResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof discoverCluster>>, TError,DiscoverClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof discoverCluster>>, TError,DiscoverClusterMutationVariables, TContext> => {
+
+const mutationKey = getDiscoverClusterMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof discoverCluster>>, DiscoverClusterMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  discoverCluster(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DiscoverClusterMutationResult = NonNullable<Awaited<ReturnType<typeof discoverCluster>>>
+    export type DiscoverClusterMutationBody = ControlPlaneLogin
+    export type DiscoverClusterMutationError = ErrorType<BadRequestResponse | UnreadableResponse>
+    export type DiscoverClusterMutationVariables = {data: ControlPlaneLogin}
+
+    /**
+ * Logs in to the control plane of a cluster kubeadm made, over SSH with Velrod's own key, and reads the cluster's settings and nodes, changing nothing. Velrod needs root there, or passwordless sudo, to read kubeadm's admin.conf. Problems lists what keeps Velrod from connecting the cluster; it can be connected once there are none. Reading takes a minute at most.
+ * @summary Read a cluster Velrod didn't create
+ */
+export const useDiscoverCluster = <TError = ErrorType<BadRequestResponse | UnreadableResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof discoverCluster>>, TError,DiscoverClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof discoverCluster>>,
+        TError,
+        DiscoverClusterMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDiscoverClusterMutationOptions(options), queryClient);
     }
 
 export type listNodesResponse200 = {

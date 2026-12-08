@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
@@ -72,17 +73,7 @@ func (n New) Normalize() (New, error) {
 	if !validation.IsDNSLabel(n.Name) {
 		errs.Add("name", "must be 1 to 63 lowercase letters, digits or hyphens, starting and ending with a letter or digit")
 	}
-	if addr, ok := validation.CanonicalHost(n.Address); ok {
-		n.Address = addr
-	} else {
-		errs.Add("address", "must be a host name or an IP address, without a port or scheme")
-	}
-	if n.SSHPort < 1 || n.SSHPort > 65535 {
-		errs.Add("sshPort", "must be between 1 and 65535")
-	}
-	if !userRe.MatchString(n.SSHUser) {
-		errs.Add("sshUser", "must be a Linux user name: lowercase letters, digits, underscores or hyphens, up to 32 characters")
-	}
+	n.Address = checkLogin(&errs, n.Address, n.SSHPort, n.SSHUser)
 	if n.InternalIP != "" {
 		// Cluster networks are IPv4 for now, so the node's cluster IP must be too
 		if ip, err := netip.ParseAddr(n.InternalIP); err == nil && ip.Unmap().Is4() {
@@ -95,6 +86,33 @@ func (n New) Normalize() (New, error) {
 		return New{}, err
 	}
 	return n, nil
+}
+
+// Login checks where and as whom Velrod logs in to a server, as it checks a node's address, SSH port and user, and
+// returns the login with the address in canonical form, or a *validation.Error naming each invalid field.
+func Login(address string, port int, user string) (remote.Target, error) {
+	address, user = strings.TrimSpace(address), strings.TrimSpace(user)
+	var errs validation.Errors
+	address = checkLogin(&errs, address, port, user)
+	if err := errs.Err(); err != nil {
+		return remote.Target{}, err
+	}
+	return remote.Target{Address: address, Port: port, User: user}, nil
+}
+
+// checkLogin adds a problem for each of the login's fields that's invalid, and returns the address in canonical form.
+func checkLogin(errs *validation.Errors, address string, port int, user string) string {
+	canonical, ok := validation.CanonicalHost(address)
+	if !ok {
+		errs.Add("address", "must be a host name or an IP address, without a port or scheme")
+	}
+	if port < 1 || port > 65535 {
+		errs.Add("sshPort", "must be between 1 and 65535")
+	}
+	if !userRe.MatchString(user) {
+		errs.Add("sshUser", "must be a Linux user name: lowercase letters, digits, underscores or hyphens, up to 32 characters")
+	}
+	return canonical
 }
 
 // internalIP returns the parsed internal IP of a normalized node, or the zero Addr, which pgx

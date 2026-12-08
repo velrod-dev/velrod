@@ -9,6 +9,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/api"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/connect"
 	"github.com/velrod-dev/velrod/apps/server/internal/database"
 	"github.com/velrod-dev/velrod/apps/server/internal/deletion"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
@@ -79,6 +80,7 @@ func newAPICmd() *cobra.Command {
 				Setups:    setup.NewStore(pool, jobClient),
 				Rollbacks: rollback.NewStore(pool),
 				Deletions: deletion.NewStore(pool, jobClient),
+				Connector: connect.NewConnector(keys),
 			}, web.Handler(dashboard), hostnames(hosts)))
 		},
 	}

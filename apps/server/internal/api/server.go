@@ -18,9 +18,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/connect"
 	"github.com/velrod-dev/velrod/apps/server/internal/deletion"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
@@ -99,6 +101,11 @@ type RollbackStore interface {
 	Logs(ctx context.Context, id uuid.UUID, after int64, limit int) ([]runlog.Line, error)
 }
 
+// Connector reads clusters Velrod didn't create from their control planes.
+type Connector interface {
+	Discover(ctx context.Context, login remote.Target) (connect.Found, error)
+}
+
 // Stores are what the API reads and writes.
 type Stores struct {
 	DB        Pinger
@@ -109,6 +116,7 @@ type Stores struct {
 	Setups    SetupStore
 	Rollbacks RollbackStore
 	Deletions DeletionStore
+	Connector Connector
 }
 
 // server implements the operations of the OpenAPI contract.

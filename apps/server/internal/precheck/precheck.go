@@ -75,7 +75,7 @@ func CheckNodes(ctx context.Context, signer ssh.Signer, c clusters.Cluster, know
 	var wg jobs.Group
 	for i, n := range c.Nodes {
 		wg.Go(func() {
-			reports[i], probed[i] = checkNode(ctx, signer, c, n, known[n.ID], log, nil)
+			reports[i], probed[i] = checkNode(ctx, signer, c, n, known[n.ID], log)
 		})
 	}
 	// Checks change nothing, so a bug fails the job, which tries again
@@ -118,33 +118,18 @@ func CheckJoiningNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster
 	}
 	var report NodeReport
 	peers := make([]peer, len(c.Nodes))
-	cpRead := make(chan struct{})
-	// Once its own checks are done, the node waits for the control plane's read, which runs alongside them
-	join := func(ctx context.Context, client runner) []Result {
-		<-cpRead
-		if peers[cp].cluster == nil {
-			return unreadCluster(c.Nodes[cp], c.Nodes[i].Name, peers[cp].unread)
-		}
-		view := peers[cp].cluster
-		log(nodeID, LevelInfo, fmt.Sprintf("Connecting to the API server, at %s.", view.endpoint))
-		unreachable, err := reach(ctx, client, view.endpoint)
-		return []Result{checkAPIServer(view.endpoint, unreachable, err), checkNodeName(*view, c.Nodes[i].Name)}
-	}
-	// A bug on one node fails the job, rather than crash the worker
+	// The node is checked while the others are read, its control plane saying what joining the cluster takes; a bug on
+	// one node fails the job, rather than crash the worker
 	var wg jobs.Group
 	for j, n := range c.Nodes {
 		wg.Go(func() {
-			switch j {
-			case i:
-				var f *facts
-				report, f = checkNode(ctx, signer, c, n, known[n.ID], log, join)
-				peers[j] = peer{facts: f, hostKey: report.HostKey}
-			case cp:
-				defer close(cpRead)
+			if j != i {
 				peers[j] = peerOf(ctx, signer, n, known[n.ID], log)
-			default:
-				peers[j] = peerOf(ctx, signer, n, known[n.ID], log)
+				return
 			}
+			var f *facts
+			report, f = checkNode(ctx, signer, c, n, known[n.ID], log)
+			peers[j] = peer{facts: f, hostKey: report.HostKey}
 		})
 	}
 	// Checks change nothing, so a bug fails the job, which tries again
@@ -154,6 +139,7 @@ func CheckJoiningNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster
 	if peers[i].facts == nil {
 		return []NodeReport{report}
 	}
+	report.add(log, joinChecks(ctx, signer, c.Nodes[i], c.Nodes[cp], report.HostKey, peers[cp], log)...)
 	var unread []string
 	probed := make([]*facts, len(c.Nodes))
 	hostKeys := make([][]string, len(c.Nodes))
@@ -272,10 +258,8 @@ func authorizedKey(key ssh.PublicKey) string {
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
 }
 
-// checkNode checks node n of c, and returns its report and facts, nil if it couldn't read them. join, when given, adds
-// the checks of a node joining a cluster that's set up, which run on the node once the rest are done.
-func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nodes.Node, known ssh.PublicKey, log Logger,
-	join func(ctx context.Context, client runner) []Result) (NodeReport, *facts) {
+// checkNode checks node n of c, and returns its report and facts, nil if it couldn't read them.
+func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nodes.Node, known ssh.PublicKey, log Logger) (NodeReport, *facts) {
 	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
 	defer cancel()
 	report := NodeReport{NodeID: n.ID}
@@ -312,9 +296,6 @@ func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nod
 	// The script reads the clock first, so the time it took to run barely counts
 	offset := time.Unix(f.now, 0).Sub(started.Truncate(time.Second))
 	report.add(log, evaluate(c, n, f, offset)...)
-	if join != nil {
-		report.add(log, join(ctx, client)...)
-	}
 	return report, &f
 }
 

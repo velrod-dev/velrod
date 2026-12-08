@@ -99,7 +99,7 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 				return fmt.Sprintf("Velrod couldn't tell whether the Node named %s in %s runs on %s, so it stopped before changing anything. %s", n.Name, c.Name, n.Name, prose.Sentence(err)), nil
 			}
 		}
-		ours = want.same(k8s)
+		ours = want.Same(k8s)
 		if !ours {
 			cpLog(runlog.Warning, fmt.Sprintf("The Node named %s runs on another server, by the machine ID and system UUID it reports. Velrod leaves it, and undoes setup on %s alone.", n.Name, n.Name))
 		} else {
@@ -135,7 +135,7 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 	if failure != "" || err != nil {
 		return failure, err
 	}
-	if found && !again.same(k8s) {
+	if found && !again.Same(k8s) {
 		cpLog(runlog.Warning, fmt.Sprintf("Another server took the name %s while Velrod reset this one, so its Node stays.", n.Name))
 		return "", nil
 	}
@@ -151,74 +151,55 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 
 // readNode reads the Node with n's name from the control plane, and which server runs it. It returns why it failed, if
 // the API server didn't answer, and an error only when it couldn't record how it went.
-func readNode(ctx context.Context, conn *node, c clusters.Cluster, controlPlane, n nodes.Node, cpLog func(runlog.Level, string)) (identity, bool, string, error) {
+func readNode(ctx context.Context, conn *node, c clusters.Cluster, controlPlane, n nodes.Node, cpLog func(runlog.Level, string)) (nodes.Identity, bool, string, error) {
 	out, ok, err := conn.read(ctx, kubectl+" get node "+shellQuote(n.Name)+" -o json --ignore-not-found 2>&1")
 	if err != nil {
-		return identity{}, false, "", err
+		return nodes.Identity{}, false, "", err
 	}
 	if !ok {
 		cpLog(runlog.Error, "kubectl couldn't read the cluster's nodes: "+lastLine(out))
-		return identity{}, false, fmt.Sprintf("Velrod couldn't tell whether %s is in %s: the API server didn't answer on %s.", n.Name, c.Name, controlPlane.Name), nil
+		return nodes.Identity{}, false, fmt.Sprintf("Velrod couldn't tell whether %s is in %s: the API server didn't answer on %s.", n.Name, c.Name, controlPlane.Name), nil
 	}
 	if strings.TrimSpace(out) == "" {
-		return identity{}, false, "", nil
+		return nodes.Identity{}, false, "", nil
 	}
 	var k kubeNode
 	if err := json.Unmarshal([]byte(out), &k); err != nil {
 		cpLog(runlog.Error, fmt.Sprintf("kubectl's answer for %s's Node didn't read as a Node: %v.", n.Name, err))
-		return identity{}, false, fmt.Sprintf("Velrod couldn't tell whether %s is in %s.", n.Name, c.Name), nil
+		return nodes.Identity{}, false, fmt.Sprintf("Velrod couldn't tell whether %s is in %s.", n.Name, c.Name), nil
 	}
 	return k.identity(), true, "", nil
 }
 
 // joinedAs is the server a join recorded behind the node's Node, if one of its changes did.
-func joinedAs(undo []recorded) (identity, bool) {
+func joinedAs(undo []recorded) (nodes.Identity, bool) {
 	for _, r := range undo {
 		if r.change.Kind == ChangeJoin && r.change.MachineID != "" {
-			return identity{r.change.MachineID, r.change.SystemUUID}, true
+			return nodes.Identity{MachineID: r.change.MachineID, SystemUUID: r.change.SystemUUID}, true
 		}
 	}
-	return identity{}, false
+	return nodes.Identity{}, false
 }
 
 // serverIdentity logs in to the node and reads its machine ID and system UUID, as its kubelet would report them.
-func (w *RollbackWorker) serverIdentity(ctx context.Context, n nodes.Node, signer ssh.Signer, known ssh.PublicKey, log runlog.Logger) (identity, error) {
+func (w *RollbackWorker) serverIdentity(ctx context.Context, n nodes.Node, signer ssh.Signer, known ssh.PublicKey, log runlog.Logger) (nodes.Identity, error) {
 	nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
 	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
 	nodeLog(runlog.Info, fmt.Sprintf("Connecting to %s on port %d as %s, to tell its Node from another server's.", target.Address, target.Port, target.User))
 	conn, err := connect(ctx, w.dial, target, signer, known, nodeLog)
 	if err != nil {
-		return identity{}, fmt.Errorf("couldn't log in to %s: %w", n.Name, err)
+		return nodes.Identity{}, fmt.Errorf("couldn't log in to %s: %w", n.Name, err)
 	}
 	defer conn.close()
-	// A server without firmware tables has no system UUID
-	out, ok, err := conn.read(ctx, "cat /etc/machine-id && { cat /sys/class/dmi/id/product_uuid 2>/dev/null || true; }")
+	out, ok, err := conn.read(ctx, nodes.IdentityCommand)
 	if err != nil {
-		return identity{}, err
+		return nodes.Identity{}, err
 	}
-	lines := strings.Fields(out)
-	if !ok || len(lines) == 0 {
-		return identity{}, fmt.Errorf("couldn't read %s's machine ID", n.Name)
-	}
-	id := identity{machineID: lines[0]}
-	if len(lines) > 1 {
-		id.systemUUID = lines[1]
+	id, read := nodes.ParseIdentity(out)
+	if !ok || !read {
+		return nodes.Identity{}, fmt.Errorf("couldn't read %s's machine ID", n.Name)
 	}
 	return id, nil
-}
-
-// identity is the server behind a Node, as its kubelet reports it in the Node's status: the server's machine ID, and
-// the system UUID its firmware gives it, which tells apart cloned servers that share a machine ID.
-type identity struct{ machineID, systemUUID string }
-
-// same says whether a and b are one server. Both need a machine ID; system UUIDs count only when both have one, as a
-// server without firmware tables has none.
-func (a identity) same(b identity) bool {
-	norm := func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
-	if norm(a.machineID) == "" || norm(a.machineID) != norm(b.machineID) {
-		return false
-	}
-	return norm(a.systemUUID) == "" || norm(b.systemUUID) == "" || norm(a.systemUUID) == norm(b.systemUUID)
 }
 
 // kubeNode is the part of a Node that says which server runs it.
@@ -234,6 +215,6 @@ type kubeNode struct {
 	} `json:"status"`
 }
 
-func (k kubeNode) identity() identity {
-	return identity{k.Status.NodeInfo.MachineID, k.Status.NodeInfo.SystemUUID}
+func (k kubeNode) identity() nodes.Identity {
+	return nodes.Identity{MachineID: k.Status.NodeInfo.MachineID, SystemUUID: k.Status.NodeInfo.SystemUUID}
 }

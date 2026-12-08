@@ -522,7 +522,7 @@ func TestRollingANodeBackLeavesAnotherServersNode(t *testing.T) {
 		}
 	}
 	// joined is the server the join recorded, if it did
-	joined := func(t *testing.T) identity {
+	joined := func(t *testing.T) nodes.Identity {
 		t.Helper()
 		var changes []Change
 		if err := pool.QueryRow(ctx, `SELECT changes FROM setup_stages WHERE node_id = $1 AND stage = 'join'`, w2.ID).Scan(&changes); err != nil {
@@ -562,7 +562,7 @@ func TestRollingANodeBackLeavesAnotherServersNode(t *testing.T) {
 
 	t.Run("the join records the server, and a Node another server runs under the name stays", func(t *testing.T) {
 		setUp(t, RunDone)
-		if got := joined(t); got != (identity{w2Machine.machineID, w2Machine.systemUUID}) {
+		if got := joined(t); got != (nodes.Identity{MachineID: w2Machine.machineID, SystemUUID: w2Machine.systemUUID}) {
 			t.Fatalf("the join recorded %+v, want w2's %s and %s", got, w2Machine.machineID, w2Machine.systemUUID)
 		}
 		cpMachine.k8sNodes = map[string]*fakeNode{"cp-1": cpMachine, "w2": other}
@@ -597,7 +597,7 @@ func TestRollingANodeBackLeavesAnotherServersNode(t *testing.T) {
 		w2Machine.fail = map[string]string{"kubeadm join --config /dev/stdin": "error execution phase preflight: couldn't validate the identity of the API Server\n"}
 		setUp(t, RunFailed)
 		w2Machine.fail = nil
-		if got := joined(t); got != (identity{}) {
+		if got := joined(t); got != (nodes.Identity{}) {
 			t.Fatalf("the failed join recorded %+v", got)
 		}
 		cpMachine.k8sNodes = map[string]*fakeNode{"cp-1": cpMachine, "w2": other}

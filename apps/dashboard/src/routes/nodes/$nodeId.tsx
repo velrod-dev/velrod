@@ -77,7 +77,7 @@ function NodePage() {
   const navigate = useNavigate()
   // A worker added once its cluster is set up joins on its own; the rest are checked and set up with their cluster, as
   // is one that joined before the cluster's setup was rolled back, whose own checks stay
-  const joins = cluster.setUp && !clusterSetup?.nodes.some((n) => n.nodeId === node.id)
+  const joins = !node.connected && cluster.setUp && !clusterSetup?.nodes.some((n) => n.nodeId === node.id)
   // A removal shows from when it waits until the node is gone, or until it fails and the node is removed again
   const removal = rollback?.thenDelete && rollback.status !== 'done' ? rollback : null
   // Its summary takes focus once a removal starts from the dialog, whose button then goes away
@@ -118,10 +118,18 @@ function NodePage() {
       ) : (
         <div className="border-b px-4 py-3">
           <h2 className="text-sm font-medium">Checks and setup</h2>
-          <p className="text-sm text-muted-foreground">
-            {cluster.setUp ? `${node.name} was set up with the rest of ` : `${node.name} is checked and set up with the rest of `}
-            <ClusterLink cluster={cluster} />, whose page has the checks, the setup and their logs.
-          </p>
+          {node.connected ? (
+            <p className="text-sm text-muted-foreground">
+              {node.name} came with <ClusterLink cluster={cluster} />, which someone else set up and Velrod connected, so
+              Velrod doesn't check or set it up, and changes nothing on it
+              {node.role === 'worker' ? ' unless you take it out of the cluster.' : '.'}
+            </p>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {cluster.setUp ? `${node.name} was set up with the rest of ` : `${node.name} is checked and set up with the rest of `}
+              <ClusterLink cluster={cluster} />, whose page has the checks, the setup and their logs.
+            </p>
+          )}
         </div>
       )}
     </div>
@@ -225,7 +233,9 @@ function Removal({ node, cluster, rollback, focus }: { node: Node; cluster: Clus
   } else if (rollback.step === 'setup') {
     icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
     title = `Taking ${node.name} out of ${cluster.name}`
-    text = `Velrod drains it, undoes every change setup made on it, newest first, and deletes its Node from ${cluster.name}. Then it undoes the fixes the checks ran on it, and removes it. The log shows each step.`
+    text = node.connected
+      ? `Velrod drains it, resets it with kubeadm reset and deletes its Node from ${cluster.name}, keeping its packages, runtime and settings. Then it removes it. The log shows each step.`
+      : `Velrod drains it, undoes every change setup made on it, newest first, and deletes its Node from ${cluster.name}. Then it undoes the fixes the checks ran on it, and removes it. The log shows each step.`
   } else {
     icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
     title = `Undoing the fixes on ${node.name}`

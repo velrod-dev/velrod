@@ -557,6 +557,8 @@ func TestLoginFailed(t *testing.T) {
 		{fmt.Errorf("%w: ssh: unable to authenticate", remote.ErrAuth), "refused Velrod's key for ops. Run the authorize command on the server as ops"},
 		{fmt.Errorf("%w: %w", remote.ErrUnreachable, &net.DNSError{Err: "no such host", Name: "nope", IsNotFound: true}), "Couldn't find 10.0.1.10"},
 		{fmt.Errorf("%w: %w", remote.ErrUnreachable, &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}), "refused the connection"},
+		// A server that's off, on a network that knows it's gone
+		{fmt.Errorf("%w: %w", remote.ErrUnreachable, &net.OpError{Op: "dial", Err: syscall.EHOSTUNREACH}), "There's no route to 10.0.1.10 on the network. Check the address"},
 		{fmt.Errorf("%w: %w", remote.ErrUnreachable, context.DeadlineExceeded), "didn't answer in time"},
 		{errors.New("ssh: handshake failed: EOF"), "Couldn't log in to 10.0.1.10 on port 22: ssh: handshake failed: EOF."},
 		// What a port forward that accepts, then finds nothing listening, does

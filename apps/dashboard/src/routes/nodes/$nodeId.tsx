@@ -82,8 +82,9 @@ function NodePage() {
   const { data: rollback } = useSuspenseQuery(latestNodeRollbackQuery(nodeId))
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  // A worker added once its cluster is set up joins on its own; the rest are checked and set up with their cluster
-  const joins = !!run || (cluster.setUp && !clusterSetup?.nodes.some((n) => n.nodeId === node.id))
+  // A worker added once its cluster is set up joins on its own; the rest are checked and set up with their cluster, as
+  // is one that joined before the cluster's setup was rolled back, whose own checks stay
+  const joins = cluster.setUp && !clusterSetup?.nodes.some((n) => n.nodeId === node.id)
   // A removal shows from when it waits until the node is gone, or until it fails and the node is removed again
   const removal = rollback?.thenDelete && rollback.status !== 'done' ? rollback : null
   // Its summary takes focus once a removal starts from the dialog, whose button then goes away

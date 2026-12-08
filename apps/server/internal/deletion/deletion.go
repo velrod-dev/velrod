@@ -84,11 +84,14 @@ func (s *Store) delete(ctx context.Context, rollBack bool, lock func(pgx.Tx) (sc
 	if err := busy.Err(); err != nil {
 		return nil, err
 	}
-	var checked, setUp bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM precheck_runs WHERE `+scope.Sees+`), `+scope.SetUp, sc.Args()...).
-		Scan(&checked, &setUp); err != nil {
+	var checked, setUp, connected bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM precheck_runs WHERE `+scope.Sees+`), `+scope.SetUp+`, `+scope.Connected, sc.Args()...).
+		Scan(&checked, &setUp, &connected); err != nil {
 		return nil, err
 	}
+	// A worker a connected cluster came with leaves it through its setup's rollback, as kubeadm removes a node; the
+	// cluster keeps the nodes it came with
+	setUp = setUp || connected && sc.Node != nil
 
 	var r rollback.Rollback
 	switch {

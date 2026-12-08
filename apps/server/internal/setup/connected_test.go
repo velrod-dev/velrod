@@ -156,3 +156,93 @@ func TestDeletingAConnectedClusterRemovesOnlyTheWorkersVelrodSetUp(t *testing.T)
 		t.Errorf("the cluster's Nodes = %q, want the two it came with", names)
 	}
 }
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestRemovingAWorkerAConnectedClusterCameWith(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := createCluster(t, pool, "prod", 1)
+	connected(t, pool, c)
+	cp, w1 := c.Nodes[0], c.Nodes[1]
+	key := newSigner(t).PublicKey()
+	for _, id := range []uuid.UUID{cp.ID, w1.ID} {
+		if err := nodes.RecordHostKey(ctx, pool, id, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Someone else's control plane, and a worker they joined to it, with an app's image and a rule of their own
+	cpMachine, w1Machine := newFakeNode(), newFakeNode()
+	withControlPlane(t, cpMachine)
+	for _, pkg := range []string{"kubelet", "kubeadm", "kubectl", "kubernetes-cni"} {
+		w1Machine.installed[pkg] = w1Machine.repo[pkg].version
+	}
+	w1Machine.files[kubeletConf] = "kubeadm"
+	w1Machine.active["kubelet"], w1Machine.active["kubepods.slice"] = true, true
+	w1Machine.images = append(w1Machine.images, "sha256:proxy", "sha256:pause", "sha256:their-app")
+	w1Machine.rules = append(w1Machine.rules, ":KUBE-SERVICES - [0:0]", "-A INPUT -p tcp --dport 22 -j ACCEPT")
+	cpMachine.k8sNodes = map[string]*fakeNode{"cp-1": cpMachine, "worker-1": w1Machine}
+	var mu sync.Mutex
+	var ran []string
+	machines := map[string]session{cp.Address: recording{cpMachine, "cp-1", &mu, &ran}, w1.Address: recording{w1Machine, "worker-1", &mu, &ran}}
+	dial := func(_ context.Context, target remote.Target, _ ssh.Signer, _ ssh.PublicKey) (session, error) {
+		if m, ok := machines[target.Address]; ok {
+			return m, nil
+		}
+		return nil, errors.New("no such node")
+	}
+	signer := newSigner(t)
+	keys := signerFunc(func() (ssh.Signer, error) { return signer, nil })
+	rw := NewRollbackWorker(NewStore(pool, nil), clusters.NewStore(pool), keys)
+	rw.dial = dial
+	next := work(t, pool, func(workers *river.Workers) { river.AddWorker(workers, rw) })
+
+	// Removing it rolls back its setup, as deletion queues it, which deletes it as it finishes
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := rollback.Insert(ctx, tx, scope.Scope{Cluster: c.ID, Node: &w1.ID}, rollback.StepSetup, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inserter.InsertTx(ctx, tx, RollbackArgs{RollbackID: r.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("the removal ended as %s", kind)
+	}
+	if _, err := nodes.NewStore(pool).Get(ctx, w1.ID); !errors.Is(err, nodes.ErrNotFound) {
+		t.Errorf("worker-1 is still in Velrod: %v", err)
+	}
+
+	// It leaves as kubeadm removes a node: drained, reset, its Node deleted
+	at := func(machine, command string) int {
+		return slices.IndexFunc(ran, func(cmd string) bool { return strings.HasPrefix(cmd, machine+": ") && strings.Contains(cmd, command) })
+	}
+	drained, reset, deleted := at("cp-1", " drain "), at("worker-1", "kubeadm reset --force"), at("cp-1", " delete node ")
+	if drained == -1 || reset == -1 || deleted == -1 || drained > reset || reset > deleted {
+		t.Errorf("drain at %d, reset at %d, delete at %d; want them in that order:\n%s", drained, reset, deleted, strings.Join(ran, "\n"))
+	}
+	if names := cpMachine.nodeNames(); !slices.Equal(names, []string{"cp-1"}) {
+		t.Errorf("the cluster's Nodes = %q, want only its control plane", names)
+	}
+	if w1Machine.active["kubelet"] || w1Machine.active["kubepods.slice"] || slices.ContainsFunc(w1Machine.rules, func(r string) bool { return strings.Contains(r, "KUBE-") }) {
+		t.Errorf("worker-1 still runs as a node: kubelet %v, Pods' slices %v, rules %q", w1Machine.active["kubelet"], w1Machine.active["kubepods.slice"], w1Machine.rules)
+	}
+	// What it came with stays: its packages, its images and the rules that aren't the cluster's
+	if w1Machine.installed["kubelet"] == "" || !slices.Contains(w1Machine.images, "sha256:their-app") || !slices.Contains(w1Machine.images, "sha256:pause") ||
+		!slices.Contains(w1Machine.rules, "-A INPUT -p tcp --dport 22 -j ACCEPT") || at("worker-1", "apt-get") != -1 {
+		t.Errorf("worker-1 lost what it came with: kubelet %q, images %q, rules %q:\n%s", w1Machine.installed["kubelet"], w1Machine.images, w1Machine.rules, strings.Join(ran, "\n"))
+	}
+	if at("cp-1", "kubeadm reset") != -1 {
+		t.Error("the control plane was reset")
+	}
+}

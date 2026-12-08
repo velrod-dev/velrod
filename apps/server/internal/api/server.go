@@ -23,6 +23,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
@@ -231,11 +232,11 @@ func (s *server) DeleteCluster(ctx context.Context, req DeleteClusterRequestObje
 	switch {
 	case errors.Is(err, deletion.ErrClusterNotFound):
 		return DeleteCluster404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
-	case errors.Is(err, deletion.ErrChecking):
+	case errors.Is(err, scope.ErrChecking):
 		return conflict("Checking", "The cluster's nodes are being checked. Delete it once that's over."), nil
-	case errors.Is(err, deletion.ErrSettingUp):
+	case errors.Is(err, scope.ErrSettingUp):
 		return conflict("Setting up", "The cluster is being set up. Delete it once that's over."), nil
-	case errors.Is(err, deletion.ErrRollingBack):
+	case errors.Is(err, scope.ErrRollingBack):
 		return conflict("Rolling back", "The cluster is being rolled back. Delete it once that's over, unless the rollback deletes it already."), nil
 	case err != nil:
 		return nil, err
@@ -298,11 +299,11 @@ func (s *server) DeleteNode(ctx context.Context, req DeleteNodeRequestObject) (D
 		return DeleteNode404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
 	case errors.Is(err, deletion.ErrControlPlane):
 		return conflict("Control plane", "The cluster runs on its control plane, so it goes only with the cluster. Delete the cluster instead."), nil
-	case errors.Is(err, deletion.ErrChecking):
+	case errors.Is(err, scope.ErrChecking):
 		return conflict("Checking", "The node, or its whole cluster, is being checked. Remove it once that's over."), nil
-	case errors.Is(err, deletion.ErrSettingUp):
+	case errors.Is(err, scope.ErrSettingUp):
 		return conflict("Setting up", "The node, or its whole cluster, is being set up. Remove it once that's over."), nil
-	case errors.Is(err, deletion.ErrRollingBack):
+	case errors.Is(err, scope.ErrRollingBack):
 		return conflict("Rolling back", "The node, or its whole cluster, is being rolled back. Remove it once that's over, unless the rollback removes it already."), nil
 	case err != nil:
 		return nil, err
@@ -345,7 +346,7 @@ func (s *server) CreateNode(ctx context.Context, req CreateNodeRequestObject) (C
 		p.Errors = &[]FieldError{{Field: "clusterId", Message: "has a setup that hasn't finished. Add the worker once it's done, or rolled back"}}
 		return CreateNode409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
 	}
-	if errors.Is(err, nodes.ErrRollingBack) {
+	if errors.Is(err, scope.ErrRollingBack) {
 		p := rollingBack()
 		p.Errors = &[]FieldError{{Field: "clusterId", Message: "is being rolled back. Add the worker once that's over"}}
 		return CreateNode409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil

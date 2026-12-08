@@ -9,6 +9,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
 
@@ -23,11 +24,11 @@ func (s *server) StartSetupRollback(ctx context.Context, req StartSetupRollbackR
 		return StartSetupRollback404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
 	case errors.Is(err, setup.ErrNoRun):
 		return conflict("Not set up", "The cluster hasn't been set up, so there's nothing to roll back."), nil
-	case errors.Is(err, setup.ErrRunning):
+	case errors.Is(err, scope.ErrSettingUp):
 		return conflict("Setting up", "The cluster is being set up. Roll it back once that's over."), nil
-	case errors.Is(err, setup.ErrChecking):
+	case errors.Is(err, scope.ErrChecking):
 		return conflict("Checking", "The cluster's nodes are being checked. Roll setup back once that's over."), nil
-	case errors.Is(err, setup.ErrRollingBack):
+	case errors.Is(err, scope.ErrRollingBack):
 		return conflict("Already rolling back", "The cluster is being rolled back already; follow that rollback instead."), nil
 	case err != nil:
 		return nil, err
@@ -46,11 +47,11 @@ func (s *server) StartNodeSetupRollback(ctx context.Context, req StartNodeSetupR
 		return StartNodeSetupRollback404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
 	case errors.Is(err, setup.ErrNoRun):
 		return conflict("Not set up", "The node hasn't been set up on its own, so there's nothing to roll back."), nil
-	case errors.Is(err, setup.ErrRunning):
+	case errors.Is(err, scope.ErrSettingUp):
 		return conflict("Setting up", "The node, or its whole cluster, is being set up. Roll it back once that's over."), nil
-	case errors.Is(err, setup.ErrChecking):
+	case errors.Is(err, scope.ErrChecking):
 		return conflict("Checking", "The node, or its whole cluster, is being checked. Roll setup back once that's over."), nil
-	case errors.Is(err, setup.ErrRollingBack):
+	case errors.Is(err, scope.ErrRollingBack):
 		return conflict("Already rolling back", "The node, or its whole cluster, is being rolled back already; follow that rollback instead."), nil
 	case err != nil:
 		return nil, err
@@ -74,11 +75,11 @@ func (s *server) StartChecksRollback(ctx context.Context, req StartChecksRollbac
 		return StartChecksRollback404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
 	case errors.Is(err, precheck.ErrNoRun):
 		return conflict("Not checked", "The cluster's nodes haven't been checked, so there's nothing to roll back."), nil
-	case errors.Is(err, precheck.ErrRunning):
+	case errors.Is(err, scope.ErrChecking):
 		return conflict("Checking", "The cluster's nodes are being checked. Roll the checks back once that's over."), nil
 	case errors.Is(err, precheck.ErrSetUp):
 		return conflict("Set up", "The cluster's setup rests on its checks, so roll the setup back first."), nil
-	case errors.Is(err, precheck.ErrRollingBack):
+	case errors.Is(err, scope.ErrRollingBack):
 		return conflict("Already rolling back", "The cluster is being rolled back already; follow that rollback instead."), nil
 	case err != nil:
 		return nil, err
@@ -102,13 +103,13 @@ func (s *server) StartNodeChecksRollback(ctx context.Context, req StartNodeCheck
 		return StartNodeChecksRollback404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
 	case errors.Is(err, precheck.ErrNoRun):
 		return conflict("Not checked", "The node hasn't been checked on its own, so there's nothing to roll back."), nil
-	case errors.Is(err, precheck.ErrRunning):
+	case errors.Is(err, scope.ErrChecking):
 		return conflict("Checking", "The node, or its whole cluster, is being checked. Roll the checks back once that's over."), nil
-	case errors.Is(err, precheck.ErrSettingUp):
+	case errors.Is(err, scope.ErrSettingUp):
 		return conflict("Setting up", "The node, or its whole cluster, is being set up. Roll the checks back once that's over."), nil
 	case errors.Is(err, precheck.ErrNodeSetUp):
 		return conflict("Node set up", "The node's setup rests on its checks, so roll the setup back first."), nil
-	case errors.Is(err, precheck.ErrRollingBack):
+	case errors.Is(err, scope.ErrRollingBack):
 		return conflict("Already rolling back", "The node, or its whole cluster, is being rolled back already; follow that rollback instead."), nil
 	case err != nil:
 		return nil, err

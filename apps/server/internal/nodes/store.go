@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 var (
@@ -23,8 +25,6 @@ var (
 	// ErrSetupUnfinished means the cluster's setup is under way, failed or was rolled back part way: a worker added now
 	// would be part of neither the setup nor a cluster that's set up.
 	ErrSetupUnfinished = errors.New("the cluster's setup hasn't finished")
-	// ErrRollingBack means the whole cluster is being rolled back.
-	ErrRollingBack = errors.New("the cluster is being rolled back")
 	// ErrNotFound means no node has the ID.
 	ErrNotFound = errors.New("the node doesn't exist")
 )
@@ -71,7 +71,7 @@ func scanNode(row pgx.CollectableRow) (Node, error) {
 // AddWorker validates n and records it as a worker of the cluster it names. Invalid input returns a
 // *validation.Error; a clash returns ErrNameTaken or ErrAddressTaken, and an unknown cluster
 // ErrClusterNotFound. A worker added before setup is set up with the cluster, and one added once it's set up joins it
-// on its own; a cluster in between returns ErrSetupUnfinished, and one being rolled back as a whole ErrRollingBack.
+// on its own; a cluster in between returns ErrSetupUnfinished, and one being rolled back as a whole scope.ErrRollingBack.
 // Joining a control plane needs a highly available cluster, which comes later.
 func (s *Store) AddWorker(ctx context.Context, n New) (Node, error) {
 	n.Role = RoleWorker
@@ -100,7 +100,7 @@ func (s *Store) AddWorker(ctx context.Context, n New) (Node, error) {
 	case err != nil:
 		return Node{}, err
 	case rollingBack:
-		return Node{}, ErrRollingBack
+		return Node{}, scope.ErrRollingBack
 	case hasSetup && !setUp:
 		return Node{}, ErrSetupUnfinished
 	}

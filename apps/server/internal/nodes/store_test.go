@@ -13,6 +13,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
@@ -279,8 +280,8 @@ func TestStoreAddsWorkersBeforeOrAfterSetup(t *testing.T) {
 	}
 	exec(`UPDATE rollbacks SET status = 'done' WHERE cluster_id = $1`)
 	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup')`)
-	if _, err := add("w3"); !errors.Is(err, ErrRollingBack) {
-		t.Errorf("during the cluster's rollback: err = %v, want ErrRollingBack", err)
+	if _, err := add("w3"); !errors.Is(err, scope.ErrRollingBack) {
+		t.Errorf("during the cluster's rollback: err = %v, want scope.ErrRollingBack", err)
 	}
 	exec(`UPDATE rollbacks SET status = 'failed' WHERE cluster_id = $1 AND status = 'queued'`)
 	if _, err := add("w3"); !errors.Is(err, ErrSetupUnfinished) {

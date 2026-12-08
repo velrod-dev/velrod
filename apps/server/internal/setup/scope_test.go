@@ -12,6 +12,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
@@ -55,19 +56,19 @@ func TestClusterRunsLeaveOutNodeRuns(t *testing.T) {
 	if latest, err := checks.Latest(ctx, c.ID); err != nil || latest.ID != clusterCheck {
 		t.Errorf("the cluster's latest check = %v, %v; want its own, %v", latest.ID, err, clusterCheck)
 	}
-	if _, err := checks.Start(ctx, c.ID); !errors.Is(err, precheck.ErrRunning) {
-		t.Errorf("checking the cluster while its worker is checked: err = %v, want ErrRunning", err)
+	if _, err := checks.Start(ctx, c.ID); !errors.Is(err, scope.ErrChecking) {
+		t.Errorf("checking the cluster while its worker is checked: err = %v, want scope.ErrChecking", err)
 	}
-	if _, err := setups.Start(ctx, c.ID); !errors.Is(err, ErrChecking) {
-		t.Errorf("setting up while the worker is checked: err = %v, want ErrChecking", err)
+	if _, err := setups.Start(ctx, c.ID); !errors.Is(err, scope.ErrChecking) {
+		t.Errorf("setting up while the worker is checked: err = %v, want scope.ErrChecking", err)
 	}
 	// The worker's own check failing doesn't stop the cluster's setup, which goes by the cluster's check
 	exec(`UPDATE precheck_runs SET status = 'done' WHERE id = $1`, nodeCheck)
 	result(nodeCheck, worker, "failed")
 
 	nodeSetup := row(`INSERT INTO setup_runs (cluster_id, node_id) VALUES ($1, $2)`, c.ID, worker)
-	if _, err := setups.Start(ctx, c.ID); !errors.Is(err, ErrRunning) {
-		t.Errorf("setting up the cluster while its worker is set up: err = %v, want ErrRunning", err)
+	if _, err := setups.Start(ctx, c.ID); !errors.Is(err, scope.ErrSettingUp) {
+		t.Errorf("setting up the cluster while its worker is set up: err = %v, want scope.ErrSettingUp", err)
 	}
 	exec(`UPDATE setup_runs SET status = 'failed' WHERE id = $1`, nodeSetup)
 	run, err := setups.Start(ctx, c.ID)
@@ -88,8 +89,8 @@ func TestClusterRunsLeaveOutNodeRuns(t *testing.T) {
 	if got, err := clusters.NewStore(pool).Get(ctx, c.ID); err != nil || got.Deleting {
 		t.Errorf("cluster deleting = %v, %v; want false while only a node is removed", got.Deleting, err)
 	}
-	if _, err := setups.StartRollback(ctx, c.ID); !errors.Is(err, ErrRollingBack) {
-		t.Errorf("rolling the cluster back while its worker is: err = %v, want ErrRollingBack", err)
+	if _, err := setups.StartRollback(ctx, c.ID); !errors.Is(err, scope.ErrRollingBack) {
+		t.Errorf("rolling the cluster back while its worker is: err = %v, want scope.ErrRollingBack", err)
 	}
 
 	// Done, the node's rollback leaves the cluster's failed setup to pick up where it stopped

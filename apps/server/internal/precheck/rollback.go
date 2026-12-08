@@ -20,108 +20,55 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // ErrSetUp means the cluster has a setup, which rests on its checks, so the setup is rolled back before they're rolled back or run again.
 var ErrSetUp = errors.New("the cluster has been set up")
 
 // StartRollback queues a rollback of the cluster's checks, which removes them and, with undoFixes, undoes the fixes
-// they ran first. It returns ErrNoRun when there's no check to roll back, ErrRunning while one waits or runs, ErrSetUp
-// while the cluster has a setup, ErrRollingBack while a rollback waits or runs, and ErrClusterNotFound for an unknown
-// cluster.
+// they ran first. It returns what startRollback does, and ErrClusterNotFound for an unknown cluster.
 func (s *Store) StartRollback(ctx context.Context, clusterID uuid.UUID, undoFixes bool) (rollback.Rollback, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return rollback.Rollback{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Locks the cluster, as starting a check, a setup or a rollback does, so none of them can start together
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, clusterID); err != nil {
-		return rollback.Rollback{}, err
-	}
-	// In a statement of its own, which sees what committed while the lock waited
-	var checked, checking, setUp bool
-	err = tx.QueryRow(ctx, `SELECT
-			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id),
-			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id)
-		FROM clusters c WHERE c.id = $1`, clusterID).Scan(&checked, &checking, &setUp)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return rollback.Rollback{}, ErrClusterNotFound
-	case err != nil:
-		return rollback.Rollback{}, err
-	case checking:
-		return rollback.Rollback{}, ErrRunning
-	case setUp:
-		return rollback.Rollback{}, ErrSetUp
-	case !checked:
-		return rollback.Rollback{}, ErrNoRun
-	}
-	r, err := rollback.Insert(ctx, tx, clusterID, nil, rollback.StepChecks, undoFixes, false)
-	if errors.Is(err, rollback.ErrActive) {
-		return rollback.Rollback{}, ErrRollingBack
-	}
-	if err != nil {
-		return rollback.Rollback{}, err
-	}
-	if _, err := s.jobs.InsertTx(ctx, tx, RollbackArgs{RollbackID: r.ID}, nil); err != nil {
-		return rollback.Rollback{}, err
-	}
-	return r, tx.Commit(ctx)
+	return s.startRollback(ctx, undoFixes, func(tx pgx.Tx) (scope.Scope, scope.Busy, error) { return scope.LockCluster(ctx, tx, clusterID) })
 }
 
 // StartNodeRollback queues a rollback of a node's own checks, those of a worker joining a cluster that's set up, which
 // removes them and, with undoFixes, undoes the fixes they ran first. Other nodes' rollbacks go side by side. It returns
-// ErrNodeNotFound for an unknown node, ErrNoRun when the node has no checks of its own, ErrNodeSetUp once it has a
-// setup, which rests on them, and ErrRunning, ErrSettingUp or ErrRollingBack while the node, or its whole cluster, is
-// being checked, set up or rolled back.
+// what startRollback does, and ErrNodeNotFound for an unknown node.
 func (s *Store) StartNodeRollback(ctx context.Context, nodeID uuid.UUID, undoFixes bool) (rollback.Rollback, error) {
-	var clusterID uuid.UUID
-	err := s.pool.QueryRow(ctx, `SELECT cluster_id FROM nodes WHERE id = $1`, nodeID).Scan(&clusterID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return rollback.Rollback{}, ErrNodeNotFound
-	}
-	if err != nil {
-		return rollback.Rollback{}, err
-	}
+	return s.startRollback(ctx, undoFixes, func(tx pgx.Tx) (scope.Scope, scope.Busy, error) { return scope.LockNode(ctx, tx, nodeID) })
+}
+
+// startRollback queues a rollback of the checks of the scope lock locks. It returns ErrNoRun when it has no checks of
+// its own, ErrSetUp or ErrNodeSetUp while a setup rests on them, and scope.ErrChecking, ErrSettingUp or
+// ErrRollingBack while a run it sees waits or runs.
+func (s *Store) startRollback(ctx context.Context, undoFixes bool, lock func(pgx.Tx) (scope.Scope, scope.Busy, error)) (rollback.Rollback, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return rollback.Rollback{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Locks the cluster, as every start does, so nothing of the cluster's or the node's can start beside it
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, clusterID); err != nil {
+	sc, busy, err := lock(tx)
+	if err != nil {
 		return rollback.Rollback{}, err
 	}
-	var exists, checked, checking, settingUp, nodeSetUp bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM nodes WHERE id = $2 AND cluster_id = c.id),
-			EXISTS (SELECT 1 FROM precheck_runs WHERE node_id = $2),
-			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id AND (node_id IS NULL OR node_id = $2) AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND (node_id IS NULL OR node_id = $2) AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM setup_stages WHERE node_id = $2)
-		FROM clusters c WHERE c.id = $1`, clusterID, nodeID).Scan(&exists, &checked, &checking, &settingUp, &nodeSetUp)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows), err == nil && !exists:
-		// Deleted, with its cluster or on its own, while the lock waited
-		return rollback.Rollback{}, ErrNodeNotFound
-	case err != nil:
+	if err := busy.Err(); err != nil {
 		return rollback.Rollback{}, err
-	case checking:
-		return rollback.Rollback{}, ErrRunning
-	case settingUp:
-		return rollback.Rollback{}, ErrSettingUp
+	}
+	var checked, setUp bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM precheck_runs WHERE `+scope.Own+`), `+scope.SetUp, sc.Args()...).
+		Scan(&checked, &setUp); err != nil {
+		return rollback.Rollback{}, err
+	}
+	switch {
 	case !checked:
 		return rollback.Rollback{}, ErrNoRun
-	case nodeSetUp:
+	case setUp && sc.Node != nil:
 		return rollback.Rollback{}, ErrNodeSetUp
+	case setUp:
+		return rollback.Rollback{}, ErrSetUp
 	}
-	r, err := rollback.Insert(ctx, tx, clusterID, &nodeID, rollback.StepChecks, undoFixes, false)
-	if errors.Is(err, rollback.ErrActive) {
-		return rollback.Rollback{}, ErrRollingBack
-	}
+	r, err := rollback.Insert(ctx, tx, sc, rollback.StepChecks, undoFixes, false)
 	if err != nil {
 		return rollback.Rollback{}, err
 	}
@@ -216,11 +163,7 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if failure == "" {
-		del, id := `DELETE FROM precheck_runs WHERE cluster_id = $1`, r.ClusterID
-		if r.NodeID != nil {
-			del, id = `DELETE FROM precheck_runs WHERE node_id = $1`, *r.NodeID
-		}
-		if _, err := tx.Exec(ctx, del, id); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM precheck_runs WHERE `+scope.Own, r.Scope().Args()...); err != nil {
 			return err
 		}
 	}
@@ -231,11 +174,7 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 		return err
 	}
 	if failure == "" && r.ThenDelete {
-		del, id := `DELETE FROM clusters WHERE id = $1`, r.ClusterID
-		if r.NodeID != nil {
-			del, id = `DELETE FROM nodes WHERE id = $1`, *r.NodeID
-		}
-		if _, err := tx.Exec(ctx, del, id); err != nil {
+		if err := r.Scope().Delete(ctx, tx); err != nil {
 			return err
 		}
 	}

@@ -3,7 +3,6 @@ package setup
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,104 +26,46 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
-// ErrRollingBack means the cluster is being rolled back.
-var ErrRollingBack = errors.New("the cluster is being rolled back")
-
-// StartRollback queues a rollback of the cluster's setup. It returns ErrNoRun when there's no setup to roll back,
-// ErrRunning while a setup waits or runs, ErrChecking while a check does, ErrRollingBack while a rollback does, and
-// ErrClusterNotFound for an unknown cluster.
+// StartRollback queues a rollback of the cluster's setup. It returns what startRollback does, and ErrClusterNotFound
+// for an unknown cluster.
 func (s *Store) StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return rollback.Rollback{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Locks the cluster, as starting a check or a setup does, so none of them can start together
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, clusterID); err != nil {
-		return rollback.Rollback{}, err
-	}
-	// In a statement of its own, which sees what committed while the lock waited
-	var setUp, settingUp, checking bool
-	err = tx.QueryRow(ctx, `SELECT
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id),
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id AND status IN ('queued', 'running'))
-		FROM clusters c WHERE c.id = $1`, clusterID).Scan(&setUp, &settingUp, &checking)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return rollback.Rollback{}, ErrClusterNotFound
-	case err != nil:
-		return rollback.Rollback{}, err
-	case settingUp:
-		return rollback.Rollback{}, ErrRunning
-	case checking:
-		return rollback.Rollback{}, ErrChecking
-	case !setUp:
-		return rollback.Rollback{}, ErrNoRun
-	}
-	r, err := rollback.Insert(ctx, tx, clusterID, nil, rollback.StepSetup, false, false)
-	if errors.Is(err, rollback.ErrActive) {
-		return rollback.Rollback{}, ErrRollingBack
-	}
-	if err != nil {
-		return rollback.Rollback{}, err
-	}
-	if _, err := s.jobs.InsertTx(ctx, tx, RollbackArgs{RollbackID: r.ID}, nil); err != nil {
-		return rollback.Rollback{}, err
-	}
-	return r, tx.Commit(ctx)
+	return s.startRollback(ctx, func(tx pgx.Tx) (scope.Scope, scope.Busy, error) { return scope.LockCluster(ctx, tx, clusterID) })
 }
 
 // StartNodeRollback queues a rollback of a node's own setup, as it joined a cluster that's set up: Velrod drains it
 // from the control plane, undoes what its setup changed on it, kubeadm join first, then deletes its Node, as kubeadm's
-// docs remove a node. Other nodes' rollbacks go side by side. It returns ErrNodeNotFound for an unknown node, ErrNoRun
-// when the node has no setup of its own, and ErrRunning, ErrChecking or ErrRollingBack while the node, or its whole
-// cluster, is being set up, checked or rolled back.
+// docs remove a node. Other nodes' rollbacks go side by side. It returns what startRollback does, and ErrNodeNotFound
+// for an unknown node.
 func (s *Store) StartNodeRollback(ctx context.Context, nodeID uuid.UUID) (rollback.Rollback, error) {
-	var clusterID uuid.UUID
-	err := s.pool.QueryRow(ctx, `SELECT cluster_id FROM nodes WHERE id = $1`, nodeID).Scan(&clusterID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return rollback.Rollback{}, ErrNodeNotFound
-	}
-	if err != nil {
-		return rollback.Rollback{}, err
-	}
+	return s.startRollback(ctx, func(tx pgx.Tx) (scope.Scope, scope.Busy, error) { return scope.LockNode(ctx, tx, nodeID) })
+}
+
+// startRollback queues a rollback of the setup of the scope lock locks. It returns ErrNoRun when it has no setup of its
+// own, and scope.ErrChecking, ErrSettingUp or ErrRollingBack while a run it sees waits or runs.
+func (s *Store) startRollback(ctx context.Context, lock func(pgx.Tx) (scope.Scope, scope.Busy, error)) (rollback.Rollback, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return rollback.Rollback{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Locks the cluster, as every start does, so nothing of the cluster's or the node's can start beside it
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, clusterID); err != nil {
+	sc, busy, err := lock(tx)
+	if err != nil {
 		return rollback.Rollback{}, err
 	}
-	var exists, setUp, settingUp, checking bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM nodes WHERE id = $2 AND cluster_id = c.id),
-			EXISTS (SELECT 1 FROM setup_runs WHERE node_id = $2),
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND (node_id IS NULL OR node_id = $2) AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = c.id AND (node_id IS NULL OR node_id = $2) AND status IN ('queued', 'running'))
-		FROM clusters c WHERE c.id = $1`, clusterID, nodeID).Scan(&exists, &setUp, &settingUp, &checking)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows), err == nil && !exists:
-		// Deleted, with its cluster or on its own, while the lock waited
-		return rollback.Rollback{}, ErrNodeNotFound
-	case err != nil:
+	if err := busy.Err(); err != nil {
 		return rollback.Rollback{}, err
-	case settingUp:
-		return rollback.Rollback{}, ErrRunning
-	case checking:
-		return rollback.Rollback{}, ErrChecking
-	case !setUp:
+	}
+	var setUp bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE `+scope.Own+`)`, sc.Args()...).Scan(&setUp); err != nil {
+		return rollback.Rollback{}, err
+	}
+	if !setUp {
 		return rollback.Rollback{}, ErrNoRun
 	}
-	r, err := rollback.Insert(ctx, tx, clusterID, &nodeID, rollback.StepSetup, false, false)
-	if errors.Is(err, rollback.ErrActive) {
-		return rollback.Rollback{}, ErrRollingBack
-	}
+	r, err := rollback.Insert(ctx, tx, sc, rollback.StepSetup, false, false)
 	if err != nil {
 		return rollback.Rollback{}, err
 	}
@@ -146,13 +87,6 @@ type recorded struct {
 // what's left.
 func (s *Store) toUndo(ctx context.Context, clusterID uuid.UUID) (map[uuid.UUID][]recorded, error) {
 	return s.undoWhere(ctx, `r.cluster_id = $1`, clusterID)
-}
-
-// toUndoNode returns the node's changes from every setup it went through, its own or, for a node set up with its
-// cluster, the cluster's, newest first, as toUndo does for the cluster.
-func (s *Store) toUndoNode(ctx context.Context, nodeID uuid.UUID) ([]recorded, error) {
-	undo, err := s.undoWhere(ctx, `st.node_id = $1`, nodeID)
-	return undo[nodeID], err
 }
 
 func (s *Store) undoWhere(ctx context.Context, where string, id uuid.UUID) (map[uuid.UUID][]recorded, error) {
@@ -180,25 +114,21 @@ func (s *Store) dropUndone(ctx context.Context, nodeID uuid.UUID, r recorded) er
 }
 
 // finishRollback marks the rollback done, removing the setups it rolled back, the cluster's, or a node's own and its
-// stages in the cluster's, or failed with failure, and completes its job, in one transaction. A node's, on the way to
-// removing it, queues the rollback of its checks next, which removes it, or removes it now when it has no checks. A rollback done on the way to deleting the cluster queues the rollback of its checks next,
-// undoing their fixes, which deletes it once it's done; or deletes it now, when it has no checks.
+// stages in the cluster's, or failed with failure, and completes its job, in one transaction. One done on the way to
+// deleting the cluster, or removing the node, goes on with deleteNext.
 func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs], r rollback.Rollback, failure string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if failure == "" && r.NodeID == nil {
-		if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE cluster_id = $1`, r.ClusterID); err != nil {
+	sc := r.Scope()
+	if failure == "" {
+		if _, err := tx.Exec(ctx, `DELETE FROM setup_stages st USING setup_runs r
+			WHERE r.id = st.run_id AND r.cluster_id = $1 AND ($2::uuid IS NULL OR st.node_id = $2)`, sc.Args()...); err != nil {
 			return err
 		}
-	}
-	if failure == "" && r.NodeID != nil {
-		if _, err := tx.Exec(ctx, `DELETE FROM setup_stages WHERE node_id = $1`, *r.NodeID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE node_id = $1`, *r.NodeID); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE `+scope.Own, sc.Args()...); err != nil {
 			return err
 		}
 	}
@@ -208,51 +138,26 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
 		return err
 	}
-	if failure == "" && r.ThenDelete && r.NodeID != nil {
-		return s.removeNodeNext(ctx, tx, r)
-	}
-	if failure == "" && r.ThenDelete && r.NodeID == nil {
-		var checked bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = $1)`, r.ClusterID).Scan(&checked); err != nil {
-			return err
-		}
-		if !checked {
-			if _, err := tx.Exec(ctx, `DELETE FROM clusters WHERE id = $1`, r.ClusterID); err != nil {
-				return err
-			}
-			return tx.Commit(ctx)
-		}
-		next, err := rollback.Insert(ctx, tx, r.ClusterID, nil, rollback.StepChecks, true, true)
-		if err != nil {
-			return err
-		}
-		// The client working this job queues the next: the worker's store has none, as it's made before the client
-		jobs, err := river.ClientFromContextSafely[pgx.Tx](ctx)
-		if err != nil {
-			return err
-		}
-		if _, err := jobs.InsertTx(ctx, tx, precheck.RollbackArgs{RollbackID: next.ID}, nil); err != nil {
-			return err
-		}
+	if failure == "" && r.ThenDelete {
+		return deleteNext(ctx, tx, sc)
 	}
 	return tx.Commit(ctx)
 }
 
-// removeNodeNext queues the rollback of a node's checks, which removes the node once it's done, or removes it now when
-// no checks could have fixed it, and commits tx.
-func (s *Store) removeNodeNext(ctx context.Context, tx pgx.Tx, r rollback.Rollback) error {
+// deleteNext goes on deleting what sc covers once its setup is rolled back, and commits tx: it queues the rollback of
+// its checks, undoing their fixes, which deletes it once it's done, or deletes it now when no checks could have fixed it.
+func deleteNext(ctx context.Context, tx pgx.Tx, sc scope.Scope) error {
 	var checked bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM precheck_runs WHERE cluster_id = $1 AND (node_id IS NULL OR node_id = $2))`,
-		r.ClusterID, *r.NodeID).Scan(&checked); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM precheck_runs WHERE `+scope.Sees+`)`, sc.Args()...).Scan(&checked); err != nil {
 		return err
 	}
 	if !checked {
-		if _, err := tx.Exec(ctx, `DELETE FROM nodes WHERE id = $1`, *r.NodeID); err != nil {
+		if err := sc.Delete(ctx, tx); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
 	}
-	next, err := rollback.Insert(ctx, tx, r.ClusterID, r.NodeID, rollback.StepChecks, true, true)
+	next, err := rollback.Insert(ctx, tx, sc, rollback.StepChecks, true, true)
 	if err != nil {
 		return err
 	}
@@ -406,186 +311,6 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 // drainTimeout bounds draining a node, past which the Pods that wouldn't leave, as a PodDisruptionBudget can keep
 // them, are what the rollback fails on
 const drainTimeout = 5 * time.Minute
-
-// workNode rolls back a node's own setup, as kubeadm's docs remove a node (kubernetes.io/docs/setup/production-environment/
-// tools/kubeadm/create-cluster-kubeadm, "Remove the node", checked 2026-12-08): it drains the node from the control
-// plane, undoes what setup changed on it, kubeadm reset first, then deletes its Node. Each step that's done already,
-// as on a retry, finds nothing to do.
-func (w *RollbackWorker) workNode(ctx context.Context, job *river.Job[RollbackArgs], r rollback.Rollback, c clusters.Cluster, signer ssh.Signer,
-	known map[uuid.UUID]ssh.PublicKey, log runlog.Logger) error {
-	i := slices.IndexFunc(c.Nodes, func(n nodes.Node) bool { return n.ID == *r.NodeID })
-	cp := slices.IndexFunc(c.Nodes, func(n nodes.Node) bool { return n.Role == nodes.RoleControlPlane })
-	if i == -1 || cp == -1 {
-		// Deleted since it began, which takes the rollback with it
-		return nil
-	}
-	n, controlPlane := c.Nodes[i], c.Nodes[cp]
-	undo, err := w.store.toUndoNode(ctx, n.ID)
-	if err != nil {
-		return w.retryOrFail(ctx, job, err)
-	}
-	log(uuid.Nil, runlog.Info, fmt.Sprintf("Rolling %s's setup back: draining it, undoing what setup changed on it, then deleting its Node from %s.", n.Name, c.Name))
-	failure, err := w.removeNode(ctx, c, controlPlane, n, signer, known, undo, log)
-	if err := firstErr(ctx.Err(), err); err != nil {
-		return w.retryOrFail(ctx, job, err)
-	}
-	if failure != "" {
-		log(uuid.Nil, runlog.Error, failure)
-		if r.ThenDelete {
-			log(uuid.Nil, runlog.Info, fmt.Sprintf("%s stays. Removing it again carries on from where this stopped.", n.Name))
-		}
-	} else {
-		log(uuid.Nil, runlog.Success, fmt.Sprintf("Finished: %s is as it was before setup, and no longer in %s.", n.Name, c.Name))
-		if r.ThenDelete {
-			log(uuid.Nil, runlog.Info, fmt.Sprintf("Removing %s next: first its checks roll back, undoing the fixes they ran.", n.Name))
-		}
-	}
-	if err := w.store.finishRollback(ctx, job, r, failure); err != nil {
-		return w.retryOrFail(ctx, job, err)
-	}
-	slog.Info("rolled setup back", "cluster", c.Name, "node", n.Name, "rollback", job.Args.RollbackID, "failed", failure != "")
-	return nil
-}
-
-// removeNode drains n through the control plane, undoes its changes, and deletes its Node. It returns why it failed,
-// if it did, and an error only when it couldn't record how it went.
-func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, controlPlane, n nodes.Node, signer ssh.Signer,
-	known map[uuid.UUID]ssh.PublicKey, undo []recorded, log runlog.Logger) (string, error) {
-	cpLog := func(level runlog.Level, message string) { log(controlPlane.ID, level, message) }
-	target := remote.Target{Address: controlPlane.Address, Port: controlPlane.SSHPort, User: controlPlane.SSHUser}
-	cpLog(runlog.Info, fmt.Sprintf("Connecting to %s, the control plane, on port %d as %s.", target.Address, target.Port, target.User))
-	conn, err := connect(ctx, w.dial, target, signer, known[controlPlane.ID], cpLog)
-	if err != nil {
-		cpLog(runlog.Error, sentence(err))
-		return fmt.Sprintf("Velrod couldn't log in to %s, the control plane, to drain %s and delete its Node.", controlPlane.Name, n.Name), nil
-	}
-	defer conn.close()
-
-	// A Node with the node's name may be another server's, one that took the name while this one never joined or
-	// after it left: only the one this server runs is drained and deleted
-	k8s, found, failure, err := readNode(ctx, conn, c, controlPlane, n, cpLog)
-	if failure != "" || err != nil {
-		return failure, err
-	}
-	ours := false
-	if !found {
-		cpLog(runlog.Info, fmt.Sprintf("%s isn't in the cluster, so there's nothing to drain.", n.Name))
-	} else {
-		want, recorded := joinedAs(undo)
-		if !recorded {
-			// Joined before Velrod kept a record, or an earlier try undid the join with its record: the server says
-			want, err = w.serverIdentity(ctx, n, signer, known[n.ID], log)
-			if err != nil {
-				return fmt.Sprintf("Velrod couldn't tell whether the Node named %s in %s runs on %s, so it stopped before changing anything. %s", n.Name, c.Name, n.Name, sentence(err)), nil
-			}
-		}
-		ours = want.same(k8s)
-		if !ours {
-			cpLog(runlog.Warning, fmt.Sprintf("The Node named %s runs on another server, by the machine ID and system UUID it reports. Velrod leaves it, and undoes setup on %s alone.", n.Name, n.Name))
-		} else {
-			cpLog(runlog.Info, fmt.Sprintf("Draining %s: no new Pods go to it, and its Pods move to other nodes, all but those DaemonSets run there.", n.Name))
-			drain := fmt.Sprintf("%s drain %s --ignore-daemonsets --delete-emptydir-data --force --timeout=%s", kubectl, shellQuote(n.Name), drainTimeout)
-			if err := conn.change(ctx, drain, ""); err != nil {
-				cpLog(runlog.Error, sentence(err))
-				return fmt.Sprintf("Velrod couldn't drain %s, so it's left as it is, set up. The log says which Pods wouldn't leave; once they can, roll back again.", n.Name), nil
-			}
-		}
-	}
-
-	if len(undo) == 0 {
-		log(n.ID, runlog.Info, "Setup changed nothing on the node, so there's nothing to undo.")
-	} else {
-		ok, err := w.rollBackNode(ctx, n, signer, known[n.ID], undo, log)
-		if err != nil {
-			return "", err
-		}
-		if !ok {
-			if ours {
-				return fmt.Sprintf("Rollback failed on %s. Its Node stays in %s, cordoned, so no new Pods go to it.", n.Name, c.Name), nil
-			}
-			return fmt.Sprintf("Rollback failed on %s.", n.Name), nil
-		}
-	}
-	if !ours {
-		return "", nil
-	}
-
-	// Another server could have taken the name while this one was reset, so the Node is read again before it goes
-	again, found, failure, err := readNode(ctx, conn, c, controlPlane, n, cpLog)
-	if failure != "" || err != nil {
-		return failure, err
-	}
-	if found && !again.same(k8s) {
-		cpLog(runlog.Warning, fmt.Sprintf("Another server took the name %s while Velrod reset this one, so its Node stays.", n.Name))
-		return "", nil
-	}
-	if found {
-		cpLog(runlog.Info, fmt.Sprintf("Deleting %s's Node from the cluster.", n.Name))
-		if err := conn.change(ctx, kubectl+" delete node "+shellQuote(n.Name)+" --ignore-not-found", ""); err != nil {
-			cpLog(runlog.Error, sentence(err))
-			return fmt.Sprintf("%s is as it was before setup, but Velrod couldn't delete its Node from %s. Roll back again to delete it.", n.Name, c.Name), nil
-		}
-	}
-	return "", nil
-}
-
-// readNode reads the Node with n's name from the control plane, and which server runs it. It returns why it failed, if
-// the API server didn't answer, and an error only when it couldn't record how it went.
-func readNode(ctx context.Context, conn *node, c clusters.Cluster, controlPlane, n nodes.Node, cpLog func(runlog.Level, string)) (identity, bool, string, error) {
-	out, ok, err := conn.read(ctx, kubectl+" get node "+shellQuote(n.Name)+" -o json --ignore-not-found 2>&1")
-	if err != nil {
-		return identity{}, false, "", err
-	}
-	if !ok {
-		cpLog(runlog.Error, "kubectl couldn't read the cluster's nodes: "+lastLine(out))
-		return identity{}, false, fmt.Sprintf("Velrod couldn't tell whether %s is in %s: the API server didn't answer on %s.", n.Name, c.Name, controlPlane.Name), nil
-	}
-	if strings.TrimSpace(out) == "" {
-		return identity{}, false, "", nil
-	}
-	var k kubeNode
-	if err := json.Unmarshal([]byte(out), &k); err != nil {
-		cpLog(runlog.Error, fmt.Sprintf("kubectl's answer for %s's Node didn't read as a Node: %v.", n.Name, err))
-		return identity{}, false, fmt.Sprintf("Velrod couldn't tell whether %s is in %s.", n.Name, c.Name), nil
-	}
-	return k.identity(), true, "", nil
-}
-
-// joinedAs is the server a join recorded behind the node's Node, if one of its changes did.
-func joinedAs(undo []recorded) (identity, bool) {
-	for _, r := range undo {
-		if r.change.Kind == ChangeJoin && r.change.MachineID != "" {
-			return identity{r.change.MachineID, r.change.SystemUUID}, true
-		}
-	}
-	return identity{}, false
-}
-
-// serverIdentity logs in to the node and reads its machine ID and system UUID, as its kubelet would report them.
-func (w *RollbackWorker) serverIdentity(ctx context.Context, n nodes.Node, signer ssh.Signer, known ssh.PublicKey, log runlog.Logger) (identity, error) {
-	nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
-	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
-	nodeLog(runlog.Info, fmt.Sprintf("Connecting to %s on port %d as %s, to tell its Node from another server's.", target.Address, target.Port, target.User))
-	conn, err := connect(ctx, w.dial, target, signer, known, nodeLog)
-	if err != nil {
-		return identity{}, fmt.Errorf("couldn't log in to %s: %w", n.Name, err)
-	}
-	defer conn.close()
-	// A server without firmware tables has no system UUID
-	out, ok, err := conn.read(ctx, "cat /etc/machine-id && { cat /sys/class/dmi/id/product_uuid 2>/dev/null || true; }")
-	if err != nil {
-		return identity{}, err
-	}
-	lines := strings.Fields(out)
-	if !ok || len(lines) == 0 {
-		return identity{}, fmt.Errorf("couldn't read %s's machine ID", n.Name)
-	}
-	id := identity{machineID: lines[0]}
-	if len(lines) > 1 {
-		id.systemUUID = lines[1]
-	}
-	return id, nil
-}
 
 // rollBackNode undoes the node's changes, newest first, dropping each from the record once it's undone, until one
 // fails. It reports whether they all were, and an error only when it couldn't record it.

@@ -11,6 +11,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 func createCluster(t *testing.T, pool *pgxpool.Pool, name string) clusters.Cluster {
@@ -87,7 +88,7 @@ func TestDelete(t *testing.T) {
 			t.Errorf("the cluster isn't deleting: %+v, %v", got, err)
 		}
 		// Deleting it again waits for that to finish
-		if _, err := store.Delete(ctx, c.ID, false); err != ErrRollingBack {
+		if _, err := store.Delete(ctx, c.ID, false); err != scope.ErrRollingBack {
 			t.Errorf("Delete while it rolls back: err = %v", err)
 		}
 	})
@@ -115,14 +116,14 @@ func TestDelete(t *testing.T) {
 	t.Run("while something runs on the nodes", func(t *testing.T) {
 		c := createCluster(t, pool, "busy")
 		run(t, pool, "precheck_runs", c.ID, "running")
-		if _, err := store.Delete(ctx, c.ID, false); err != ErrChecking {
+		if _, err := store.Delete(ctx, c.ID, false); err != scope.ErrChecking {
 			t.Errorf("while checking: err = %v", err)
 		}
 		if _, err := pool.Exec(ctx, `UPDATE precheck_runs SET status = 'done' WHERE cluster_id = $1`, c.ID); err != nil {
 			t.Fatal(err)
 		}
 		run(t, pool, "setup_runs", c.ID, "queued")
-		if _, err := store.Delete(ctx, c.ID, true); err != ErrSettingUp {
+		if _, err := store.Delete(ctx, c.ID, true); err != scope.ErrSettingUp {
 			t.Errorf("while setting up: err = %v", err)
 		}
 		if got, err := cs.Get(ctx, c.ID); err != nil || got.Deleting {
@@ -216,7 +217,7 @@ func TestDeleteNode(t *testing.T) {
 			t.Errorf("w2 = %+v, %v; want it staying", n, err)
 		}
 		// Removing it again waits for that; another worker goes beside it
-		if _, err := store.DeleteNode(ctx, w1, false); err != ErrRollingBack {
+		if _, err := store.DeleteNode(ctx, w1, false); err != scope.ErrRollingBack {
 			t.Errorf("DeleteNode while it rolls back: err = %v", err)
 		}
 		if _, err := store.DeleteNode(ctx, w2, true); err != nil {
@@ -266,17 +267,17 @@ func TestDeleteNode(t *testing.T) {
 		c := createCluster(t, pool, "busy")
 		w := worker(t, c, "w1")
 		exec(t, `INSERT INTO precheck_runs (cluster_id, node_id, status) VALUES ($1, $2, 'running')`, c.ID, w)
-		if _, err := store.DeleteNode(ctx, w, false); err != ErrChecking {
+		if _, err := store.DeleteNode(ctx, w, false); err != scope.ErrChecking {
 			t.Errorf("while it's checked: err = %v", err)
 		}
 		exec(t, `UPDATE precheck_runs SET status = 'done' WHERE cluster_id = $1`, c.ID)
 		run(t, pool, "setup_runs", c.ID, "queued")
-		if _, err := store.DeleteNode(ctx, w, true); err != ErrSettingUp {
+		if _, err := store.DeleteNode(ctx, w, true); err != scope.ErrSettingUp {
 			t.Errorf("while the cluster is set up: err = %v", err)
 		}
 		exec(t, `UPDATE setup_runs SET status = 'done' WHERE cluster_id = $1`, c.ID)
 		exec(t, `INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup')`, c.ID)
-		if _, err := store.DeleteNode(ctx, w, false); err != ErrRollingBack {
+		if _, err := store.DeleteNode(ctx, w, false); err != scope.ErrRollingBack {
 			t.Errorf("while the cluster is rolled back: err = %v", err)
 		}
 		if _, err := ns.Get(ctx, w); err != nil {

@@ -23,6 +23,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 func createCluster(t *testing.T, pool *pgxpool.Pool, name string, workers int) clusters.Cluster {
@@ -128,7 +129,7 @@ func TestStartNeedsACleanCheck(t *testing.T) {
 		want  error
 	}{
 		{"never checked", func() {}, ErrNotChecked},
-		{"checking", func() { checked(t, pool, c, "running", "passed") }, ErrChecking},
+		{"checking", func() { checked(t, pool, c, "running", "passed") }, scope.ErrChecking},
 		{"a check that couldn't run", func() {
 			if _, err := pool.Exec(ctx, `UPDATE precheck_runs SET status = 'failed'`); err != nil {
 				t.Fatal(err)
@@ -166,8 +167,8 @@ func TestStartNeedsACleanCheck(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT kind FROM river.river_job WHERE args->>'runId' = $1`, run.ID.String()).Scan(&kind); err != nil || kind != "setup" {
 		t.Errorf("job = %q, %v", kind, err)
 	}
-	if _, err := store.Start(ctx, c.ID); !errors.Is(err, ErrRunning) {
-		t.Errorf("second Start: err = %v, want ErrRunning", err)
+	if _, err := store.Start(ctx, c.ID); !errors.Is(err, scope.ErrSettingUp) {
+		t.Errorf("second Start: err = %v, want scope.ErrSettingUp", err)
 	}
 	// Done, it stays: another setup would reset the control plane, so a rollback comes first
 	if _, err := pool.Exec(ctx, `UPDATE setup_runs SET status = 'done', finished_at = now() WHERE id = $1`, run.ID); err != nil {
@@ -180,7 +181,7 @@ func TestStartNeedsACleanCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	// While it sets up, the nodes aren't checked or fixed
-	if _, err := precheck.NewStore(pool, inserter).Start(ctx, c.ID); !errors.Is(err, precheck.ErrSettingUp) {
+	if _, err := precheck.NewStore(pool, inserter).Start(ctx, c.ID); !errors.Is(err, scope.ErrSettingUp) {
 		t.Errorf("a check during setup: err = %v, want ErrSettingUp", err)
 	}
 	if latest, err := store.Latest(ctx, c.ID); err != nil || latest.ID != run.ID {

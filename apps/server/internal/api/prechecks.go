@@ -9,6 +9,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // StartPrecheck queues a run of the checks on the cluster's nodes.
@@ -17,14 +18,14 @@ func (s *server) StartPrecheck(ctx context.Context, req StartPrecheckRequestObje
 	switch {
 	case errors.Is(err, precheck.ErrClusterNotFound):
 		return StartPrecheck404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
-	case errors.Is(err, precheck.ErrRunning):
+	case errors.Is(err, scope.ErrChecking):
 		p := problem(http.StatusConflict, "Already checking", "The cluster's nodes are being checked already; follow that run instead.")
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
-	case errors.Is(err, precheck.ErrSettingUp):
+	case errors.Is(err, scope.ErrSettingUp):
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(settingUp())}, nil
 	case errors.Is(err, precheck.ErrSetUp):
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(setUp())}, nil
-	case errors.Is(err, precheck.ErrRollingBack):
+	case errors.Is(err, scope.ErrRollingBack):
 		return StartPrecheck409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(rollingBack())}, nil
 	case err != nil:
 		return nil, err
@@ -41,11 +42,11 @@ func (s *server) StartNodePrecheck(ctx context.Context, req StartNodePrecheckReq
 	switch {
 	case errors.Is(err, precheck.ErrNodeNotFound):
 		return StartNodePrecheck404ApplicationProblemPlusJSONResponse{nodeNotFound()}, nil
-	case errors.Is(err, precheck.ErrRunning):
+	case errors.Is(err, scope.ErrChecking):
 		return conflict(problem(http.StatusConflict, "Already checking", "The node is being checked already, on its own or with its cluster; follow that run instead."))
-	case errors.Is(err, precheck.ErrSettingUp):
+	case errors.Is(err, scope.ErrSettingUp):
 		return conflict(problem(http.StatusConflict, "Setting up", "The node, or its whole cluster, is being set up, so it isn't checked until that's over."))
-	case errors.Is(err, precheck.ErrRollingBack):
+	case errors.Is(err, scope.ErrRollingBack):
 		return conflict(problem(http.StatusConflict, "Rolling back", "The node, or its whole cluster, is being rolled back, so it isn't checked until that's over."))
 	case errors.Is(err, precheck.ErrNodeSetUp):
 		return conflict(nodeSetUp())
@@ -122,14 +123,14 @@ func (s *server) FixPrecheckIssues(ctx context.Context, req FixPrecheckIssuesReq
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(nodeSetUp())}, nil
 	case errors.Is(err, precheck.ErrNotSetUp):
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(clusterNotSetUp())}, nil
-	case errors.Is(err, precheck.ErrRunning):
+	case errors.Is(err, scope.ErrChecking):
 		p := problem(http.StatusConflict, "Already checking", "The cluster's nodes are being checked already; follow that run instead.")
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
-	case errors.Is(err, precheck.ErrSettingUp):
+	case errors.Is(err, scope.ErrSettingUp):
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(settingUp())}, nil
 	case errors.Is(err, precheck.ErrSetUp):
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(setUp())}, nil
-	case errors.Is(err, precheck.ErrRollingBack):
+	case errors.Is(err, scope.ErrRollingBack):
 		return FixPrecheckIssues409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(rollingBack())}, nil
 	case errors.Is(err, precheck.ErrStale):
 		p := problem(http.StatusConflict, "Checked again since", "The cluster's nodes were checked again after this run, so its fixes may not be what they need now. Pick from the latest results.")

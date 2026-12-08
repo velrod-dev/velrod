@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // Step is the step a rollback undoes.
@@ -55,14 +56,12 @@ type Rollback struct {
 }
 
 var (
-	// ErrActive means a rollback of the cluster, or of the node, waits or runs already.
-	ErrActive = errors.New("the cluster is being rolled back already")
 	// ErrNone means the cluster, or the node, was never rolled back.
 	ErrNone = errors.New("the cluster hasn't been rolled back")
 	// ErrNotFound means no rollback has the ID.
 	ErrNotFound = errors.New("the rollback doesn't exist")
 	// ErrNodeNotFound means the node doesn't exist.
-	ErrNodeNotFound = errors.New("the node doesn't exist")
+	ErrNodeNotFound = scope.ErrNodeNotFound
 	// ErrGone means the rollback was deleted, with its cluster, before the worker got to it.
 	ErrGone = errors.New("the rollback no longer exists")
 )
@@ -85,24 +84,25 @@ func scan(row pgx.CollectableRow) (Rollback, error) {
 	return r, err
 }
 
-// Insert queues a rollback of the step, the whole cluster's or, with nodeID, one node's, in tx, which the caller has
-// locked the cluster in. It returns ErrActive while a rollback that stands in the way waits or runs: for the whole
-// cluster, any of its own or its nodes'; for a node, the cluster's or the node's own, but not other nodes', which go
-// side by side.
-func Insert(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, nodeID *uuid.UUID, step Step, undoFixes, thenDelete bool) (Rollback, error) {
+// Scope is what the rollback covers: its cluster, or one node of it.
+func (r Rollback) Scope() scope.Scope { return scope.Scope{Cluster: r.ClusterID, Node: r.NodeID} }
+
+// Insert queues a rollback of the step of what s covers, in tx, which the caller has locked the cluster in. It returns
+// scope.ErrRollingBack while a rollback s sees waits or runs, which the indexes alone don't catch across scopes.
+func Insert(ctx context.Context, tx pgx.Tx, s scope.Scope, step Step, undoFixes, thenDelete bool) (Rollback, error) {
 	var active bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = $1 AND status IN ('queued', 'running')
-			AND ($2::uuid IS NULL OR node_id IS NULL OR node_id = $2))`, clusterID, nodeID).Scan(&active); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM rollbacks WHERE `+scope.Sees+` AND status IN ('queued', 'running'))`, s.Args()...).
+		Scan(&active); err != nil {
 		return Rollback{}, err
 	}
 	if active {
-		return Rollback{}, ErrActive
+		return Rollback{}, scope.ErrRollingBack
 	}
 	rows, _ := tx.Query(ctx, `INSERT INTO rollbacks (cluster_id, node_id, step, undo_fixes, then_delete) VALUES ($1, $2, $3, $4, $5) RETURNING `+columns,
-		clusterID, nodeID, step, undoFixes, thenDelete)
+		s.Cluster, s.Node, step, undoFixes, thenDelete)
 	r, err := pgx.CollectExactlyOneRow(rows, scan)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && (pgErr.ConstraintName == "rollbacks_one_active" || pgErr.ConstraintName == "rollbacks_one_active_per_node") {
-		return Rollback{}, ErrActive
+		return Rollback{}, scope.ErrRollingBack
 	}
 	return r, err
 }

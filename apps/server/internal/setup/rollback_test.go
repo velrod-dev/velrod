@@ -27,6 +27,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // snapshot is what a rollback puts back on a node: its packages, holds, files, services, what runs, its kernel
@@ -244,7 +245,7 @@ func startDeleting(t *testing.T, pool *pgxpool.Pool, inserter *river.Client[pgx.
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	r, err := rollback.Insert(t.Context(), tx, clusterID, nil, rollback.StepSetup, false, true)
+	r, err := rollback.Insert(t.Context(), tx, scope.Scope{Cluster: clusterID}, rollback.StepSetup, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,27 +484,27 @@ func TestRollbackWaitsForTheRest(t *testing.T) {
 	}
 
 	exec(`INSERT INTO setup_runs (cluster_id, status) VALUES ($1, 'running')`, c.ID)
-	if _, err := store.StartRollback(ctx, c.ID); err != ErrRunning {
-		t.Errorf("StartRollback during a setup: err = %v, want ErrRunning", err)
+	if _, err := store.StartRollback(ctx, c.ID); err != scope.ErrSettingUp {
+		t.Errorf("StartRollback during a setup: err = %v, want scope.ErrSettingUp", err)
 	}
 	exec(`UPDATE setup_runs SET status = 'done' WHERE cluster_id = $1`, c.ID)
 	exec(`INSERT INTO precheck_runs (cluster_id, status) VALUES ($1, 'running')`, c.ID)
-	if _, err := store.StartRollback(ctx, c.ID); err != ErrChecking {
-		t.Errorf("StartRollback during a check: err = %v, want ErrChecking", err)
+	if _, err := store.StartRollback(ctx, c.ID); err != scope.ErrChecking {
+		t.Errorf("StartRollback during a check: err = %v, want scope.ErrChecking", err)
 	}
 	exec(`UPDATE precheck_runs SET status = 'failed' WHERE status = 'running'`)
 	checked(t, pool, c, "done", "passed", c.Nodes[0].ID, c.Nodes[1].ID)
 
 	// While a rollback runs, nothing else starts, another rollback included
 	exec(`INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'setup', 'running')`, c.ID)
-	if _, err := store.StartRollback(ctx, c.ID); err != ErrRollingBack {
-		t.Errorf("StartRollback during one: err = %v, want ErrRollingBack", err)
+	if _, err := store.StartRollback(ctx, c.ID); err != scope.ErrRollingBack {
+		t.Errorf("StartRollback during one: err = %v, want scope.ErrRollingBack", err)
 	}
-	if _, err := store.Start(ctx, c.ID); err != ErrRollingBack {
-		t.Errorf("Start during a rollback: err = %v, want ErrRollingBack", err)
+	if _, err := store.Start(ctx, c.ID); err != scope.ErrRollingBack {
+		t.Errorf("Start during a rollback: err = %v, want scope.ErrRollingBack", err)
 	}
-	if _, err := precheck.NewStore(pool, inserter).Start(ctx, c.ID); err != precheck.ErrRollingBack {
-		t.Errorf("a check during a rollback: err = %v, want precheck.ErrRollingBack", err)
+	if _, err := precheck.NewStore(pool, inserter).Start(ctx, c.ID); err != scope.ErrRollingBack {
+		t.Errorf("a check during a rollback: err = %v, want scope.ErrRollingBack", err)
 	}
 	if _, err := store.StartRollback(ctx, uuid.New()); err != ErrClusterNotFound {
 		t.Errorf("StartRollback of an unknown cluster: err = %v", err)

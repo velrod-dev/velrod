@@ -16,6 +16,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/deletion"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
 
@@ -144,12 +145,12 @@ func TestStartSetup(t *testing.T) {
 	}{
 		{nil, http.StatusAccepted, ""},
 		{setup.ErrClusterNotFound, http.StatusNotFound, "Cluster not found"},
-		{setup.ErrRunning, http.StatusConflict, "Already setting up"},
+		{scope.ErrSettingUp, http.StatusConflict, "Already setting up"},
 		{setup.ErrSetUp, http.StatusConflict, "Already set up"},
-		{setup.ErrChecking, http.StatusConflict, "Checking"},
+		{scope.ErrChecking, http.StatusConflict, "Checking"},
 		{setup.ErrNotChecked, http.StatusConflict, "Not checked"},
 		{setup.ErrChecksFailed, http.StatusConflict, "Checks failed"},
-		{setup.ErrRollingBack, http.StatusConflict, "Rolling back"},
+		{scope.ErrRollingBack, http.StatusConflict, "Rolling back"},
 	}
 	for _, tt := range tests {
 		rec := do(t, handler(Stores{Setups: &fakeSetups{startErr: tt.err}}), http.MethodPost, "/api/v1/clusters/"+clusterID.String()+"/setups", "")
@@ -179,9 +180,9 @@ func TestStartNodeSetup(t *testing.T) {
 	}{
 		{nil, http.StatusAccepted, ""},
 		{setup.ErrNodeNotFound, http.StatusNotFound, "Node not found"},
-		{setup.ErrRunning, http.StatusConflict, "Already setting up"},
-		{setup.ErrChecking, http.StatusConflict, "Checking"},
-		{setup.ErrRollingBack, http.StatusConflict, "Rolling back"},
+		{scope.ErrSettingUp, http.StatusConflict, "Already setting up"},
+		{scope.ErrChecking, http.StatusConflict, "Checking"},
+		{scope.ErrRollingBack, http.StatusConflict, "Rolling back"},
 		{setup.ErrClusterNotSetUp, http.StatusConflict, "Cluster not set up"},
 		{setup.ErrNodeSetUp, http.StatusConflict, "Already set up"},
 		{setup.ErrNotChecked, http.StatusConflict, "Not checked"},
@@ -215,9 +216,9 @@ func TestStartNodeSetupRollback(t *testing.T) {
 		{nil, http.StatusAccepted, ""},
 		{setup.ErrNodeNotFound, http.StatusNotFound, "Node not found"},
 		{setup.ErrNoRun, http.StatusConflict, "Not set up"},
-		{setup.ErrRunning, http.StatusConflict, "Setting up"},
-		{setup.ErrChecking, http.StatusConflict, "Checking"},
-		{setup.ErrRollingBack, http.StatusConflict, "Already rolling back"},
+		{scope.ErrSettingUp, http.StatusConflict, "Setting up"},
+		{scope.ErrChecking, http.StatusConflict, "Checking"},
+		{scope.ErrRollingBack, http.StatusConflict, "Already rolling back"},
 	} {
 		rec := do(t, handler(Stores{Setups: &fakeSetups{startErr: tt.err}}), http.MethodPost, "/api/v1/nodes/"+nodeID.String()+"/setups/rollback", "")
 		if rec.Code != tt.wantStatus {
@@ -340,9 +341,9 @@ func TestStartSetupRollback(t *testing.T) {
 		{nil, http.StatusAccepted, ""},
 		{setup.ErrClusterNotFound, http.StatusNotFound, "Cluster not found"},
 		{setup.ErrNoRun, http.StatusConflict, "Not set up"},
-		{setup.ErrRunning, http.StatusConflict, "Setting up"},
-		{setup.ErrChecking, http.StatusConflict, "Checking"},
-		{setup.ErrRollingBack, http.StatusConflict, "Already rolling back"},
+		{scope.ErrSettingUp, http.StatusConflict, "Setting up"},
+		{scope.ErrChecking, http.StatusConflict, "Checking"},
+		{scope.ErrRollingBack, http.StatusConflict, "Already rolling back"},
 	}
 	for _, tt := range tests {
 		rec := do(t, handler(Stores{Setups: &fakeSetups{startErr: tt.err}}), http.MethodPost, "/api/v1/clusters/"+clusterID.String()+"/setups/rollback", "")
@@ -398,9 +399,9 @@ func TestDeleteNode(t *testing.T) {
 		{"?rollBack=true", nil, true, http.StatusAccepted, ""},
 		{"", deletion.ErrNodeNotFound, false, http.StatusNotFound, "Node not found"},
 		{"?rollBack=true", deletion.ErrControlPlane, true, http.StatusConflict, "Control plane"},
-		{"?rollBack=true", deletion.ErrChecking, true, http.StatusConflict, "Checking"},
-		{"?rollBack=true", deletion.ErrSettingUp, true, http.StatusConflict, "Setting up"},
-		{"", deletion.ErrRollingBack, false, http.StatusConflict, "Rolling back"},
+		{"?rollBack=true", scope.ErrChecking, true, http.StatusConflict, "Checking"},
+		{"?rollBack=true", scope.ErrSettingUp, true, http.StatusConflict, "Setting up"},
+		{"", scope.ErrRollingBack, false, http.StatusConflict, "Rolling back"},
 	} {
 		store := &fakeDeletions{err: tt.err}
 		rec := do(t, handler(Stores{Deletions: store}), http.MethodDelete, "/api/v1/nodes/"+nodeID.String()+tt.query, "")
@@ -435,9 +436,9 @@ func TestDeleteCluster(t *testing.T) {
 		{"?rollBack=false", nil, false, http.StatusNoContent, ""},
 		{"?rollBack=true", nil, true, http.StatusAccepted, ""},
 		{"", deletion.ErrClusterNotFound, false, http.StatusNotFound, "Cluster not found"},
-		{"?rollBack=true", deletion.ErrChecking, true, http.StatusConflict, "Checking"},
-		{"?rollBack=true", deletion.ErrSettingUp, true, http.StatusConflict, "Setting up"},
-		{"", deletion.ErrRollingBack, false, http.StatusConflict, "Rolling back"},
+		{"?rollBack=true", scope.ErrChecking, true, http.StatusConflict, "Checking"},
+		{"?rollBack=true", scope.ErrSettingUp, true, http.StatusConflict, "Setting up"},
+		{"", scope.ErrRollingBack, false, http.StatusConflict, "Rolling back"},
 	}
 	for _, tt := range tests {
 		store := &fakeDeletions{err: tt.err}

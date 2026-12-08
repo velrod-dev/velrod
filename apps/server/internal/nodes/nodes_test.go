@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
@@ -109,5 +110,24 @@ func TestNormalizeInternalIP(t *testing.T) {
 	// Left out, it stays unset, which the database stores as NULL
 	if got, _ := valid().Normalize(); got.internalIP().IsValid() {
 		t.Fatalf("internal IP = %v, want unset", got.internalIP())
+	}
+}
+
+func TestLoginChecksAsNodesDo(t *testing.T) {
+	got, err := Login(" Node1.Example.COM. ", 2222, " admin ")
+	if err != nil || got != (remote.Target{Address: "node1.example.com", Port: 2222, User: "admin"}) {
+		t.Errorf("Login = %+v, %v", got, err)
+	}
+	_, err = Login("https://10.0.0.1", 0, "Root")
+	invalid, ok := errors.AsType[*validation.Error](err)
+	if !ok {
+		t.Fatalf("err = %v, want a *validation.Error", err)
+	}
+	var fields []string
+	for _, f := range invalid.Fields {
+		fields = append(fields, f.Field)
+	}
+	if want := []string{"address", "sshPort", "sshUser"}; !slices.Equal(fields, want) {
+		t.Errorf("invalid fields = %q, want %q", fields, want)
 	}
 }

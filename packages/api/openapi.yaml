@@ -13,7 +13,9 @@ tags:
   - name: health
     description: Probes for process managers, container runtimes and load balancers.
   - name: clusters
-    description: Kubernetes clusters Velrod creates with kubeadm, and the nodes they are made of.
+    description: >-
+      Kubernetes clusters Velrod creates with kubeadm, or connects once kubeadm made them, and the nodes
+      they are made of.
   - name: nodes
     description: The servers Velrod reaches over SSH and turns into Kubernetes nodes.
   - name: ssh-key
@@ -108,6 +110,35 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /api/v1/clusters/discover:
+    post:
+      operationId: discoverCluster
+      tags: [clusters]
+      summary: Read a cluster Velrod didn't create
+      description: >-
+        Logs in to the control plane of a cluster kubeadm made, over SSH with Velrod's own key, and
+        reads the cluster's settings and nodes, changing nothing. Velrod needs root there, or
+        passwordless sudo, to read kubeadm's admin.conf. Problems lists what keeps Velrod from
+        connecting the cluster; it can be connected once there are none. Reading takes a minute at
+        most.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControlPlaneLogin'
+      responses:
+        '200':
+          description: What the control plane says of its cluster.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscoveredCluster'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/Unreadable'
 
   /api/v1/nodes:
     get:
@@ -1087,6 +1118,84 @@ components:
           items:
             $ref: '#/components/schemas/Node'
 
+    ControlPlaneLogin:
+      type: object
+      additionalProperties: false
+      description: Where and as whom Velrod logs in to a cluster's control plane.
+      required: [address, sshUser]
+      properties:
+        address:
+          $ref: '#/components/schemas/NodeAddress'
+        sshPort:
+          $ref: '#/components/schemas/SSHPort'
+        sshUser:
+          $ref: '#/components/schemas/SSHUser'
+
+    DiscoveredCluster:
+      type: object
+      description: A cluster as its control plane describes it.
+      required: [name, release, kubernetesVersion, serviceCidr, dnsDomain, scheduleOnControlPlane, nodes, problems]
+      properties:
+        name:
+          type: string
+          description: kubeadm's name for the cluster, its clusterName.
+          examples: [kubernetes]
+        release:
+          type: string
+          description: The Kubernetes release the API server runs.
+          examples: [v1.37.3]
+        kubernetesVersion:
+          type: string
+          description: The release's minor version, which may be one Velrod doesn't manage.
+          examples: ['1.37']
+        containerRuntime:
+          $ref: '#/components/schemas/ContainerRuntime'
+        cni:
+          $ref: '#/components/schemas/CNI'
+        podNetworkCidr:
+          type: string
+          description: >-
+            The network Pods get their IPs from: kubeadm's, or with Cilium, its own pool unless its
+            IPAM mode is kubernetes. Left out, like the container runtime and the CNI, when Velrod
+            couldn't tell, which a problem then says.
+        serviceCidr:
+          type: string
+        dnsDomain:
+          type: string
+        controlPlaneEndpoint:
+          type: string
+          description: kubeadm's control plane endpoint, left out when the cluster has none.
+        scheduleOnControlPlane:
+          type: boolean
+          description: Whether workloads may run on the control plane, as it has no NoSchedule taint.
+        nodes:
+          type: array
+          description: The control plane first, then the workers by name.
+          items:
+            $ref: '#/components/schemas/DiscoveredNode'
+        problems:
+          type: array
+          description: >-
+            What keeps Velrod from connecting the cluster, each a sentence. It can be connected once
+            there are none.
+          items:
+            type: string
+
+    DiscoveredNode:
+      type: object
+      required: [name, role, ready]
+      properties:
+        name:
+          type: string
+        role:
+          $ref: '#/components/schemas/NodeRole'
+        internalIp:
+          type: string
+          format: ipv4
+          description: Its IPv4 InternalIP, which Velrod can usually log in to it by.
+        ready:
+          type: boolean
+
     ClusterList:
       type: object
       required: [items]
@@ -1557,6 +1666,15 @@ components:
             $ref: '#/components/schemas/Problem'
     Conflict:
       description: It clashes with something that already exists.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unreadable:
+      description: >-
+        Velrod couldn't read a cluster from the server it was given: it couldn't log in, or run
+        commands as root, the server isn't a kubeadm control plane, or the API server didn't answer.
+        The detail says which, and what to do.
       content:
         application/problem+json:
           schema:

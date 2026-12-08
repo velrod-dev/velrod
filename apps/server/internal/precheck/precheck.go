@@ -195,7 +195,7 @@ func peerOf(ctx context.Context, signer ssh.Signer, n nodes.Node, known ssh.Publ
 		return unread(LoginProblem(target, err))
 	}
 	defer client.Close()
-	root, sudo := checkSudo(ctx, client, target.User)
+	root, sudo := CheckSudo(ctx, client, target.User)
 	if sudo.Status == Failed {
 		return unread(sudo.Message)
 	}
@@ -260,7 +260,7 @@ func checkNode(ctx context.Context, signer ssh.Signer, c clusters.Cluster, n nod
 	report.add(log, result("login", "SSH login", Passed,
 		"Logged in as %s. The server's host key is %s.", target.User, ssh.FingerprintSHA256(client.HostKey)))
 
-	root, sudo := checkSudo(ctx, client, target.User)
+	root, sudo := CheckSudo(ctx, client, target.User)
 	report.add(log, sudo)
 	if sudo.Status == Failed {
 		return report, nil
@@ -320,8 +320,9 @@ type runner interface {
 	Run(ctx context.Context, cmd string, stdin io.Reader) (remote.Output, error)
 }
 
-// checkSudo reports whether the login user is root, and whether setup can run as root at all.
-func checkSudo(ctx context.Context, client runner, user string) (bool, Result) {
+// CheckSudo reports whether the login user is root, and whether Velrod can run commands as root at all: as root, or
+// with sudo, without a password. client is the login, as a *remote.Client.
+func CheckSudo(ctx context.Context, client runner, user string) (bool, Result) {
 	const id, title = "sudo", "Root access"
 	out, err := client.Run(ctx, "sh -c "+shellQuote(`if [ "$(id -u)" = 0 ]; then echo root; `+
 		`elif ! command -v sudo >/dev/null 2>&1; then echo no-sudo; `+
@@ -335,9 +336,9 @@ func checkSudo(ctx context.Context, client runner, user string) (bool, Result) {
 	case "sudo":
 		return false, result(id, title, Passed, "%s can run commands as root with sudo, without a password.", user)
 	case "no-sudo":
-		return false, result(id, title, Failed, "%s isn't root, and sudo isn't installed. Setup runs as root, so install sudo and give %s passwordless sudo, or log in as root.", user, user)
+		return false, result(id, title, Failed, "%s isn't root, and sudo isn't installed. Velrod runs commands as root, so install sudo and give %s passwordless sudo, or log in as root.", user, user)
 	}
-	return false, result(id, title, Failed, "%s can't use sudo without a password. Setup runs as root, so give %s passwordless sudo, such as with the line "+
+	return false, result(id, title, Failed, "%s can't use sudo without a password. Velrod runs commands as root, so give %s passwordless sudo, such as with the line "+
 		"\"%s ALL=(ALL) NOPASSWD: ALL\" in a file under /etc/sudoers.d, or log in as root.", user, user, user)
 }
 

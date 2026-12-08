@@ -12,9 +12,10 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
 
-// TestReadOnRealServers reads the cluster of each server in VELROD_TEST_CONNECT, as comma-separated user@host:port
-// entries, logged in with the private key at VELROD_TEST_SSH_KEY, and logs what it found or why it couldn't read it.
-func TestReadOnRealServers(t *testing.T) {
+// TestDiscoverOnRealServers discovers the cluster of each server in VELROD_TEST_CONNECT, as comma-separated
+// user@host:port entries, logged in with the private key at VELROD_TEST_SSH_KEY, and logs what it found or why it
+// couldn't read it.
+func TestDiscoverOnRealServers(t *testing.T) {
 	spec, keyPath := os.Getenv("VELROD_TEST_CONNECT"), os.Getenv("VELROD_TEST_SSH_KEY")
 	if spec == "" || keyPath == "" {
 		t.Skip("set VELROD_TEST_CONNECT and VELROD_TEST_SSH_KEY to run against real servers")
@@ -27,6 +28,7 @@ func TestReadOnRealServers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	connector := NewConnector(signerFunc(func() (ssh.Signer, error) { return signer, nil }))
 	for entry := range strings.SplitSeq(spec, ",") {
 		t.Run(entry, func(t *testing.T) {
 			user, hostPort, _ := strings.Cut(entry, "@")
@@ -35,12 +37,7 @@ func TestReadOnRealServers(t *testing.T) {
 				t.Fatal(err)
 			}
 			p, _ := strconv.Atoi(port)
-			client, err := remote.Dial(t.Context(), remote.Target{Address: host, Port: p, User: user}, signer, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.Close()
-			f, err := Read(t.Context(), client, user == "root")
+			f, err := connector.Discover(t.Context(), remote.Target{Address: host, Port: p, User: user})
 			if err != nil {
 				t.Logf("couldn't read it: %v", err)
 				return

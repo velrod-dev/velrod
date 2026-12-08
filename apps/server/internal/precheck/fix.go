@@ -174,7 +174,7 @@ func (f fixer) fixNode(ctx context.Context, n nodes.Node, known ssh.PublicKey, f
 			client.Close()
 		}
 	}()
-	root, sudo := checkSudo(ctx, client, target.User)
+	root, sudo := CheckSudo(ctx, client, target.User)
 	if sudo.Status == Failed {
 		log(LevelError, notRun+sudo.Message)
 		return nil, nil, nil

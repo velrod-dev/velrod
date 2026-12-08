@@ -27,8 +27,8 @@ type runner interface {
 }
 
 // Read reads the cluster whose control plane r is logged in to, running read.sh as root, through sudo unless the
-// login is root's. It returns an error only when it couldn't read the cluster, as when the API server doesn't answer;
-// what keeps Velrod from taking the cluster in is in the Found's Problems.
+// login is root's. It returns an error when it couldn't read a cluster, as when the server isn't a kubeadm control
+// plane or the API server doesn't answer; what keeps Velrod from taking the cluster in is in the Found's Problems.
 func Read(ctx context.Context, r runner, root bool) (Found, error) {
 	cmd := "bash -s"
 	if !root {
@@ -42,9 +42,6 @@ func Read(ctx context.Context, r runner, root bool) (Found, error) {
 		return Found{}, fmt.Errorf("couldn't run commands as root: %s", lastLine(string(out.Stderr)))
 	}
 	c, err := parse(string(out.Stdout))
-	if errors.Is(err, errNotKubeadm) {
-		return Found{Problems: []string{"The server has no /etc/kubernetes/admin.conf, so it isn't the control plane of a cluster kubeadm made: Velrod reads a cluster through one."}}, nil
-	}
 	if err != nil {
 		return Found{}, err
 	}
@@ -52,7 +49,7 @@ func Read(ctx context.Context, r runner, root bool) (Found, error) {
 }
 
 // errNotKubeadm means the server has no admin.conf, which kubeadm writes on a control plane
-var errNotKubeadm = errors.New("no /etc/kubernetes/admin.conf")
+var errNotKubeadm = errors.New("the server has no /etc/kubernetes/admin.conf, so it isn't the control plane of a cluster kubeadm made, which Velrod reads a cluster through")
 
 // section is one of read.sh's reads: how its command exited, and what it printed.
 type section struct {
@@ -99,7 +96,7 @@ func parse(out string) (cluster, error) {
 	}
 	// The other reads need the API server, which this one finds answering
 	if v := s["version"]; v.status != 0 {
-		return cluster{}, fmt.Errorf("kubectl couldn't read the cluster: %s", lastLine(v.out))
+		return cluster{}, fmt.Errorf("Velrod couldn't read the cluster with kubectl: %s", lastLine(v.out))
 	}
 	c := cluster{machineID: strings.TrimSpace(s["machine-id"].out), apt: s["apt"].status == 0}
 	var version struct {
@@ -117,12 +114,12 @@ func parse(out string) (cluster, error) {
 			return cluster{}, fmt.Errorf("kubeadm's ClusterConfiguration didn't read as YAML: %w", err)
 		}
 	case !strings.Contains(cfg.out, "NotFound"):
-		return cluster{}, fmt.Errorf("kubectl couldn't read kubeadm's config: %s", lastLine(cfg.out))
+		return cluster{}, fmt.Errorf("Velrod couldn't read kubeadm's config: %s", lastLine(cfg.out))
 	}
 
 	n := s["nodes"]
 	if n.status != 0 {
-		return cluster{}, fmt.Errorf("kubectl couldn't read the cluster's Nodes: %s", lastLine(n.out))
+		return cluster{}, fmt.Errorf("Velrod couldn't read the cluster's Nodes: %s", lastLine(n.out))
 	}
 	var list struct {
 		Items []kubeNode `json:"items"`
@@ -134,13 +131,13 @@ func parse(out string) (cluster, error) {
 
 	ds := s["daemonsets"]
 	if ds.status != 0 {
-		return cluster{}, fmt.Errorf("kubectl couldn't read the cluster's DaemonSets: %s", lastLine(ds.out))
+		return cluster{}, fmt.Errorf("Velrod couldn't read the cluster's DaemonSets: %s", lastLine(ds.out))
 	}
 	c.daemonSets = strings.Fields(ds.out)
 
 	cc := s["cilium-config"]
 	if cc.status != 0 {
-		return cluster{}, fmt.Errorf("kubectl couldn't read Cilium's config: %s", lastLine(cc.out))
+		return cluster{}, fmt.Errorf("Velrod couldn't read Cilium's config: %s", lastLine(cc.out))
 	}
 	if strings.TrimSpace(cc.out) != "" {
 		var cm struct {

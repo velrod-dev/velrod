@@ -386,6 +386,72 @@ type ClusterList struct {
 // ContainerRuntime The container runtime every node of the cluster runs.
 type ContainerRuntime string
 
+// ControlPlaneLogin Where and as whom Velrod logs in to a cluster's control plane.
+type ControlPlaneLogin struct {
+	// Address The host name or IP address Velrod connects to over SSH.
+	//
+	// Examples: 203.0.113.10
+	Address NodeAddress `json:"address"`
+	SSHPort *SSHPort    `json:"sshPort,omitempty"`
+
+	// SSHUser The Linux user Velrod logs in as. It must be root or have passwordless sudo.
+	//
+	// Examples: root
+	SSHUser SSHUser `json:"sshUser"`
+}
+
+// DiscoveredCluster A cluster as its control plane describes it.
+type DiscoveredCluster struct {
+	// Cni The Pod network add-on the cluster runs.
+	Cni *CNI `json:"cni,omitempty"`
+
+	// ContainerRuntime The container runtime every node of the cluster runs.
+	ContainerRuntime *ContainerRuntime `json:"containerRuntime,omitempty"`
+
+	// ControlPlaneEndpoint kubeadm's control plane endpoint, left out when the cluster has none.
+	ControlPlaneEndpoint *string `json:"controlPlaneEndpoint,omitempty"`
+	DNSDomain            string  `json:"dnsDomain"`
+
+	// KubernetesVersion The release's minor version, which may be one Velrod doesn't manage.
+	//
+	// Examples: 1.37
+	KubernetesVersion string `json:"kubernetesVersion"`
+
+	// Name kubeadm's name for the cluster, its clusterName.
+	//
+	// Examples: kubernetes
+	Name string `json:"name"`
+
+	// Nodes The control plane first, then the workers by name.
+	Nodes []DiscoveredNode `json:"nodes"`
+
+	// PodNetworkCidr The network Pods get their IPs from: kubeadm's, or with Cilium, its own pool unless its IPAM mode is kubernetes. Left out, like the container runtime and the CNI, when Velrod couldn't tell, which a problem then says.
+	PodNetworkCidr *string `json:"podNetworkCidr,omitempty"`
+
+	// Problems What keeps Velrod from connecting the cluster, each a sentence. It can be connected once there are none.
+	Problems []string `json:"problems"`
+
+	// Release The Kubernetes release the API server runs.
+	//
+	// Examples: v1.37.3
+	Release string `json:"release"`
+
+	// ScheduleOnControlPlane Whether workloads may run on the control plane, as it has no NoSchedule taint.
+	ScheduleOnControlPlane bool   `json:"scheduleOnControlPlane"`
+	ServiceCidr            string `json:"serviceCidr"`
+}
+
+// DiscoveredNode defines model for DiscoveredNode.
+type DiscoveredNode struct {
+	// InternalIP Its IPv4 InternalIP, which Velrod can usually log in to it by.
+	InternalIP *string `json:"internalIp,omitempty"`
+	Name       string  `json:"name"`
+	Ready      bool    `json:"ready"`
+
+	// Role A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
+	Role NodeRole `json:"role"`
+}
+
 // FieldError defines model for FieldError.
 type FieldError struct {
 	// Field The request body field, as named in this contract. Fields inside arrays carry their path, such as nodes[1].address.
@@ -804,6 +870,9 @@ type Conflict = Problem
 // NotFound An error, as RFC 9457 problem details.
 type NotFound = Problem
 
+// Unreadable An error, as RFC 9457 problem details.
+type Unreadable = Problem
+
 // DeleteClusterParams defines parameters for DeleteCluster.
 type DeleteClusterParams struct {
 	// RollBack Whether to undo what Velrod changed on the nodes before deleting the cluster.
@@ -837,6 +906,9 @@ type StreamSetupLogsParams struct {
 // CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
 type CreateClusterJSONRequestBody = NewCluster
 
+// DiscoverClusterJSONRequestBody defines body for DiscoverCluster for application/json ContentType.
+type DiscoverClusterJSONRequestBody = ControlPlaneLogin
+
 // StartChecksRollbackJSONRequestBody defines body for StartChecksRollback for application/json ContentType.
 type StartChecksRollbackJSONRequestBody = ChecksRollbackRequest
 
@@ -857,6 +929,9 @@ type ServerInterface interface {
 	// CreateCluster Create a cluster
 	// (POST /api/v1/clusters)
 	CreateCluster(w http.ResponseWriter, r *http.Request)
+	// DiscoverCluster Read a cluster Velrod didn't create
+	// (POST /api/v1/clusters/discover)
+	DiscoverCluster(w http.ResponseWriter, r *http.Request)
 	// DeleteCluster Delete a cluster
 	// (DELETE /api/v1/clusters/{clusterId})
 	DeleteCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID, params DeleteClusterParams)
@@ -974,6 +1049,20 @@ func (siw *ServerInterfaceWrapper) CreateCluster(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateCluster(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DiscoverCluster operation middleware
+func (siw *ServerInterfaceWrapper) DiscoverCluster(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DiscoverCluster(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1905,6 +1994,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/readyz", wrapper.GetReadiness)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters", wrapper.ListClusters)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters", wrapper.CreateCluster)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/discover", wrapper.DiscoverCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/nodes", wrapper.ListNodes)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/nodes", wrapper.CreateNode)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/nodes/{nodeId}", wrapper.DeleteNode)
@@ -1941,6 +2031,8 @@ type BadRequestApplicationProblemPlusJSONResponse Problem
 type ConflictApplicationProblemPlusJSONResponse Problem
 
 type NotFoundApplicationProblemPlusJSONResponse Problem
+
+type UnreadableApplicationProblemPlusJSONResponse Problem
 
 type ListClustersRequestObject struct {
 }
@@ -2013,6 +2105,60 @@ func (response CreateCluster409ApplicationProblemPlusJSONResponse) VisitCreateCl
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverClusterRequestObject struct {
+	Body *DiscoverClusterJSONRequestBody
+}
+
+type DiscoverClusterResponseObject interface {
+	VisitDiscoverClusterResponse(w http.ResponseWriter) error
+}
+
+type DiscoverCluster200JSONResponse DiscoveredCluster
+
+func (response DiscoverCluster200JSONResponse) VisitDiscoverClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverCluster400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response DiscoverCluster400ApplicationProblemPlusJSONResponse) VisitDiscoverClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverCluster422ApplicationProblemPlusJSONResponse struct {
+	UnreadableApplicationProblemPlusJSONResponse
+}
+
+func (response DiscoverCluster422ApplicationProblemPlusJSONResponse) VisitDiscoverClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnreadableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -3415,6 +3561,9 @@ type StrictServerInterface interface {
 	// CreateCluster Create a cluster
 	// (POST /api/v1/clusters)
 	CreateCluster(ctx context.Context, request CreateClusterRequestObject) (CreateClusterResponseObject, error)
+	// DiscoverCluster Read a cluster Velrod didn't create
+	// (POST /api/v1/clusters/discover)
+	DiscoverCluster(ctx context.Context, request DiscoverClusterRequestObject) (DiscoverClusterResponseObject, error)
 	// DeleteCluster Delete a cluster
 	// (DELETE /api/v1/clusters/{clusterId})
 	DeleteCluster(ctx context.Context, request DeleteClusterRequestObject) (DeleteClusterResponseObject, error)
@@ -3594,6 +3743,37 @@ func (sh *strictHandler) CreateCluster(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CreateClusterResponseObject); ok {
 		if err := validResponse.VisitCreateClusterResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DiscoverCluster operation middleware
+func (sh *strictHandler) DiscoverCluster(w http.ResponseWriter, r *http.Request) {
+	var request DiscoverClusterRequestObject
+
+	var body DiscoverClusterJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DiscoverCluster(ctx, request.(DiscoverClusterRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DiscoverCluster")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DiscoverClusterResponseObject); ok {
+		if err := validResponse.VisitDiscoverClusterResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

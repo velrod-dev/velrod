@@ -292,7 +292,64 @@ func (s *stageChanges) joinCluster(ctx context.Context, c clusters.Cluster, n no
 		return fmt.Errorf("the node wasn't ready for Pods in time after kubeadm join: %w; journalctl -u kubelet on it, or kubectl describe node %s on the control plane, says why", err, n.Name)
 	}
 	s.log(runlog.Info, fmt.Sprintf("%s is Ready, with no taint keeping Pods off it.", n.Name))
+
+	// Which server runs the Node, so removing the node later takes only its own Node, should another server take its name
+	id, err := s.nodeIdentity(ctx, n.Name)
+	if err != nil {
+		return err
+	}
+	if id.machineID == "" {
+		s.log(runlog.Info, fmt.Sprintf("Velrod couldn't read which server runs %s's Node: removing it later asks the server itself.", n.Name))
+		return nil
+	}
+	s.changes[recorded].MachineID, s.changes[recorded].SystemUUID = id.machineID, id.systemUUID
+	s.log(runlog.Info, fmt.Sprintf("Its Node runs on the server with machine ID %s, so removing %s later takes only this Node.", id.machineID, n.Name))
 	return nil
+}
+
+// identity is the server behind a Node, as its kubelet reports it in the Node's status: the server's machine ID, and
+// the system UUID its firmware gives it, which tells apart cloned servers that share a machine ID.
+type identity struct{ machineID, systemUUID string }
+
+// same says whether a and b are one server. Both need a machine ID; system UUIDs count only when both have one, as a
+// server without firmware tables has none.
+func (a identity) same(b identity) bool {
+	norm := func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+	if norm(a.machineID) == "" || norm(a.machineID) != norm(b.machineID) {
+		return false
+	}
+	return norm(a.systemUUID) == "" || norm(b.systemUUID) == "" || norm(a.systemUUID) == norm(b.systemUUID)
+}
+
+// kubeNode is the part of a Node that says which server runs it.
+type kubeNode struct {
+	Metadata struct {
+		Name string `json:"name"`
+	} `json:"metadata"`
+	Status struct {
+		NodeInfo struct {
+			MachineID  string `json:"machineID"`
+			SystemUUID string `json:"systemUUID"`
+		} `json:"nodeInfo"`
+	} `json:"status"`
+}
+
+func (k kubeNode) identity() identity {
+	return identity{k.Status.NodeInfo.MachineID, k.Status.NodeInfo.SystemUUID}
+}
+
+// nodeIdentity reads which server runs the node's Node, as the API server reports it to the node's own kubelet; it's
+// empty when that can't be read.
+func (s *stageChanges) nodeIdentity(ctx context.Context, name string) (identity, error) {
+	out, ok, err := s.read(ctx, "kubectl --kubeconfig "+kubeletConf+" --cache-dir /dev/null --request-timeout 10s get --raw "+shellQuote("/api/v1/nodes/"+name))
+	if err != nil || !ok {
+		return identity{}, err
+	}
+	var k kubeNode
+	if json.Unmarshal([]byte(out), &k) != nil {
+		return identity{}, nil
+	}
+	return k.identity(), nil
 }
 
 // joinConfig is kubeadm join's config for the node, in kubeadm's v1beta4 API, with the token in it rather than on the

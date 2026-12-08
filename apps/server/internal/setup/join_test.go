@@ -281,3 +281,26 @@ func TestInstallFlannelOnAnInternalNetwork(t *testing.T) {
 		t.Errorf("applied:\n%s", m.applied)
 	}
 }
+
+func TestIdentitySame(t *testing.T) {
+	w2 := identity{"0f1e2d3c4b5a69788796a5b4c3d2e1f0", "a1b2c3d4-0000-4000-8000-000000000001"}
+	for _, tt := range []struct {
+		name  string
+		other identity
+		want  bool
+	}{
+		{"the same server", w2, true},
+		{"as another tool writes it", identity{" 0F1E2D3C4B5A69788796A5B4C3D2E1F0\n", "A1B2C3D4-0000-4000-8000-000000000001"}, true},
+		{"another machine ID", identity{"ffffffffffffffffffffffffffffffff", w2.systemUUID}, false},
+		{"a clone, with the machine ID but not the system UUID", identity{w2.machineID, "a1b2c3d4-0000-4000-8000-000000000002"}, false},
+		{"a server without firmware tables", identity{w2.machineID, ""}, true},
+		{"no machine ID", identity{"", w2.systemUUID}, false},
+	} {
+		if got := w2.same(tt.other); got != tt.want {
+			t.Errorf("%s: same = %v, want %v", tt.name, got, tt.want)
+		}
+		if got := tt.other.same(w2); got != tt.want {
+			t.Errorf("%s, the other way round: same = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

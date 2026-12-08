@@ -379,7 +379,7 @@ func TestWorkerRollsAJoinedNodeBack(t *testing.T) {
 	if kind := next(); kind != river.EventKindJobCompleted {
 		t.Fatalf("setup ended as %s", kind)
 	}
-	cpMachine.k8sNodes = []string{"cp-1", "worker-1", "w2"}
+	cpMachine.k8sNodes = map[string]*fakeNode{"cp-1": cpMachine, "worker-1": newFakeNode(), "w2": w2Machine}
 	status := func() nodes.Status {
 		t.Helper()
 		list, err := nodes.NewStore(pool).InCluster(ctx, c.ID)
@@ -402,8 +402,8 @@ func TestWorkerRollsAJoinedNodeBack(t *testing.T) {
 	if err != nil || r.Status != rollback.Failed || !strings.HasPrefix(r.Error, "Velrod couldn't drain w2") {
 		t.Fatalf("the rollback = %+v, %v", r, err)
 	}
-	if w2Machine.installed["kubelet"] == "" || !slices.Contains(cpMachine.k8sNodes, "w2") || status() != nodes.StatusRollbackFailed {
-		t.Errorf("after a failed drain: kubelet %q, Nodes %q, status %s", w2Machine.installed["kubelet"], cpMachine.k8sNodes, status())
+	if w2Machine.installed["kubelet"] == "" || cpMachine.k8sNodes["w2"] == nil || status() != nodes.StatusRollbackFailed {
+		t.Errorf("after a failed drain: kubelet %q, Nodes %q, status %s", w2Machine.installed["kubelet"], cpMachine.nodeNames(), status())
 	}
 
 	// Once it can, it drains the node, undoes setup with kubeadm reset first, then deletes the Node
@@ -426,8 +426,8 @@ func TestWorkerRollsAJoinedNodeBack(t *testing.T) {
 	if drained == -1 || reset == -1 || deleted == -1 || drained > reset || reset > deleted {
 		t.Errorf("drain at %d, reset at %d, delete at %d; want them in that order:\n%s", drained, reset, deleted, strings.Join(ran, "\n"))
 	}
-	if w2Machine.installed["kubelet"] != "" || slices.Contains(cpMachine.k8sNodes, "w2") {
-		t.Errorf("after the rollback: kubelet %q, Nodes %q", w2Machine.installed["kubelet"], cpMachine.k8sNodes)
+	if w2Machine.installed["kubelet"] != "" || cpMachine.k8sNodes["w2"] != nil {
+		t.Errorf("after the rollback: kubelet %q, Nodes %q", w2Machine.installed["kubelet"], cpMachine.nodeNames())
 	}
 	if _, err := store.LatestNode(ctx, w2.ID); !errors.Is(err, ErrNoRun) {
 		t.Errorf("its setup is left: %v", err)
@@ -446,6 +446,180 @@ func TestWorkerRollsAJoinedNodeBack(t *testing.T) {
 	if last := lines[len(lines)-1].Message; last != "Finished: w2 is as it was before setup, and no longer in prod." {
 		t.Errorf("the log ends with %q", last)
 	}
+}
+
+// onCommand runs do once, before the first command of its session that contains match.
+type onCommand struct {
+	session
+	match string
+	do    func()
+}
+
+func (o *onCommand) Run(ctx context.Context, cmd string, stdin io.Reader) (remote.Output, error) {
+	if o.do != nil && strings.Contains(cmd, o.match) {
+		do := o.do
+		o.do = nil
+		do()
+	}
+	return o.session.Run(ctx, cmd, stdin)
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestRollingANodeBackLeavesAnotherServersNode(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, rollbacks := NewStore(pool, inserter), rollback.NewStore(pool)
+	c := createCluster(t, pool, "prod", 1)
+	setUpCluster(t, pool, c)
+	cp, w2 := c.Nodes[0], joiningNode(t, pool, c, "w2")
+	nodeChecked(t, pool, c, w2.ID, "done", "passed")
+	key := newSigner(t).PublicKey()
+	for _, id := range []uuid.UUID{cp.ID, c.Nodes[1].ID, w2.ID} {
+		if err := nodes.RecordHostKey(ctx, pool, id, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// other is another server, which takes the name w2 in the cluster
+	cpMachine, w2Machine, other := newFakeNode(), newFakeNode(), newFakeNode()
+	withControlPlane(t, cpMachine)
+	cpMachine.applied, cpMachine.clusterNodes = "the Pod network", 3
+	var mu sync.Mutex
+	var ran []string
+	w2Session := &onCommand{session: recording{w2Machine, "w2", &mu, &ran}}
+	machines := map[string]session{cp.Address: recording{cpMachine, "cp-1", &mu, &ran}, w2.Address: w2Session}
+	dial := func(_ context.Context, target remote.Target, _ ssh.Signer, _ ssh.PublicKey) (session, error) {
+		if m, ok := machines[target.Address]; ok {
+			return m, nil
+		}
+		t.Errorf("logged in to %s, which this rollback leaves alone", target.Address)
+		return nil, errors.New("no such node")
+	}
+	signer := newSigner(t)
+	w := NewWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	rw := NewRollbackWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	w.dial, rw.dial = dial, dial
+	next := work(t, pool, func(workers *river.Workers) {
+		river.AddWorker(workers, w)
+		river.AddWorker(workers, rw)
+	})
+
+	setUp := func(t *testing.T, want RunStatus) {
+		t.Helper()
+		if _, err := store.StartNode(ctx, w2.ID); err != nil {
+			t.Fatal(err)
+		}
+		if kind := next(); kind != river.EventKindJobCompleted {
+			t.Fatalf("setup ended as %s", kind)
+		}
+		if run, err := store.LatestNode(ctx, w2.ID); err != nil || run.Status != want {
+			t.Fatalf("setup = %+v, %v; want %s", run, err, want)
+		}
+	}
+	// joined is the server the join recorded, if it did
+	joined := func(t *testing.T) identity {
+		t.Helper()
+		var changes []Change
+		if err := pool.QueryRow(ctx, `SELECT changes FROM setup_stages WHERE node_id = $1 AND stage = 'join'`, w2.ID).Scan(&changes); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := joinedAs([]recorded{{change: changes[len(changes)-1]}})
+		return id
+	}
+	// rollBack rolls w2's setup back, which must finish, and returns what its log says
+	rollBack := func(t *testing.T) string {
+		t.Helper()
+		ran = nil
+		if _, err := store.StartNodeRollback(ctx, w2.ID); err != nil {
+			t.Fatal(err)
+		}
+		if kind := next(); kind != river.EventKindJobCompleted {
+			t.Fatalf("rollback ended as %s", kind)
+		}
+		r, err := rollbacks.LatestNode(ctx, w2.ID)
+		if err != nil || r.Status != rollback.Done {
+			t.Fatalf("the rollback = %+v, %v", r, err)
+		}
+		lines, err := rollbacks.Logs(ctx, r.ID, 0, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var log strings.Builder
+		for _, l := range lines {
+			log.WriteString(l.Message + "\n")
+		}
+		return log.String()
+	}
+	ranOn := func(machine, command string) bool {
+		return slices.ContainsFunc(ran, func(cmd string) bool { return strings.HasPrefix(cmd, machine+": ") && strings.Contains(cmd, command) })
+	}
+	const readsServer = "cat /etc/machine-id"
+
+	t.Run("the join records the server, and a Node another server runs under the name stays", func(t *testing.T) {
+		setUp(t, RunDone)
+		if got := joined(t); got != (identity{w2Machine.machineID, w2Machine.systemUUID}) {
+			t.Fatalf("the join recorded %+v, want w2's %s and %s", got, w2Machine.machineID, w2Machine.systemUUID)
+		}
+		cpMachine.k8sNodes = map[string]*fakeNode{"cp-1": cpMachine, "w2": other}
+		log := rollBack(t)
+		if ranOn("cp-1", " drain ") || ranOn("cp-1", " delete node ") || cpMachine.k8sNodes["w2"] != other {
+			t.Errorf("drained %v, deleted %v, Nodes %q; want the other server's Node left alone", ranOn("cp-1", " drain "), ranOn("cp-1", " delete node "), cpMachine.nodeNames())
+		}
+		if ranOn("w2", readsServer) || w2Machine.installed["kubelet"] != "" {
+			t.Errorf("asked the server: %v; kubelet %q; want the record used, and setup undone on w2", ranOn("w2", readsServer), w2Machine.installed["kubelet"])
+		}
+		if !strings.Contains(log, "The Node named w2 runs on another server, by the machine ID and system UUID it reports. Velrod leaves it, and undoes setup on w2 alone.") {
+			t.Errorf("the log doesn't say why it left the Node:\n%s", log)
+		}
+	})
+
+	t.Run("without a record, the server says which it is", func(t *testing.T) {
+		setUp(t, RunDone)
+		// As a join from before Velrod kept one
+		if _, err := pool.Exec(ctx, `UPDATE setup_stages SET changes = (SELECT jsonb_agg(ch - 'machineId' - 'systemUuid' ORDER BY i)
+			FROM jsonb_array_elements(changes) WITH ORDINALITY AS e(ch, i)) WHERE node_id = $1`, w2.ID); err != nil {
+			t.Fatal(err)
+		}
+		cpMachine.k8sNodes = map[string]*fakeNode{"cp-1": cpMachine, "w2": w2Machine}
+		rollBack(t)
+		if !ranOn("w2", readsServer) || !ranOn("cp-1", " drain ") || !ranOn("cp-1", " delete node ") || cpMachine.k8sNodes["w2"] != nil {
+			t.Errorf("asked the server %v, drained %v, deleted %v, Nodes %q; want w2's own Node gone", ranOn("w2", readsServer),
+				ranOn("cp-1", " drain "), ranOn("cp-1", " delete node "), cpMachine.nodeNames())
+		}
+	})
+
+	t.Run("a join that failed recorded no server, and another's Node stays", func(t *testing.T) {
+		w2Machine.fail = map[string]string{"kubeadm join --config /dev/stdin": "error execution phase preflight: couldn't validate the identity of the API Server\n"}
+		setUp(t, RunFailed)
+		w2Machine.fail = nil
+		if got := joined(t); got != (identity{}) {
+			t.Fatalf("the failed join recorded %+v", got)
+		}
+		cpMachine.k8sNodes = map[string]*fakeNode{"cp-1": cpMachine, "w2": other}
+		rollBack(t)
+		if !ranOn("w2", readsServer) || ranOn("cp-1", " drain ") || ranOn("cp-1", " delete node ") || cpMachine.k8sNodes["w2"] != other {
+			t.Errorf("asked the server %v, drained %v, deleted %v, Nodes %q; want the other server's Node left alone", ranOn("w2", readsServer),
+				ranOn("cp-1", " drain "), ranOn("cp-1", " delete node "), cpMachine.nodeNames())
+		}
+	})
+
+	t.Run("a Node another server takes while w2 is reset stays", func(t *testing.T) {
+		setUp(t, RunDone)
+		cpMachine.k8sNodes = map[string]*fakeNode{"cp-1": cpMachine, "w2": w2Machine}
+		w2Session.match, w2Session.do = "kubeadm reset", func() { cpMachine.k8sNodes["w2"] = other }
+		log := rollBack(t)
+		if !ranOn("cp-1", " drain ") || ranOn("cp-1", " delete node ") || cpMachine.k8sNodes["w2"] != other {
+			t.Errorf("drained %v, deleted %v, Nodes %q; want w2 drained, and the Node another server took left", ranOn("cp-1", " drain "),
+				ranOn("cp-1", " delete node "), cpMachine.nodeNames())
+		}
+		if !strings.Contains(log, "Another server took the name w2 while Velrod reset this one, so its Node stays.") {
+			t.Errorf("the log doesn't say why it left the Node:\n%s", log)
+		}
+	})
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
@@ -495,7 +669,7 @@ func TestRemovingAnOriginalWorker(t *testing.T) {
 	if latest, err := store.Latest(ctx, c.ID); err != nil || latest.Status != RunDone {
 		t.Fatalf("setup = %+v, %v", latest, err)
 	}
-	cpMachine.k8sNodes = []string{"cp-1", "worker-1"}
+	cpMachine.k8sNodes = map[string]*fakeNode{"cp-1": cpMachine, "worker-1": w1Machine}
 
 	// Removing it rolls back its setup, then its checks, the last of which removes it, as deletion queues them
 	tx, err := pool.Begin(ctx)
@@ -529,9 +703,9 @@ func TestRemovingAnOriginalWorker(t *testing.T) {
 		t.Errorf("drain at %d, reset at %d, delete at %d; want them in that order", drained, reset, deleted)
 	}
 	// The control plane only drains it and deletes its Node; nothing of its own is undone
-	if w1Machine.installed["kubelet"] != "" || slices.Contains(cpMachine.k8sNodes, "worker-1") || at("cp-1", "kubeadm reset") != -1 || cpMachine.installed["kubelet"] == "" {
+	if w1Machine.installed["kubelet"] != "" || cpMachine.k8sNodes["worker-1"] != nil || at("cp-1", "kubeadm reset") != -1 || cpMachine.installed["kubelet"] == "" {
 		t.Errorf("after removing it: kubelet %q on worker-1, Nodes %q; the control plane reset: %v, its kubelet %q", w1Machine.installed["kubelet"],
-			cpMachine.k8sNodes, at("cp-1", "kubeadm reset") != -1, cpMachine.installed["kubelet"])
+			cpMachine.nodeNames(), at("cp-1", "kubeadm reset") != -1, cpMachine.installed["kubelet"])
 	}
 	// The cluster stays set up, on its control plane
 	got, err := clusters.NewStore(pool).Get(ctx, c.ID)

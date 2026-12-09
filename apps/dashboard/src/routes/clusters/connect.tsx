@@ -112,19 +112,22 @@ function ConnectClusterPage() {
   // The server Velrod is reading the cluster from, while it is
   const [reading, setReading] = useState<string>()
 
-  // Fields drawn from what was read come after useSteps restored the form, so they take their saved values once read
+  // Fields drawn from what was read come after useSteps restored the form, so they take their saved values once drawn,
+  // for a cluster that can be connected, and only when it was read through the login they were saved with
   const [opened] = useState(search)
   const restored = useRef(false)
   useLayoutEffect(() => {
-    if (!cluster || restored.current) return
+    if (!connectable || !login || restored.current) return
     restored.current = true
+    const saved = (name: string) => String(opened[loginPrefix(0) + name] ?? '')
+    if (login.address !== saved('address') || login.sshUser !== saved('sshUser')) return
     for (const index of [clusterStep, workersStep]) {
       const stepForm = form(index)
       if (stepForm) restoreValues(stepForm, opened)
     }
     // The review shows the snapshot, which useSteps took before these fields were drawn
     refresh()
-  }, [cluster, form, opened, refresh])
+  }, [connectable, login, form, opened, refresh])
 
   const read = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()

@@ -21,6 +21,8 @@ type progress struct {
 	// connected is whether the node was set up by someone else, and in its cluster when Velrod connected it
 	connected              bool
 	rollback, rollbackStep string
+	// ownRollback is whether the latest rollback is the node's own, rather than its whole cluster's
+	ownRollback bool
 	// Whether the latest rollback came after the latest setup, or check, so it's what the node was left by
 	rollbackAfterSetup, rollbackAfterCheck bool
 	setup                                  string
@@ -33,7 +35,14 @@ type progress struct {
 func (p progress) status() Status {
 	switch {
 	case p.connected:
-		// Velrod found it set up: it neither checks nor sets it up, and its cluster's rollbacks leave it as it is
+		// Velrod found it set up: it neither checks nor sets it up, and its cluster's rollbacks leave it as it is. Its own,
+		// which takes it out of the cluster, says how that goes, until the node goes with it.
+		switch {
+		case p.ownRollback && (p.rollback == "queued" || p.rollback == "running"):
+			return StatusRollingBack
+		case p.ownRollback && p.rollback == "failed":
+			return StatusRollbackFailed
+		}
 		return StatusSetUp
 	case p.rollback == "queued" || p.rollback == "running":
 		return StatusRollingBack
@@ -65,7 +74,7 @@ func (p progress) status() Status {
 // progressJoins adds each node's progress to a query of nodes as n. Only the latest rollback, setup and check that
 // cover the node count, the whole cluster's or its own, each the newest by creation.
 const progressJoins = `
-	LEFT JOIN LATERAL (SELECT status, step, created_at FROM rollbacks
+	LEFT JOIN LATERAL (SELECT status, step, created_at, node_id IS NOT NULL AS own FROM rollbacks
 		WHERE cluster_id = n.cluster_id AND (node_id IS NULL OR node_id = n.id) ORDER BY created_at DESC, id DESC LIMIT 1) rb ON true
 	LEFT JOIN LATERAL (SELECT r.status, r.created_at, count(st.stage) AS stages,
 			count(*) FILTER (WHERE st.status = 'done') AS done, count(*) FILTER (WHERE st.status = 'failed') AS failed
@@ -79,7 +88,7 @@ const progressJoins = `
 		LEFT JOIN precheck_results res ON res.run_id = r.id AND res.node_id = n.id GROUP BY r.status, r.created_at) pc ON true`
 
 // progressColumns are the progress columns progressJoins adds, in the order scanNode reads them
-const progressColumns = `coalesce(rb.status, ''), coalesce(rb.step, ''),
+const progressColumns = `coalesce(rb.status, ''), coalesce(rb.step, ''), coalesce(rb.own, false),
 	coalesce(rb.created_at > su.created_at, false), coalesce(rb.created_at > pc.created_at, false),
 	coalesce(su.status, ''), coalesce(su.stages, 0), coalesce(su.done, 0), coalesce(su.failed, 0),
 	coalesce(pc.status, ''), coalesce(pc.results, 0), coalesce(pc.failed, 0)`

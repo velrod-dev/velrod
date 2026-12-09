@@ -3,7 +3,7 @@
  * Do not edit manually.
  * Velrod API
  * The contract between the Velrod server and its clients. Server interfaces (Go) and client types (TypeScript) are generated from this file, so change the API here first.
- * OpenAPI spec version: 0.2.0
+ * OpenAPI spec version: 0.3.0
  */
 import {
   queryOptions as queryOptionsBuilder,

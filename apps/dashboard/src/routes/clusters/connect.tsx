@@ -90,7 +90,7 @@ function ConnectClusterPage() {
   const announcerRef = useRef<HTMLDivElement>(null)
   useFieldValidity(rootRef, announcerRef)
   const search = Route.useSearch()
-  const { snapshot, values, show, openFirstInvalid, step, form, stepOf, stepperProps } = useSteps(steps, search)
+  const { snapshot, values, refresh, show, openFirstInvalid, step, form, stepOf, stepperProps } = useSteps(steps, search)
   // The login the later steps show the cluster of, as the steps held when the current one opened
   const login = snapshot ? toLogin(snapshot) : undefined
   // Read once the form is past its first step, which reads it itself; a reload there reads it again
@@ -99,6 +99,8 @@ function ConnectClusterPage() {
     enabled: login !== undefined && stepperProps.current > 0,
   })
   const cluster = found.data
+  // One Velrod can connect, which has its one control plane; the steps past the cluster's are drawn only for it
+  const connectable = cluster && cluster.problems.length === 0 ? cluster : undefined
   const serverErrors = useServerErrors({
     name: clusterNameLabel,
     ...Object.assign({}, ...(cluster?.nodes ?? [undefined]).map((_, i) => nodeFieldLabels(loginPrefix(i)))),
@@ -120,7 +122,9 @@ function ConnectClusterPage() {
       const stepForm = form(index)
       if (stepForm) restoreValues(stepForm, opened)
     }
-  }, [cluster, form, opened])
+    // The review shows the snapshot, which useSteps took before these fields were drawn
+    refresh()
+  }, [cluster, form, opened, refresh])
 
   const read = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -247,8 +251,8 @@ function ConnectClusterPage() {
       </Step>
 
       <Step {...step(workersStep)} cancelTo="/clusters">
-        {cluster ? (
-          <Workers nodes={cluster.nodes} defaults={controlPlane} problems={problems} {...errorProps} />
+        {connectable ? (
+          <Workers nodes={connectable.nodes} defaults={controlPlane} problems={problems} {...errorProps} />
         ) : (
           pending
         )}
@@ -264,7 +268,7 @@ function ConnectClusterPage() {
           </Button>
         }
       >
-        {cluster && draft ? <Review cluster={cluster} draft={draft} onEdit={show} /> : pending}
+        {connectable && draft ? <Review cluster={connectable} draft={draft} onEdit={show} /> : pending}
         <FormErrors title="Couldn't connect the cluster." errors={connectErrors} />
         <p className="text-sm text-muted-foreground">
           Velrod then logs in to each node as root, checks that it's the server its Node runs on, and records the
@@ -324,7 +328,12 @@ function ReadState({ found, address, open }: { found: UseQueryResult<DiscoveredC
       </>
     )
   }
-  return open ? <Busy>Logging in to {address} and reading its cluster. This can take up to a minute.</Busy> : null
+  if (!open) return null
+  // Read, but with problems, as when a reload finds the cluster changed since
+  if (found.data) {
+    return <p className="text-sm text-muted-foreground">Velrod can't connect this cluster. Go back to the Cluster step to see why.</p>
+  }
+  return <Busy>Logging in to {address} and reading its cluster. This can take up to a minute.</Busy>
 }
 
 // What the control plane says of its cluster

@@ -69,7 +69,7 @@ func scanNode(row pgx.CollectableRow) (Node, error) {
 	var n Node
 	var p progress
 	err := row.Scan(&n.ID, &n.ClusterID, &n.ClusterName, &n.Role, &n.Name, &n.Address, &n.SSHPort, &n.SSHUser, &n.InternalIP, &n.CreatedAt, &n.Removing,
-		&p.connected, &p.rollback, &p.rollbackStep, &p.rollbackAfterSetup, &p.rollbackAfterCheck,
+		&p.connected, &p.rollback, &p.rollbackStep, &p.ownRollback, &p.rollbackAfterSetup, &p.rollbackAfterCheck,
 		&p.setup, &p.stages, &p.stagesDone, &p.stagesFailed, &p.check, &p.results, &p.resultsFailed)
 	n.Status, n.Connected = p.status(), p.connected
 	return n, err

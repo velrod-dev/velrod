@@ -363,6 +363,29 @@ func TestStoreTakesAConnectedClusterAsSetUp(t *testing.T) {
 			t.Errorf("%s: Connected = %v", n.Name, n.Connected)
 		}
 	}
+
+	// A rollback of the whole cluster leaves the node it came with as it is; one of its own, taking it out, says how it goes
+	cp := got[0]
+	statusOf := func(t *testing.T) Status {
+		t.Helper()
+		n, err := store.Get(ctx, cp.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n.Status
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'setup', 'failed')`, prod); err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t); s != StatusSetUp {
+		t.Errorf("after its cluster's rollback failed: %s, want set up", s)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO rollbacks (cluster_id, node_id, step, status, then_delete) VALUES ($1, $2, 'setup', 'running', true)`, prod, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t); s != StatusRollingBack {
+		t.Errorf("while it's taken out of the cluster: %s, want rolling back", s)
+	}
 }
 
 func TestStoreReadsEachNodesStatus(t *testing.T) {

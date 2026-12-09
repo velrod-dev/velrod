@@ -31,6 +31,9 @@ func TestProgressStatus(t *testing.T) {
 		{"set up again after a failed rollback", progress{rollback: "failed", rollbackStep: "setup", setup: "running", stages: 2}, StatusSettingUp},
 		{"found set up as its cluster was connected", progress{connected: true}, StatusSetUp},
 		{"connected, while its cluster rolls back the workers Velrod set up", progress{connected: true, rollback: "running", rollbackStep: "setup"}, StatusSetUp},
+		{"connected, after its cluster's rollback failed", progress{connected: true, rollback: "failed", rollbackStep: "setup"}, StatusSetUp},
+		{"connected, while it's taken out of the cluster", progress{connected: true, rollback: "queued", rollbackStep: "setup", ownRollback: true}, StatusRollingBack},
+		{"connected, once taking it out failed", progress{connected: true, rollback: "failed", rollbackStep: "setup", ownRollback: true}, StatusRollbackFailed},
 	} {
 		if got := tc.p.status(); got != tc.want {
 			t.Errorf("%s: status = %s, want %s", tc.name, got, tc.want)

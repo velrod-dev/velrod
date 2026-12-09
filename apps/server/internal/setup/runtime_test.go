@@ -292,6 +292,16 @@ func (m *fakeNode) read(c string) remote.Output {
 		return failed
 	}
 	switch {
+	case c == kubeletSocketRead:
+		// As its sed does: the value after the key, from the first file that has one
+		for _, f := range []string{"/var/lib/kubelet/instance-config.yaml", "/var/lib/kubelet/config.yaml"} {
+			for line := range strings.SplitSeq(m.files[f], "\n") {
+				if v, found := strings.CutPrefix(line, "containerRuntimeEndpoint:"); found {
+					return ok(strings.TrimSpace(v) + "\n")
+				}
+			}
+		}
+		return ok("")
 	case strings.HasPrefix(c, "apt-cache madison "):
 		// What the repository offers once it's added: its version, then the two patches before it, newest first
 		name := strings.TrimPrefix(c, "apt-cache madison ")

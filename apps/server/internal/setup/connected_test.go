@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"golang.org/x/crypto/ssh"
@@ -62,9 +63,20 @@ func TestConnectedClusterSetsUpOnlyTheWorkersAddedToIt(t *testing.T) {
 	}
 }
 
-// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
-func TestDeletingAConnectedClusterRemovesOnlyTheWorkersVelrodSetUp(t *testing.T) {
-	quickNetwork(t, time.Minute)
+// joinedLab is someone else's cluster, which Velrod connected, with cp-1 and worker-1, and w2, which Velrod joined to it.
+type joinedLab struct {
+	pool                          *pgxpool.Pool
+	inserter                      *river.Client[pgx.Tx]
+	c                             clusters.Cluster
+	cpMachine, worker1, w2Machine *fakeNode
+	mu                            *sync.Mutex
+	ran                           *[]string
+	// next waits for the next job to end
+	next func() river.EventKind
+}
+
+func newJoinedLab(t *testing.T) *joinedLab {
+	t.Helper()
 	pool := databasetest.NewMigrated(t)
 	ctx := t.Context()
 	inserter, err := jobs.NewClient(pool, nil)
@@ -114,46 +126,102 @@ func TestDeletingAConnectedClusterRemovesOnlyTheWorkersVelrodSetUp(t *testing.T)
 	}
 	worker1 := newFakeNode()
 	cpMachine.k8sNodes = map[string]*fakeNode{"cp-1": cpMachine, "worker-1": worker1, "w2": w2Machine}
+	mu.Lock()
 	ran = nil
+	mu.Unlock()
+	return &joinedLab{pool, inserter, c, cpMachine, worker1, w2Machine, &mu, &ran, next}
+}
 
-	// Deleting it rolls back the whole cluster's setup, then its checks, the last of which deletes it, as deletion queues them
-	tx, err := pool.Begin(ctx)
+// deleteRollingBack queues the rollback of the cluster's setup that deleting it with rollBack does, and waits for it.
+func (l *joinedLab) deleteRollingBack(t *testing.T) river.EventKind {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := l.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := rollback.Insert(ctx, tx, scope.Scope{Cluster: c.ID}, rollback.StepSetup, false, true)
+	r, err := rollback.Insert(ctx, tx, scope.Scope{Cluster: l.c.ID}, rollback.StepSetup, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := inserter.InsertTx(ctx, tx, RollbackArgs{RollbackID: r.ID}, nil); err != nil {
+	if _, err := l.inserter.InsertTx(ctx, tx, RollbackArgs{RollbackID: r.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, job := range []string{"setup rollback", "checks rollback"} {
-		if kind := next(); kind != river.EventKindJobCompleted {
-			t.Fatalf("%s ended as %s", job, kind)
-		}
+	return l.next()
+}
+
+// at is where in what ran a command on machine first did, or -1.
+func (l *joinedLab) at(machine, command string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.IndexFunc(*l.ran, func(cmd string) bool { return strings.HasPrefix(cmd, machine+": ") && strings.Contains(cmd, command) })
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestDeletingAConnectedClusterRemovesOnlyTheWorkersVelrodSetUp(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	l := newJoinedLab(t)
+
+	// Deleting it rolls back the whole cluster's setup, then its checks, the last of which deletes it, as deletion queues them
+	if kind := l.deleteRollingBack(t); kind != river.EventKindJobCompleted {
+		t.Fatalf("setup rollback ended as %s", kind)
 	}
-	if _, err := clusters.NewStore(pool).Get(ctx, c.ID); !errors.Is(err, clusters.ErrNotFound) {
+	if kind := l.next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("checks rollback ended as %s", kind)
+	}
+	if _, err := clusters.NewStore(l.pool).Get(t.Context(), l.c.ID); !errors.Is(err, clusters.ErrNotFound) {
 		t.Errorf("the cluster is still in Velrod: %v", err)
 	}
 
 	// The cluster stays up: w2 leaves it as kubeadm removes a node, and the nodes it came with stay as they were
-	at := func(machine, command string) int {
-		return slices.IndexFunc(ran, func(cmd string) bool { return strings.HasPrefix(cmd, machine+": ") && strings.Contains(cmd, command) })
-	}
-	drained, reset, deleted := at("cp-1", " drain "), at("w2", "kubeadm reset --force"), at("cp-1", " delete node ")
+	drained, reset, deleted := l.at("cp-1", " drain "), l.at("w2", "kubeadm reset --force"), l.at("cp-1", " delete node ")
 	if drained == -1 || reset == -1 || deleted == -1 || drained > reset || reset > deleted {
-		t.Errorf("drain at %d, reset at %d, delete at %d; want them in that order:\n%s", drained, reset, deleted, strings.Join(ran, "\n"))
+		t.Errorf("drain at %d, reset at %d, delete at %d; want them in that order:\n%s", drained, reset, deleted, strings.Join(*l.ran, "\n"))
 	}
-	if w2Machine.installed["kubelet"] != "" || at("cp-1", "kubeadm reset") != -1 || cpMachine.installed["kubelet"] == "" {
-		t.Errorf("kubelet %q on w2; the control plane reset: %v, its kubelet %q", w2Machine.installed["kubelet"], at("cp-1", "kubeadm reset") != -1,
-			cpMachine.installed["kubelet"])
+	if l.w2Machine.installed["kubelet"] != "" || l.at("cp-1", "kubeadm reset") != -1 || l.cpMachine.installed["kubelet"] == "" {
+		t.Errorf("kubelet %q on w2; the control plane reset: %v, its kubelet %q", l.w2Machine.installed["kubelet"], l.at("cp-1", "kubeadm reset") != -1,
+			l.cpMachine.installed["kubelet"])
 	}
-	if names := cpMachine.nodeNames(); !slices.Equal(names, []string{"cp-1", "worker-1"}) {
+	if names := l.cpMachine.nodeNames(); !slices.Equal(names, []string{"cp-1", "worker-1"}) {
 		t.Errorf("the cluster's Nodes = %q, want the two it came with", names)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestDeletingAConnectedClusterAgainFinishesRemovingItsWorkers(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	l := newJoinedLab(t)
+
+	// The first try undoes everything setup changed on w2, then can't delete its Node
+	deleteNode := kubectl + " delete node 'w2' --ignore-not-found"
+	l.cpMachine.fail[deleteNode] = "error: the server is currently unable to handle the request\n"
+	if kind := l.deleteRollingBack(t); kind != river.EventKindJobCompleted {
+		t.Fatalf("the first setup rollback ended as %s", kind)
+	}
+	var status string
+	if err := l.pool.QueryRow(t.Context(), `SELECT status FROM rollbacks WHERE cluster_id = $1 ORDER BY created_at DESC LIMIT 1`, l.c.ID).Scan(&status); err != nil || status != "failed" {
+		t.Fatalf("the first rollback is %q, %v; want it failed", status, err)
+	}
+	if l.w2Machine.installed["kubelet"] != "" || l.cpMachine.k8sNodes["w2"] == nil {
+		t.Fatalf("after the first try: kubelet %q on w2, its Node %v; want setup undone and the Node left", l.w2Machine.installed["kubelet"], l.cpMachine.k8sNodes["w2"] != nil)
+	}
+
+	// Deleting it again picks up there, though w2 has no changes left to undo
+	delete(l.cpMachine.fail, deleteNode)
+	if kind := l.deleteRollingBack(t); kind != river.EventKindJobCompleted {
+		t.Fatalf("the second setup rollback ended as %s", kind)
+	}
+	if kind := l.next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("checks rollback ended as %s", kind)
+	}
+	if names := l.cpMachine.nodeNames(); !slices.Equal(names, []string{"cp-1", "worker-1"}) {
+		t.Errorf("the cluster's Nodes = %q, want w2's gone", names)
+	}
+	if _, err := clusters.NewStore(l.pool).Get(t.Context(), l.c.ID); !errors.Is(err, clusters.ErrNotFound) {
+		t.Errorf("the cluster is still in Velrod: %v", err)
 	}
 }
 
@@ -182,6 +250,8 @@ func TestRemovingAWorkerAConnectedClusterCameWith(t *testing.T) {
 		w1Machine.installed[pkg] = w1Machine.repo[pkg].version
 	}
 	w1Machine.files[kubeletConf] = "kubeadm"
+	// On a runtime socket of their own, which kubeadm keeps for the node
+	w1Machine.files["/var/lib/kubelet/instance-config.yaml"] = "containerRuntimeEndpoint: \"unix:///run/theirs/containerd.sock\"\n"
 	w1Machine.active["kubelet"], w1Machine.active["kubepods.slice"] = true, true
 	w1Machine.images = append(w1Machine.images, "sha256:proxy", "sha256:pause", "sha256:their-app")
 	w1Machine.rules = append(w1Machine.rules, ":KUBE-SERVICES - [0:0]", "-A INPUT -p tcp --dport 22 -j ACCEPT")
@@ -230,6 +300,8 @@ func TestRemovingAWorkerAConnectedClusterCameWith(t *testing.T) {
 	drained, reset, deleted := at("cp-1", " drain "), at("worker-1", "kubeadm reset --force"), at("cp-1", " delete node ")
 	if drained == -1 || reset == -1 || deleted == -1 || drained > reset || reset > deleted {
 		t.Errorf("drain at %d, reset at %d, delete at %d; want them in that order:\n%s", drained, reset, deleted, strings.Join(ran, "\n"))
+	} else if !strings.Contains(ran[reset], "unix:///run/theirs/containerd.sock") {
+		t.Errorf("reset on another runtime socket than its kubelet's: %s", ran[reset])
 	}
 	if names := cpMachine.nodeNames(); !slices.Equal(names, []string{"cp-1"}) {
 		t.Errorf("the cluster's Nodes = %q, want only its control plane", names)

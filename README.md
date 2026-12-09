@@ -33,8 +33,8 @@ Velrod is one image, `ghcr.io/velrod-dev/velrod`, for linux/amd64 and linux/arm6
 1. On the server, put [`compose.yaml`](./deploy/compose.yaml) in a directory of its own, with a `.env` beside it that only you can read (`chmod 600 .env`):
 
    ```sh
-   # A release, like 0.2.0, or edge for the latest commit on main
-   VELROD_VERSION=0.2.0
+   # A release, like 0.3.0, or edge for the latest commit on main
+   VELROD_VERSION=0.3.0
    # Generate with: openssl rand -hex 24
    POSTGRES_PASSWORD=
    # Generate with: openssl rand -base64 32
@@ -49,7 +49,7 @@ Keep a copy of `VELROD_ENCRYPTION_KEY` somewhere safe, and back up the database:
 Each image is built by this repository's CI and comes with build provenance, an SBOM and a signed attestation. To check where an image came from:
 
 ```sh
-gh attestation verify oci://ghcr.io/velrod-dev/velrod:0.2.0 --owner velrod-dev
+gh attestation verify oci://ghcr.io/velrod-dev/velrod:0.3.0 --owner velrod-dev
 ```
 
 To build the image yourself, run `docker buildx build -t velrod .` in this repository.

@@ -105,6 +105,8 @@ export function useSteps(steps: readonly StepInfo[], search: FormSearch) {
   return {
     snapshot,
     values,
+    // Takes the snapshot again, as once fields drawn after a step opened get their values
+    refresh: () => setSnapshot(values()),
     save,
     show,
     openFirstInvalid,

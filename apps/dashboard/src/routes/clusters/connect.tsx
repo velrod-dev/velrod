@@ -112,6 +112,11 @@ function ConnectClusterPage() {
   // The server Velrod is reading the cluster from, while it is
   const [reading, setReading] = useState<string>()
 
+  // The login the saved values were entered with: the first step's as the form first holds one, defaults filled in
+  const savedFor = useRef<ControlPlaneLogin>(undefined)
+  useLayoutEffect(() => {
+    if (login && !savedFor.current) savedFor.current = login
+  }, [login])
   // Fields drawn from what was read come after useSteps restored the form, so they take their saved values once drawn,
   // for a cluster that can be connected, and only when it was read through the login they were saved with
   const [opened] = useState(search)
@@ -119,8 +124,8 @@ function ConnectClusterPage() {
   useLayoutEffect(() => {
     if (!connectable || !login || restored.current) return
     restored.current = true
-    const saved = (name: string) => String(opened[loginPrefix(0) + name] ?? '')
-    if (login.address !== saved('address') || login.sshUser !== saved('sshUser')) return
+    const saved = savedFor.current
+    if (!saved || login.address !== saved.address || login.sshPort !== saved.sshPort || login.sshUser !== saved.sshUser) return
     for (const index of [clusterStep, workersStep]) {
       const stepForm = form(index)
       if (stepForm) restoreValues(stepForm, opened)

@@ -99,6 +99,10 @@ func (s *Store) undoWhere(ctx context.Context, where string, id uuid.UUID) (map[
 	var stage string
 	var changes []Change
 	_, err := pgx.ForEachRow(rows, []any{&runID, &nodeID, &stage, &changes}, func() error {
+		// Every node a setup reached has an entry, without changes once they're all undone
+		if _, ok := undo[nodeID]; !ok {
+			undo[nodeID] = nil
+		}
 		for _, c := range slices.Backward(changes) {
 			undo[nodeID] = append(undo[nodeID], recorded{runID, stage, c})
 		}
@@ -254,9 +258,18 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 		return w.retryOrFail(ctx, job, err)
 	}
 
+	// What a node has left: changes to undo, or in a connected cluster, which stays up, leaving it, which a node whose
+	// changes are all undone may not have finished, as when deleting its Node failed
+	pending := func(n nodes.Node) bool {
+		if c.Connected {
+			_, reached := undo[n.ID]
+			return reached
+		}
+		return len(undo[n.ID]) > 0
+	}
 	var names []string
 	for _, n := range c.Nodes {
-		if len(undo[n.ID]) > 0 {
+		if pending(n) {
 			names = append(names, n.Name)
 		}
 	}
@@ -282,7 +295,7 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 	// A bug on one node fails the job, rather than crash the worker
 	var wg jobs.Group
 	for _, n := range c.Nodes {
-		if len(undo[n.ID]) == 0 {
+		if !pending(n) {
 			continue
 		}
 		wg.Go(func() {
@@ -590,10 +603,21 @@ func (u *undoer) resetNode(ctx context.Context, c Change) error {
 	return u.stopPodSlices(ctx)
 }
 
-// leave takes a node someone else set up out of its cluster, as kubeadm removes a node: kubeadm reset, then what reset
-// leaves that's the cluster's alone. What it was before it joined was never recorded, so its packages, runtime,
-// settings, images and files stay as they are.
-func (u *undoer) leave(ctx context.Context, socket string) error {
+// kubeletSocketRead prints the runtime socket a node's kubelet uses, as kubeadm keeps it for the node: in
+// instance-config.yaml since its NodeLocalCRISocket, in the kubelet's config, or on a node it set up before, in
+// kubeadm-flags.env (kubernetes.io/docs/reference/setup-tools/kubeadm/kubeadm-init, checked 2026-12-09)
+const kubeletSocketRead = `{ sed -n 's/^containerRuntimeEndpoint: *//p' /var/lib/kubelet/instance-config.yaml /var/lib/kubelet/config.yaml; ` +
+	`sed -n 's/.*--container-runtime-endpoint=\([^ "]*\).*/\1/p' /var/lib/kubelet/kubeadm-flags.env; } 2>/dev/null | head -n 1`
+
+// leave takes a node someone else set up out of its cluster, as kubeadm removes a node: kubeadm reset with the runtime
+// socket its kubelet uses, or fallback when it says none, then what reset leaves that's the cluster's alone. What it
+// was before it joined was never recorded, so its packages, runtime, settings, images and files stay as they are.
+func (u *undoer) leave(ctx context.Context, fallback string) error {
+	out, _, err := u.read(ctx, kubeletSocketRead)
+	if err != nil {
+		return err
+	}
+	socket := cmp.Or(strings.Trim(strings.TrimSpace(out), `"'`), fallback)
 	if err := u.kubeadmReset(ctx, socket); err != nil {
 		return err
 	}
@@ -603,7 +627,7 @@ func (u *undoer) leave(ctx context.Context, socket string) error {
 // kubeadmReset runs kubeadm reset with the runtime at socket, then removes the iptables rules kube-proxy, the kubelet
 // and the Pod network added, which reset leaves
 func (u *undoer) kubeadmReset(ctx context.Context, socket string) error {
-	if err := u.change(ctx, "kubeadm reset --force --cri-socket "+socket+" --cleanup-tmp-dir", ""); err != nil {
+	if err := u.change(ctx, "kubeadm reset --force --cri-socket "+shellQuote(socket)+" --cleanup-tmp-dir", ""); err != nil {
 		return err
 	}
 	// Their chains are named KUBE-, FLANNEL-, CNI- and CILIUM_, as are the rules that lead to them; the rest stay

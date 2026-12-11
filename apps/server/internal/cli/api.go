@@ -71,16 +71,18 @@ func newAPICmd() *cobra.Command {
 			if !web.Built(dashboard) {
 				slog.Info("this binary was built without the dashboard, so it serves a page saying so in its place")
 			}
+			clusterStore, setups := clusters.NewStore(pool), setup.NewStore(pool, jobClient)
 			return api.Serve(cmd.Context(), addr, api.NewHandler(api.Stores{
 				DB:        pool,
-				Clusters:  clusters.NewStore(pool),
+				Clusters:  clusterStore,
 				Nodes:     nodes.NewStore(pool),
 				SSHKeys:   keys,
 				Prechecks: precheck.NewStore(pool, jobClient),
-				Setups:    setup.NewStore(pool, jobClient),
+				Setups:    setups,
 				Rollbacks: rollback.NewStore(pool),
 				Deletions: deletion.NewStore(pool, jobClient),
 				Connector: connect.NewConnector(keys),
+				Upgrades:  setup.NewUpgrades(setups, clusterStore, keys),
 			}, web.Handler(dashboard), hostnames(hosts)))
 		},
 	}

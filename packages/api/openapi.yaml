@@ -29,6 +29,10 @@ tags:
     description: >-
       Setting a cluster's nodes up for Kubernetes over SSH, in stages. Each stage records what it
       changed on each node, and what was there before, so setup can be undone or picked up again.
+  - name: upgrades
+    description: >-
+      Upgrading a cluster's Kubernetes with kubeadm, one release at a time, as the version skew
+      policy recommends.
 
 paths:
   /healthz:
@@ -852,6 +856,30 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/clusters/{clusterId}/upgrade-plan:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: getUpgradePlan
+      tags: [upgrades]
+      summary: Plan an upgrade of the cluster's Kubernetes
+      description: >-
+        Reads the cluster over SSH, from its control plane and each node, changing nothing, and
+        says what upgrading its Kubernetes would do. The target is the next release as the version
+        skew policy recommends: the newest patch release of the cluster's minor version, then once
+        it runs that, the next minor version's newest, when Velrod manages that minor version.
+        Problems lists what keeps the upgrade from starting, and warnings what it does to the
+        workloads, in both modes or in one. Reading takes a minute at most.
+      responses:
+        '200':
+          description: The plan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpgradePlan'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/v1/ssh-key:
     get:
       operationId: getSSHKey
@@ -1218,6 +1246,74 @@ components:
           $ref: '#/components/schemas/SSHPort'
         sshUser:
           $ref: '#/components/schemas/SSHUser'
+
+    UpgradeMode:
+      type: string
+      description: >-
+        How an upgrade takes the workers once the control plane is upgraded: draining one at a
+        time, so its workloads move to the other nodes, or all at once, which stops the workloads
+        until the upgrade is done.
+      enum: [one-at-a-time, all-at-once]
+      x-enum-varnames:
+        - UpgradeModeOneAtATime
+        - UpgradeModeAllAtOnce
+
+    UpgradePlan:
+      type: object
+      description: What upgrading a cluster's Kubernetes would do, and what stands in its way.
+      required: [nodes, problems, warnings]
+      properties:
+        release:
+          type: string
+          description: The release the API server runs, left out when Velrod couldn't read it.
+          examples: [v1.37.3]
+        target:
+          type: string
+          description: >-
+            The release an upgrade goes to, left out when the cluster is up to date, or when
+            Velrod couldn't tell, which a problem then says.
+          examples: [v1.37.4]
+        nodes:
+          type: array
+          description: The cluster's nodes, the control plane first.
+          items:
+            $ref: '#/components/schemas/UpgradePlanNode'
+        problems:
+          type: array
+          description: What keeps the upgrade from starting, each a sentence. It can start once there are none.
+          items:
+            type: string
+        warnings:
+          type: array
+          description: What the upgrade does to the workloads, in both modes or in one.
+          items:
+            $ref: '#/components/schemas/UpgradeWarning'
+
+    UpgradePlanNode:
+      type: object
+      required: [id, name, role]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        role:
+          $ref: '#/components/schemas/NodeRole'
+        kubelet:
+          type: string
+          description: The release its kubelet runs, left out until Velrod reads it.
+          examples: [v1.37.3]
+
+    UpgradeWarning:
+      type: object
+      required: [message]
+      properties:
+        mode:
+          $ref: '#/components/schemas/UpgradeMode'
+        message:
+          type: string
+          description: A sentence, about the mode given, or both when there's none.
 
     DiscoveredCluster:
       type: object

@@ -318,6 +318,24 @@ func (e SetupStageStatus) Valid() bool {
 	}
 }
 
+// Defines values for UpgradeMode.
+const (
+	UpgradeModeAllAtOnce  UpgradeMode = "all-at-once"
+	UpgradeModeOneAtATime UpgradeMode = "one-at-a-time"
+)
+
+// Valid indicates whether the value is a known member of the UpgradeMode enum.
+func (e UpgradeMode) Valid() bool {
+	switch e {
+	case UpgradeModeAllAtOnce:
+		return true
+	case UpgradeModeOneAtATime:
+		return true
+	default:
+		return false
+	}
+}
+
 // AppliedFix defines model for AppliedFix.
 type AppliedFix struct {
 	// Check The check whose result the fix resolved.
@@ -905,6 +923,54 @@ type SetupStage struct {
 // SetupStageStatus defines model for SetupStageStatus.
 type SetupStageStatus string
 
+// UpgradeMode How an upgrade takes the workers once the control plane is upgraded: draining one at a time, so its workloads move to the other nodes, or all at once, which stops the workloads until the upgrade is done.
+type UpgradeMode string
+
+// UpgradePlan What upgrading a cluster's Kubernetes would do, and what stands in its way.
+type UpgradePlan struct {
+	// Nodes The cluster's nodes, the control plane first.
+	Nodes []UpgradePlanNode `json:"nodes"`
+
+	// Problems What keeps the upgrade from starting, each a sentence. It can start once there are none.
+	Problems []string `json:"problems"`
+
+	// Release The release the API server runs, left out when Velrod couldn't read it.
+	//
+	// Examples: v1.37.3
+	Release *string `json:"release,omitempty"`
+
+	// Target The release an upgrade goes to, left out when the cluster is up to date, or when Velrod couldn't tell, which a problem then says.
+	//
+	// Examples: v1.37.4
+	Target *string `json:"target,omitempty"`
+
+	// Warnings What the upgrade does to the workloads, in both modes or in one.
+	Warnings []UpgradeWarning `json:"warnings"`
+}
+
+// UpgradePlanNode defines model for UpgradePlanNode.
+type UpgradePlanNode struct {
+	ID openapi_types.UUID `json:"id"`
+
+	// Kubelet The release its kubelet runs, left out until Velrod reads it.
+	//
+	// Examples: v1.37.3
+	Kubelet *string `json:"kubelet,omitempty"`
+	Name    string  `json:"name"`
+
+	// Role A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
+	Role NodeRole `json:"role"`
+}
+
+// UpgradeWarning defines model for UpgradeWarning.
+type UpgradeWarning struct {
+	// Message A sentence, about the mode given, or both when there's none.
+	Message string `json:"message"`
+
+	// Mode How an upgrade takes the workers once the control plane is upgraded: draining one at a time, so its workloads move to the other nodes, or all at once, which stops the workloads until the upgrade is done.
+	Mode *UpgradeMode `json:"mode,omitempty"`
+}
+
 // ClusterID defines model for ClusterID.
 type ClusterID = openapi_types.UUID
 
@@ -1021,6 +1087,9 @@ type ServerInterface interface {
 	// StartSetupRollback Roll the cluster's setup back
 	// (POST /api/v1/clusters/{clusterId}/setups/rollback)
 	StartSetupRollback(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// GetUpgradePlan Plan an upgrade of the cluster's Kubernetes
+	// (GET /api/v1/clusters/{clusterId}/upgrade-plan)
+	GetUpgradePlan(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request)
@@ -1412,6 +1481,32 @@ func (siw *ServerInterfaceWrapper) StartSetupRollback(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.StartSetupRollback(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetUpgradePlan operation middleware
+func (siw *ServerInterfaceWrapper) GetUpgradePlan(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "clusterId" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "clusterId", r.PathValue("clusterId"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "clusterId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetUpgradePlan(w, r, clusterID)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2095,6 +2190,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/setups/rollback", wrapper.StartSetupRollback)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/rollbacks/latest", wrapper.GetLatestRollback)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/rollbacks/{runId}/logs", wrapper.StreamRollbackLogs)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/upgrade-plan", wrapper.GetUpgradePlan)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/ssh-key", wrapper.GetSSHKey)
 
 	return m
@@ -2791,6 +2887,44 @@ func (response StartSetupRollback409ApplicationProblemPlusJSONResponse) VisitSta
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetUpgradePlanRequestObject struct {
+	ClusterID ClusterID `json:"clusterId"`
+}
+
+type GetUpgradePlanResponseObject interface {
+	VisitGetUpgradePlanResponse(w http.ResponseWriter) error
+}
+
+type GetUpgradePlan200JSONResponse UpgradePlan
+
+func (response GetUpgradePlan200JSONResponse) VisitGetUpgradePlanResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetUpgradePlan404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetUpgradePlan404ApplicationProblemPlusJSONResponse) VisitGetUpgradePlanResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -3743,6 +3877,9 @@ type StrictServerInterface interface {
 	// StartSetupRollback Roll the cluster's setup back
 	// (POST /api/v1/clusters/{clusterId}/setups/rollback)
 	StartSetupRollback(ctx context.Context, request StartSetupRollbackRequestObject) (StartSetupRollbackResponseObject, error)
+	// GetUpgradePlan Plan an upgrade of the cluster's Kubernetes
+	// (GET /api/v1/clusters/{clusterId}/upgrade-plan)
+	GetUpgradePlan(ctx context.Context, request GetUpgradePlanRequestObject) (GetUpgradePlanResponseObject, error)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
@@ -4222,6 +4359,32 @@ func (sh *strictHandler) StartSetupRollback(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(StartSetupRollbackResponseObject); ok {
 		if err := validResponse.VisitStartSetupRollbackResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetUpgradePlan operation middleware
+func (sh *strictHandler) GetUpgradePlan(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request GetUpgradePlanRequestObject
+
+	request.ClusterID = clusterID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetUpgradePlan(ctx, request.(GetUpgradePlanRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetUpgradePlan")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetUpgradePlanResponseObject); ok {
+		if err := validResponse.VisitGetUpgradePlanResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

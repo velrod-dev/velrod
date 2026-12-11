@@ -19,6 +19,9 @@ const (
 // kubernetesPackages are what kubeadm needs on every node: kubeadm itself, the kubelet it sets up, and kubectl
 var kubernetesPackages = []string{"kubelet", "kubeadm", "kubectl"}
 
+// versionCommands print the version of each of kubernetesPackages
+var versionCommands = map[string]string{"kubelet": "kubelet --version", "kubeadm": "kubeadm version -o short", "kubectl": "kubectl version --client"}
+
 // crictl talks to whichever runtime the node has, as kubeadm's troubleshooting docs do with it, and removes the images
 // a control plane pulled when it's undone. kubeadm no longer brings it
 const criTools = "cri-tools"
@@ -28,44 +31,11 @@ const criTools = "cri-tools"
 // a minor version, like 1.37, for its newest patch release, or a release, like 1.37.3, for exactly that, going down to
 // it if the node has a newer one; either way from the minor version's repository.
 func (s *stageChanges) installKubernetes(ctx context.Context, want string) error {
-	version := minorOf(want)
-	repo := "https://pkgs.k8s.io/core:/stable:/v" + version + "/deb/"
-	if _, configured, err := s.read(ctx, "grep -rqs "+shellQuote("pkgs.k8s.io/core:/stable:/v"+version+"/deb")+" /etc/apt/sources.list /etc/apt/sources.list.d"); err != nil {
-		return err
-	} else if configured {
-		s.log(runlog.Info, fmt.Sprintf("The Kubernetes %s apt repository is set up already.", version))
-	} else {
-		if err := s.ensure(ctx, "ca-certificates", "curl"); err != nil {
-			return err
-		}
-		s.log(runlog.Info, fmt.Sprintf("Adding the Kubernetes %s apt repository.", version))
-		key, err := s.fetch(ctx, repo+"Release.key")
-		if err != nil {
-			return err
-		}
-		if err := s.makeDirs(ctx, "/etc/apt/keyrings"); err != nil {
-			return err
-		}
-		if err := s.write(ctx, kubernetesKey, key, false); err != nil {
-			return err
-		}
-		// The repository of another version, as an earlier install leaves it, is replaced, keeping a backup
-		if err := s.write(ctx, kubernetesSources, "deb [signed-by="+kubernetesKey+"] "+repo+" /\n", true); err != nil {
-			return err
-		}
-	}
-
-	if err := s.change(ctx, apt.Get+" update", ""); err != nil {
+	release, err := s.useKubernetesRepo(ctx, want)
+	if err != nil {
 		return err
 	}
-	release := want
-	if want == version {
-		var err error
-		if release, err = s.newestRelease(ctx, version); err != nil {
-			return err
-		}
-	}
-	pinned, err := s.pinned(ctx, release)
+	pinned, err := s.pinned(ctx, release, kubernetesPackages...)
 	if err != nil {
 		return err
 	}
@@ -79,20 +49,68 @@ func (s *stageChanges) installKubernetes(ctx context.Context, want string) error
 	if err := s.enable(ctx, "kubelet"); err != nil {
 		return err
 	}
+	return s.checkHeldAt(ctx, release, kubernetesPackages...)
+}
 
-	// The versions they report, which must be the cluster's, read back rather than assumed
+// useKubernetesRepo points apt at the Kubernetes repository of want's minor version, replacing another version's and
+// keeping a backup, and returns the release want names: itself, or for a minor version, its newest patch release.
+func (s *stageChanges) useKubernetesRepo(ctx context.Context, want string) (string, error) {
+	version := minorOf(want)
+	repo := "https://pkgs.k8s.io/core:/stable:/v" + version + "/deb/"
+	if _, configured, err := s.read(ctx, "grep -rqs "+shellQuote("pkgs.k8s.io/core:/stable:/v"+version+"/deb")+" /etc/apt/sources.list /etc/apt/sources.list.d"); err != nil {
+		return "", err
+	} else if configured {
+		s.log(runlog.Info, fmt.Sprintf("The Kubernetes %s apt repository is set up already.", version))
+	} else {
+		if err := s.ensure(ctx, "ca-certificates", "curl"); err != nil {
+			return "", err
+		}
+		s.log(runlog.Info, fmt.Sprintf("Adding the Kubernetes %s apt repository.", version))
+		key, err := s.fetch(ctx, repo+"Release.key")
+		if err != nil {
+			return "", err
+		}
+		if err := s.makeDirs(ctx, "/etc/apt/keyrings"); err != nil {
+			return "", err
+		}
+		if err := s.write(ctx, kubernetesKey, key, false); err != nil {
+			return "", err
+		}
+		// The repository of another version, as an earlier install leaves it, is replaced, keeping a backup
+		if err := s.write(ctx, kubernetesSources, "deb [signed-by="+kubernetesKey+"] "+repo+" /\n", true); err != nil {
+			return "", err
+		}
+	}
+
+	if err := s.change(ctx, apt.Get+" update", ""); err != nil {
+		return "", err
+	}
+	if want != version {
+		return want, nil
+	}
+	return s.newestRelease(ctx, version)
+}
+
+// checkHeldAt reads back the version each of names reports, rather than assume it, and fails unless it's the release.
+func (s *stageChanges) checkHeldAt(ctx context.Context, release string, names ...string) error {
 	var reported []string
-	for _, cmd := range []string{"kubelet --version", "kubeadm version -o short", "kubectl version --client"} {
-		out, _, err := s.read(ctx, cmd)
+	for _, name := range names {
+		out, _, err := s.read(ctx, versionCommands[name])
 		if err != nil {
 			return err
 		}
 		reported = append(reported, versionIn(out))
 	}
-	if reported[0] != "v"+release || reported[1] != reported[0] || reported[2] != reported[0] {
-		return fmt.Errorf("kubelet, kubeadm and kubectl should all be at Kubernetes %s, but report %s", release, prose.JoinAnd(reported))
+	all, are, report := "", "is", "reports"
+	if len(names) > 1 {
+		all, are, report = " all", "are", "report"
 	}
-	s.log(runlog.Info, fmt.Sprintf("kubelet, kubeadm and kubectl are at %s, held there.", reported[0]))
+	for _, v := range reported {
+		if v != "v"+release {
+			return fmt.Errorf("%s should%s be at Kubernetes %s, but %s %s", prose.JoinAnd(names), all, release, report, prose.JoinAnd(reported))
+		}
+	}
+	s.log(runlog.Info, fmt.Sprintf("%s %s at v%s, held there.", prose.JoinAnd(names), are, release))
 	return nil
 }
 
@@ -105,11 +123,11 @@ func minorOf(release string) string {
 	return parts[0] + "." + parts[1]
 }
 
-// pinned names each Kubernetes package at the release, as apt-get install takes it, with the revision its repository
-// gives that release, like kubelet=1.37.3-1.1.
-func (s *stageChanges) pinned(ctx context.Context, release string) ([]string, error) {
+// pinned names each of the Kubernetes packages at the release, as apt-get install takes it, with the revision its
+// repository gives that release, like kubelet=1.37.3-1.1.
+func (s *stageChanges) pinned(ctx context.Context, release string, packages ...string) ([]string, error) {
 	var pinned []string
-	for _, pkg := range kubernetesPackages {
+	for _, pkg := range packages {
 		version, err := s.offered(ctx, pkg, release+"-")
 		if err != nil {
 			return nil, err

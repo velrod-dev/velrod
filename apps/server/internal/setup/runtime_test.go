@@ -231,7 +231,7 @@ var (
 	ruleRe     = regexp.MustCompile(`^ip (-[46]) rule (add|del) priority (\d+) (.+)$`)
 	keptRe     = regexp.MustCompile(`^start=(\d+); for p in (.+?); do dpkg-query -L`)
 	markRe     = regexp.MustCompile(`^for f in (.+); do if \[ -d "\$\{f%/\*\}" \]; then touch "\$f"; fi; done$`)
-	crictlRe   = regexp.MustCompile(`^crictl --config /dev/null --runtime-endpoint (\S+) (.+)$`)
+	crictlRe   = regexp.MustCompile(`^crictl --config /dev/null --runtime-endpoint (\S+) --timeout 60s (.+)$`)
 	resetRe    = regexp.MustCompile(`^kubeadm reset --force --cri-socket (\S+) --cleanup-tmp-dir$`)
 	accountRe  = regexp.MustCompile(`^getent passwd '([^']*)' \| cut -d: -f6 && id -gn '[^']*'$`)
 	cmpRe      = regexp.MustCompile(`^cmp -s ` + regexp.QuoteMeta(adminConf) + ` ('[^']*')$`)

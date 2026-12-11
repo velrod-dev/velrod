@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
@@ -34,6 +35,10 @@ func (f *fakeUpgrades) Start(_ context.Context, _ uuid.UUID, mode setup.UpgradeM
 
 func (f *fakeUpgrades) Latest(context.Context, uuid.UUID) (setup.UpgradeRun, error) {
 	return f.run, f.startErr
+}
+
+func (f *fakeUpgrades) StartRollback(_ context.Context, clusterID uuid.UUID) (rollback.Rollback, error) {
+	return rollback.Rollback{ID: uuid.New(), ClusterID: clusterID, Step: rollback.StepUpgrade, Status: rollback.Queued, CreatedAt: time.Now()}, f.startErr
 }
 
 func TestGetUpgradePlan(t *testing.T) {
@@ -111,5 +116,34 @@ func TestStartUpgrade(t *testing.T) {
 	rec = do(t, handler(Stores{Upgrades: &fakeUpgrades{startErr: setup.ErrNoRun}}), http.MethodGet, "/api/v1/clusters/"+uuid.NewString()+"/upgrades/latest", "")
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("latest of a cluster never upgraded: %d", rec.Code)
+	}
+}
+
+func TestStartUpgradeRollback(t *testing.T) {
+	path := "/api/v1/clusters/" + uuid.NewString() + "/upgrades/rollback"
+	rec := do(t, handler(Stores{Upgrades: &fakeUpgrades{}}), http.MethodPost, path, "")
+	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"step":"upgrade"`) {
+		t.Fatalf("status = %d (body %s)", rec.Code, rec.Body.String())
+	}
+	for _, tc := range []struct {
+		err    error
+		status int
+		title  string
+	}{
+		{setup.ErrNoRun, http.StatusConflict, "Not upgraded"},
+		{setup.ErrBackupGone, http.StatusConflict, "Backup gone"},
+		{&setup.JoinedSinceError{Nodes: []string{"worker-3"}}, http.StatusConflict, "Joined since"},
+		{scope.ErrRollingBack, http.StatusConflict, "Already rolling back"},
+		{scope.ErrUpgrading, http.StatusConflict, "Upgrading"},
+		{setup.ErrClusterNotFound, http.StatusNotFound, "Cluster not found"},
+	} {
+		rec := do(t, handler(Stores{Upgrades: &fakeUpgrades{startErr: tc.err}}), http.MethodPost, path, "")
+		if p := decodeProblem(t, rec); rec.Code != tc.status || p.Title != tc.title {
+			t.Errorf("%v: %d %+v", tc.err, rec.Code, p)
+		}
+	}
+	rec = do(t, handler(Stores{Upgrades: &fakeUpgrades{startErr: &setup.JoinedSinceError{Nodes: []string{"worker-3"}}}}), http.MethodPost, path, "")
+	if p := decodeProblem(t, rec); p.Detail == nil || !strings.Contains(*p.Detail, "Remove it first.") {
+		t.Errorf("joined since: %+v", p)
 	}
 }

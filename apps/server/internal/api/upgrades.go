@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
@@ -41,6 +43,8 @@ func (s *server) StartUpgrade(ctx context.Context, req StartUpgradeRequestObject
 		return StartUpgrade404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
 	case errors.Is(err, setup.ErrUpToDate):
 		return conflict("Up to date", "The cluster runs the newest release Velrod upgrades it to already.")
+	case errors.Is(err, setup.ErrRollbackUnfinished):
+		return conflict("Rollback unfinished", "Rolling the upgrade back failed part way, so nodes run either release. Roll it back again to carry on.")
 	case errors.Is(err, scope.ErrChecking):
 		return conflict("Checking", "Nodes of the cluster are being checked. Upgrade it once that's over.")
 	case errors.Is(err, scope.ErrSettingUp):
@@ -51,6 +55,35 @@ func (s *server) StartUpgrade(ctx context.Context, req StartUpgradeRequestObject
 		return nil, err
 	}
 	return StartUpgrade202JSONResponse(toAPIUpgrade(r)), nil
+}
+
+// StartUpgradeRollback queues a rollback of the cluster's latest upgrade, which restores every node from its backup.
+func (s *server) StartUpgradeRollback(ctx context.Context, req StartUpgradeRollbackRequestObject) (StartUpgradeRollbackResponseObject, error) {
+	r, err := s.Upgrades.StartRollback(ctx, req.ClusterID)
+	conflict := func(title, detail string) (StartUpgradeRollbackResponseObject, error) {
+		return StartUpgradeRollback409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, title, detail))}, nil
+	}
+	if joined, ok := errors.AsType[*setup.JoinedSinceError](err); ok {
+		return conflict("Joined since", fmt.Sprintf("The upgrade's backup doesn't know %s, which joined the cluster after it and would be left "+
+			"newer than the API server. Remove %s first.", prose.JoinAnd(joined.Nodes), prose.Agree(len(joined.Nodes), "it", "them")))
+	}
+	switch {
+	case errors.Is(err, setup.ErrClusterNotFound):
+		return StartUpgradeRollback404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
+	case errors.Is(err, setup.ErrNoRun):
+		return conflict("Not upgraded", "The cluster hasn't been upgraded, so there's no upgrade to roll back.")
+	case errors.Is(err, setup.ErrBackupGone):
+		return conflict("Backup gone", "A later upgrade, rolled back since, replaced this upgrade's backup, so it can't be rolled back.")
+	case errors.Is(err, scope.ErrChecking):
+		return conflict("Checking", "Nodes of the cluster are being checked. Roll the upgrade back once that's over.")
+	case errors.Is(err, scope.ErrSettingUp):
+		return conflict("Setting up", "A node is joining the cluster. Roll the upgrade back once that's over.")
+	case errors.Is(err, scope.ErrRollingBack):
+		return conflict("Already rolling back", "The cluster, or one of its nodes, is being rolled back already; follow that rollback instead.")
+	case err != nil:
+		return nil, err
+	}
+	return StartUpgradeRollback202JSONResponse(toAPIRollback(r)), nil
 }
 
 // GetLatestUpgrade reads the cluster's latest upgrade, with each node's stages.

@@ -14,6 +14,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
@@ -51,10 +52,30 @@ func TestSweep(t *testing.T) {
 	insert(`INSERT INTO setup_stages (run_id, node_id, stage, position, status) VALUES ($1, $2, 'packages', 0, 'running') RETURNING run_id`, setupRun, node)
 	insert(`INSERT INTO setup_stages (run_id, node_id, stage, position) VALUES ($1, $2, 'join', 1) RETURNING run_id`, setupRun, node)
 	rollback := insert(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup') RETURNING id`, c.ID)
+	// Upgrades are setup runs too, worked by jobs of their own kind: one whose job is gone, and one River can still work
+	upgrade := func(name string) uuid.UUID {
+		t.Helper()
+		other, err := clusters.NewStore(pool).Create(ctx, clusters.New{
+			Name: name, KubernetesVersion: "1.37", ContainerRuntime: clusters.RuntimeContainerd, CNI: clusters.CNIFlannel,
+			PodNetworkCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12", DNSDomain: "cluster.local",
+			Nodes: []nodes.New{{Role: nodes.RoleControlPlane, Name: "cp-1", Address: name + ".example.com", SSHPort: 22, SSHUser: "root"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return insert(`INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode, status)
+			VALUES ($1, 'upgrade', '1.37.3', '1.37.4', 'one-at-a-time', 'running') RETURNING id`, other.ID)
+	}
+	orphanUpgrade, liveUpgrade := upgrade("staging"), upgrade("edge")
+	if _, err := inserter.Insert(ctx, setup.UpgradeArgs{RunID: liveUpgrade, Workers: 1, Mode: setup.UpgradeOneAtATime}, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := Sweep(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
+	status(t, pool, "setup_runs", orphanUpgrade, "failed", "Velrod couldn't finish the upgrade: the worker stopped part way, with no tries left.")
+	status(t, pool, "setup_runs", liveUpgrade, "running", "")
 	// River can still work the checks' job, so they stay as they were
 	status(t, pool, "precheck_runs", checks.ID, "queued", "")
 	status(t, pool, "setup_runs", done, "done", "")

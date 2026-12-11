@@ -116,6 +116,12 @@ func (u *Upgrades) Plan(ctx context.Context, clusterID uuid.UUID) (UpgradePlan, 
 		p.Nodes = append(p.Nodes, UpgradeNode{ID: n.ID, Name: n.Name, Role: n.Role})
 	}
 	// Velrod's own records first: it reads no node of a cluster it isn't done with
+	if failed, err := u.store.failedUpgrade(ctx, u.store.pool, c.ID); err != nil {
+		return UpgradePlan{}, err
+	} else if failed.ID != uuid.Nil {
+		p.Problems = []string{upgradeProblem(failed)}
+		return p, nil
+	}
 	if p.Problems = recordProblems(c); len(p.Problems) > 0 {
 		return p, nil
 	}
@@ -434,9 +440,9 @@ func nodeUpgradeProblems(ctx context.Context, n *node, c clusters.Cluster, nd no
 		problems = append(problems, fmt.Sprintf("On %s, %s %s installed with apt, which Velrod upgrades %s with.", nd.Name, prose.JoinAnd(missing),
 			prose.Agree(len(missing), "isn't", "aren't"), prose.Agree(len(missing), "it", "them")))
 	}
-	if _, ok, err := n.read(ctx, `grep -rlsE 'pkgs\.k8s\.io/core:/stable:/v[0-9]+\.[0-9]+/deb' /etc/apt/sources.list /etc/apt/sources.list.d`); err != nil {
+	if sources, err := kubernetesSource.files(ctx, n); err != nil {
 		return failed(err)
-	} else if !ok {
+	} else if len(sources) == 0 {
 		problems = append(problems, fmt.Sprintf("%s doesn't get Kubernetes from pkgs.k8s.io, the Kubernetes project's apt repository, "+
 			"which Velrod upgrades it from.", nd.Name))
 	}
@@ -448,11 +454,11 @@ func nodeUpgradeProblems(ctx context.Context, n *node, c clusters.Cluster, nd no
 	}
 	// CRI-O's minor versions follow Kubernetes', so one of another minor version moves with it
 	if c.ContainerRuntime == clusters.RuntimeCRIO && minorOf(installed["cri-o"]) != minorOf(target) {
-		_, ok, err := n.read(ctx, `grep -rlsE 'isv:/cri-o:/stable:/v[0-9]+\.[0-9]+/deb' /etc/apt/sources.list /etc/apt/sources.list.d`)
+		sources, err := crioSource.files(ctx, n)
 		if err != nil {
 			return failed(err)
 		}
-		if !ok || installed["cri-o"] == "" {
+		if len(sources) == 0 || installed["cri-o"] == "" {
 			problems = append(problems, fmt.Sprintf("%s doesn't get CRI-O from its project's apt repository, which Velrod moves to CRI-O %s with Kubernetes.",
 				nd.Name, minorOf(target)))
 		}

@@ -35,15 +35,21 @@ const (
 	StageFailed  StageStatus = "failed"
 )
 
-// Stages, in the order each node goes through them.
+// Stages, in the order each node goes through them: a setup's, then an upgrade's.
 const (
 	StagePackages     = "packages"
 	StageControlPlane = "control-plane"
 	StagePodNetwork   = "pod-network"
 	StageJoin         = "join"
+
+	StageBackup              = "backup"
+	StageUpgradeControlPlane = "upgrade-control-plane"
+	StageUpgradeNode         = "upgrade-node"
+	StageKubelet             = "kubelet"
 )
 
-var stageTitles = map[string]string{StagePackages: "Packages", StageControlPlane: "Control plane", StagePodNetwork: "Pod network", StageJoin: "Join"}
+var stageTitles = map[string]string{StagePackages: "Packages", StageControlPlane: "Control plane", StagePodNetwork: "Pod network", StageJoin: "Join",
+	StageBackup: "Backup", StageUpgradeControlPlane: "Control plane", StageUpgradeNode: "Node config", StageKubelet: "Kubelet"}
 
 // stages is every stage a node goes through, in order, by its role: the control plane creates the cluster and installs
 // its Pod network, and the workers join it once it has.
@@ -146,6 +152,12 @@ const (
 	ChangePodNetwork ChangeKind = "pod-network"
 	// ChangeKubeconfig gave user Name the admin kubeconfig at Path, keeping one it replaced as Backup and any ~/.kube made as Files; undoing reverses it
 	ChangeKubeconfig ChangeKind = "kubeconfig"
+	// ChangeBackup kept what an upgrade changes on the node in the directory at Path, making the directories Files for
+	// it; rolling the upgrade back restores it, and undoing it removes them
+	ChangeBackup ChangeKind = "backup"
+	// ChangeUpgrade upgraded the node with kubeadm, Name's command, from Kubernetes Previous to Value; resetting the node
+	// with kubeadm, as undoing its control plane or its join does, takes what it changed with it
+	ChangeUpgrade ChangeKind = "upgrade"
 )
 
 // Summary says what the change did, in a sentence.
@@ -193,6 +205,10 @@ func (c Change) Summary() string {
 			return fmt.Sprintf("Began joining the cluster at %s, at Kubernetes %s, and stopped part way.", c.Name, c.Value)
 		}
 		return fmt.Sprintf("Joined the cluster at %s with kubeadm join, at Kubernetes %s.", c.Name, c.Value)
+	case ChangeBackup:
+		return fmt.Sprintf("Backed up what the upgrade changes on the node to %s.", c.Path)
+	case ChangeUpgrade:
+		return fmt.Sprintf("Upgraded the node with %s, from Kubernetes %s to %s.", c.Name, c.Previous, c.Value)
 	case ChangeKubeconfig:
 		summary := fmt.Sprintf("Gave %s a copy of the cluster's admin kubeconfig, as %s, so it can run kubectl.", c.Name, c.Path)
 		if c.Backup != "" {

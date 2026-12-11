@@ -42,10 +42,12 @@ type controlPlane struct {
 	mu   sync.Mutex
 	conn *node
 	join *joinCommand
+	// sessions bounds the commands that run on its login at once, for other nodes
+	sessions chan struct{}
 }
 
 func newControlPlane(n nodes.Node, connect func(ctx context.Context) (*node, error)) *controlPlane {
-	return &controlPlane{node: n, connect: connect, ready: make(chan struct{})}
+	return &controlPlane{node: n, connect: connect, ready: make(chan struct{}), sessions: make(chan struct{}, 8)}
 }
 
 // done says the control plane's stages are over, and whether it got through them.

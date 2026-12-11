@@ -516,6 +516,15 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 		return nil
 	case ChangeRuntimeData:
 		return u.removeRuntimeData(ctx, c)
+	case ChangeBackup:
+		// The directories made for it go too, once nothing else is in them
+		cmd := "rm -rf " + shellQuote(c.Path)
+		for _, dir := range slices.Backward(c.Files) {
+			cmd += " && if [ -d " + shellQuote(dir) + " ]; then rmdir --ignore-fail-on-non-empty " + shellQuote(dir) + "; fi"
+		}
+		return u.change(ctx, cmd, "")
+	case ChangeUpgrade:
+		return nil
 	case ChangeControlPlane, ChangeJoin:
 		return u.resetNode(ctx, c)
 	case ChangePodNetwork:
@@ -893,6 +902,10 @@ func (c Change) Undone() string {
 	case ChangeJoin:
 		return "Reset the node with kubeadm reset, then removed what that leaves: iptables rules, images, network links and routing rules, " +
 			"CNI files, mounts and directories, and put back the kernel settings the cluster changed."
+	case ChangeBackup:
+		return fmt.Sprintf("Removed the upgrade's backup, %s.", c.Path)
+	case ChangeUpgrade:
+		return fmt.Sprintf("Left what %s changed to kubeadm reset, which undoing the node's setup runs.", c.Name)
 	case ChangeKubeconfig:
 		if c.Backup != "" {
 			return fmt.Sprintf("Put back the kubeconfig %s had at %s.", c.Name, c.Path)

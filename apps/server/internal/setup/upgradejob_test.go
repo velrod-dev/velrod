@@ -1,0 +1,272 @@
+package setup
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+)
+
+// upgradeLab is a cluster of a control plane and two workers, set up at 1.36, with an UpgradeWorker whose stages a
+// test decides, and which records each stage it ran as "node:stage", in order.
+type upgradeLab struct {
+	pool     *pgxpool.Pool
+	inserter *river.Client[pgx.Tx]
+	cluster  clusters.Cluster
+	worker   *UpgradeWorker
+	next     func() river.EventKind
+
+	mu  sync.Mutex
+	ran []string
+	// stage is what a stage does, after it's recorded
+	stage func(n nodes.Node, stage string) error
+}
+
+func newUpgradeLab(t *testing.T) *upgradeLab {
+	t.Helper()
+	pool := databasetest.NewMigrated(t)
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := createCluster(t, pool, "prod", 2)
+	if _, err := pool.Exec(t.Context(), `UPDATE clusters SET kubernetes_version = '1.36' WHERE id = $1`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	setUpCluster(t, pool, c)
+	key := newSigner(t).PublicKey()
+	for _, n := range c.Nodes {
+		if err := nodes.RecordHostKey(t.Context(), pool, n.ID, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := &upgradeLab{pool: pool, inserter: inserter, cluster: c, stage: func(nodes.Node, string) error { return nil }}
+	signer := newSigner(t)
+	l.worker = NewUpgradeWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	l.worker.dial = func(context.Context, remote.Target, ssh.Signer, ssh.PublicKey) (session, error) {
+		return newFakeNode(), nil
+	}
+	l.worker.stage = func(_ *upgrade, _ context.Context, r stageRun, stage string) ([]Change, error) {
+		l.mu.Lock()
+		l.ran = append(l.ran, r.node.Name+":"+stage)
+		do := l.stage
+		l.mu.Unlock()
+		return []Change{{Kind: ChangeUpgrade, Name: stage}}, do(r.node, stage)
+	}
+	l.next = work(t, pool, func(workers *river.Workers) { river.AddWorker(workers, l.worker) })
+	return l
+}
+
+// queue queues an upgrade from 1.36.8 to 1.37.4, as Start does once the plan has no problems.
+func (l *upgradeLab) queue(t *testing.T, mode UpgradeMode) uuid.UUID {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := l.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var id uuid.UUID
+	if err := tx.QueryRow(ctx, `INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode) VALUES ($1, 'upgrade', '1.36.8', '1.37.4', $2)
+		RETURNING id`, l.cluster.ID, mode).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertStages(ctx, tx, id, l.cluster.ID, upgradeStages); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.inserter.InsertTx(ctx, tx, UpgradeArgs{RunID: id, Workers: 2, Mode: mode}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func (l *upgradeLab) latest(t *testing.T) UpgradeRun {
+	t.Helper()
+	r, err := (&Upgrades{store: NewStore(l.pool, nil)}).Latest(t.Context(), l.cluster.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// at is where the stage ran, -1 if it didn't
+func (l *upgradeLab) at(name, stage string) int {
+	return slices.Index(l.ran, name+":"+stage)
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestUpgradeOneAtATime(t *testing.T) {
+	l := newUpgradeLab(t)
+	l.queue(t, UpgradeOneAtATime)
+	if kind := l.next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("job ended as %s", kind)
+	}
+	// Every node backed up before the control plane changes, which is upgraded before any worker
+	for _, n := range []string{"cp-1", "worker-1", "worker-2"} {
+		if l.at(n, StageBackup) > l.at("cp-1", StageUpgradeControlPlane) {
+			t.Errorf("%s backed up after the control plane's upgrade began: %q", n, l.ran)
+		}
+	}
+	if l.at("cp-1", StageKubelet) > min(l.at("worker-1", StageUpgradeNode), l.at("worker-2", StageUpgradeNode)) {
+		t.Errorf("a worker started before the control plane was done: %q", l.ran)
+	}
+	// One worker at a time: whichever goes first is done before the other starts
+	first, second := "worker-1", "worker-2"
+	if l.at(second, StageUpgradeNode) < l.at(first, StageUpgradeNode) {
+		first, second = second, first
+	}
+	if l.at(first, StageKubelet) > l.at(second, StageUpgradeNode) {
+		t.Errorf("the workers overlapped: %q", l.ran)
+	}
+	r := l.latest(t)
+	if r.Status != RunDone || r.From != "1.36.8" || r.To != "1.37.4" || r.Mode != UpgradeOneAtATime || len(l.ran) != 9 {
+		t.Errorf("run = %+v, ran %q", r, l.ran)
+	}
+	// The cluster runs 1.37 now, which workers joining it follow, and every node is set up at it
+	c, err := clusters.NewStore(l.pool).Get(t.Context(), l.cluster.ID)
+	if err != nil || c.KubernetesVersion != "1.37" {
+		t.Errorf("cluster = %+v, %v", c, err)
+	}
+	for _, n := range c.Nodes {
+		if n.Status != nodes.StatusSetUp {
+			t.Errorf("%s is %s", n.Name, n.Status)
+		}
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestUpgradeAllAtOnce(t *testing.T) {
+	l := newUpgradeLab(t)
+	// Each worker's upgrade waits until the other's has begun too, which it never would one at a time
+	both := make(chan struct{})
+	var once sync.Once
+	var started sync.WaitGroup
+	started.Add(2)
+	l.stage = func(n nodes.Node, stage string) error {
+		if stage != StageUpgradeNode {
+			return nil
+		}
+		started.Done()
+		go func() { started.Wait(); once.Do(func() { close(both) }) }()
+		select {
+		case <-both:
+			return nil
+		case <-time.After(5 * time.Second):
+			return errors.New("the other worker never began")
+		}
+	}
+	l.queue(t, UpgradeAllAtOnce)
+	if kind := l.next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("job ended as %s", kind)
+	}
+	if r := l.latest(t); r.Status != RunDone {
+		t.Errorf("run = %+v, ran %q", r, l.ran)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestUpgradeStopsAtAFailedWorkerThenCarriesOn(t *testing.T) {
+	l := newUpgradeLab(t)
+	// Whichever worker goes first fails its kubelet; the other doesn't start
+	var failing string
+	l.stage = func(n nodes.Node, stage string) error {
+		if stage == StageKubelet && n.Role == nodes.RoleWorker && (failing == "" || failing == n.Name) {
+			failing = n.Name
+			return errors.New("the drain gave up")
+		}
+		return nil
+	}
+	l.queue(t, UpgradeOneAtATime)
+	if kind := l.next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("job ended as %s", kind)
+	}
+	other := map[string]string{"worker-1": "worker-2", "worker-2": "worker-1"}[failing]
+	r := l.latest(t)
+	if r.Status != RunFailed || r.Error != "The upgrade failed on "+failing+". Velrod stopped before upgrading "+other+"." {
+		t.Fatalf("run = %+v", r)
+	}
+	stages := map[string]StageStatus{}
+	for _, n := range r.Nodes {
+		for _, st := range n.Stages {
+			stages[nameOf(l.cluster, n.NodeID)+":"+st.ID] = st.Status
+		}
+	}
+	// The other worker was backed up with the rest, and goes no further: its stages wait, rather than fail
+	if stages[failing+":"+StageKubelet] != StageFailed || stages[other+":"+StageBackup] != StageDone ||
+		stages[other+":"+StageUpgradeNode] != StagePending || stages[other+":"+StageKubelet] != StagePending {
+		t.Errorf("stages = %v", stages)
+	}
+
+	// Started again, it carries on with what's left, to the same release, without a plan
+	l.mu.Lock()
+	l.ran, l.stage = nil, func(nodes.Node, string) error { return nil }
+	l.mu.Unlock()
+	u := &Upgrades{store: NewStore(l.pool, l.inserter)}
+	again, err := u.Start(t.Context(), l.cluster.ID, UpgradeAllAtOnce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind := l.next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("job ended as %s", kind)
+	}
+	want := []string{failing + ":" + StageKubelet, other + ":" + StageUpgradeNode, other + ":" + StageKubelet}
+	slices.Sort(l.ran)
+	slices.Sort(want)
+	if r := l.latest(t); r.ID != again.ID || r.Status != RunDone || r.To != "1.37.4" || r.Mode != UpgradeAllAtOnce || !slices.Equal(l.ran, want) {
+		t.Errorf("again: %+v, ran %q", r, l.ran)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestUpgradeChangesNothingWithoutEveryBackup(t *testing.T) {
+	l := newUpgradeLab(t)
+	l.stage = func(n nodes.Node, stage string) error {
+		if n.Name == "worker-2" && stage == StageBackup {
+			return errors.New("no room for the backup")
+		}
+		return nil
+	}
+	l.queue(t, UpgradeOneAtATime)
+	if kind := l.next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("job ended as %s", kind)
+	}
+	for _, s := range l.ran {
+		if !strings.HasSuffix(s, ":"+StageBackup) {
+			t.Errorf("ran %s without every backup", s)
+		}
+	}
+	if r := l.latest(t); r.Status != RunFailed || r.Error != "The upgrade failed on worker-2. Velrod stopped before upgrading cp-1 and worker-1." {
+		t.Errorf("run = %+v", r)
+	}
+	// Nothing upgraded, so the cluster's version stays
+	if c, err := clusters.NewStore(l.pool).Get(t.Context(), l.cluster.ID); err != nil || c.KubernetesVersion != "1.36" {
+		t.Errorf("cluster = %+v, %v", c, err)
+	}
+}
+
+func nameOf(c clusters.Cluster, id uuid.UUID) string {
+	for _, n := range c.Nodes {
+		if n.ID == id {
+			return n.Name
+		}
+	}
+	return ""
+}

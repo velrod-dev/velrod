@@ -18,6 +18,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
 // planServer answers a plan's reads, as root, from what it's given; anything else, or a change, fails.
@@ -53,8 +54,8 @@ func (f *planServer) Run(_ context.Context, cmd string, _ io.Reader) (remote.Out
 func (f *planServer) Close() error { return nil }
 
 const (
-	readSources = `grep -rlsE 'pkgs\.k8s\.io/core:/stable:/v[0-9]+\.[0-9]+/deb' /etc/apt/sources.list /etc/apt/sources.list.d`
-	readCRIO    = `grep -rlsE 'isv:/cri-o:/stable:/v[0-9]+\.[0-9]+/deb' /etc/apt/sources.list /etc/apt/sources.list.d`
+	readSources = `grep -rlsE 'pkgs\.k8s\.io/core:/stable:/v[0-9]+\.[0-9]+/' --include='*.list' --include='*.sources' /etc/apt/sources.list /etc/apt/sources.list.d`
+	readCRIO    = `grep -rlsE 'isv:/cri-o:/stable:/v[0-9]+\.[0-9]+/' --include='*.list' --include='*.sources' /etc/apt/sources.list /etc/apt/sources.list.d`
 	readSwap    = "swapon --noheadings --show=NAME"
 	readFree    = "df -B1 --output=avail /var/lib | tail -n 1"
 	readEtcd    = "test -f /etc/kubernetes/manifests/etcd.yaml && du -sb /var/lib/etcd"
@@ -339,5 +340,31 @@ func TestLabPlanAgreesWithKubeadm(t *testing.T) {
 		if c.Name == "kube-apiserver" && (c.CurrentVersion != "v"+p.Release || c.NewVersion != "v"+p.Target) {
 			t.Errorf("kubeadm goes from %s to %s; the plan from %s to %s", c.CurrentVersion, c.NewVersion, p.Release, p.Target)
 		}
+	}
+}
+
+func TestMoveRepo(t *testing.T) {
+	m := newFakeNode()
+	// Velrod's own source, one in deb822 form as a connected node may have it, and Debian's, which stays
+	m.files[kubernetesSources] = "deb [signed-by=" + kubernetesKey + "] https://pkgs.k8s.io/core:/stable:/v1.36/deb/ /\n"
+	m.files["/etc/apt/sources.list.d/k8s.sources"] = "Types: deb\nURIs: https://pkgs.k8s.io/core:/stable:/v1.36/deb/\nSuites: /\n"
+	s := &stageChanges{node: &node{s: m, sudo: true, log: func(runlog.Level, string) {}}, suffix: ".velrod-01a24117"}
+	if err := s.moveRepo(t.Context(), kubernetesSource, "1.37"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(m.files[kubernetesSources], "/v1.37/deb/") || !strings.Contains(m.files["/etc/apt/sources.list.d/k8s.sources"], "URIs: https://pkgs.k8s.io/core:/stable:/v1.37/deb/") {
+		t.Errorf("files = %v", m.files)
+	}
+	if m.files["/etc/apt/sources.list.d/debian.sources"] != "URIs: http://deb.debian.org/debian\n" {
+		t.Errorf("Debian's sources changed: %q", m.files["/etc/apt/sources.list.d/debian.sources"])
+	}
+	// Each kept as it was, for undoing
+	if len(s.changes) != 2 || s.changes[0].Backup == "" || !strings.Contains(m.files[s.changes[0].Backup], "/v1.36/") {
+		t.Errorf("changes = %+v", s.changes)
+	}
+	// Again, nothing's left to move
+	s.changes = nil
+	if err := s.moveRepo(t.Context(), kubernetesSource, "1.37"); err != nil || len(s.changes) != 0 {
+		t.Errorf("again: %+v, %v", s.changes, err)
 	}
 }

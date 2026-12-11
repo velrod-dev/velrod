@@ -48,6 +48,18 @@ func noLiveJob(key string) string {
 		AND j.state NOT IN ('completed', 'cancelled', 'discarded'))`, jobs.Schema, key)
 }
 
+// setupRuns fails the setup runs of the kind no job can still work, as a sweep's query does: a setup, or an upgrade.
+func setupRuns(kind string) string {
+	return `WITH failed AS (
+			UPDATE setup_runs r SET status = 'failed', error = $2, finished_at = now()
+			WHERE r.kind = '` + kind + `' AND r.status IN ('queued', 'running') AND ` + noLiveJob("runId") + ` RETURNING r.id
+		), stages AS (
+			UPDATE setup_stages SET status = 'failed', error = $2, finished_at = now()
+			WHERE run_id IN (SELECT id FROM failed) AND status = 'running'
+		)
+		INSERT INTO setup_logs (run_id, level, message) SELECT id, 'error', $2 FROM failed`
+}
+
 type sweep struct {
 	what  string
 	kinds []string
@@ -70,15 +82,14 @@ var sweeps = []sweep{
 	{
 		what:  "setups",
 		kinds: []string{setup.Args{}.Kind()},
-		query: `WITH failed AS (
-				UPDATE setup_runs r SET status = 'failed', error = $2, finished_at = now()
-				WHERE r.status IN ('queued', 'running') AND ` + noLiveJob("runId") + ` RETURNING r.id
-			), stages AS (
-				UPDATE setup_stages SET status = 'failed', error = $2, finished_at = now()
-				WHERE run_id IN (SELECT id FROM failed) AND status = 'running'
-			)
-			INSERT INTO setup_logs (run_id, level, message) SELECT id, 'error', $2 FROM failed`,
+		query: setupRuns("setup"),
 		error: "Velrod couldn't finish the setup",
+	},
+	{
+		what:  "upgrades",
+		kinds: []string{setup.UpgradeArgs{}.Kind()},
+		query: setupRuns("upgrade"),
+		error: "Velrod couldn't finish the upgrade",
 	},
 	{
 		what:  "rollbacks",

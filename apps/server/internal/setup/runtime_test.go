@@ -210,6 +210,7 @@ func (m *fakeNode) Close() error { return nil }
 
 var (
 	grepRe     = regexp.MustCompile(`^grep -rqs (\S+) /etc/apt/sources.list /etc/apt/sources.list.d$`)
+	grepFiles  = regexp.MustCompile(`^grep -rlsE ('[^']*') --include='\*\.list' --include='\*\.sources' /etc/apt/sources.list /etc/apt/sources.list.d$`)
 	curlRe     = regexp.MustCompile(`^` + regexp.QuoteMeta(curl) + ` '([^']*)'$`)
 	latestRe   = regexp.MustCompile(`^` + regexp.QuoteMeta(curl) + ` -I -o /dev/null -w '%\{url_effective\}' '([^']*)'$`)
 	downloadRe = regexp.MustCompile(`^` + regexp.QuoteMeta(curl) + ` -o '([^']*)' '([^']*)'$`)
@@ -327,6 +328,20 @@ func (m *fakeNode) read(c string) remote.Output {
 		return ok(out.String())
 	case c == "dpkg --print-architecture":
 		return ok("amd64\n")
+	case grepFiles.MatchString(c):
+		// The apt sources apt reads that match, as grep -l lists them
+		re := regexp.MustCompile(unquote(grepFiles.FindStringSubmatch(c)[1]))
+		var out []string
+		for f, content := range m.files {
+			if strings.HasPrefix(f, "/etc/apt/sources.list") && (strings.HasSuffix(f, ".list") || strings.HasSuffix(f, ".sources")) && re.MatchString(content) {
+				out = append(out, f)
+			}
+		}
+		slices.Sort(out)
+		if len(out) == 0 {
+			return failed
+		}
+		return ok(strings.Join(out, "\n") + "\n")
 	case grepRe.MatchString(c):
 		want := unquote(grepRe.FindStringSubmatch(c)[1])
 		return when(slices.ContainsFunc(slices.Collect(maps.Values(m.files)), func(content string) bool { return strings.Contains(content, want) }))

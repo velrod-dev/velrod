@@ -10,6 +10,7 @@ import {
   type PrecheckRun,
   type Rollback,
   type SetupRun,
+  type UpgradeRun,
 } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { Announcement } from '@/components/announcement'
@@ -22,6 +23,7 @@ import { ResolveIssues } from '@/components/resolve-issues'
 import { RollBackChecks } from '@/components/rollback-checks'
 import { SetupStatus } from '@/components/setup-status'
 import { StatusRow } from '@/components/status-row'
+import { UpgradeStatus } from '@/components/upgrade-status'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
 import { useRunViews } from '@/hooks/use-run-views'
@@ -31,7 +33,9 @@ import { validateLogSearch } from '@/lib/logs'
 import { isFinished, issuesByNode, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
 import { clusterScope } from '@/lib/run-scope'
 import { latestRollbackQuery } from '@/lib/rollbacks'
+import { busyStatuses } from '@/lib/nodes'
 import { latestSetupQuery } from '@/lib/setups'
+import { latestUpgradeQuery, upgradeMessage, upgradePlanQuery } from '@/lib/upgrades'
 
 export const Route = createFileRoute('/clusters/$clusterId')({
   staticData: { fill: true },
@@ -45,6 +49,7 @@ export const Route = createFileRoute('/clusters/$clusterId')({
       queryClient.query(latestPrecheckQuery(clusterId)),
       queryClient.query(latestSetupQuery(clusterId)),
       queryClient.query(latestRollbackQuery(clusterId)),
+      queryClient.query(latestUpgradeQuery(clusterId)),
     ])
     // The page's h1, which the root layout reads
     return { title: successData(res).name }
@@ -60,15 +65,15 @@ export const Route = createFileRoute('/clusters/$clusterId')({
 })
 
 // Which run's status takes focus, when the person starts one and the button they used goes away
-type Started = 'checks' | 'setup'
+type Started = 'checks' | 'setup' | 'upgrade'
 
 function ClusterPage() {
   const { clusterId } = Route.useParams()
   const { data: cluster } = useSuspenseQuery({ ...getGetClusterSuspenseQueryOptions(clusterId), select: successData })
   const { data: run } = useSuspenseQuery(latestPrecheckQuery(clusterId))
   const { data: setup } = useSuspenseQuery(latestSetupQuery(clusterId))
-  const { data: latestRollback } = useSuspenseQuery(latestRollbackQuery(clusterId))
-  const rollback = isStepRollback(latestRollback) ? latestRollback : null
+  const { data: rollback } = useSuspenseQuery(latestRollbackQuery(clusterId))
+  const { data: upgrade } = useSuspenseQuery(latestUpgradeQuery(clusterId))
   const [started, setStarted] = useState<Started>()
   // Which step a rollback just removed, to say so: the checks' takes their row with it
   const [rolledBack, setRolledBack] = useState<Rollback['step']>()
@@ -78,13 +83,22 @@ function ClusterPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <Settings cluster={cluster} />
       {cluster.connected ? (
-        <ConnectedCluster key={cluster.id} cluster={cluster} rollback={rollback} onRolledBack={setRolledBack} />
+        <ConnectedCluster
+          key={cluster.id}
+          cluster={cluster}
+          upgrade={upgrade}
+          rollback={rollback}
+          started={started}
+          onStarted={setStarted}
+          onRolledBack={setRolledBack}
+        />
       ) : run ? (
         <Runs
           key={cluster.id}
           cluster={cluster}
           run={run}
           setup={setup}
+          upgrade={upgrade}
           rollback={rollback}
           started={started}
           onStarted={setStarted}
@@ -99,13 +113,7 @@ function ClusterPage() {
         </section>
       )}
       {rolledBack ? (
-        <Announcement
-          message={
-            rolledBack === 'checks'
-              ? 'Rollback finished: the node checks are removed, as if they never ran.'
-              : 'Rollback finished: every node is as it was before setup, and the setup is removed.'
-          }
-        />
+        <Announcement message={rolledBackMessages[rolledBack]} />
       ) : null}
     </div>
   )
@@ -202,11 +210,16 @@ function NotChecked({ cluster, onStarted }: { cluster: Cluster; onStarted: () =>
   )
 }
 
-type Step = 'checks' | 'setup'
+type Step = Rollback['step']
 
-// A rollback of the checks or of setup, which this page shows; an upgrade's isn't either
-type StepRollback = Rollback & { step: Step }
-const isStepRollback = (r: Rollback | null): r is StepRollback => r !== null && r.step !== 'upgrade'
+const rolledBackMessages: Record<Step, string> = {
+  checks: 'Rollback finished: the node checks are removed, as if they never ran.',
+  setup: 'Rollback finished: every node is as it was before setup, and the setup is removed.',
+  upgrade: 'Rollback finished: every node is as it was right before the upgrade, which is removed.',
+}
+
+// Whether nothing of the cluster's waits or runs, its nodes' own runs included, so an upgrade or its rollback can start
+const nodesIdle = (cluster: Cluster) => !cluster.nodes.some((n) => busyStatuses.has(n.status) || n.removing)
 
 // What a rollback's end changes: what's left of its step, or, on the way to deleting the cluster, the cluster itself
 function useRollbackEnd(cluster: Cluster, onRolledBack: (step: Rollback['step']) => void) {
@@ -216,6 +229,9 @@ function useRollbackEnd(cluster: Cluster, onRolledBack: (step: Rollback['step'])
     void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
     void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
     void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: latestUpgradeQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: upgradePlanQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: getGetClusterSuspenseQueryOptions(cluster.id).queryKey })
   }
   return (end: 'done' | 'failed', rollback: Rollback) => {
     // Done, it removed its step; either way, what's left of the step changed
@@ -231,64 +247,112 @@ function useRollbackEnd(cluster: Cluster, onRolledBack: (step: Rollback['step'])
 
 const noop = () => {}
 
+// What an upgrade's end changes: the cluster's version and its nodes' statuses, and what comes next
+function useUpgradeEnd(cluster: Cluster) {
+  const queryClient = useQueryClient()
+  return () => {
+    void queryClient.invalidateQueries({ queryKey: latestUpgradeQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: upgradePlanQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: getGetClusterSuspenseQueryOptions(cluster.id).queryKey })
+  }
+}
+
 /**
- * A cluster someone else set up, which Velrod connected. It has no checks or setup of its own: its one run removes the
- * workers Velrod set up, when it's deleted with them rolled back, and shows here with its log while it waits, runs or
- * has failed.
+ * A cluster someone else set up, which Velrod connected. It has no checks or setup of its own. Its runs are its
+ * upgrades and their rollbacks, and the one that removes the workers Velrod set up when it's deleted with them rolled
+ * back, which shows here with its log while it waits, runs or has failed.
  */
 function ConnectedCluster({
   cluster,
+  upgrade,
   rollback: latestRollback,
+  started,
+  onStarted,
   onRolledBack,
 }: {
   cluster: Cluster
-  rollback: StepRollback | null
+  upgrade: UpgradeRun | null
+  rollback: Rollback | null
+  started: Started | undefined
+  onStarted: (started: Started) => void
   onRolledBack: (step: Rollback['step']) => void
 }) {
   const search = Route.useSearch()
   const onRollbackEnd = useRollbackEnd(cluster, onRolledBack)
-  const { rollback, logs, following } = useRunViews({
+  const onUpgradeEnd = useUpgradeEnd(cluster)
+  const { rollback, logs, upgrading, rollingBack, following } = useRunViews({
     checks: null,
     setup: null,
+    upgrade,
     rollback: latestRollback,
     search,
-    onEnd: { checks: noop, setup: noop, rollback: onRollbackEnd },
+    onEnd: { checks: noop, setup: noop, upgrade: onUpgradeEnd, rollback: onRollbackEnd },
   })
   const [open, setOpen] = useState(true)
+  const [upgradeOpen, setUpgradeOpen] = useState(true)
   const status = rollback ? displayStatus(rollback.status, logs.rollback.status) : undefined
-  if (!rollback || !status) return <ConnectedNotice cluster={cluster} />
+  const upgradeStatus = upgrade ? displayStatus(upgrade.status, logs.upgrade.status) : undefined
+  // Removing the workers Velrod set up is a rollback of their setup, on the way to deleting the cluster
+  const removing = rollback?.step === 'setup' && status ? removalState(cluster, rollback, status) : null
 
-  let icon: ReactNode
-  let title: string
-  let text: string
-  if (status === 'queued') {
-    icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-    title = 'Waiting for the worker'
-    text = "Removing the workers starts once Velrod's worker picks it up. If it doesn't, make sure velrod worker is running."
-  } else if (status === 'failed') {
-    icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
-    title = "The workers Velrod set up aren't all removed"
-    text = `${rollback.error ?? 'Something went wrong.'} The log says why it stopped. Fix that, then delete ${cluster.name} again from the clusters list, which picks up where it stopped.`
-  } else {
-    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
-    title = 'Removing the workers Velrod set up'
-    text = `Velrod drains each worker it set up, undoes what setup changed on it and deletes its Node, then deletes ${cluster.name} from its records. The nodes the cluster came with stay as they are, and the cluster keeps running on them.`
-  }
   return (
     <>
-      <StatusRow label="Connected" icon={icon} title={title} open={open} onOpenChange={setOpen}>
-        <p className="text-sm text-muted-foreground">{text}</p>
-      </StatusRow>
-      <Announcement message={rollbackMessage(cluster, rollback, status)} />
+      {removing ? (
+        <StatusRow label="Connected" icon={removing.icon} title={removing.title} open={open} onOpenChange={setOpen}>
+          <p className="text-sm text-muted-foreground">{removing.text}</p>
+        </StatusRow>
+      ) : (
+        <ConnectedNotice cluster={cluster} />
+      )}
+      {removing || cluster.deleting ? null : (
+        <UpgradeStatus
+          cluster={cluster}
+          run={upgrade}
+          status={upgradeStatus}
+          rollback={rollback?.step === 'upgrade' ? rollback : null}
+          rollbackStatus={rollback?.step === 'upgrade' ? status : undefined}
+          idle={!upgrading && !rollingBack && nodesIdle(cluster)}
+          focus={started === 'upgrade'}
+          onStarted={() => onStarted('upgrade')}
+          open={upgradeOpen}
+          onOpenChange={setUpgradeOpen}
+        />
+      )}
+      {upgrade && upgradeStatus ? <Announcement message={upgradeMessage(upgrade, upgradeStatus)} /> : null}
+      {rollback && status ? <Announcement message={rollbackMessage(cluster, rollback, status)} /> : null}
       {following ? (
         <LogPanel
           {...following.panel}
           names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
-          fileName={`${cluster.name}-removing-workers-${following.id.slice(0, 8)}.log`}
+          fileName={`${cluster.name}-${following.view === 'rollback' ? `${rollback?.step === 'upgrade' ? 'upgrade-rollback' : 'removing-workers'}` : following.view}-${following.id.slice(0, 8)}.log`}
         />
       ) : null}
     </>
   )
+}
+
+// Where removing the workers Velrod set up is, on the way to deleting a connected cluster
+function removalState(cluster: Cluster, rollback: Rollback, status: RunStatus) {
+  if (status === 'queued') {
+    return {
+      icon: <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />,
+      title: 'Waiting for the worker',
+      text: "Removing the workers starts once Velrod's worker picks it up. If it doesn't, make sure velrod worker is running.",
+    }
+  }
+  if (status === 'failed') {
+    return {
+      icon: <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />,
+      title: "The workers Velrod set up aren't all removed",
+      text: `${rollback.error ?? 'Something went wrong.'} The log says why it stopped. Fix that, then delete ${cluster.name} again from the clusters list, which picks up where it stopped.`,
+    }
+  }
+  if (status === 'done') return null
+  return {
+    icon: <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />,
+    title: 'Removing the workers Velrod set up',
+    text: `Velrod drains each worker it set up, undoes what setup changed on it and deletes its Node, then deletes ${cluster.name} from its records. The nodes the cluster came with stay as they are, and the cluster keeps running on them.`,
+  }
 }
 
 const connectedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
@@ -312,11 +376,12 @@ function ConnectedNotice({ cluster }: { cluster: Cluster }) {
   )
 }
 
-// The latest check and setup, each with its row, and the log of whichever the person follows
+// The latest check, setup and upgrade, each with its row, and the log of whichever the person follows
 function Runs({
   cluster,
   run,
   setup,
+  upgrade,
   rollback: latestRollback,
   started,
   onStarted,
@@ -325,7 +390,8 @@ function Runs({
   cluster: Cluster
   run: PrecheckRun
   setup: SetupRun | null
-  rollback: StepRollback | null
+  upgrade: UpgradeRun | null
+  rollback: Rollback | null
   started: Started | undefined
   onStarted: (started: Started) => void
   onRolledBack: (step: Rollback['step']) => void
@@ -333,35 +399,40 @@ function Runs({
   const queryClient = useQueryClient()
   const search = Route.useSearch()
   const onRollbackEnd = useRollbackEnd(cluster, onRolledBack)
-  const { rollback, logs, settingUp, rollingBack, latest, following } = useRunViews({
+  const onUpgradeEnd = useUpgradeEnd(cluster)
+  const { rollback, logs, settingUp, upgrading, rollingBack, latest, following } = useRunViews({
     checks: run,
     setup,
+    upgrade,
     rollback: latestRollback,
     search,
     onEnd: {
       checks: () => void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey }),
       setup: () => void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey }),
+      upgrade: onUpgradeEnd,
       rollback: onRollbackEnd,
     },
   })
   const status = displayStatus(run.status, logs.checks.status)
   const setupStatus = setup ? displayStatus(setup.status, logs.setup.status) : undefined
   const rollbackStatus = rollback ? displayStatus(rollback.status, logs.rollback.status) : undefined
+  const upgradeStatus = upgrade ? displayStatus(upgrade.status, logs.upgrade.status) : undefined
   const totals = tally(run.nodes.flatMap((n) => n.results))
   const checked = new Set(run.nodes.map((n) => n.nodeId))
   // What the server asks of a setup and a rollback, so their buttons only show when they would start one
   const canSetUp =
     status === 'done' && totals.failed === 0 && cluster.nodes.every((n) => checked.has(n.id)) && !settingUp && !rollingBack
-  const canRollBackSetup = !!setup && isFinished(setupStatus) && isFinished(status) && !rollingBack
+  const canRollBackSetup = !!setup && isFinished(setupStatus) && isFinished(status) && !rollingBack && !upgrading
   // The checks once nothing rests on them: a setup is rolled back first
   const canRollBackChecks = !setup && isFinished(status) && !rollingBack
 
   // The latest step's row starts open and the other folded, until the step changes; a rollback shows in its step's row
-  const step: Step = latest === 'rollback' && rollback ? rollback.step : latest === 'setup' ? 'setup' : 'checks'
-  const [toggled, setToggled] = useState<{ step: Step; checks?: boolean; setup?: boolean }>({ step })
+  const step: Step = latest === 'rollback' ? (rollback?.step ?? 'checks') : (latest ?? 'checks')
+  const [toggled, setToggled] = useState<{ step: Step } & Partial<Record<Step, boolean>>>({ step })
   const mine = toggled.step === step ? toggled : undefined
   const checksOpen = mine?.checks ?? step === 'checks'
   const setupOpen = mine?.setup ?? (step === 'setup' || !setup)
+  const upgradeOpen = mine?.upgrade ?? step === 'upgrade'
   const toggle = (row: Step) => (open: boolean) =>
     setToggled((t) => ({ ...(t.step === step ? t : undefined), step, [row]: open }))
 
@@ -376,7 +447,9 @@ function Runs({
         locked={
           settingUp
             ? "The nodes aren't checked or fixed while they're being set up."
-            : rollingBack
+            : upgrading
+              ? "The nodes aren't checked or fixed while the cluster is upgraded."
+              : rollingBack
               ? "The nodes aren't checked or fixed while the cluster is rolled back."
               : setup
                 ? 'The checks ran before setup, which changed the nodes. Roll the setup back to check or fix them again.'
@@ -406,14 +479,29 @@ function Runs({
           onOpenChange={toggle('setup')}
         />
       ) : null}
+      {setup && (cluster.setUp || upgrade || rollback?.step === 'upgrade') ? (
+        <UpgradeStatus
+          cluster={cluster}
+          run={upgrade}
+          status={upgradeStatus}
+          rollback={rollback?.step === 'upgrade' ? rollback : null}
+          rollbackStatus={rollback?.step === 'upgrade' ? rollbackStatus : undefined}
+          idle={!settingUp && !upgrading && !rollingBack && nodesIdle(cluster)}
+          focus={started === 'upgrade'}
+          onStarted={() => onStarted('upgrade')}
+          open={upgradeOpen}
+          onOpenChange={toggle('upgrade')}
+        />
+      ) : null}
       <Announcement message={checksMessage(cluster, run, status, totals)} />
       {setup && setupStatus ? <Announcement message={setupMessage(cluster, setup, setupStatus)} /> : null}
+      {upgrade && upgradeStatus ? <Announcement message={upgradeMessage(upgrade, upgradeStatus)} /> : null}
       {rollback && rollbackStatus ? <Announcement message={rollbackMessage(cluster, rollback, rollbackStatus)} /> : null}
       {following ? (
         <LogPanel
           {...following.panel}
           names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
-          fileName={`${cluster.name}-${{ setup: 'setup', rollback: 'setup-rollback', checks: 'node-checks' }[following.view]}-${following.id.slice(0, 8)}.log`}
+          fileName={`${cluster.name}-${{ setup: 'setup', upgrade: 'upgrade', rollback: `${rollback?.step ?? 'setup'}-rollback`, checks: 'node-checks' }[following.view]}-${following.id.slice(0, 8)}.log`}
         />
       ) : null}
     </>
@@ -568,6 +656,11 @@ function setupMessage(cluster: Cluster, setup: SetupRun, status: RunStatus) {
 
 function rollbackMessage(cluster: Cluster, rollback: Rollback, status: RunStatus) {
   if (status === 'queued') return "Waiting for Velrod's worker to start the rollback."
+  if (rollback.step === 'upgrade') {
+    if (status === 'running') return 'Rolling the upgrade back, from the backup taken right before it.'
+    if (status === 'failed') return `Rollback failed. ${rollback.error ?? ''}`
+    return rolledBackMessages.upgrade
+  }
   if (status === 'running' && cluster.connected) return `Removing the workers Velrod set up, to delete ${cluster.name}.`
   if (status === 'running') {
     const then = rollback.thenDelete ? `, to delete ${cluster.name}` : ''

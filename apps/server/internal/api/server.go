@@ -484,6 +484,11 @@ func newHandler(impl StrictServerInterface, dashboard http.Handler, hosts []stri
 		},
 		// The generated default writes err.Error() to the client, which can leak internals
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+			// An upgrade stops whatever else would change the cluster, whichever operation asked
+			if errors.Is(err, scope.ErrUpgrading) {
+				writeProblem(w, problem(http.StatusConflict, "Upgrading", "The cluster is being upgraded. Try again once that's over."))
+				return
+			}
 			slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 			writeProblem(w, problem(http.StatusInternalServerError, "Internal server error", "Something went wrong on the server."))
 		},

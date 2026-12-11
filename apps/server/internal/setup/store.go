@@ -123,7 +123,7 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	var resume bool
 	err = tx.QueryRow(ctx, `SELECT id, status = 'failed' AND NOT EXISTS (
 			SELECT 1 FROM rollbacks b WHERE b.cluster_id = r.cluster_id AND b.node_id IS NULL AND b.step = 'setup' AND b.created_at > r.created_at)
-		FROM setup_runs r WHERE cluster_id = $1 AND node_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID).Scan(&previous, &resume)
+		FROM setup_runs r WHERE cluster_id = $1 AND node_id IS NULL AND kind = 'setup' ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID).Scan(&previous, &resume)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, err
 	}
@@ -270,7 +270,7 @@ func takeOver(ctx context.Context, tx pgx.Tx, failed, run uuid.UUID) error {
 
 // Latest returns the cluster's most recent setup with its stages, or ErrNoRun.
 func (s *Store) Latest(ctx context.Context, clusterID uuid.UUID) (Run, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT `+runColumns+` FROM setup_runs WHERE cluster_id = $1 AND node_id IS NULL
+	rows, _ := s.pool.Query(ctx, `SELECT `+runColumns+` FROM setup_runs WHERE cluster_id = $1 AND node_id IS NULL AND kind = 'setup'
 		ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if errors.Is(err, pgx.ErrNoRows) {

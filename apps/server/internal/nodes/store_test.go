@@ -278,6 +278,15 @@ func TestStoreAddsWorkersBeforeOrAfterSetup(t *testing.T) {
 	if _, err := add("w2"); err != nil {
 		t.Errorf("while another worker is rolled back: err = %v", err)
 	}
+	// An upgrade covers the nodes it started with, and once it's over, workers join the upgraded cluster
+	exec(`INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode) VALUES ($1, 'upgrade', '1.37.3', '1.37.4', 'all-at-once')`)
+	if _, err := add("w9"); !errors.Is(err, scope.ErrUpgrading) {
+		t.Errorf("during an upgrade: err = %v, want scope.ErrUpgrading", err)
+	}
+	exec(`UPDATE setup_runs SET status = 'failed' WHERE cluster_id = $1 AND kind = 'upgrade'`)
+	if _, err := add("w9"); err != nil {
+		t.Errorf("after an upgrade failed: err = %v", err)
+	}
 	exec(`UPDATE rollbacks SET status = 'done' WHERE cluster_id = $1`)
 	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup')`)
 	if _, err := add("w3"); !errors.Is(err, scope.ErrRollingBack) {

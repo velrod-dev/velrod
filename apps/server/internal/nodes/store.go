@@ -70,7 +70,7 @@ func scanNode(row pgx.CollectableRow) (Node, error) {
 	var p progress
 	err := row.Scan(&n.ID, &n.ClusterID, &n.ClusterName, &n.Role, &n.Name, &n.Address, &n.SSHPort, &n.SSHUser, &n.InternalIP, &n.CreatedAt, &n.Removing,
 		&p.connected, &p.rollback, &p.rollbackStep, &p.ownRollback, &p.rollbackAfterSetup, &p.rollbackAfterCheck,
-		&p.setup, &p.stages, &p.stagesDone, &p.stagesFailed, &p.check, &p.results, &p.resultsFailed)
+		&p.setup, &p.stages, &p.stagesDone, &p.stagesFailed, &p.upgrade, &p.check, &p.results, &p.resultsFailed)
 	n.Status, n.Connected = p.status(), p.connected
 	return n, err
 }
@@ -78,7 +78,8 @@ func scanNode(row pgx.CollectableRow) (Node, error) {
 // AddWorker validates n and records it as a worker of the cluster it names. Invalid input returns a
 // *validation.Error; a clash returns ErrNameTaken or ErrAddressTaken, and an unknown cluster
 // ErrClusterNotFound. A worker added before setup is set up with the cluster, and one added once it's set up joins it
-// on its own; a cluster in between returns ErrSetupUnfinished, and one being rolled back as a whole scope.ErrRollingBack.
+// on its own; a cluster in between returns ErrSetupUnfinished, one being upgraded scope.ErrUpgrading, and one being
+// rolled back as a whole scope.ErrRollingBack.
 // Joining a control plane needs a highly available cluster, which comes later.
 func (s *Store) AddWorker(ctx context.Context, n New) (Node, error) {
 	n.Role = RoleWorker
@@ -97,15 +98,19 @@ func (s *Store) AddWorker(ctx context.Context, n New) (Node, error) {
 		return Node{}, err
 	}
 	// In a statement of its own, which sees what committed while the lock waited
-	var hasSetup, setUp, rollingBack bool
+	var hasSetup, setUp, upgrading, rollingBack bool
 	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND node_id IS NULL), `+ClusterSetUp("c.id")+`,
+			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND kind = 'upgrade' AND status IN ('queued', 'running')),
 			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND node_id IS NULL AND status IN ('queued', 'running'))
-		FROM clusters c WHERE c.id = $1`, n.ClusterID).Scan(&hasSetup, &setUp, &rollingBack)
+		FROM clusters c WHERE c.id = $1`, n.ClusterID).Scan(&hasSetup, &setUp, &upgrading, &rollingBack)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Node{}, ErrClusterNotFound
 	case err != nil:
 		return Node{}, err
+	case upgrading:
+		// The upgrade covers the nodes it started with, so one added now would be left behind
+		return Node{}, scope.ErrUpgrading
 	case rollingBack:
 		return Node{}, scope.ErrRollingBack
 	case hasSetup && !setUp:

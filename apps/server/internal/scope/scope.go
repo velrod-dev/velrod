@@ -40,16 +40,18 @@ const Connected = `EXISTS (SELECT 1 FROM nodes WHERE cluster_id = $1 AND ($2::uu
 var (
 	ErrClusterNotFound = errors.New("the cluster doesn't exist")
 	ErrNodeNotFound    = errors.New("the node doesn't exist")
-	// ErrChecking, ErrSettingUp and ErrRollingBack mean a run of that kind waits or runs, which another can't start beside
+	// ErrChecking, ErrSettingUp, ErrUpgrading and ErrRollingBack mean a run of that kind waits or runs, which another
+	// can't start beside
 	ErrChecking    = errors.New("the nodes are being checked")
 	ErrSettingUp   = errors.New("the nodes are being set up")
+	ErrUpgrading   = errors.New("the cluster is being upgraded")
 	ErrRollingBack = errors.New("the nodes are being rolled back")
 	// ErrConnected means what the scope covers is Connected: Velrod neither checks it nor sets it up
 	ErrConnected = errors.New("someone else set it up, and Velrod connected it")
 )
 
 // Busy is what of a scope's waits or runs, of the runs Sees takes in.
-type Busy struct{ Checking, SettingUp, RollingBack bool }
+type Busy struct{ Checking, SettingUp, Upgrading, RollingBack bool }
 
 // Err is what stands in the way of starting another run, or nil when nothing does.
 func (b Busy) Err() error {
@@ -58,6 +60,8 @@ func (b Busy) Err() error {
 		return ErrChecking
 	case b.SettingUp:
 		return ErrSettingUp
+	case b.Upgrading:
+		return ErrUpgrading
 	case b.RollingBack:
 		return ErrRollingBack
 	}
@@ -94,16 +98,17 @@ func Lock(ctx context.Context, tx pgx.Tx, s Scope) (Busy, error) {
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, s.Cluster); err != nil {
 		return Busy{}, err
 	}
-	active := func(table string) string {
-		return `EXISTS (SELECT 1 FROM ` + table + ` WHERE ` + Sees + ` AND status IN ('queued', 'running'))`
+	active := func(table, also string) string {
+		return `EXISTS (SELECT 1 FROM ` + table + ` WHERE ` + Sees + also + ` AND status IN ('queued', 'running'))`
 	}
 	// In a statement of its own, which sees what committed while the lock waited
 	var exists bool
 	var b Busy
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM clusters WHERE id = $1)
 			AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM nodes WHERE id = $2 AND cluster_id = $1)), `+
-		active("precheck_runs")+`, `+active("setup_runs")+`, `+active("rollbacks"), s.Args()...).
-		Scan(&exists, &b.Checking, &b.SettingUp, &b.RollingBack)
+		active("precheck_runs", "")+`, `+active("setup_runs", ` AND kind = 'setup'`)+`, `+
+		active("setup_runs", ` AND kind = 'upgrade'`)+`, `+active("rollbacks", ""), s.Args()...).
+		Scan(&exists, &b.Checking, &b.SettingUp, &b.Upgrading, &b.RollingBack)
 	switch {
 	case err != nil:
 		return Busy{}, err

@@ -116,6 +116,12 @@ func (u *Upgrades) Plan(ctx context.Context, clusterID uuid.UUID) (UpgradePlan, 
 		p.Nodes = append(p.Nodes, UpgradeNode{ID: n.ID, Name: n.Name, Role: n.Role})
 	}
 	// Velrod's own records first: it reads no node of a cluster it isn't done with
+	if unfinished, err := u.store.rollbackFailed(ctx, u.store.pool, c.ID); err != nil {
+		return UpgradePlan{}, err
+	} else if unfinished {
+		p.Problems = []string{"Rolling the upgrade back failed part way. Roll it back again to carry on from where it stopped."}
+		return p, nil
+	}
 	if failed, err := u.store.failedUpgrade(ctx, u.store.pool, c.ID); err != nil {
 		return UpgradePlan{}, err
 	} else if failed.ID != uuid.Nil {

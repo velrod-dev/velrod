@@ -82,6 +82,9 @@ type recorded struct {
 	runID  uuid.UUID
 	stage  string
 	change Change
+	// covered is whether an older change undoes what this one did, as setup's install of a package does an upgrade's
+	// of it, so this one needs no undoing of its own
+	covered bool
 }
 
 // toUndo returns each node's changes from every setup of the cluster, its nodes' own included, newest first: the
@@ -104,12 +107,32 @@ func (s *Store) undoWhere(ctx context.Context, where string, id uuid.UUID) (map[
 			undo[nodeID] = nil
 		}
 		for _, c := range slices.Backward(changes) {
-			undo[nodeID] = append(undo[nodeID], recorded{runID, stage, c})
+			undo[nodeID] = append(undo[nodeID], recorded{runID: runID, stage: stage, change: c})
 		}
 		changes = nil
 		return nil
 	})
+	for _, list := range undo {
+		coverPackages(list)
+	}
 	return undo, err
+}
+
+// coverPackages marks the package changes, newest first, that an older one of the same package covers: undoing the
+// oldest removes the package, or puts back the version from before setup, whatever came after it. Putting back each
+// version in between would need the apt repository it came from, which an upgrade moved on.
+func coverPackages(list []recorded) {
+	oldest := map[string]int{}
+	for i, r := range list {
+		if r.change.Kind == ChangePackage {
+			oldest[r.change.Name] = i
+		}
+	}
+	for i := range list {
+		if c := list[i].change; c.Kind == ChangePackage && oldest[c.Name] != i {
+			list[i].covered = true
+		}
+	}
 }
 
 // dropUndone removes an undone change from its stage's record. Changes are undone newest first, so it's the last.
@@ -129,7 +152,18 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	sc := r.Scope()
-	if failure == "" {
+	switch {
+	case failure != "":
+	case r.Step == rollback.StepUpgrade:
+		// The upgrade goes, and the cluster's version is the one from before it again
+		if _, err := tx.Exec(ctx, `WITH gone AS (
+				DELETE FROM setup_runs WHERE id = (SELECT id FROM setup_runs WHERE cluster_id = $1 AND kind = 'upgrade'
+					ORDER BY created_at DESC, id DESC LIMIT 1) RETURNING from_release
+			)
+			UPDATE clusters SET kubernetes_version = substring(gone.from_release from '^[0-9]+\.[0-9]+') FROM gone WHERE id = $1`, r.ClusterID); err != nil {
+			return err
+		}
+	default:
 		if _, err := tx.Exec(ctx, `DELETE FROM setup_stages st USING setup_runs r
 			WHERE r.id = st.run_id AND r.cluster_id = $1 AND ($2::uuid IS NULL OR st.node_id = $2)`, sc.Args()...); err != nil {
 			return err
@@ -253,6 +287,9 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 	if r.NodeID != nil {
 		return w.workNode(ctx, job, r, c, signer, known, log)
 	}
+	if r.Step == rollback.StepUpgrade {
+		return w.restore(ctx, job, r, c, signer, known, log)
+	}
 	undo, err := w.store.toUndo(ctx, c.ID)
 	if err != nil {
 		return w.retryOrFail(ctx, job, err)
@@ -358,6 +395,17 @@ func (w *RollbackWorker) rollBackNode(ctx context.Context, n nodes.Node, signer 
 	nodeLog(runlog.Info, fmt.Sprintf("Undoing %s, newest first.", prose.Plural(len(changes), "change", "changes")))
 	u := &undoer{node: conn}
 	for len(changes) > 0 {
+		if r := changes[0]; r.covered {
+			nodeLog(runlog.Info, fmt.Sprintf("Left %s %s to an older change below, which puts the package back as it was before setup.", r.change.Name, r.change.Value))
+			record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			err := w.store.dropUndone(record, n.ID, r)
+			cancel()
+			if err != nil {
+				return false, err
+			}
+			changes = changes[1:]
+			continue
+		}
 		batch := nextBatch(changes)
 		if err := u.undo(ctx, batch); err != nil {
 			nodeLog(runlog.Error, prose.Sentence(err))
@@ -421,7 +469,7 @@ func nextBatch(changes []recorded) []recorded {
 		return changes[:1]
 	}
 	end := 1
-	for end < len(changes) && undoKind(changes[end].change) == kind {
+	for end < len(changes) && !changes[end].covered && undoKind(changes[end].change) == kind {
 		end++
 	}
 	return changes[:end]
@@ -871,7 +919,7 @@ func (c Change) Undone() string {
 	switch c.Kind {
 	case ChangeFile:
 		if c.Backup != "" {
-			return fmt.Sprintf("Put back the %s from before setup.", c.Path)
+			return fmt.Sprintf("Put back the earlier %s, kept as %s.", c.Path, c.Backup)
 		}
 		return fmt.Sprintf("Removed %s.", c.Path)
 	case ChangePackage:

@@ -42,6 +42,10 @@ func TestProgressStatus(t *testing.T) {
 		{"connected, while its cluster is upgraded", progress{connected: true, upgrade: true, setup: "running", stages: 3, stagesDone: 1}, StatusUpgrading},
 		{"connected, once its cluster's upgrade failed on it", progress{connected: true, upgrade: true, setup: "failed", stages: 3, stagesFailed: 1}, StatusUpgradeFailed},
 		{"connected, upgraded", progress{connected: true, upgrade: true, setup: "done", stages: 3, stagesDone: 3}, StatusSetUp},
+		{"upgrade rolling back", progress{upgrade: true, rollback: "running", rollbackStep: "upgrade", setup: "done", stages: 3, stagesDone: 3}, StatusRollingBack},
+		{"upgrade rollback failed", progress{upgrade: true, rollback: "failed", rollbackStep: "upgrade", rollbackAfterSetup: true, setup: "failed", stages: 3, stagesDone: 1}, StatusRollbackFailed},
+		{"connected, while its cluster's upgrade is rolled back", progress{connected: true, upgrade: true, rollback: "running", rollbackStep: "upgrade", setup: "done", stages: 3, stagesDone: 3}, StatusRollingBack},
+		{"connected, once its cluster's upgrade rollback failed", progress{connected: true, upgrade: true, rollback: "failed", rollbackStep: "upgrade", setup: "done", stages: 3, stagesDone: 3}, StatusRollbackFailed},
 	} {
 		if got := tc.p.status(); got != tc.want {
 			t.Errorf("%s: status = %s, want %s", tc.name, got, tc.want)

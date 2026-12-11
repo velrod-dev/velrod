@@ -39,12 +39,14 @@ type progress struct {
 func (p progress) status() Status {
 	switch {
 	case p.connected:
-		// Velrod found it set up: it neither checks nor sets it up, and its cluster's rollbacks leave it as it is. Its own,
-		// which takes it out of the cluster, says how that goes, until the node goes with it.
+		// Velrod found it set up: it neither checks nor sets it up, and its cluster's rollbacks of setup leave it as it is.
+		// Its own, which takes it out of the cluster, says how that goes, until the node goes with it, and so does an
+		// upgrade's, which restores it with the rest of the cluster.
+		restores := p.ownRollback || p.rollbackStep == "upgrade"
 		switch {
-		case p.ownRollback && (p.rollback == "queued" || p.rollback == "running"):
+		case restores && (p.rollback == "queued" || p.rollback == "running"):
 			return StatusRollingBack
-		case p.ownRollback && p.rollback == "failed":
+		case restores && p.rollback == "failed":
 			return StatusRollbackFailed
 		case p.upgrade:
 			// Velrod upgrades it with the rest of its cluster
@@ -55,7 +57,7 @@ func (p progress) status() Status {
 		return StatusRollingBack
 	case p.stages > 0:
 		switch {
-		case p.rollback == "failed" && p.rollbackStep == "setup" && p.rollbackAfterSetup:
+		case p.rollback == "failed" && p.rollbackStep != "checks" && p.rollbackAfterSetup:
 			return StatusRollbackFailed
 		}
 		return p.runStatus()

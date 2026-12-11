@@ -93,7 +93,12 @@ func rollBackOn(t *testing.T, m *fakeNode, runs ...[]Change) ([]string, error) {
 		}
 	}
 	u := &undoer{node: &node{s: m, sudo: true, log: func(l runlog.Level, msg string) { log = append(log, string(l)+" "+msg) }}}
+	coverPackages(undo)
 	for len(undo) > 0 {
+		if undo[0].covered {
+			undo = undo[1:]
+			continue
+		}
 		batch := nextBatch(undo)
 		if err := u.undo(t.Context(), batch); err != nil {
 			return log, err
@@ -209,7 +214,7 @@ func TestUndone(t *testing.T) {
 		change Change
 		want   string
 	}{
-		{Change{Kind: ChangeFile, Path: containerdConfig, Backup: containerdConfig + ".velrod-1"}, "Put back the /etc/containerd/config.toml from before setup."},
+		{Change{Kind: ChangeFile, Path: containerdConfig, Backup: containerdConfig + ".velrod-1"}, "Put back the earlier /etc/containerd/config.toml, kept as /etc/containerd/config.toml.velrod-1."},
 		{Change{Kind: ChangeFile, Path: containerdUnit}, "Removed " + containerdUnit + "."},
 		{Change{Kind: ChangePackage, Name: "kubelet", Value: "1.37.3-1.1"}, "Purged kubelet 1.37.3-1.1."},
 		{Change{Kind: ChangePackage, Name: "cri-o", Value: "1.37.0-1.1", Previous: "1.36.2-1.1"}, "Put cri-o back to 1.36.2-1.1."},
@@ -636,5 +641,35 @@ func TestRollbackRecordsWhatItUndidAsItStops(t *testing.T) {
 	}
 	if latest, err := rollback.NewStore(pool).Latest(ctx, c.ID); err != nil || latest.Status != rollback.Done {
 		t.Errorf("rollback = %+v, %v", latest, err)
+	}
+}
+
+func TestCoverPackages(t *testing.T) {
+	// Newest first: an upgrade's kubelet and CRI-O, then setup's installs of them, and curl, which setup upgraded
+	list := []recorded{
+		{change: Change{Kind: ChangePackageHeld, Name: "kubelet"}},
+		{change: Change{Kind: ChangePackage, Name: "kubelet", Value: "1.38.0-1.1", Previous: "1.37.4-1.1"}},
+		{change: Change{Kind: ChangePackage, Name: "cri-o", Value: "1.38.1-1.1", Previous: "1.37.5-1.1"}},
+		{change: Change{Kind: ChangeFile, Path: kubernetesSources, Backup: kubernetesSources + ".velrod-01a24117"}},
+		{change: Change{Kind: ChangePackage, Name: "kubelet", Value: "1.37.4-1.1"}},
+		{change: Change{Kind: ChangePackage, Name: "cri-o", Value: "1.37.5-1.1"}},
+		{change: Change{Kind: ChangePackage, Name: "curl", Value: "8.14.1-2", Previous: "8.14.0-1"}},
+	}
+	coverPackages(list)
+	var covered []int
+	for i, r := range list {
+		if r.covered {
+			covered = append(covered, i)
+		}
+	}
+	// The upgrade's package changes go with setup's installs; the rest are undone as ever
+	if !slices.Equal(covered, []int{1, 2}) {
+		t.Errorf("covered = %v", covered)
+	}
+	// A batch of reinstalls doesn't take in one that's covered
+	batch := nextBatch([]recorded{{change: Change{Kind: ChangePackage, Name: "a", Previous: "1"}},
+		{change: Change{Kind: ChangePackage, Name: "b", Previous: "1"}, covered: true}})
+	if len(batch) != 1 {
+		t.Errorf("batch = %+v", batch)
 	}
 }

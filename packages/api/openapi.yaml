@@ -753,11 +753,12 @@ paths:
     get:
       operationId: streamSetupLogs
       tags: [setups]
-      summary: Follow a setup's log live
+      summary: Follow a setup's log live, or an upgrade's
       description: >-
         A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log`
         events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the
-        stream ends after `done` or `failed`.
+        stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a
+        setup does, and its log streams here too.
       parameters:
         - name: Last-Event-ID
           in: header
@@ -877,6 +878,58 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpgradePlan'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/clusters/{clusterId}/upgrades:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    post:
+      operationId: startUpgrade
+      tags: [upgrades]
+      summary: Upgrade the cluster's Kubernetes
+      description: >-
+        Queues an upgrade to the plan's target, as getUpgradePlan reads it again: every node is
+        backed up first, with a snapshot of etcd on the control plane that rolling the upgrade
+        back restores, then the control plane is upgraded with kubeadm upgrade apply, then the
+        workers with kubeadm upgrade node, in the mode given, each drained while its kubelet is
+        upgraded. After an upgrade that failed, it carries on from where that stopped, to the same
+        release. Follow it with streamSetupLogs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartUpgradeRequest'
+      responses:
+        '202':
+          description: The upgrade is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpgradeRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/clusters/{clusterId}/upgrades/latest:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: getLatestUpgrade
+      tags: [upgrades]
+      summary: Get the cluster's latest upgrade
+      description: The most recent upgrade, with each node's stages and what they changed.
+      responses:
+        '200':
+          description: The upgrade.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpgradeRun'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -1257,6 +1310,32 @@ components:
       x-enum-varnames:
         - UpgradeModeOneAtATime
         - UpgradeModeAllAtOnce
+
+    StartUpgradeRequest:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          $ref: '#/components/schemas/UpgradeMode'
+
+    UpgradeRun:
+      description: >-
+        An upgrade of the cluster's Kubernetes, which takes its nodes through stages as a setup
+        does: on the control plane backup, control-plane and kubelet, and on each worker backup,
+        upgrade-node and kubelet.
+      allOf:
+        - $ref: '#/components/schemas/SetupRun'
+        - type: object
+          required: [fromRelease, toRelease, mode]
+          properties:
+            fromRelease:
+              type: string
+              examples: [v1.37.3]
+            toRelease:
+              type: string
+              examples: [v1.37.4]
+            mode:
+              $ref: '#/components/schemas/UpgradeMode'
 
     UpgradePlan:
       type: object
@@ -1776,10 +1855,11 @@ components:
             A file created or replaced, a package installed, upgraded, removed or held at its
             version, a project's release installed from GitHub, a service turned on at boot, a
             directory made, the directories a runtime made for its data as it first started, the
-            cluster's control plane created with kubeadm init, its Pod network installed, or a
-            worker joined to it with kubeadm join.
-          enum: [file, package, package-removed, package-held, release, service, directory, runtime-data, control-plane, pod-network, join]
-          x-enum-varnames: [File, Package, PackageRemoved, PackageHeld, Release, Service, Directory, RuntimeData, SetupChangeKindControlPlane, PodNetwork, Join]
+            cluster's control plane created with kubeadm init, its Pod network installed, a worker
+            joined to it with kubeadm join, a user given a copy of the admin kubeconfig, what an
+            upgrade changes backed up, or a node upgraded with kubeadm.
+          enum: [file, package, package-removed, package-held, release, service, directory, runtime-data, control-plane, pod-network, join, kubeconfig, backup, upgrade]
+          x-enum-varnames: [File, Package, PackageRemoved, PackageHeld, Release, Service, Directory, RuntimeData, SetupChangeKindControlPlane, PodNetwork, Join, Kubeconfig, Backup, Upgrade]
         summary:
           type: string
           description: What the change did, in a sentence.

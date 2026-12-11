@@ -227,9 +227,11 @@ func (e RollbackStep) Valid() bool {
 
 // Defines values for SetupChangeKind.
 const (
+	Backup                      SetupChangeKind = "backup"
 	Directory                   SetupChangeKind = "directory"
 	File                        SetupChangeKind = "file"
 	Join                        SetupChangeKind = "join"
+	Kubeconfig                  SetupChangeKind = "kubeconfig"
 	Package                     SetupChangeKind = "package"
 	PackageHeld                 SetupChangeKind = "package-held"
 	PackageRemoved              SetupChangeKind = "package-removed"
@@ -238,16 +240,21 @@ const (
 	RuntimeData                 SetupChangeKind = "runtime-data"
 	Service                     SetupChangeKind = "service"
 	SetupChangeKindControlPlane SetupChangeKind = "control-plane"
+	Upgrade                     SetupChangeKind = "upgrade"
 )
 
 // Valid indicates whether the value is a known member of the SetupChangeKind enum.
 func (e SetupChangeKind) Valid() bool {
 	switch e {
+	case Backup:
+		return true
 	case Directory:
 		return true
 	case File:
 		return true
 	case Join:
+		return true
+	case Kubeconfig:
 		return true
 	case Package:
 		return true
@@ -264,6 +271,8 @@ func (e SetupChangeKind) Valid() bool {
 	case Service:
 		return true
 	case SetupChangeKindControlPlane:
+		return true
+	case Upgrade:
 		return true
 	default:
 		return false
@@ -856,7 +865,7 @@ type SSHUser = string
 
 // SetupChange defines model for SetupChange.
 type SetupChange struct {
-	// Kind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, or a worker joined to it with kubeadm join.
+	// Kind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, what an upgrade changes backed up, or a node upgraded with kubeadm.
 	Kind SetupChangeKind `json:"kind"`
 
 	// Summary What the change did, in a sentence.
@@ -865,7 +874,7 @@ type SetupChange struct {
 	Summary string `json:"summary"`
 }
 
-// SetupChangeKind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, or a worker joined to it with kubeadm join.
+// SetupChangeKind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, what an upgrade changes backed up, or a node upgraded with kubeadm.
 type SetupChangeKind string
 
 // SetupNode defines model for SetupNode.
@@ -923,6 +932,12 @@ type SetupStage struct {
 // SetupStageStatus defines model for SetupStageStatus.
 type SetupStageStatus string
 
+// StartUpgradeRequest defines model for StartUpgradeRequest.
+type StartUpgradeRequest struct {
+	// Mode How an upgrade takes the workers once the control plane is upgraded: draining one at a time, so its workloads move to the other nodes, or all at once, which stops the workloads until the upgrade is done.
+	Mode UpgradeMode `json:"mode"`
+}
+
 // UpgradeMode How an upgrade takes the workers once the control plane is upgraded: draining one at a time, so its workloads move to the other nodes, or all at once, which stops the workloads until the upgrade is done.
 type UpgradeMode string
 
@@ -960,6 +975,36 @@ type UpgradePlanNode struct {
 
 	// Role A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
 	Role NodeRole `json:"role"`
+}
+
+// UpgradeRun An upgrade of the cluster's Kubernetes, which takes its nodes through stages as a setup does: on the control plane backup, control-plane and kubelet, and on each worker backup, upgrade-node and kubelet.
+type UpgradeRun struct {
+	ClusterID openapi_types.UUID `json:"clusterId"`
+	CreatedAt time.Time          `json:"createdAt"`
+
+	// Error Why a failed setup failed.
+	Error      *string    `json:"error,omitempty"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+
+	// FromRelease Examples: v1.37.3
+	FromRelease string             `json:"fromRelease"`
+	ID          openapi_types.UUID `json:"id"`
+
+	// Mode How an upgrade takes the workers once the control plane is upgraded: draining one at a time, so its workloads move to the other nodes, or all at once, which stops the workloads until the upgrade is done.
+	Mode UpgradeMode `json:"mode"`
+
+	// NodeID The node a setup sets up on its own, as it joins a cluster that's set up; missing for a setup of the whole cluster.
+	NodeID *openapi_types.UUID `json:"nodeId,omitempty"`
+
+	// Nodes Each node's stages, control planes first.
+	Nodes     []SetupNode `json:"nodes"`
+	StartedAt *time.Time  `json:"startedAt,omitempty"`
+
+	// Status Where a setup, or a rollback of one, is. It fails when it fails on any node.
+	Status SetupRunStatus `json:"status"`
+
+	// ToRelease Examples: v1.37.4
+	ToRelease string `json:"toRelease"`
 }
 
 // UpgradeWarning defines model for UpgradeWarning.
@@ -1034,6 +1079,9 @@ type DiscoverClusterJSONRequestBody = ControlPlaneLogin
 // StartChecksRollbackJSONRequestBody defines body for StartChecksRollback for application/json ContentType.
 type StartChecksRollbackJSONRequestBody = ChecksRollbackRequest
 
+// StartUpgradeJSONRequestBody defines body for StartUpgrade for application/json ContentType.
+type StartUpgradeJSONRequestBody = StartUpgradeRequest
+
 // CreateNodeJSONRequestBody defines body for CreateNode for application/json ContentType.
 type CreateNodeJSONRequestBody = NewNode
 
@@ -1090,6 +1138,12 @@ type ServerInterface interface {
 	// GetUpgradePlan Plan an upgrade of the cluster's Kubernetes
 	// (GET /api/v1/clusters/{clusterId}/upgrade-plan)
 	GetUpgradePlan(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// StartUpgrade Upgrade the cluster's Kubernetes
+	// (POST /api/v1/clusters/{clusterId}/upgrades)
+	StartUpgrade(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// GetLatestUpgrade Get the cluster's latest upgrade
+	// (GET /api/v1/clusters/{clusterId}/upgrades/latest)
+	GetLatestUpgrade(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request)
@@ -1135,7 +1189,7 @@ type ServerInterface interface {
 	// StreamRollbackLogs Follow a rollback's log live
 	// (GET /api/v1/rollbacks/{runId}/logs)
 	StreamRollbackLogs(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID, params StreamRollbackLogsParams)
-	// StreamSetupLogs Follow a setup's log live
+	// StreamSetupLogs Follow a setup's log live, or an upgrade's
 	// (GET /api/v1/setups/{runId}/logs)
 	StreamSetupLogs(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID, params StreamSetupLogsParams)
 	// GetSSHKey Get Velrod's public SSH key
@@ -1507,6 +1561,58 @@ func (siw *ServerInterfaceWrapper) GetUpgradePlan(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetUpgradePlan(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartUpgrade operation middleware
+func (siw *ServerInterfaceWrapper) StartUpgrade(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "clusterId" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "clusterId", r.PathValue("clusterId"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "clusterId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartUpgrade(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetLatestUpgrade operation middleware
+func (siw *ServerInterfaceWrapper) GetLatestUpgrade(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "clusterId" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "clusterId", r.PathValue("clusterId"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "clusterId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetLatestUpgrade(w, r, clusterID)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2191,6 +2297,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/rollbacks/latest", wrapper.GetLatestRollback)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/rollbacks/{runId}/logs", wrapper.StreamRollbackLogs)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/upgrade-plan", wrapper.GetUpgradePlan)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/upgrades", wrapper.StartUpgrade)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/upgrades/latest", wrapper.GetLatestUpgrade)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/ssh-key", wrapper.GetSSHKey)
 
 	return m
@@ -2918,6 +3026,115 @@ type GetUpgradePlan404ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetUpgradePlan404ApplicationProblemPlusJSONResponse) VisitGetUpgradePlanResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartUpgradeRequestObject struct {
+	ClusterID ClusterID `json:"clusterId"`
+	Body      *StartUpgradeJSONRequestBody
+}
+
+type StartUpgradeResponseObject interface {
+	VisitStartUpgradeResponse(w http.ResponseWriter) error
+}
+
+type StartUpgrade202JSONResponse UpgradeRun
+
+func (response StartUpgrade202JSONResponse) VisitStartUpgradeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartUpgrade400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response StartUpgrade400ApplicationProblemPlusJSONResponse) VisitStartUpgradeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartUpgrade404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response StartUpgrade404ApplicationProblemPlusJSONResponse) VisitStartUpgradeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartUpgrade409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response StartUpgrade409ApplicationProblemPlusJSONResponse) VisitStartUpgradeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLatestUpgradeRequestObject struct {
+	ClusterID ClusterID `json:"clusterId"`
+}
+
+type GetLatestUpgradeResponseObject interface {
+	VisitGetLatestUpgradeResponse(w http.ResponseWriter) error
+}
+
+type GetLatestUpgrade200JSONResponse UpgradeRun
+
+func (response GetLatestUpgrade200JSONResponse) VisitGetLatestUpgradeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLatestUpgrade404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetLatestUpgrade404ApplicationProblemPlusJSONResponse) VisitGetLatestUpgradeResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
@@ -3880,6 +4097,12 @@ type StrictServerInterface interface {
 	// GetUpgradePlan Plan an upgrade of the cluster's Kubernetes
 	// (GET /api/v1/clusters/{clusterId}/upgrade-plan)
 	GetUpgradePlan(ctx context.Context, request GetUpgradePlanRequestObject) (GetUpgradePlanResponseObject, error)
+	// StartUpgrade Upgrade the cluster's Kubernetes
+	// (POST /api/v1/clusters/{clusterId}/upgrades)
+	StartUpgrade(ctx context.Context, request StartUpgradeRequestObject) (StartUpgradeResponseObject, error)
+	// GetLatestUpgrade Get the cluster's latest upgrade
+	// (GET /api/v1/clusters/{clusterId}/upgrades/latest)
+	GetLatestUpgrade(ctx context.Context, request GetLatestUpgradeRequestObject) (GetLatestUpgradeResponseObject, error)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
@@ -3925,7 +4148,7 @@ type StrictServerInterface interface {
 	// StreamRollbackLogs Follow a rollback's log live
 	// (GET /api/v1/rollbacks/{runId}/logs)
 	StreamRollbackLogs(ctx context.Context, request StreamRollbackLogsRequestObject) (StreamRollbackLogsResponseObject, error)
-	// StreamSetupLogs Follow a setup's log live
+	// StreamSetupLogs Follow a setup's log live, or an upgrade's
 	// (GET /api/v1/setups/{runId}/logs)
 	StreamSetupLogs(ctx context.Context, request StreamSetupLogsRequestObject) (StreamSetupLogsResponseObject, error)
 	// GetSSHKey Get Velrod's public SSH key
@@ -4385,6 +4608,65 @@ func (sh *strictHandler) GetUpgradePlan(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetUpgradePlanResponseObject); ok {
 		if err := validResponse.VisitGetUpgradePlanResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartUpgrade operation middleware
+func (sh *strictHandler) StartUpgrade(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request StartUpgradeRequestObject
+
+	request.ClusterID = clusterID
+
+	var body StartUpgradeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.StartUpgrade(ctx, request.(StartUpgradeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartUpgrade")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StartUpgradeResponseObject); ok {
+		if err := validResponse.VisitStartUpgradeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetLatestUpgrade operation middleware
+func (sh *strictHandler) GetLatestUpgrade(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request GetLatestUpgradeRequestObject
+
+	request.ClusterID = clusterID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetLatestUpgrade(ctx, request.(GetLatestUpgradeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetLatestUpgrade")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetLatestUpgradeResponseObject); ok {
+		if err := validResponse.VisitGetLatestUpgradeResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

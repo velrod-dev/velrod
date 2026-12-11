@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"net/http"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
 
@@ -17,6 +19,58 @@ func (s *server) GetUpgradePlan(ctx context.Context, req GetUpgradePlanRequestOb
 		return nil, err
 	}
 	return GetUpgradePlan200JSONResponse(toAPIUpgradePlan(p)), nil
+}
+
+// StartUpgrade queues an upgrade of the cluster's Kubernetes, to its plan's target, or carries on with one that failed.
+func (s *server) StartUpgrade(ctx context.Context, req StartUpgradeRequestObject) (StartUpgradeResponseObject, error) {
+	mode := setup.UpgradeMode(req.Body.Mode)
+	if mode != setup.UpgradeOneAtATime && mode != setup.UpgradeAllAtOnce {
+		p := problem(http.StatusBadRequest, "Invalid upgrade", "The request has a field that isn't valid.")
+		p.Errors = &[]FieldError{{Field: "mode", Message: "must be one-at-a-time or all-at-once"}}
+		return StartUpgrade400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	r, err := s.Upgrades.Start(ctx, req.ClusterID, mode)
+	conflict := func(title, detail string) (StartUpgradeResponseObject, error) {
+		return StartUpgrade409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, title, detail))}, nil
+	}
+	if blocked, ok := errors.AsType[*setup.UpgradeBlockedError](err); ok {
+		return conflict("Can't upgrade yet", blocked.Error())
+	}
+	switch {
+	case errors.Is(err, setup.ErrClusterNotFound):
+		return StartUpgrade404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
+	case errors.Is(err, setup.ErrUpToDate):
+		return conflict("Up to date", "The cluster runs the newest release Velrod upgrades it to already.")
+	case errors.Is(err, scope.ErrChecking):
+		return conflict("Checking", "Nodes of the cluster are being checked. Upgrade it once that's over.")
+	case errors.Is(err, scope.ErrSettingUp):
+		return conflict("Setting up", "The cluster, or a node joining it, is being set up. Upgrade it once that's over.")
+	case errors.Is(err, scope.ErrRollingBack):
+		return conflict("Rolling back", "The cluster, or one of its nodes, is being rolled back. Upgrade it once that's over.")
+	case err != nil:
+		return nil, err
+	}
+	return StartUpgrade202JSONResponse(toAPIUpgrade(r)), nil
+}
+
+// GetLatestUpgrade reads the cluster's latest upgrade, with each node's stages.
+func (s *server) GetLatestUpgrade(ctx context.Context, req GetLatestUpgradeRequestObject) (GetLatestUpgradeResponseObject, error) {
+	r, err := s.Upgrades.Latest(ctx, req.ClusterID)
+	if errors.Is(err, setup.ErrNoRun) {
+		p := problem(http.StatusNotFound, "No upgrade", "The cluster hasn't been upgraded, or no such cluster exists.")
+		return GetLatestUpgrade404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return GetLatestUpgrade200JSONResponse(toAPIUpgrade(r)), nil
+}
+
+func toAPIUpgrade(r setup.UpgradeRun) UpgradeRun {
+	run := toAPISetup(r.Run)
+	return UpgradeRun{ID: run.ID, ClusterID: run.ClusterID, Status: run.Status, Error: run.Error, CreatedAt: run.CreatedAt,
+		StartedAt: run.StartedAt, FinishedAt: run.FinishedAt, Nodes: run.Nodes,
+		FromRelease: "v" + r.From, ToRelease: "v" + r.To, Mode: UpgradeMode(r.Mode)}
 }
 
 func toAPIUpgradePlan(p setup.UpgradePlan) UpgradePlan {

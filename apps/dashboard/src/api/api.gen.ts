@@ -266,6 +266,106 @@ export const UpgradeMode = {
   UpgradeModeAllAtOnce: 'all-at-once',
 } as const;
 
+export interface StartUpgradeRequest {
+  mode: UpgradeMode;
+}
+
+/**
+ * Where a setup, or a rollback of one, is. It fails when it fails on any node.
+ */
+export type SetupRunStatus = typeof SetupRunStatus[keyof typeof SetupRunStatus];
+
+
+export const SetupRunStatus = {
+  queued: 'queued',
+  running: 'running',
+  done: 'done',
+  failed: 'failed',
+} as const;
+
+export type SetupStageStatus = typeof SetupStageStatus[keyof typeof SetupStageStatus];
+
+
+export const SetupStageStatus = {
+  pending: 'pending',
+  running: 'running',
+  done: 'done',
+  failed: 'failed',
+} as const;
+
+/**
+ * A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, what an upgrade changes backed up, or a node upgraded with kubeadm.
+ */
+export type SetupChangeKind = typeof SetupChangeKind[keyof typeof SetupChangeKind];
+
+
+export const SetupChangeKind = {
+  File: 'file',
+  Package: 'package',
+  PackageRemoved: 'package-removed',
+  PackageHeld: 'package-held',
+  Release: 'release',
+  Service: 'service',
+  Directory: 'directory',
+  RuntimeData: 'runtime-data',
+  SetupChangeKindControlPlane: 'control-plane',
+  PodNetwork: 'pod-network',
+  Join: 'join',
+  Kubeconfig: 'kubeconfig',
+  Backup: 'backup',
+  Upgrade: 'upgrade',
+} as const;
+
+export interface SetupChange {
+  /** A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, what an upgrade changes backed up, or a node upgraded with kubeadm. */
+  kind: SetupChangeKind;
+  /** What the change did, in a sentence. */
+  summary: string;
+}
+
+export interface SetupStage {
+  /** Identifies the stage. */
+  stage: string;
+  title: string;
+  status: SetupStageStatus;
+  /** Why the stage failed on the node. */
+  error?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  /** What the stage changed on the node, in order, including what it changed before it failed. */
+  changes: SetupChange[];
+}
+
+export interface SetupNode {
+  nodeId: string;
+  /** In the order the node goes through them. */
+  stages: SetupStage[];
+}
+
+export interface SetupRun {
+  id: string;
+  clusterId: string;
+  /** The node a setup sets up on its own, as it joins a cluster that's set up; missing for a setup of the whole cluster. */
+  nodeId?: string;
+  status: SetupRunStatus;
+  /** Why a failed setup failed. */
+  error?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  /** Each node's stages, control planes first. */
+  nodes: SetupNode[];
+}
+
+/**
+ * An upgrade of the cluster's Kubernetes, which takes its nodes through stages as a setup does: on the control plane backup, control-plane and kubelet, and on each worker backup, upgrade-node and kubelet.
+ */
+export type UpgradeRun = SetupRun & {
+  fromRelease: string;
+  toRelease: string;
+  mode: UpgradeMode;
+};
+
 export interface UpgradePlanNode {
   id: string;
   name: string;
@@ -458,90 +558,6 @@ export interface LogLine {
   time: string;
   level: LogLevel;
   message: string;
-}
-
-/**
- * Where a setup, or a rollback of one, is. It fails when it fails on any node.
- */
-export type SetupRunStatus = typeof SetupRunStatus[keyof typeof SetupRunStatus];
-
-
-export const SetupRunStatus = {
-  queued: 'queued',
-  running: 'running',
-  done: 'done',
-  failed: 'failed',
-} as const;
-
-export type SetupStageStatus = typeof SetupStageStatus[keyof typeof SetupStageStatus];
-
-
-export const SetupStageStatus = {
-  pending: 'pending',
-  running: 'running',
-  done: 'done',
-  failed: 'failed',
-} as const;
-
-/**
- * A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, or a worker joined to it with kubeadm join.
- */
-export type SetupChangeKind = typeof SetupChangeKind[keyof typeof SetupChangeKind];
-
-
-export const SetupChangeKind = {
-  File: 'file',
-  Package: 'package',
-  PackageRemoved: 'package-removed',
-  PackageHeld: 'package-held',
-  Release: 'release',
-  Service: 'service',
-  Directory: 'directory',
-  RuntimeData: 'runtime-data',
-  SetupChangeKindControlPlane: 'control-plane',
-  PodNetwork: 'pod-network',
-  Join: 'join',
-} as const;
-
-export interface SetupChange {
-  /** A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, or a worker joined to it with kubeadm join. */
-  kind: SetupChangeKind;
-  /** What the change did, in a sentence. */
-  summary: string;
-}
-
-export interface SetupStage {
-  /** Identifies the stage. */
-  stage: string;
-  title: string;
-  status: SetupStageStatus;
-  /** Why the stage failed on the node. */
-  error?: string;
-  startedAt?: string;
-  finishedAt?: string;
-  /** What the stage changed on the node, in order, including what it changed before it failed. */
-  changes: SetupChange[];
-}
-
-export interface SetupNode {
-  nodeId: string;
-  /** In the order the node goes through them. */
-  stages: SetupStage[];
-}
-
-export interface SetupRun {
-  id: string;
-  clusterId: string;
-  /** The node a setup sets up on its own, as it joins a cluster that's set up; missing for a setup of the whole cluster. */
-  nodeId?: string;
-  status: SetupRunStatus;
-  /** Why a failed setup failed. */
-  error?: string;
-  createdAt: string;
-  startedAt?: string;
-  finishedAt?: string;
-  /** Each node's stages, control planes first. */
-  nodes: SetupNode[];
 }
 
 export interface ChecksRollbackRequest {
@@ -5015,8 +5031,8 @@ export const getStreamSetupLogsUrl = (runId: string,) => {
 }
 
 /**
- * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
- * @summary Follow a setup's log live
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
+ * @summary Follow a setup's log live, or an upgrade's
  */
 export const streamSetupLogs = async (runId: string, options?: Parameters<typeof apiFetch>[1]): Promise<streamSetupLogsResponse> => {
 
@@ -5063,8 +5079,8 @@ export type StreamSetupLogsQueryError = ErrorType<NotFoundResponse>
 
 
 /**
- * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
- * @summary Follow a setup's log live
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
+ * @summary Follow a setup's log live, or an upgrade's
  */
 export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
  runId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>> & Pick<
@@ -5077,8 +5093,8 @@ export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetup
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
- * @summary Follow a setup's log live
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
+ * @summary Follow a setup's log live, or an upgrade's
  */
 export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>> & Pick<
@@ -5091,16 +5107,16 @@ export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetup
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
- * @summary Follow a setup's log live
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
+ * @summary Follow a setup's log live, or an upgrade's
  */
 export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
- * @summary Follow a setup's log live
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
+ * @summary Follow a setup's log live, or an upgrade's
  */
 export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
@@ -5142,32 +5158,32 @@ export type StreamSetupLogsSuspenseQueryError = ErrorType<NotFoundResponse>
 
 
 /**
- * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
- * @summary Follow a setup's log live
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
+ * @summary Follow a setup's log live, or an upgrade's
  */
 export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
  runId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
- * @summary Follow a setup's log live
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
+ * @summary Follow a setup's log live, or an upgrade's
  */
 export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
- * @summary Follow a setup's log live
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
+ * @summary Follow a setup's log live, or an upgrade's
  */
 export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
- * @summary Follow a setup's log live
+ * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
+ * @summary Follow a setup's log live, or an upgrade's
  */
 export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
@@ -5875,6 +5891,312 @@ export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getU
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getGetUpgradePlanSuspenseQueryOptions(clusterId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type startUpgradeResponse202 = {
+  data: UpgradeRun
+  status: 202
+}
+
+export type startUpgradeResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type startUpgradeResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startUpgradeResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startUpgradeResponseSuccess = (startUpgradeResponse202) & {
+  headers: Headers;
+};
+export type startUpgradeResponseError = (startUpgradeResponse400 | startUpgradeResponse404 | startUpgradeResponse409) & {
+  headers: Headers;
+};
+
+export type startUpgradeResponse = (startUpgradeResponseSuccess | startUpgradeResponseError)
+
+export const getStartUpgradeUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/upgrades`
+}
+
+/**
+ * Queues an upgrade to the plan's target, as getUpgradePlan reads it again: every node is backed up first, with a snapshot of etcd on the control plane that rolling the upgrade back restores, then the control plane is upgraded with kubeadm upgrade apply, then the workers with kubeadm upgrade node, in the mode given, each drained while its kubelet is upgraded. After an upgrade that failed, it carries on from where that stopped, to the same release. Follow it with streamSetupLogs.
+ * @summary Upgrade the cluster's Kubernetes
+ */
+export const startUpgrade = async (clusterId: string,
+    startUpgradeRequest: StartUpgradeRequest, options?: Parameters<typeof apiFetch>[1]): Promise<startUpgradeResponse> => {
+
+  return apiFetch<startUpgradeResponse>(getStartUpgradeUrl(clusterId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(startUpgradeRequest)
+  }
+);}
+
+
+
+
+
+export const getStartUpgradeMutationKey = () => ['startUpgrade'] as const;
+
+export const getStartUpgradeMutationOptions = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startUpgrade>>, TError,StartUpgradeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startUpgrade>>, TError,StartUpgradeMutationVariables, TContext> => {
+
+const mutationKey = getStartUpgradeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startUpgrade>>, StartUpgradeMutationVariables> = (props) => {
+          const {clusterId,data} = props ?? {};
+
+          return  startUpgrade(clusterId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartUpgradeMutationResult = NonNullable<Awaited<ReturnType<typeof startUpgrade>>>
+    export type StartUpgradeMutationBody = StartUpgradeRequest
+    export type StartUpgradeMutationError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>
+    export type StartUpgradeMutationVariables = {clusterId: string;data: StartUpgradeRequest}
+
+    /**
+ * Queues an upgrade to the plan's target, as getUpgradePlan reads it again: every node is backed up first, with a snapshot of etcd on the control plane that rolling the upgrade back restores, then the control plane is upgraded with kubeadm upgrade apply, then the workers with kubeadm upgrade node, in the mode given, each drained while its kubelet is upgraded. After an upgrade that failed, it carries on from where that stopped, to the same release. Follow it with streamSetupLogs.
+ * @summary Upgrade the cluster's Kubernetes
+ */
+export const useStartUpgrade = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startUpgrade>>, TError,StartUpgradeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startUpgrade>>,
+        TError,
+        StartUpgradeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartUpgradeMutationOptions(options), queryClient);
+    }
+
+export type getLatestUpgradeResponse200 = {
+  data: UpgradeRun
+  status: 200
+}
+
+export type getLatestUpgradeResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getLatestUpgradeResponseSuccess = (getLatestUpgradeResponse200) & {
+  headers: Headers;
+};
+export type getLatestUpgradeResponseError = (getLatestUpgradeResponse404) & {
+  headers: Headers;
+};
+
+export type getLatestUpgradeResponse = (getLatestUpgradeResponseSuccess | getLatestUpgradeResponseError)
+
+export const getGetLatestUpgradeUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/upgrades/latest`
+}
+
+/**
+ * The most recent upgrade, with each node's stages and what they changed.
+ * @summary Get the cluster's latest upgrade
+ */
+export const getLatestUpgrade = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getLatestUpgradeResponse> => {
+
+  return apiFetch<getLatestUpgradeResponse>(getGetLatestUpgradeUrl(clusterId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetLatestUpgradeQueryKey = (clusterId: string,) => {
+    return [
+    `/api/v1/clusters/${clusterId}/upgrades/latest`
+    ] as const;
+    }
+
+
+export const getGetLatestUpgradeQueryOptions = <TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestUpgradeQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestUpgrade>>> = ({ signal }) => getLatestUpgrade(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetLatestUpgradeQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestUpgrade>>>
+export type GetLatestUpgradeQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent upgrade, with each node's stages and what they changed.
+ * @summary Get the cluster's latest upgrade
+ */
+export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestUpgrade>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestUpgrade>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent upgrade, with each node's stages and what they changed.
+ * @summary Get the cluster's latest upgrade
+ */
+export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLatestUpgrade>>,
+          TError,
+          Awaited<ReturnType<typeof getLatestUpgrade>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent upgrade, with each node's stages and what they changed.
+ * @summary Get the cluster's latest upgrade
+ */
+export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent upgrade, with each node's stages and what they changed.
+ * @summary Get the cluster's latest upgrade
+ */
+export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestUpgradeQueryOptions(clusterId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetLatestUpgradeSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLatestUpgradeQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLatestUpgrade>>> = ({ signal }) => getLatestUpgrade(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetLatestUpgradeSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestUpgrade>>>
+export type GetLatestUpgradeSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * The most recent upgrade, with each node's stages and what they changed.
+ * @summary Get the cluster's latest upgrade
+ */
+export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent upgrade, with each node's stages and what they changed.
+ * @summary Get the cluster's latest upgrade
+ */
+export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent upgrade, with each node's stages and what they changed.
+ * @summary Get the cluster's latest upgrade
+ */
+export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The most recent upgrade, with each node's stages and what they changed.
+ * @summary Get the cluster's latest upgrade
+ */
+export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLatestUpgradeSuspenseQueryOptions(clusterId,options)
 
   const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

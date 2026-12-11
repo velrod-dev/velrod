@@ -107,9 +107,11 @@ type Connector interface {
 	Connect(ctx context.Context, n clusters.New) (clusters.New, error)
 }
 
-// UpgradeStore plans upgrades of clusters' Kubernetes.
+// UpgradeStore plans upgrades of clusters' Kubernetes, queues them and reads them.
 type UpgradeStore interface {
 	Plan(ctx context.Context, clusterID uuid.UUID) (setup.UpgradePlan, error)
+	Start(ctx context.Context, clusterID uuid.UUID, mode setup.UpgradeMode) (setup.UpgradeRun, error)
+	Latest(ctx context.Context, clusterID uuid.UUID) (setup.UpgradeRun, error)
 }
 
 // Stores are what the API reads and writes.

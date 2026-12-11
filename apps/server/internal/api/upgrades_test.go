@@ -6,20 +6,34 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
 
 type fakeUpgrades struct {
-	plan setup.UpgradePlan
-	err  error
+	plan     setup.UpgradePlan
+	err      error
+	run      setup.UpgradeRun
+	startErr error
+	mode     setup.UpgradeMode
 }
 
 func (f *fakeUpgrades) Plan(context.Context, uuid.UUID) (setup.UpgradePlan, error) {
 	return f.plan, f.err
+}
+
+func (f *fakeUpgrades) Start(_ context.Context, _ uuid.UUID, mode setup.UpgradeMode) (setup.UpgradeRun, error) {
+	f.mode = mode
+	return f.run, f.startErr
+}
+
+func (f *fakeUpgrades) Latest(context.Context, uuid.UUID) (setup.UpgradeRun, error) {
+	return f.run, f.startErr
 }
 
 func TestGetUpgradePlan(t *testing.T) {
@@ -53,5 +67,49 @@ func TestGetUpgradePlan(t *testing.T) {
 	rec = do(t, handler(Stores{Upgrades: upgrades}), http.MethodGet, "/api/v1/clusters/"+uuid.NewString()+"/upgrade-plan", "")
 	if rec.Code != http.StatusNotFound || decodeProblem(t, rec).Title != "Cluster not found" {
 		t.Errorf("unknown cluster: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStartUpgrade(t *testing.T) {
+	run := setup.UpgradeRun{Run: setup.Run{ID: uuid.New(), Status: setup.RunQueued, CreatedAt: time.Now(),
+		Nodes: []setup.NodeStages{{NodeID: uuid.New(), Stages: []setup.Stage{{ID: setup.StageBackup, Title: "Backup", Status: setup.StagePending}}}}},
+		From: "1.37.3", To: "1.37.4", Mode: setup.UpgradeAllAtOnce}
+	upgrades := &fakeUpgrades{run: run}
+	path := "/api/v1/clusters/" + uuid.NewString() + "/upgrades"
+	rec := do(t, handler(Stores{Upgrades: upgrades}), http.MethodPost, path, `{"mode":"all-at-once"}`)
+	if rec.Code != http.StatusAccepted || upgrades.mode != setup.UpgradeAllAtOnce {
+		t.Fatalf("status = %d, mode %q (body %s)", rec.Code, upgrades.mode, rec.Body.String())
+	}
+	for _, want := range []string{`"fromRelease":"v1.37.3"`, `"toRelease":"v1.37.4"`, `"mode":"all-at-once"`, `"stage":"backup"`, `"status":"queued"`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("body lacks %s: %s", want, rec.Body.String())
+		}
+	}
+	rec = do(t, handler(Stores{Upgrades: upgrades}), http.MethodGet, "/api/v1/clusters/"+uuid.NewString()+"/upgrades/latest", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"toRelease":"v1.37.4"`) {
+		t.Errorf("latest: %d %s", rec.Code, rec.Body.String())
+	}
+
+	for _, tc := range []struct {
+		name, body string
+		err        error
+		status     int
+		title      string
+	}{
+		{"an unknown mode", `{"mode":"sideways"}`, nil, http.StatusBadRequest, "Invalid upgrade"},
+		{"problems in the way", `{"mode":"one-at-a-time"}`, &setup.UpgradeBlockedError{Problems: []string{"worker-1 isn't Ready."}}, http.StatusConflict, "Can't upgrade yet"},
+		{"up to date", `{"mode":"one-at-a-time"}`, setup.ErrUpToDate, http.StatusConflict, "Up to date"},
+		{"an upgrade under way", `{"mode":"one-at-a-time"}`, scope.ErrUpgrading, http.StatusConflict, "Upgrading"},
+		{"an unknown cluster", `{"mode":"one-at-a-time"}`, setup.ErrClusterNotFound, http.StatusNotFound, "Cluster not found"},
+	} {
+		upgrades := &fakeUpgrades{startErr: tc.err}
+		rec := do(t, handler(Stores{Upgrades: upgrades}), http.MethodPost, path, tc.body)
+		if p := decodeProblem(t, rec); rec.Code != tc.status || p.Title != tc.title {
+			t.Errorf("%s: %d %+v", tc.name, rec.Code, p)
+		}
+	}
+	rec = do(t, handler(Stores{Upgrades: &fakeUpgrades{startErr: setup.ErrNoRun}}), http.MethodGet, "/api/v1/clusters/"+uuid.NewString()+"/upgrades/latest", "")
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("latest of a cluster never upgraded: %d", rec.Code)
 	}
 }

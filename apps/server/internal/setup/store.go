@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
@@ -142,10 +141,7 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 		}
 	}
 	// Every node has each of its role's stages, pending unless the failed setup got through them
-	if _, err := tx.Exec(ctx, `INSERT INTO setup_stages (run_id, node_id, stage, position)
-		SELECT $1, n.id, s.stage, s.position - 1 FROM nodes n,
-			unnest(CASE n.role WHEN 'control-plane' THEN $3::text[] ELSE $4::text[] END) WITH ORDINALITY AS s (stage, position)
-		WHERE n.cluster_id = $2 ON CONFLICT DO NOTHING`, run.ID, clusterID, stages[nodes.RoleControlPlane], stages[nodes.RoleWorker]); err != nil {
+	if err := insertStages(ctx, tx, run.ID, clusterID, stages); err != nil {
 		return Run{}, err
 	}
 	// In the same transaction, so a run is never left without the job that works it
@@ -245,6 +241,16 @@ func (s *Store) StartNode(ctx context.Context, nodeID uuid.UUID) (Run, error) {
 		return Run{}, err
 	}
 	return s.withStages(ctx, run)
+}
+
+// insertStages gives each of the cluster's nodes its role's stages in the run, pending, but for those it has already,
+// as a run that takes over a failed one does.
+func insertStages(ctx context.Context, tx pgx.Tx, runID, clusterID uuid.UUID, byRole map[nodes.Role][]string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO setup_stages (run_id, node_id, stage, position)
+		SELECT $1, n.id, s.stage, s.position - 1 FROM nodes n,
+			unnest(CASE n.role WHEN 'control-plane' THEN $3::text[] ELSE $4::text[] END) WITH ORDINALITY AS s (stage, position)
+		WHERE n.cluster_id = $2 ON CONFLICT DO NOTHING`, runID, clusterID, byRole[nodes.RoleControlPlane], byRole[nodes.RoleWorker])
+	return err
 }
 
 // takeOver moves a failed run's stages and log to run: done stages stay done, and the rest wait, keeping what they changed.
@@ -390,26 +396,6 @@ func (s *Store) finishStage(ctx context.Context, runID, nodeID uuid.UUID, stage 
 	_, err := s.pool.Exec(ctx, `UPDATE setup_stages SET status = $4, error = $5, finished_at = now(), changes = changes || $6::jsonb
 		WHERE run_id = $1 AND node_id = $2 AND stage = $3`, runID, nodeID, stage, status, errText, changes)
 	return err
-}
-
-// finish marks the run done, or failed with failure, and completes its job, in one transaction.
-func (s *Store) finish(ctx context.Context, job *river.Job[Args], failure string) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	status, errText := RunDone, (*string)(nil)
-	if failure != "" {
-		status, errText = RunFailed, &failure
-	}
-	if _, err := tx.Exec(ctx, `UPDATE setup_runs SET status = $2, error = $3, finished_at = now() WHERE id = $1`, job.Args.RunID, status, errText); err != nil {
-		return err
-	}
-	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 // fail marks the run failed, with what stopped it, and so a stage it left running, which trying again picks up.

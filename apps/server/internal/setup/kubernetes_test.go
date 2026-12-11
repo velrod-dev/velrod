@@ -214,6 +214,25 @@ func TestInstallKubernetesAtARelease(t *testing.T) {
 	}
 }
 
+func TestCheckHeldAt(t *testing.T) {
+	var log []string
+	m := newFakeNode()
+	m.installed["kubeadm"], m.installed["kubelet"] = "1.37.4-1.1", "1.37.3-1.1"
+	s := &stageChanges{node: &node{s: m, sudo: true, log: func(l runlog.Level, msg string) { log = append(log, string(l)+" "+msg) }}}
+
+	// One package, as an upgrade checks kubeadm before the kubelet
+	if err := s.checkHeldAt(t.Context(), "1.37.4", "kubeadm"); err != nil || !slices.Contains(log, "info kubeadm is at v1.37.4, held there.") {
+		t.Errorf("err = %v, log %q", err, log)
+	}
+	if err := s.checkHeldAt(t.Context(), "1.37.4", "kubelet"); err == nil || err.Error() != "kubelet should be at Kubernetes 1.37.4, but reports v1.37.3" {
+		t.Errorf("err = %v", err)
+	}
+	if err := s.checkHeldAt(t.Context(), "1.37.4", "kubeadm", "kubelet"); err == nil ||
+		err.Error() != "kubeadm and kubelet should all be at Kubernetes 1.37.4, but report v1.37.4 and v1.37.3" {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestMinorOf(t *testing.T) {
 	for release, want := range map[string]string{"1.37.3": "1.37", "1.36.0": "1.36", "1.37": "1.37", "": ""} {
 		if got := minorOf(release); got != want {

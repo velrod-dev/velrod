@@ -67,7 +67,8 @@ function ClusterPage() {
   const { data: cluster } = useSuspenseQuery({ ...getGetClusterSuspenseQueryOptions(clusterId), select: successData })
   const { data: run } = useSuspenseQuery(latestPrecheckQuery(clusterId))
   const { data: setup } = useSuspenseQuery(latestSetupQuery(clusterId))
-  const { data: rollback } = useSuspenseQuery(latestRollbackQuery(clusterId))
+  const { data: latestRollback } = useSuspenseQuery(latestRollbackQuery(clusterId))
+  const rollback = isStepRollback(latestRollback) ? latestRollback : null
   const [started, setStarted] = useState<Started>()
   // Which step a rollback just removed, to say so: the checks' takes their row with it
   const [rolledBack, setRolledBack] = useState<Rollback['step']>()
@@ -203,6 +204,10 @@ function NotChecked({ cluster, onStarted }: { cluster: Cluster; onStarted: () =>
 
 type Step = 'checks' | 'setup'
 
+// A rollback of the checks or of setup, which this page shows; an upgrade's isn't either
+type StepRollback = Rollback & { step: Step }
+const isStepRollback = (r: Rollback | null): r is StepRollback => r !== null && r.step !== 'upgrade'
+
 // What a rollback's end changes: what's left of its step, or, on the way to deleting the cluster, the cluster itself
 function useRollbackEnd(cluster: Cluster, onRolledBack: (step: Rollback['step']) => void) {
   const queryClient = useQueryClient()
@@ -237,7 +242,7 @@ function ConnectedCluster({
   onRolledBack,
 }: {
   cluster: Cluster
-  rollback: Rollback | null
+  rollback: StepRollback | null
   onRolledBack: (step: Rollback['step']) => void
 }) {
   const search = Route.useSearch()
@@ -320,7 +325,7 @@ function Runs({
   cluster: Cluster
   run: PrecheckRun
   setup: SetupRun | null
-  rollback: Rollback | null
+  rollback: StepRollback | null
   started: Started | undefined
   onStarted: (started: Started) => void
   onRolledBack: (step: Rollback['step']) => void

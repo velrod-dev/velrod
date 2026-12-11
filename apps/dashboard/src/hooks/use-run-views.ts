@@ -23,7 +23,7 @@ const active = (status: RunStatus | undefined) => status === 'queued' || status 
  * page shows: the latest run's, until the person picks another, which a reload keeps for the runs there were then. A
  * rollback shows while it waits, runs or has failed, until its step runs again; one that's done removed its step.
  */
-export function useRunViews({
+export function useRunViews<R extends Rollback>({
   checks,
   setup,
   rollback: latestRollback,
@@ -32,10 +32,10 @@ export function useRunViews({
 }: {
   checks: PrecheckRun | null
   setup: SetupRun | null
-  rollback: Rollback | null
+  rollback: R | null
   search: LogSearch
   // What each run's end changes, for the page to ask again
-  onEnd: { checks: () => void; setup: () => void; rollback: (end: 'done' | 'failed', rollback: Rollback) => void }
+  onEnd: { checks: () => void; setup: () => void; rollback: (end: 'done' | 'failed', rollback: R) => void }
 }) {
   const since = latestRollback?.step === 'setup' ? setup?.createdAt : checks?.createdAt
   const rollback =

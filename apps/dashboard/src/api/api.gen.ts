@@ -587,7 +587,7 @@ export interface AppliedFixList {
 }
 
 /**
- * The step it rolls back.
+ * The step it rolls back: the checks, setup, or the cluster's latest upgrade, which it restores from the backup taken right before it.
  */
 export type RollbackStep = typeof RollbackStep[keyof typeof RollbackStep];
 
@@ -595,6 +595,7 @@ export type RollbackStep = typeof RollbackStep[keyof typeof RollbackStep];
 export const RollbackStep = {
   RollbackStepChecks: 'checks',
   RollbackStepSetup: 'setup',
+  RollbackStepUpgrade: 'upgrade',
 } as const;
 
 export interface Rollback {
@@ -602,7 +603,7 @@ export interface Rollback {
   clusterId: string;
   /** The node whose own step it rolls back, as for a worker joining a cluster that's set up; missing for a rollback of the whole cluster. */
   nodeId?: string;
-  /** The step it rolls back. */
+  /** The step it rolls back: the checks, setup, or the cluster's latest upgrade, which it restores from the backup taken right before it. */
   step: RollbackStep;
   /** For a rollback of the checks, whether it undoes the fixes they ran too. */
   undoFixes?: boolean;
@@ -6007,6 +6008,106 @@ export const useStartUpgrade = <TError = ErrorType<BadRequestResponse | NotFound
         TContext
       > => {
       return useMutation(getStartUpgradeMutationOptions(options), queryClient);
+    }
+
+export type startUpgradeRollbackResponse202 = {
+  data: Rollback
+  status: 202
+}
+
+export type startUpgradeRollbackResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startUpgradeRollbackResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startUpgradeRollbackResponseSuccess = (startUpgradeRollbackResponse202) & {
+  headers: Headers;
+};
+export type startUpgradeRollbackResponseError = (startUpgradeRollbackResponse404 | startUpgradeRollbackResponse409) & {
+  headers: Headers;
+};
+
+export type startUpgradeRollbackResponse = (startUpgradeRollbackResponseSuccess | startUpgradeRollbackResponseError)
+
+export const getStartUpgradeRollbackUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/upgrades/rollback`
+}
+
+/**
+ * Queues a rollback of the cluster's latest upgrade, done or failed, which restores every node from the backup taken right before it: with the API server stopped, etcd from its snapshot, then each node's /etc/kubernetes, kubelet config, apt sources and packages, and every kubelet restarted. Whatever changed in the cluster after the backup is lost. Once every node is Ready at the release from before, the upgrade is removed, as if it never ran; follow it with streamRollbackLogs. Only the latest upgrade can be rolled back, and not once a node has joined since.
+ * @summary Roll the cluster's latest upgrade back
+ */
+export const startUpgradeRollback = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startUpgradeRollbackResponse> => {
+
+  return apiFetch<startUpgradeRollbackResponse>(getStartUpgradeRollbackUrl(clusterId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getStartUpgradeRollbackMutationKey = () => ['startUpgradeRollback'] as const;
+
+export const getStartUpgradeRollbackMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startUpgradeRollback>>, TError,StartUpgradeRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startUpgradeRollback>>, TError,StartUpgradeRollbackMutationVariables, TContext> => {
+
+const mutationKey = getStartUpgradeRollbackMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startUpgradeRollback>>, StartUpgradeRollbackMutationVariables> = (props) => {
+          const {clusterId} = props ?? {};
+
+          return  startUpgradeRollback(clusterId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartUpgradeRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startUpgradeRollback>>>
+
+    export type StartUpgradeRollbackMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartUpgradeRollbackMutationVariables = {clusterId: string}
+
+    /**
+ * Queues a rollback of the cluster's latest upgrade, done or failed, which restores every node from the backup taken right before it: with the API server stopped, etcd from its snapshot, then each node's /etc/kubernetes, kubelet config, apt sources and packages, and every kubelet restarted. Whatever changed in the cluster after the backup is lost. Once every node is Ready at the release from before, the upgrade is removed, as if it never ran; follow it with streamRollbackLogs. Only the latest upgrade can be rolled back, and not once a node has joined since.
+ * @summary Roll the cluster's latest upgrade back
+ */
+export const useStartUpgradeRollback = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startUpgradeRollback>>, TError,StartUpgradeRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startUpgradeRollback>>,
+        TError,
+        StartUpgradeRollbackMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartUpgradeRollbackMutationOptions(options), queryClient);
     }
 
 export type getLatestUpgradeResponse200 = {

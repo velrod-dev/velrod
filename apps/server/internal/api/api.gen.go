@@ -209,8 +209,9 @@ func (e PrecheckStatus) Valid() bool {
 
 // Defines values for RollbackStep.
 const (
-	RollbackStepChecks RollbackStep = "checks"
-	RollbackStepSetup  RollbackStep = "setup"
+	RollbackStepChecks  RollbackStep = "checks"
+	RollbackStepSetup   RollbackStep = "setup"
+	RollbackStepUpgrade RollbackStep = "upgrade"
 )
 
 // Valid indicates whether the value is a known member of the RollbackStep enum.
@@ -219,6 +220,8 @@ func (e RollbackStep) Valid() bool {
 	case RollbackStepChecks:
 		return true
 	case RollbackStepSetup:
+		return true
+	case RollbackStepUpgrade:
 		return true
 	default:
 		return false
@@ -827,7 +830,7 @@ type Rollback struct {
 	// Status Where a setup, or a rollback of one, is. It fails when it fails on any node.
 	Status SetupRunStatus `json:"status"`
 
-	// Step The step it rolls back.
+	// Step The step it rolls back: the checks, setup, or the cluster's latest upgrade, which it restores from the backup taken right before it.
 	Step RollbackStep `json:"step"`
 
 	// ThenDelete Whether the cluster goes once it's done: a rollback of the setup rolls the checks back next, and one of the checks deletes the cluster.
@@ -837,7 +840,7 @@ type Rollback struct {
 	UndoFixes *bool `json:"undoFixes,omitempty"`
 }
 
-// RollbackStep The step it rolls back.
+// RollbackStep The step it rolls back: the checks, setup, or the cluster's latest upgrade, which it restores from the backup taken right before it.
 type RollbackStep string
 
 // SSHKey defines model for SSHKey.
@@ -1144,6 +1147,9 @@ type ServerInterface interface {
 	// GetLatestUpgrade Get the cluster's latest upgrade
 	// (GET /api/v1/clusters/{clusterId}/upgrades/latest)
 	GetLatestUpgrade(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// StartUpgradeRollback Roll the cluster's latest upgrade back
+	// (POST /api/v1/clusters/{clusterId}/upgrades/rollback)
+	StartUpgradeRollback(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request)
@@ -1613,6 +1619,32 @@ func (siw *ServerInterfaceWrapper) GetLatestUpgrade(w http.ResponseWriter, r *ht
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetLatestUpgrade(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartUpgradeRollback operation middleware
+func (siw *ServerInterfaceWrapper) StartUpgradeRollback(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "clusterId" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "clusterId", r.PathValue("clusterId"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "clusterId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartUpgradeRollback(w, r, clusterID)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2298,6 +2330,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/rollbacks/{runId}/logs", wrapper.StreamRollbackLogs)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/upgrade-plan", wrapper.GetUpgradePlan)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/upgrades", wrapper.StartUpgrade)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/upgrades/rollback", wrapper.StartUpgradeRollback)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/upgrades/latest", wrapper.GetLatestUpgrade)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/ssh-key", wrapper.GetSSHKey)
 
@@ -3142,6 +3175,60 @@ func (response GetLatestUpgrade404ApplicationProblemPlusJSONResponse) VisitGetLa
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartUpgradeRollbackRequestObject struct {
+	ClusterID ClusterID `json:"clusterId"`
+}
+
+type StartUpgradeRollbackResponseObject interface {
+	VisitStartUpgradeRollbackResponse(w http.ResponseWriter) error
+}
+
+type StartUpgradeRollback202JSONResponse Rollback
+
+func (response StartUpgradeRollback202JSONResponse) VisitStartUpgradeRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartUpgradeRollback404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response StartUpgradeRollback404ApplicationProblemPlusJSONResponse) VisitStartUpgradeRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartUpgradeRollback409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response StartUpgradeRollback409ApplicationProblemPlusJSONResponse) VisitStartUpgradeRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -4103,6 +4190,9 @@ type StrictServerInterface interface {
 	// GetLatestUpgrade Get the cluster's latest upgrade
 	// (GET /api/v1/clusters/{clusterId}/upgrades/latest)
 	GetLatestUpgrade(ctx context.Context, request GetLatestUpgradeRequestObject) (GetLatestUpgradeResponseObject, error)
+	// StartUpgradeRollback Roll the cluster's latest upgrade back
+	// (POST /api/v1/clusters/{clusterId}/upgrades/rollback)
+	StartUpgradeRollback(ctx context.Context, request StartUpgradeRollbackRequestObject) (StartUpgradeRollbackResponseObject, error)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
@@ -4667,6 +4757,32 @@ func (sh *strictHandler) GetLatestUpgrade(w http.ResponseWriter, r *http.Request
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetLatestUpgradeResponseObject); ok {
 		if err := validResponse.VisitGetLatestUpgradeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartUpgradeRollback operation middleware
+func (sh *strictHandler) StartUpgradeRollback(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request StartUpgradeRollbackRequestObject
+
+	request.ClusterID = clusterID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.StartUpgradeRollback(ctx, request.(StartUpgradeRollbackRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartUpgradeRollback")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StartUpgradeRollbackResponseObject); ok {
+		if err := validResponse.VisitStartUpgradeRollbackResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -915,6 +915,33 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /api/v1/clusters/{clusterId}/upgrades/rollback:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    post:
+      operationId: startUpgradeRollback
+      tags: [upgrades]
+      summary: Roll the cluster's latest upgrade back
+      description: >-
+        Queues a rollback of the cluster's latest upgrade, done or failed, which restores every
+        node from the backup taken right before it: with the API server stopped, etcd from its
+        snapshot, then each node's /etc/kubernetes, kubelet config, apt sources and packages, and
+        every kubelet restarted. Whatever changed in the cluster after the backup is lost. Once
+        every node is Ready at the release from before, the upgrade is removed, as if it never
+        ran; follow it with streamRollbackLogs. Only the latest upgrade can be rolled back, and
+        not once a node has joined since.
+      responses:
+        '202':
+          description: The rollback is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rollback'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /api/v1/clusters/{clusterId}/upgrades/latest:
     parameters:
       - $ref: '#/components/parameters/ClusterID'
@@ -1776,9 +1803,11 @@ components:
             up; missing for a rollback of the whole cluster.
         step:
           type: string
-          description: The step it rolls back.
-          enum: [checks, setup]
-          x-enum-varnames: [RollbackStepChecks, RollbackStepSetup]
+          description: >-
+            The step it rolls back: the checks, setup, or the cluster's latest upgrade, which it
+            restores from the backup taken right before it.
+          enum: [checks, setup, upgrade]
+          x-enum-varnames: [RollbackStepChecks, RollbackStepSetup, RollbackStepUpgrade]
         undoFixes:
           type: boolean
           description: For a rollback of the checks, whether it undoes the fixes they ran too.

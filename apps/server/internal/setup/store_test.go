@@ -187,6 +187,17 @@ func TestStartNeedsACleanCheck(t *testing.T) {
 	if latest, err := store.Latest(ctx, c.ID); err != nil || latest.ID != run.ID {
 		t.Errorf("Latest = %+v, %v", latest, err)
 	}
+	// An upgrade since is a setup run of its own kind, not the cluster's setup
+	if _, err := pool.Exec(ctx, `UPDATE setup_runs SET status = 'done' WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode)
+		VALUES ($1, 'upgrade', '1.37.3', '1.37.4', 'one-at-a-time')`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if latest, err := store.Latest(ctx, c.ID); err != nil || latest.ID != run.ID {
+		t.Errorf("Latest after an upgrade = %+v, %v", latest, err)
+	}
 	if _, err := store.Latest(ctx, uuid.New()); !errors.Is(err, ErrNoRun) {
 		t.Errorf("Latest of another cluster: err = %v, want ErrNoRun", err)
 	}

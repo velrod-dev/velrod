@@ -10,6 +10,8 @@ const labels: Record<NodeStatus, string> = {
   'setting-up': 'Setting up',
   'set-up': 'Set up',
   'setup-failed': 'Setup failed',
+  upgrading: 'Upgrading',
+  'upgrade-failed': 'Upgrade failed',
   'rolling-back': 'Rolling back',
   'rollback-failed': 'Rollback failed',
 }
@@ -27,6 +29,8 @@ const icons: Record<NodeStatus, ReactNode> = {
   'setting-up': busy,
   'set-up': <CircleCheckIcon aria-hidden="true" className={`${iconClass} text-success`} />,
   'setup-failed': failed,
+  upgrading: busy,
+  'upgrade-failed': failed,
   'rolling-back': busy,
   'rollback-failed': failed,
 }

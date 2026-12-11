@@ -361,6 +361,14 @@ func TestCreateNodeErrors(t *testing.T) {
 			wantFields: []string{"clusterId"},
 		},
 		{
+			// Answered as every operation answers it, whichever asked
+			name:       "cluster upgrading",
+			body:       `{"clusterId":"` + uuid.NewString() + `","name":"worker-2","address":"10.0.0.2","sshUser":"root"}`,
+			storeErr:   scope.ErrUpgrading,
+			wantStatus: http.StatusConflict,
+			wantTitle:  "Upgrading",
+		},
+		{
 			name:       "malformed JSON",
 			body:       `{"name":`,
 			wantStatus: http.StatusBadRequest,

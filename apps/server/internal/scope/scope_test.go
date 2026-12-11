@@ -104,6 +104,13 @@ func TestLockSeesTheRunsInTheWay(t *testing.T) {
 	if busy := ofCluster(t); busy != (scope.Busy{SettingUp: true, RollingBack: true}) {
 		t.Errorf("the cluster while it's set up and w1 rolled back: %+v", busy)
 	}
+	// An upgrade is a setup run of its own kind, which says so
+	exec(t, `UPDATE setup_runs SET status = 'done'`)
+	exec(t, `UPDATE rollbacks SET status = 'done'`)
+	exec(t, `INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode) VALUES ($1, 'upgrade', '1.37.3', '1.37.4', 'one-at-a-time')`, c.ID)
+	if busy := ofNode(t, w1); busy != (scope.Busy{Upgrading: true}) || !errors.Is(busy.Err(), scope.ErrUpgrading) {
+		t.Errorf("w1 while the cluster is upgraded: %+v", busy)
+	}
 
 	// Unknown, or gone, as when a node is deleted with its cluster while the lock waits
 	if _, err := lock(t, pool, func(tx pgx.Tx) (scope.Busy, error) {

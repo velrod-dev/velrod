@@ -881,11 +881,12 @@ components:
     NodeStatus:
       type: string
       description: >-
-        Where a node is, from the latest of the checks, setup and rollbacks that cover it: not
-        checked yet, being checked, checked with a failure to fix (or the checks couldn't run),
-        checked without one, being set up, set up, failed in setup, being rolled back, or left
-        part way by a rollback that failed.
-      enum: [not-checked, checking, checks-failed, checked, setting-up, set-up, setup-failed, rolling-back, rollback-failed]
+        Where a node is, from the latest of the checks, setup, upgrade and rollbacks that cover
+        it: not checked yet, being checked, checked with a failure to fix (or the checks couldn't
+        run), checked without one, being set up, set up, failed in setup, being upgraded with its
+        cluster, failed in that upgrade, being rolled back, or left part way by a rollback that
+        failed.
+      enum: [not-checked, checking, checks-failed, checked, setting-up, set-up, setup-failed, upgrading, upgrade-failed, rolling-back, rollback-failed]
       x-enum-varnames:
         - NodeStatusNotChecked
         - NodeStatusChecking
@@ -894,6 +895,8 @@ components:
         - NodeStatusSettingUp
         - NodeStatusSetUp
         - NodeStatusSetupFailed
+        - NodeStatusUpgrading
+        - NodeStatusUpgradeFailed
         - NodeStatusRollingBack
         - NodeStatusRollbackFailed
 

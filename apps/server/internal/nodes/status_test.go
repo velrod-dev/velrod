@@ -34,6 +34,14 @@ func TestProgressStatus(t *testing.T) {
 		{"connected, after its cluster's rollback failed", progress{connected: true, rollback: "failed", rollbackStep: "setup"}, StatusSetUp},
 		{"connected, while it's taken out of the cluster", progress{connected: true, rollback: "queued", rollbackStep: "setup", ownRollback: true}, StatusRollingBack},
 		{"connected, once taking it out failed", progress{connected: true, rollback: "failed", rollbackStep: "setup", ownRollback: true}, StatusRollbackFailed},
+		{"upgrade waiting", progress{upgrade: true, setup: "queued", stages: 3}, StatusUpgrading},
+		{"upgraded while others go on", progress{upgrade: true, setup: "running", stages: 3, stagesDone: 3}, StatusSetUp},
+		{"an upgrade stage failed", progress{upgrade: true, setup: "running", stages: 3, stagesDone: 1, stagesFailed: 1}, StatusUpgradeFailed},
+		{"upgrade stopped before the node", progress{upgrade: true, setup: "failed", stages: 3}, StatusUpgradeFailed},
+		{"setup rolling back after an upgrade", progress{upgrade: true, rollback: "running", rollbackStep: "setup", setup: "done", stages: 3, stagesDone: 3}, StatusRollingBack},
+		{"connected, while its cluster is upgraded", progress{connected: true, upgrade: true, setup: "running", stages: 3, stagesDone: 1}, StatusUpgrading},
+		{"connected, once its cluster's upgrade failed on it", progress{connected: true, upgrade: true, setup: "failed", stages: 3, stagesFailed: 1}, StatusUpgradeFailed},
+		{"connected, upgraded", progress{connected: true, upgrade: true, setup: "done", stages: 3, stagesDone: 3}, StatusSetUp},
 	} {
 		if got := tc.p.status(); got != tc.want {
 			t.Errorf("%s: status = %s, want %s", tc.name, got, tc.want)

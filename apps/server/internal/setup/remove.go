@@ -240,19 +240,46 @@ func (w *RollbackWorker) serverIdentity(ctx context.Context, n nodes.Node, signe
 	return id, nil
 }
 
-// kubeNode is the part of a Node that says which server runs it.
+// kubeNode is what Velrod reads of a Node: which server runs it, at which release, and whether it's ready for Pods.
 type kubeNode struct {
 	Metadata struct {
 		Name string `json:"name"`
 	} `json:"metadata"`
+	Spec struct {
+		Unschedulable bool        `json:"unschedulable"`
+		Taints        []nodeTaint `json:"taints"`
+	} `json:"spec"`
 	Status struct {
-		NodeInfo struct {
-			MachineID  string `json:"machineID"`
-			SystemUUID string `json:"systemUUID"`
+		Conditions []nodeCondition `json:"conditions"`
+		NodeInfo   struct {
+			MachineID      string `json:"machineID"`
+			SystemUUID     string `json:"systemUUID"`
+			KubeletVersion string `json:"kubeletVersion"`
 		} `json:"nodeInfo"`
 	} `json:"status"`
 }
 
+type nodeTaint struct {
+	Effect string `json:"effect"`
+}
+
+type nodeCondition struct {
+	Type   string `json:"type"`
+	Status string `json:"status"`
+}
+
 func (k kubeNode) identity() nodes.Identity {
 	return nodes.Identity{MachineID: k.Status.NodeInfo.MachineID, SystemUUID: k.Status.NodeInfo.SystemUUID}
+}
+
+func (k kubeNode) ready() bool {
+	return slices.Contains(k.Status.Conditions, nodeCondition{Type: "Ready", Status: "True"})
+}
+
+// takesWorkloads is whether the scheduler puts Pods on the Node that don't tolerate a taint: it isn't cordoned, and
+// no taint keeps them off it, as kubeadm's keeps them off a control plane.
+func (k kubeNode) takesWorkloads() bool {
+	return !k.Spec.Unschedulable && !slices.ContainsFunc(k.Spec.Taints, func(t nodeTaint) bool {
+		return t.Effect == "NoSchedule" || t.Effect == "NoExecute"
+	})
 }

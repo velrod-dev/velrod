@@ -35,6 +35,12 @@ func TestSentence(t *testing.T) {
 	}
 }
 
+func TestAgree(t *testing.T) {
+	if Agree(1, "is", "are") != "is" || Agree(2, "is", "are") != "are" || Agree(0, "is", "are") != "are" {
+		t.Error("Agree picks the wrong word")
+	}
+}
+
 func TestPlural(t *testing.T) {
 	if got := Plural(1, "node", "nodes"); got != "1 node" {
 		t.Errorf("one: %q", got)

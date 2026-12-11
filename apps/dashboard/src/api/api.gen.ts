@@ -255,6 +255,47 @@ export interface ConnectCluster {
   nodes: NodeLogin[];
 }
 
+/**
+ * How an upgrade takes the workers once the control plane is upgraded: draining one at a time, so its workloads move to the other nodes, or all at once, which stops the workloads until the upgrade is done.
+ */
+export type UpgradeMode = typeof UpgradeMode[keyof typeof UpgradeMode];
+
+
+export const UpgradeMode = {
+  UpgradeModeOneAtATime: 'one-at-a-time',
+  UpgradeModeAllAtOnce: 'all-at-once',
+} as const;
+
+export interface UpgradePlanNode {
+  id: string;
+  name: string;
+  role: NodeRole;
+  /** The release its kubelet runs, left out until Velrod reads it. */
+  kubelet?: string;
+}
+
+export interface UpgradeWarning {
+  mode?: UpgradeMode;
+  /** A sentence, about the mode given, or both when there's none. */
+  message: string;
+}
+
+/**
+ * What upgrading a cluster's Kubernetes would do, and what stands in its way.
+ */
+export interface UpgradePlan {
+  /** The release the API server runs, left out when Velrod couldn't read it. */
+  release?: string;
+  /** The release an upgrade goes to, left out when the cluster is up to date, or when Velrod couldn't tell, which a problem then says. */
+  target?: string;
+  /** The cluster's nodes, the control plane first. */
+  nodes: UpgradePlanNode[];
+  /** What keeps the upgrade from starting, each a sentence. It can start once there are none. */
+  problems: string[];
+  /** What the upgrade does to the workloads, in both modes or in one. */
+  warnings: UpgradeWarning[];
+}
+
 export interface DiscoveredNode {
   name: string;
   role: NodeRole;
@@ -5634,6 +5675,206 @@ export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof 
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getStreamRollbackLogsSuspenseQueryOptions(runId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type getUpgradePlanResponse200 = {
+  data: UpgradePlan
+  status: 200
+}
+
+export type getUpgradePlanResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getUpgradePlanResponseSuccess = (getUpgradePlanResponse200) & {
+  headers: Headers;
+};
+export type getUpgradePlanResponseError = (getUpgradePlanResponse404) & {
+  headers: Headers;
+};
+
+export type getUpgradePlanResponse = (getUpgradePlanResponseSuccess | getUpgradePlanResponseError)
+
+export const getGetUpgradePlanUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/upgrade-plan`
+}
+
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
+ * @summary Plan an upgrade of the cluster's Kubernetes
+ */
+export const getUpgradePlan = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getUpgradePlanResponse> => {
+
+  return apiFetch<getUpgradePlanResponse>(getGetUpgradePlanUrl(clusterId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetUpgradePlanQueryKey = (clusterId: string,) => {
+    return [
+    `/api/v1/clusters/${clusterId}/upgrade-plan`
+    ] as const;
+    }
+
+
+export const getGetUpgradePlanQueryOptions = <TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetUpgradePlanQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getUpgradePlan>>> = ({ signal }) => getUpgradePlan(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetUpgradePlanQueryResult = NonNullable<Awaited<ReturnType<typeof getUpgradePlan>>>
+export type GetUpgradePlanQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
+ * @summary Plan an upgrade of the cluster's Kubernetes
+ */
+export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getUpgradePlan>>,
+          TError,
+          Awaited<ReturnType<typeof getUpgradePlan>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
+ * @summary Plan an upgrade of the cluster's Kubernetes
+ */
+export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getUpgradePlan>>,
+          TError,
+          Awaited<ReturnType<typeof getUpgradePlan>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
+ * @summary Plan an upgrade of the cluster's Kubernetes
+ */
+export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
+ * @summary Plan an upgrade of the cluster's Kubernetes
+ */
+export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetUpgradePlanQueryOptions(clusterId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetUpgradePlanSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetUpgradePlanQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getUpgradePlan>>> = ({ signal }) => getUpgradePlan(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetUpgradePlanSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getUpgradePlan>>>
+export type GetUpgradePlanSuspenseQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
+ * @summary Plan an upgrade of the cluster's Kubernetes
+ */
+export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
+ * @summary Plan an upgrade of the cluster's Kubernetes
+ */
+export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
+ * @summary Plan an upgrade of the cluster's Kubernetes
+ */
+export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
+ * @summary Plan an upgrade of the cluster's Kubernetes
+ */
+export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetUpgradePlanSuspenseQueryOptions(clusterId,options)
 
   const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

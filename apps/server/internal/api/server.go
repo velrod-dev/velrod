@@ -107,6 +107,11 @@ type Connector interface {
 	Connect(ctx context.Context, n clusters.New) (clusters.New, error)
 }
 
+// UpgradeStore plans upgrades of clusters' Kubernetes.
+type UpgradeStore interface {
+	Plan(ctx context.Context, clusterID uuid.UUID) (setup.UpgradePlan, error)
+}
+
 // Stores are what the API reads and writes.
 type Stores struct {
 	DB        Pinger
@@ -118,6 +123,7 @@ type Stores struct {
 	Rollbacks RollbackStore
 	Deletions DeletionStore
 	Connector Connector
+	Upgrades  UpgradeStore
 }
 
 // server implements the operations of the OpenAPI contract.

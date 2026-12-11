@@ -33,8 +33,13 @@ type UpgradeRun struct {
 	Mode     UpgradeMode
 }
 
-// ErrUpToDate means the cluster runs the release an upgrade would go to already.
-var ErrUpToDate = errors.New("the cluster is up to date")
+var (
+	// ErrUpToDate means the cluster runs the release an upgrade would go to already.
+	ErrUpToDate = errors.New("the cluster is up to date")
+	// ErrRollbackUnfinished means rolling the latest upgrade back failed part way, leaving nodes at either release,
+	// which another rollback carries on from.
+	ErrRollbackUnfinished = errors.New("rolling the upgrade back failed part way")
+)
 
 // UpgradeBlockedError says what keeps an upgrade from starting, as its plan does.
 type UpgradeBlockedError struct {
@@ -59,8 +64,14 @@ func (UpgradeArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAt
 // Start queues an upgrade of the cluster's Kubernetes, its workers going in mode. After an upgrade that failed, it
 // carries on from where that stopped, to the same release. Otherwise it reads the cluster's plan first and upgrades to
 // its target, returning an *UpgradeBlockedError with the plan's problems, or ErrUpToDate. It returns
-// ErrClusterNotFound for an unknown cluster, and scope's busy errors while anything of the cluster's waits or runs.
+// ErrRollbackUnfinished after a rollback of the upgrade failed part way, ErrClusterNotFound for an unknown cluster,
+// and scope's busy errors while anything of the cluster's waits or runs.
 func (u *Upgrades) Start(ctx context.Context, clusterID uuid.UUID, mode UpgradeMode) (UpgradeRun, error) {
+	if unfinished, err := u.store.rollbackFailed(ctx, u.store.pool, clusterID); err != nil {
+		return UpgradeRun{}, err
+	} else if unfinished {
+		return UpgradeRun{}, ErrRollbackUnfinished
+	}
 	failed, err := u.store.failedUpgrade(ctx, u.store.pool, clusterID)
 	if err != nil {
 		return UpgradeRun{}, err
@@ -91,6 +102,11 @@ func (u *Upgrades) Start(ctx context.Context, clusterID uuid.UUID, mode UpgradeM
 	}
 	if err := busy.Err(); err != nil {
 		return UpgradeRun{}, err
+	}
+	if unfinished, err := u.store.rollbackFailed(ctx, tx, clusterID); err != nil {
+		return UpgradeRun{}, err
+	} else if unfinished {
+		return UpgradeRun{}, ErrRollbackUnfinished
 	}
 	// What was read before the lock still holds: no upgrade started, or failed, since
 	if latest, err := u.store.failedUpgrade(ctx, tx, clusterID); err != nil {
@@ -168,6 +184,15 @@ func (s *Store) failedUpgrade(ctx context.Context, q querier, clusterID uuid.UUI
 		return UpgradeRun{}, nil
 	}
 	return r, err
+}
+
+// rollbackFailed is whether the latest rollback of the cluster's latest upgrade failed part way.
+func (s *Store) rollbackFailed(ctx context.Context, q querier, clusterID uuid.UUID) (bool, error) {
+	var failed bool
+	err := q.QueryRow(ctx, `SELECT coalesce((SELECT b.status = 'failed' FROM rollbacks b WHERE b.cluster_id = $1 AND b.step = 'upgrade'
+		AND b.created_at > (SELECT max(created_at) FROM setup_runs WHERE cluster_id = $1 AND kind = 'upgrade')
+		ORDER BY b.created_at DESC, b.id DESC LIMIT 1), false)`, clusterID).Scan(&failed)
+	return failed, err
 }
 
 // beginUpgrade marks the upgrade as running and returns it, without its stages, or errRunGone.

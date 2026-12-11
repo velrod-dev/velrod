@@ -20,6 +20,8 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // upgradeLab is a cluster of a control plane and two workers, set up at 1.36, with an UpgradeWorker whose stages a
@@ -269,4 +271,85 @@ func nameOf(c clusters.Cluster, id uuid.UUID) string {
 		}
 	}
 	return ""
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStartUpgradeRollback(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := createCluster(t, pool, "prod", 2)
+	setUpCluster(t, pool, c)
+	u := &Upgrades{store: NewStore(pool, inserter), clusters: clusters.NewStore(pool)}
+	if _, err := u.StartRollback(ctx, c.ID); !errors.Is(err, ErrNoRun) {
+		t.Fatalf("never upgraded: err = %v", err)
+	}
+	upgraded := func(from, to string) uuid.UUID {
+		t.Helper()
+		time.Sleep(2 * time.Millisecond)
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var id uuid.UUID
+		if err := tx.QueryRow(ctx, `INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode, status)
+			VALUES ($1, 'upgrade', $2, $3, 'one-at-a-time', 'done') RETURNING id`, c.ID, from, to).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if err := insertStages(ctx, tx, id, c.ID, upgradeStages); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE setup_stages SET status = 'done' WHERE run_id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first := upgraded("1.37.3", "1.37.4")
+
+	// A worker joined since, which the backup doesn't know
+	late := joiningNode(t, pool, c, "worker-9")
+	if _, err := u.StartRollback(ctx, c.ID); err == nil || err.Error() != "worker-9 joined the cluster after the upgrade" {
+		t.Fatalf("with a node joined since: err = %v", err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM nodes WHERE id = $1`, late.ID); err != nil {
+		t.Fatal(err)
+	}
+	r, err := u.StartRollback(ctx, c.ID)
+	if err != nil || r.Step != rollback.StepUpgrade || r.NodeID != nil {
+		t.Fatalf("rollback = %+v, %v", r, err)
+	}
+	if _, err := u.StartRollback(ctx, c.ID); !errors.Is(err, scope.ErrRollingBack) {
+		t.Errorf("a second one: err = %v", err)
+	}
+
+	// It failed part way: the upgrade can't carry on, since nodes may be at either release, and the plan says so
+	if _, err := pool.Exec(ctx, `UPDATE rollbacks SET status = 'failed' WHERE id = $1`, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.Start(ctx, c.ID, UpgradeOneAtATime); !errors.Is(err, ErrRollbackUnfinished) {
+		t.Errorf("an upgrade after the rollback failed: err = %v", err)
+	}
+	if p, err := u.Plan(ctx, c.ID); err != nil || len(p.Problems) != 1 || !strings.HasPrefix(p.Problems[0], "Rolling the upgrade back failed part way.") {
+		t.Errorf("plan = %+v, %v", p, err)
+	}
+
+	// A later upgrade, rolled back, took the first's backup with it
+	second := upgraded("1.37.4", "1.37.5")
+	time.Sleep(2 * time.Millisecond)
+	if _, err := pool.Exec(ctx, `INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'upgrade', 'done')`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM setup_runs WHERE id = $1`, second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.StartRollback(ctx, c.ID); !errors.Is(err, ErrBackupGone) {
+		t.Errorf("after a later upgrade was rolled back: err = %v (the first is %s)", err, first)
+	}
 }

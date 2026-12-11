@@ -23,6 +23,8 @@ type Step string
 const (
 	StepChecks Step = "checks"
 	StepSetup  Step = "setup"
+	// StepUpgrade restores the cluster's latest upgrade's backup, which removes the upgrade
+	StepUpgrade Step = "upgrade"
 )
 
 // Status is where a rollback is.

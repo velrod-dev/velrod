@@ -44,7 +44,7 @@ export function downloadText(fileName: string, text: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-const logViews = ['checks', 'setup', 'rollback'] as const
+const logViews = ['checks', 'setup', 'upgrade', 'rollback'] as const
 export type LogView = (typeof logViews)[number]
 
 // What a page with a log keeps in its URL: the log the person picked, what they filter it by, and whether its lines wrap

@@ -10,7 +10,7 @@ import { useSearchWriter } from '@/hooks/use-search-writer'
 import { searchValue } from '@/lib/form-search'
 import { downloadText, formatOffset, logsAsText, matchesFilter, type LogRow, type LogSearch, type LogView } from '@/lib/logs'
 
-const logViewLabels: Record<LogView, string> = { rollback: 'Rollback', setup: 'Setup', checks: 'Checks' }
+const logViewLabels: Record<LogView, string> = { rollback: 'Rollback', upgrade: 'Upgrade', setup: 'Setup', checks: 'Checks' }
 
 // A run's log as a table, which can be filtered, then copied or downloaded as shown. With more than one run, it can
 // show any of their logs, such as the setup's, the checks' or a rollback's.

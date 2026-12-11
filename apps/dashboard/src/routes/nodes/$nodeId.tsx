@@ -311,6 +311,7 @@ function OwnChecks({
   const fileNames: Record<LogView, string> = {
     checks: 'checks',
     setup: 'setup',
+    upgrade: 'upgrade',
     rollback: `${rollback?.step ?? 'checks'}-rollback`,
   }
 

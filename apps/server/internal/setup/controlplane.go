@@ -322,9 +322,10 @@ func (n *node) routingRules(ctx context.Context) ([]string, error) {
 	return rules, nil
 }
 
-// crictl talks to the runtime at socket, with no config file to look for.
+// crictl talks to the runtime at socket, with no config file to look for. Each call gets a minute rather than its 2 s
+// default, which removing the images of a control plane upgraded once, with CRI-O, takes longer than.
 func crictl(socket string) string {
-	return "crictl --config /dev/null --runtime-endpoint " + socket
+	return "crictl --config /dev/null --runtime-endpoint " + socket + " --timeout 60s"
 }
 
 // images lists the IDs of the images the runtime at socket holds.

@@ -56,7 +56,7 @@ func (s *stageChanges) installKubernetes(ctx context.Context, want string) error
 // keeping a backup, and returns the release want names: itself, or for a minor version, its newest patch release.
 func (s *stageChanges) useKubernetesRepo(ctx context.Context, want string) (string, error) {
 	version := minorOf(want)
-	repo := "https://pkgs.k8s.io/core:/stable:/v" + version + "/deb/"
+	repo := kubernetesRepo(version)
 	if _, configured, err := s.read(ctx, "grep -rqs "+shellQuote("pkgs.k8s.io/core:/stable:/v"+version+"/deb")+" /etc/apt/sources.list /etc/apt/sources.list.d"); err != nil {
 		return "", err
 	} else if configured {
@@ -112,6 +112,11 @@ func (s *stageChanges) checkHeldAt(ctx context.Context, release string, names ..
 	}
 	s.log(runlog.Info, fmt.Sprintf("%s %s at v%s, held there.", prose.JoinAnd(names), are, release))
 	return nil
+}
+
+// kubernetesRepo is the URL of Kubernetes' apt repository for a minor version, like 1.37.
+func kubernetesRepo(minor string) string {
+	return "https://pkgs.k8s.io/core:/stable:/v" + minor + "/deb/"
 }
 
 // minorOf is a release's minor version, like 1.37 for 1.37.3.

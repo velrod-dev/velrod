@@ -25,6 +25,14 @@ func Plural(n int, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
+// Agree is the word that agrees with n things, as "is" for one node and "are" for two.
+func Agree(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
 // Sentence makes err read as a sentence: capitalized, and ending as one.
 func Sentence(err error) string {
 	s := err.Error()

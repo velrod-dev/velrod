@@ -1,0 +1,76 @@
+{
+    "kind": "UpgradePlan",
+    "apiVersion": "output.kubeadm.k8s.io/v1alpha3",
+    "availableUpgrades": [
+        {
+            "description": "version in the v1.37 series",
+            "components": [
+                {
+                    "name": "kubelet",
+                    "currentVersion": "v1.37.3",
+                    "newVersion": "v1.37.4",
+                    "nodeName": "cp-1"
+                },
+                {
+                    "name": "kubelet",
+                    "currentVersion": "v1.37.3",
+                    "newVersion": "v1.37.4",
+                    "nodeName": "worker-1"
+                },
+                {
+                    "name": "kube-apiserver",
+                    "currentVersion": "v1.37.3",
+                    "newVersion": "v1.37.4",
+                    "nodeName": "cp-1"
+                },
+                {
+                    "name": "kube-controller-manager",
+                    "currentVersion": "v1.37.3",
+                    "newVersion": "v1.37.4",
+                    "nodeName": "cp-1"
+                },
+                {
+                    "name": "kube-scheduler",
+                    "currentVersion": "v1.37.3",
+                    "newVersion": "v1.37.4",
+                    "nodeName": "cp-1"
+                },
+                {
+                    "name": "kube-proxy",
+                    "currentVersion": "1.37.3",
+                    "newVersion": "v1.37.4"
+                },
+                {
+                    "name": "CoreDNS",
+                    "currentVersion": "v1.14.6",
+                    "newVersion": "v1.14.6"
+                },
+                {
+                    "name": "kubeadm",
+                    "currentVersion": "v1.37.3",
+                    "newVersion": "v1.37.4"
+                },
+                {
+                    "name": "etcd",
+                    "currentVersion": "3.7.0-0",
+                    "newVersion": "3.7.0-0",
+                    "nodeName": "cp-1"
+                }
+            ]
+        }
+    ],
+    "configVersions": [
+        {
+            "group": "kubeproxy.config.k8s.io",
+            "currentVersion": "v1alpha1",
+            "preferredVersion": "v1alpha1",
+            "manualUpgradeRequired": false
+        },
+        {
+            "group": "kubelet.config.k8s.io",
+            "currentVersion": "v1beta1",
+            "preferredVersion": "v1beta1",
+            "manualUpgradeRequired": false
+        }
+    ]
+}

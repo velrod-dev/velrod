@@ -2,10 +2,18 @@ import { queryOptions } from '@tanstack/react-query'
 import { getLatestNodeSetup, getLatestSetup, type Cluster, type SetupRun } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 
+// How often a run that's waiting or running is read again, so its table shows where each node is
+export const runPoll = 3000
+
+// Reads the run again while it waits or runs; its log's end reads it once more
+export const pollWhileActive = (query: { state: { data?: { status: string } | null } }) =>
+  query.state.data?.status === 'queued' || query.state.data?.status === 'running' ? runPoll : false
+
 // Its own key, since it holds the setup itself, or null for a cluster that was never set up
 export const latestSetupQuery = (clusterId: string) =>
   queryOptions({
     queryKey: ['setup-runs', 'latest', clusterId] as const,
+    refetchInterval: pollWhileActive,
     queryFn: async ({ signal }): Promise<SetupRun | null> => {
       try {
         return successData(await getLatestSetup(clusterId, { signal }))
@@ -20,6 +28,7 @@ export const latestSetupQuery = (clusterId: string) =>
 export const latestNodeSetupQuery = (nodeId: string) =>
   queryOptions({
     queryKey: ['setup-runs', 'latest-of-node', nodeId] as const,
+    refetchInterval: pollWhileActive,
     queryFn: async ({ signal }): Promise<SetupRun | null> => {
       try {
         return successData(await getLatestNodeSetup(nodeId, { signal }))

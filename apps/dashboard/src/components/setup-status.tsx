@@ -197,7 +197,19 @@ export function SetupStatus({
       actions={
         action || rollBack ? (
           <>
-            {rollBack ? <RollBackSetup cluster={cluster} label={rollBack} onStarted={onStarted} /> : null}
+            {rollBack ? (
+              <RollBackSetup
+                cluster={cluster}
+                // The Upgrade row has a Roll back too, so the name says which
+                label={
+                  <>
+                    {rollBack}
+                    <span className="sr-only"> setup</span>
+                  </>
+                }
+                onStarted={onStarted}
+              />
+            ) : null}
             {action ? <StartSetup cluster={cluster} label={action} primary={!run} onStarted={onStarted} /> : null}
           </>
         ) : undefined
@@ -243,8 +255,7 @@ export function StageTable({
   undoing: boolean
   linkNodes?: boolean
 }) {
-  // Every stage any node goes through, in order: the control plane's come first
-  const stages = run.nodes.flatMap((n) => n.stages).filter((s, i, all) => all.findIndex((t) => t.stage === s.stage) === i)
+  const stages = stageColumns(run)
   return (
     <div className="@container">
       <table className="w-full max-w-4xl table-fixed border-separate border-spacing-0 text-sm @max-xl:block">
@@ -294,6 +305,21 @@ export function StageTable({
       </table>
     </div>
   )
+}
+
+// Every stage any node goes through, in an order that keeps each node's: the control plane's first, then a stage only
+// workers have goes before the next one they share, or last, as a worker's join does after the control plane's stages
+function stageColumns(run: SetupRun) {
+  const columns: SetupStage[] = []
+  for (const n of run.nodes) {
+    n.stages.forEach((stage, i) => {
+      if (columns.some((c) => c.stage === stage.stage)) return
+      const next = n.stages.slice(i + 1).findIndex((later) => columns.some((c) => c.stage === later.stage))
+      const at = next < 0 ? columns.length : columns.findIndex((c) => c.stage === n.stages[i + 1 + next].stage)
+      columns.splice(at, 0, stage)
+    })
+  }
+  return columns
 }
 
 function StageCell({ stage, undoing }: { stage: SetupStage; undoing: boolean }) {
@@ -404,7 +430,7 @@ function StartSetup({
 }
 
 // The button that rolls setup back, and the dialog that says what that undoes first
-function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label: string; onStarted: () => void }) {
+function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label: ReactNode; onStarted: () => void }) {
   const queryClient = useQueryClient()
   const start = useStartSetupRollback()
   const [error, setError] = useState<string>()

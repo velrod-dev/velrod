@@ -38,8 +38,10 @@ import { cniLabels, nextWorkerName, nodeSummary, runtimeLabels } from '@/lib/clu
 import { formSearch } from '@/lib/form-search'
 import { nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
+import { requirePermission } from '@/lib/session'
 
 export const Route = createFileRoute('/_signed-in/nodes/new')({
+  beforeLoad: ({ context }) => requirePermission(context.permissions, 'operate', '/nodes'),
   staticData: { title: 'Add node' },
   head: () => ({ meta: [{ title: 'Add node | Velrod' }] }),
   // What the person has entered so far, by control name

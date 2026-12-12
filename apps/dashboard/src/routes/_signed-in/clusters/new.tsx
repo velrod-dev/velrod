@@ -31,8 +31,10 @@ import { cniLabels, nextWorkerName, runtimeLabels } from '@/lib/clusters'
 import { formSearch, type FormSearch } from '@/lib/form-search'
 import { identifierInput, nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
+import { requirePermission } from '@/lib/session'
 
 export const Route = createFileRoute('/_signed-in/clusters/new')({
+  beforeLoad: ({ context }) => requirePermission(context.permissions, 'operate', '/clusters'),
   staticData: { title: 'Create cluster' },
   head: () => ({ meta: [{ title: 'Create cluster | Velrod' }] }),
   // What the person has entered so far, by control name

@@ -8,6 +8,7 @@ import { ResolveIssues } from '@/components/resolve-issues'
 import { RollBackChecks } from '@/components/rollback-checks'
 import { StatusRow } from '@/components/status-row'
 import { Button } from '@/components/ui/button'
+import { useAllowed } from '@/hooks/use-allowed'
 import type { RunStatus } from '@/hooks/use-run-log'
 import { plural } from '@/lib/clusters'
 import { duration, finishedFormat } from '@/lib/format'
@@ -50,6 +51,7 @@ function useCheckNode(node: Node, onStarted: () => void) {
 
 export function NotChecked({ node, cluster, onStarted }: { node: Node; cluster: Cluster; onStarted: () => void }) {
   const { checkNode, pending, error } = useCheckNode(node, onStarted)
+  const operate = useAllowed('operate')
   return (
     <div className="flex flex-col items-start gap-3 border-b px-4 py-3">
       <h2 className="flex items-center gap-1.5 text-sm font-medium">
@@ -60,9 +62,11 @@ export function NotChecked({ node, cluster, onStarted }: { node: Node; cluster: 
         Velrod logs in to {node.name} over SSH and checks everything joining {cluster.name} needs, then compares it with{' '}
         {cluster.name}'s other nodes, so it isn't a clone of one. The checks only read: they change nothing.
       </p>
-      <Button type="button" onClick={checkNode} disabled={pending}>
-        {pending ? 'Starting…' : 'Check node'}
-      </Button>
+      {operate ? (
+        <Button type="button" onClick={checkNode} disabled={pending}>
+          {pending ? 'Starting…' : 'Check node'}
+        </Button>
+      ) : null}
       <FormErrors title="Couldn't start the checks." errors={error ? [error] : []} />
     </div>
   )
@@ -92,6 +96,7 @@ export function NodeChecksStatus({
   onStarted: () => void
 }) {
   const { checkNode, pending, error } = useCheckNode(node, onStarted)
+  const operate = useAllowed('operate')
   const [open, setOpen] = useState(true)
   // Takes focus when a run starts from a button that then goes away
   const summaryRef = useRef<HTMLElement>(null)
@@ -136,11 +141,14 @@ export function NodeChecksStatus({
   } else if (totals.failed > 0) {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = `${node.name} needs fixing`
-    text = 'Resolve issues lists what to fix, and runs the fixes Velrod has once you allow them, then checks again.'
+    // A viewer has no Resolve issues, so the log is where they read what failed
+    text = operate
+      ? 'Resolve issues lists what to fix, and runs the fixes Velrod has once you allow them, then checks again.'
+      : 'The log says what failed. An operator or admin can fix it, then check again.'
   } else if (totals.warnings > 0) {
     icon = <TriangleAlertIcon aria-hidden="true" className="size-4 text-warning" />
     title = 'Ready, with warnings'
-    text = `Nothing keeps ${node.name} from joining ${cluster.name}, but read the warnings in Resolve issues: they say what to look at, or what setup will change.`
+    text = `Nothing keeps ${node.name} from joining ${cluster.name}, but read the warnings in ${operate ? 'Resolve issues' : 'the log'}: they say what to look at, or what setup will change.`
   } else {
     icon = <CircleCheckIcon aria-hidden="true" className="size-4 text-success" />
     title = 'All checks passed'
@@ -163,7 +171,7 @@ export function NodeChecksStatus({
       onOpenChange={setOpen}
       summaryRef={summaryRef}
       actions={
-        actions ? (
+        actions && operate ? (
           <>
             <RollBackChecks cluster={cluster} scope={scope} label={rollBack} onStarted={onStarted} />
             {issues.length > 0 ? (

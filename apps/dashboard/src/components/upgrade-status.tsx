@@ -18,6 +18,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StageTable } from '@/components/setup-status'
 import { StatusRow } from '@/components/status-row'
 import { Button } from '@/components/ui/button'
+import { useAllowed } from '@/hooks/use-allowed'
 import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
 import { plural } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
@@ -72,6 +73,7 @@ export function UpgradeStatus({
   const rollback = latestRollback?.step === 'upgrade' ? latestRollback : null
   const rollbackStatus = rollback ? latestRollbackStatus : undefined
   const summaryRef = useRef<HTMLElement>(null)
+  const operate = useAllowed('operate')
   useEffect(() => {
     if (focus) summaryRef.current?.focus()
   }, [focus])
@@ -79,7 +81,7 @@ export function UpgradeStatus({
   const planned = idle && !rollback && (!run || status === 'done')
   const plan = useQuery({ ...upgradePlanQuery(cluster.id), enabled: planned })
 
-  const { icon, title, text } = rowState(cluster, run, status, rollback, rollbackStatus, planned ? plan : undefined)
+  const { icon, title, text } = rowState(cluster, run, status, rollback, rollbackStatus, planned ? plan : undefined, operate)
   const finished =
     run && (status === 'done' || status === 'failed') && run.startedAt && run.finishedAt
       ? { run, from: run.startedAt, to: run.finishedAt }
@@ -100,9 +102,10 @@ export function UpgradeStatus({
         onOpenChange={onOpenChange}
         summaryRef={summaryRef}
         actions={
-          rollBack || retry || target || plan.error ? (
+          // Reading the plan again changes nothing, so anyone may
+          (operate && (rollBack || retry || target)) || plan.error ? (
             <>
-              {rollBack && run ? (
+              {operate && rollBack && run ? (
                 <RollBackUpgrade
                   cluster={cluster}
                   run={run}
@@ -116,8 +119,8 @@ export function UpgradeStatus({
                   onStarted={onStarted}
                 />
               ) : null}
-              {retry && run ? <StartUpgrade cluster={cluster} retry={run} onStarted={onStarted} /> : null}
-              {target ? <StartUpgrade cluster={cluster} plan={target} onStarted={onStarted} /> : null}
+              {operate && retry && run ? <StartUpgrade cluster={cluster} retry={run} onStarted={onStarted} /> : null}
+              {operate && target ? <StartUpgrade cluster={cluster} plan={target} onStarted={onStarted} /> : null}
               {plan.error && planned ? (
                 <Button type="button" size="sm" variant="outline" onClick={() => void plan.refetch()} disabled={plan.isFetching}>
                   {plan.isFetching ? 'Reading…' : 'Read again'}
@@ -167,6 +170,8 @@ function rowState(
   rollback: Rollback | null,
   rollbackStatus: RunStatus | undefined,
   plan: { data?: UpgradePlan; isPending: boolean; error: Error | null } | undefined,
+  // Whether the reader may upgrade, so the text names the buttons only to those who have them
+  operate: boolean,
 ): RowState {
   const waiting = (what: string): RowState => ({
     icon: icons.waiting,
@@ -202,7 +207,9 @@ function rowState(
     return {
       icon: icons.failed,
       title: failed.length > 0 ? `The upgrade stopped on ${nameList(failed)}` : "The upgrade couldn't run",
-      text: `${run.error ?? 'Something went wrong.'} Try again carries on from where it stopped, to Kubernetes ${release(run.toRelease)}. Roll back restores the cluster as it was right before the upgrade.`,
+      text: operate
+        ? `${run.error ?? 'Something went wrong.'} Try again carries on from where it stopped, to Kubernetes ${release(run.toRelease)}. Roll back restores the cluster as it was right before the upgrade.`
+        : `${run.error ?? 'Something went wrong.'} An operator or admin can carry it on from where it stopped, to Kubernetes ${release(run.toRelease)}, or restore the cluster as it was right before it.`,
     }
   }
 

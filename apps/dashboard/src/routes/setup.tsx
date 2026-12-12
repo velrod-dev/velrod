@@ -8,14 +8,14 @@ import { Button } from '@/components/ui/button'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { useServerErrors } from '@/hooks/use-server-errors'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
-import { firstAdminNeeded, signedInUser } from '@/lib/session'
+import { firstAdminNeeded, signedInSession } from '@/lib/session'
 
 // What each field's server message continues, as in "Setup code isn't the one in Velrod's log"
 const labels = { setupCode: 'Setup code', name: 'Name', email: 'Email', password: 'Password' }
 
 export const Route = createFileRoute('/setup')({
   beforeLoad: async ({ context: { queryClient } }) => {
-    if (await signedInUser(queryClient)) throw redirect({ to: '/' })
+    if (await signedInSession(queryClient)) throw redirect({ to: '/' })
     // Once Velrod has an admin, everyone else is invited, and signs in
     if (!(await firstAdminNeeded(queryClient))) throw redirect({ to: '/sign-in' })
   },

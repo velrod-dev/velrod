@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
-import { getGetFirstAdminQueryOptions, getGetSessionQueryOptions, type Role, type User } from '@/api/api.gen'
+import { redirect } from '@tanstack/react-router'
+import { getGetFirstAdminQueryOptions, getGetSessionQueryOptions, type Permission, type Role, type Session } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 
 export const roleLabels: Record<Role, string> = { admin: 'Admin', operator: 'Operator', viewer: 'Viewer' }
@@ -7,10 +8,11 @@ export const roleLabels: Record<Role, string> = { admin: 'Admin', operator: 'Ope
 // The pages anyone can open, signed in or not; going back to one after signing in makes no sense
 const signedOutPaths = ['/sign-in', '/setup']
 
-// Who the browser's session cookie signs in, or undefined when no one is signed in or the session ended
-export async function signedInUser(queryClient: QueryClient): Promise<User | undefined> {
+// Who the browser's session cookie signs in, with what their role lets them do, or undefined when no one is signed in
+// or the session ended
+export async function signedInSession(queryClient: QueryClient): Promise<Session | undefined> {
   try {
-    return successData(await queryClient.ensureQueryData(getGetSessionQueryOptions())).user
+    return successData(await queryClient.ensureQueryData(getGetSessionQueryOptions()))
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) return undefined
     throw err
@@ -21,6 +23,14 @@ export async function signedInUser(queryClient: QueryClient): Promise<User | und
 // once someone creates it.
 export async function firstAdminNeeded(queryClient: QueryClient): Promise<boolean> {
   return successData(await queryClient.fetchQuery(getGetFirstAdminQueryOptions())).needed
+}
+
+// Changing clusters and nodes, for anyone who sees the page without the means to
+export const operateTakes = 'Changing clusters and nodes takes the operator or admin role. An admin can give it to you.'
+
+// For a page that changes things: anyone whose role doesn't give permission goes back to the list it starts from
+export function requirePermission(permissions: Permission[], permission: Permission, back: '/clusters' | '/nodes') {
+  if (!permissions.includes(permission)) throw redirect({ to: back })
 }
 
 /**

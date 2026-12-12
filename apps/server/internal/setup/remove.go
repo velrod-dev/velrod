@@ -15,7 +15,6 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
-	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -79,7 +78,7 @@ func (w *RollbackWorker) workNode(ctx context.Context, job *river.Job[RollbackAr
 func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, controlPlane, n nodes.Node, signer ssh.Signer,
 	known map[uuid.UUID]ssh.PublicKey, undo []recorded, log runlog.Logger) (string, error) {
 	cpLog := func(level runlog.Level, message string) { log(controlPlane.ID, level, message) }
-	target := remote.Target{Address: controlPlane.Address, Port: controlPlane.SSHPort, User: controlPlane.SSHUser}
+	target := targetOf(controlPlane)
 	cpLog(runlog.Info, fmt.Sprintf("Connecting to %s, the control plane, on port %d as %s.", target.Address, target.Port, target.User))
 	conn, err := connect(ctx, w.dial, target, signer, known[controlPlane.ID], cpLog)
 	if err != nil {
@@ -193,7 +192,7 @@ func (w *RollbackWorker) leaveCluster(ctx context.Context, c clusters.Cluster, n
 	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
 	defer cancel()
 	nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
-	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
+	target := targetOf(n)
 	nodeLog(runlog.Info, fmt.Sprintf("Connecting to %s on port %d as %s.", target.Address, target.Port, target.User))
 	conn, err := connect(ctx, w.dial, target, signer, known, nodeLog)
 	if err != nil {
@@ -222,7 +221,7 @@ func joinedAs(undo []recorded) (nodes.Identity, bool) {
 // serverIdentity logs in to the node and reads its machine ID and system UUID, as its kubelet would report them.
 func (w *RollbackWorker) serverIdentity(ctx context.Context, n nodes.Node, signer ssh.Signer, known ssh.PublicKey, log runlog.Logger) (nodes.Identity, error) {
 	nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
-	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
+	target := targetOf(n)
 	nodeLog(runlog.Info, fmt.Sprintf("Connecting to %s on port %d as %s, to tell its Node from another server's.", target.Address, target.Port, target.User))
 	conn, err := connect(ctx, w.dial, target, signer, known, nodeLog)
 	if err != nil {

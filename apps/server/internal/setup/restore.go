@@ -20,7 +20,6 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
-	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
@@ -61,7 +60,7 @@ func (u *Upgrades) StartRollback(ctx context.Context, clusterID uuid.UUID) (roll
 	var gone bool
 	err = tx.QueryRow(ctx, `SELECT r.id, EXISTS (SELECT 1 FROM rollbacks b WHERE b.cluster_id = r.cluster_id AND b.step = 'upgrade'
 			AND b.status = 'done' AND b.created_at > r.created_at)
-		FROM setup_runs r WHERE r.cluster_id = $1 AND r.kind = 'upgrade' ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, clusterID).Scan(&runID, &gone)
+		FROM setup_runs r WHERE r.id = `+latestUpgradeID, clusterID).Scan(&runID, &gone)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return rollback.Rollback{}, ErrNoRun
@@ -96,7 +95,7 @@ func (u *Upgrades) StartRollback(ctx context.Context, clusterID uuid.UUID) (roll
 // release from before, the backup goes, and the upgrade with it.
 func (w *RollbackWorker) restore(ctx context.Context, job *river.Job[RollbackArgs], r rollback.Rollback, c clusters.Cluster, signer ssh.Signer,
 	known map[uuid.UUID]ssh.PublicKey, log runlog.Logger) error {
-	up, err := w.store.upgrade(ctx, `cluster_id = $1 AND kind = 'upgrade' ORDER BY created_at DESC, id DESC LIMIT 1`, c.ID)
+	up, err := w.store.latestUpgrade(ctx, c.ID)
 	if errors.Is(err, ErrNoRun) {
 		return w.finishRestore(ctx, job, r, c, "There's no upgrade to roll back.", log)
 	}
@@ -185,7 +184,7 @@ func (w *RollbackWorker) restoreNodes(ctx context.Context, c clusters.Cluster, u
 	// Nothing changes until Velrod has logged in to every node and found each one's backup whole
 	if bug := each(c.Nodes, func(i int, n nodes.Node) error {
 		nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
-		conn, err := connect(ctx, w.dial, remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}, signer, known[n.ID], nodeLog)
+		conn, err := connect(ctx, w.dial, targetOf(n), signer, known[n.ID], nodeLog)
 		if err != nil {
 			return err
 		}
@@ -368,18 +367,14 @@ func (n *node) restorePackages(ctx context.Context, dir string) error {
 	}
 	var pinned, held []string
 	crio := ""
-	for line := range strings.SplitSeq(out, "\n") {
-		f := strings.Fields(line)
-		if len(f) != 3 || len(f[2]) < 2 || f[2][1] != 'i' {
+	for _, p := range parsePackages(out) {
+		if p.name == "cri-o" {
+			crio = p.name + "=" + p.version
 			continue
 		}
-		if f[0] == "cri-o" {
-			crio = f[0] + "=" + f[1]
-			continue
-		}
-		pinned = append(pinned, f[0]+"="+f[1])
-		if f[2][0] == 'h' {
-			held = append(held, f[0])
+		pinned = append(pinned, p.name+"="+p.version)
+		if p.held {
+			held = append(held, p.name)
 		}
 	}
 	if len(pinned) == 0 {
@@ -415,7 +410,7 @@ func (w *RollbackWorker) removeBackups(ctx context.Context, c clusters.Cluster, 
 	for _, n := range c.Nodes {
 		g.Go(func() {
 			nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
-			conn, err := connect(ctx, w.dial, remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}, signer, known[n.ID], nodeLog)
+			conn, err := connect(ctx, w.dial, targetOf(n), signer, known[n.ID], nodeLog)
 			if err != nil {
 				nodeLog(runlog.Warning, "Velrod couldn't remove the upgrade's backup: "+prose.Sentence(err))
 				return

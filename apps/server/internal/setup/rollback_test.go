@@ -95,10 +95,6 @@ func rollBackOn(t *testing.T, m *fakeNode, runs ...[]Change) ([]string, error) {
 	u := &undoer{node: &node{s: m, sudo: true, log: func(l runlog.Level, msg string) { log = append(log, string(l)+" "+msg) }}}
 	coverPackages(undo)
 	for len(undo) > 0 {
-		if undo[0].covered {
-			undo = undo[1:]
-			continue
-		}
 		batch := nextBatch(undo)
 		if err := u.undo(t.Context(), batch); err != nil {
 			return log, err

@@ -114,8 +114,8 @@ func (u *upgrade) backUp(ctx context.Context, s *stageChanges, r stageRun) error
 		quoteAll(files)+`; do [ -e "$f" ] && echo "${f#/}"; done)`, ""); err != nil {
 		return err
 	}
-	if err := s.change(ctx, `dpkg-query -W -f='${Package} ${Version} ${db:Status-Abbrev}\n' kubeadm kubelet kubectl cri-o 2>/dev/null > `+
-		shellQuote(dir+"/packages")+"; cat "+shellQuote(dir+"/packages"), ""); err != nil {
+	if err := s.change(ctx, listPackages(slices.Concat(kubernetesPackages, []string{"cri-o"}))+" > "+shellQuote(dir+"/packages")+
+		"; cat "+shellQuote(dir+"/packages"), ""); err != nil {
 		return err
 	}
 	s.log(runlog.Info, fmt.Sprintf("Backed up %s, which rolling the upgrade back restores.", prose.JoinAnd(files)))

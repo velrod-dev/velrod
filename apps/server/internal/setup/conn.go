@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
@@ -39,6 +40,11 @@ type node struct {
 	s    session
 	sudo bool
 	log  func(level runlog.Level, message string)
+}
+
+// targetOf is where Velrod logs in to the node.
+func targetOf(n nodes.Node) remote.Target {
+	return remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
 }
 
 // connect logs in to the node, refusing any host key but the one recorded for it.

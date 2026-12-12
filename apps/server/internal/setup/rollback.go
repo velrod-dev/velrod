@@ -25,7 +25,6 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
-	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
@@ -135,6 +134,14 @@ func coverPackages(list []recorded) {
 	}
 }
 
+// undone says what undoing the change did.
+func (r recorded) undone() string {
+	if r.covered {
+		return fmt.Sprintf("Left %s %s to an older change below, which puts the package back as it was before setup.", r.change.Name, r.change.Value)
+	}
+	return r.change.Undone()
+}
+
 // dropUndone removes an undone change from its stage's record. Changes are undone newest first, so it's the last.
 func (s *Store) dropUndone(ctx context.Context, nodeID uuid.UUID, r recorded) error {
 	_, err := s.pool.Exec(ctx, `UPDATE setup_stages SET changes = changes - (jsonb_array_length(changes) - 1)
@@ -157,8 +164,7 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 	case r.Step == rollback.StepUpgrade:
 		// The upgrade goes, and the cluster's version is the one from before it again
 		if _, err := tx.Exec(ctx, `WITH gone AS (
-				DELETE FROM setup_runs WHERE id = (SELECT id FROM setup_runs WHERE cluster_id = $1 AND kind = 'upgrade'
-					ORDER BY created_at DESC, id DESC LIMIT 1) RETURNING from_release
+				DELETE FROM setup_runs WHERE id = `+latestUpgradeID+` RETURNING from_release
 			)
 			UPDATE clusters SET kubernetes_version = substring(gone.from_release from '^[0-9]+\.[0-9]+') FROM gone WHERE id = $1`, r.ClusterID); err != nil {
 			return err
@@ -382,7 +388,7 @@ func (w *RollbackWorker) rollBackNode(ctx context.Context, n nodes.Node, signer 
 	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
 	defer cancel()
 	nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
-	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
+	target := targetOf(n)
 
 	nodeLog(runlog.Info, fmt.Sprintf("Connecting to %s on port %d as %s.", target.Address, target.Port, target.User))
 	conn, err := connect(ctx, w.dial, target, signer, known, nodeLog)
@@ -395,24 +401,13 @@ func (w *RollbackWorker) rollBackNode(ctx context.Context, n nodes.Node, signer 
 	nodeLog(runlog.Info, fmt.Sprintf("Undoing %s, newest first.", prose.Plural(len(changes), "change", "changes")))
 	u := &undoer{node: conn}
 	for len(changes) > 0 {
-		if r := changes[0]; r.covered {
-			nodeLog(runlog.Info, fmt.Sprintf("Left %s %s to an older change below, which puts the package back as it was before setup.", r.change.Name, r.change.Value))
-			record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			err := w.store.dropUndone(record, n.ID, r)
-			cancel()
-			if err != nil {
-				return false, err
-			}
-			changes = changes[1:]
-			continue
-		}
 		batch := nextBatch(changes)
 		if err := u.undo(ctx, batch); err != nil {
 			nodeLog(runlog.Error, prose.Sentence(err))
 			return false, nil
 		}
 		for _, r := range batch {
-			nodeLog(runlog.Info, r.change.Undone())
+			nodeLog(runlog.Info, r.undone())
 			// Even when the worker is stopping or time is up, or the next try would undo it again
 			record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			err := w.store.dropUndone(record, n.ID, r)
@@ -449,9 +444,12 @@ func (w *RollbackWorker) giveUp(ctx context.Context, job *river.Job[RollbackArgs
 	return river.JobCancel(errors.New(message))
 }
 
-// undoKind groups changes that are undone together: packages in one apt command, so apt sees what depends on what.
-func undoKind(c Change) string {
-	switch {
+// undoKind groups changes that are undone together: packages in one apt command, so apt sees what depends on what,
+// and those an older change covers, which need nothing of their own.
+func undoKind(r recorded) string {
+	switch c := r.change; {
+	case r.covered:
+		return "covered"
 	case c.Kind == ChangePackage && c.Previous == "":
 		return "purge"
 	case c.Kind == ChangePackage, c.Kind == ChangePackageRemoved:
@@ -464,12 +462,12 @@ func undoKind(c Change) string {
 
 // nextBatch is the changes undone together next: a run of changes of one groupable kind, or a single change.
 func nextBatch(changes []recorded) []recorded {
-	kind := undoKind(changes[0].change)
+	kind := undoKind(changes[0])
 	if kind == "" {
 		return changes[:1]
 	}
 	end := 1
-	for end < len(changes) && !changes[end].covered && undoKind(changes[end].change) == kind {
+	for end < len(changes) && undoKind(changes[end]) == kind {
 		end++
 	}
 	return changes[:end]
@@ -490,7 +488,9 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 	for _, r := range batch {
 		names = append(names, r.change.Name)
 	}
-	switch c := batch[0].change; undoKind(c) {
+	switch undoKind(batch[0]) {
+	case "covered":
+		return nil
 	case "unhold":
 		return u.change(ctx, apt.WaitForLock("apt-mark unhold "+strings.Join(names, " ")), "")
 	case "purge":

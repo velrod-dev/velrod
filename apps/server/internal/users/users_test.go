@@ -69,3 +69,14 @@ func TestNormalizeReportsEveryInvalidField(t *testing.T) {
 		})
 	}
 }
+
+func TestRolesGivePermissions(t *testing.T) {
+	for _, c := range []struct {
+		role                   Role
+		operate, administering bool
+	}{{RoleAdmin, true, true}, {RoleOperator, true, false}, {RoleViewer, false, false}, {Role("unknown"), false, false}} {
+		if c.role.Can(PermissionOperate) != c.operate || c.role.Can(PermissionAdminister) != c.administering {
+			t.Errorf("%s: operate %v, administer %v", c.role, c.role.Can(PermissionOperate), c.role.Can(PermissionAdminister))
+		}
+	}
+}

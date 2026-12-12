@@ -19,8 +19,13 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/users"
 )
 
-// testToken is the session the tests' requests are signed in with, as testUser.
-const testToken = "test-session-token"
+// testToken is the session the tests' requests are signed in with, as testUser, an admin. viewerToken and
+// operatorToken sign in people with those roles.
+const (
+	testToken     = "test-session-token"
+	viewerToken   = "viewer-session-token"
+	operatorToken = "operator-session-token"
+)
 
 var testUser = users.User{ID: uuid.MustParse("01a26b77-2c86-7304-ad8e-901d0e0edb28"), Email: "ada@example.com", Name: "Ada",
 	Role: users.RoleAdmin, CreatedAt: time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)}
@@ -34,7 +39,9 @@ type fakeSessions struct {
 }
 
 func newFakeSessions() *fakeSessions {
-	return &fakeSessions{users: map[string]users.User{testToken: testUser}}
+	viewer, operator := testUser, testUser
+	viewer.Role, operator.Role = users.RoleViewer, users.RoleOperator
+	return &fakeSessions{users: map[string]users.User{testToken: testUser, viewerToken: viewer, operatorToken: operator}}
 }
 
 func (f *fakeSessions) StartSession(_ context.Context, userID uuid.UUID) (string, error) {
@@ -98,7 +105,7 @@ func TestEveryOperationButThePublicOnesNeedsASession(t *testing.T) {
 		for method, op := range item.Operations() {
 			ids = append(ids, strings.ToLower(op.OperationID))
 			documents401 := op.Responses.Status(http.StatusUnauthorized) != nil
-			if publicOperations()[strings.ToLower(op.OperationID)] {
+			if operationAccess()[strings.ToLower(op.OperationID)].public {
 				public = append(public, strings.ToLower(op.OperationID))
 				continue
 			}

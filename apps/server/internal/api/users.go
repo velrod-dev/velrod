@@ -45,7 +45,7 @@ func (s *server) CreateFirstAdmin(ctx context.Context, req CreateFirstAdminReque
 	if err != nil {
 		return nil, err
 	}
-	return CreateFirstAdmin201JSONResponse{Body: Session{User: toAPIUser(u)}, Headers: CreateFirstAdmin201ResponseHeaders{SetCookie: sessionCookieFor(token)}}, nil
+	return CreateFirstAdmin201JSONResponse{Body: toAPISession(u), Headers: CreateFirstAdmin201ResponseHeaders{SetCookie: sessionCookieFor(token)}}, nil
 }
 
 func toAPIUser(u users.User) User {

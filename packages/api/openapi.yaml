@@ -38,7 +38,7 @@ tags:
       The people who sign in to Velrod, each with one role over everything it manages, and the
       sessions they're signed in with.
 
-# Every operation needs a session, unless it says otherwise
+# Every operation needs a session, unless it says otherwise; one that changes anything needs the operate permission too
 security:
   - session: []
 
@@ -103,6 +103,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
     post:
       operationId: createCluster
+      security:
+        - session: [operate]
       tags: [clusters]
       summary: Create a cluster
       description: >-
@@ -126,12 +128,16 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
 
   /api/v1/clusters/discover:
     post:
       operationId: discoverCluster
+      security:
+        - session: [operate]
       tags: [clusters]
       summary: Read a cluster Velrod didn't create
       description: >-
@@ -157,12 +163,16 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/Unreadable'
 
   /api/v1/clusters/connect:
     post:
       operationId: connectCluster
+      security:
+        - session: [operate]
       tags: [clusters]
       summary: Connect a cluster Velrod didn't create
       description: >-
@@ -190,6 +200,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -214,6 +226,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
     post:
       operationId: createNode
+      security:
+        - session: [operate]
       tags: [nodes]
       summary: Add a worker to a cluster
       description: >-
@@ -240,6 +254,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
 
@@ -264,6 +280,8 @@ paths:
           $ref: '#/components/responses/NotFound'
     delete:
       operationId: deleteNode
+      security:
+        - session: [operate]
       tags: [nodes]
       summary: Remove a worker from its cluster
       description: >-
@@ -297,6 +315,8 @@ paths:
           description: The node is removed, with nothing to roll back first.
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -307,6 +327,8 @@ paths:
       - $ref: '#/components/parameters/NodeID'
     post:
       operationId: startNodePrecheck
+      security:
+        - session: [operate]
       tags: [prechecks]
       summary: Check a node joining a cluster that's set up
       description: >-
@@ -328,6 +350,8 @@ paths:
                 $ref: '#/components/schemas/PrecheckRun'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -358,6 +382,8 @@ paths:
       - $ref: '#/components/parameters/NodeID'
     post:
       operationId: startNodeSetup
+      security:
+        - session: [operate]
       tags: [setups]
       summary: Set up a node joining a cluster that's set up
       description: >-
@@ -378,6 +404,8 @@ paths:
                 $ref: '#/components/schemas/SetupRun'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -408,6 +436,8 @@ paths:
       - $ref: '#/components/parameters/NodeID'
     post:
       operationId: startNodeSetupRollback
+      security:
+        - session: [operate]
       tags: [setups]
       summary: Roll a joining node's setup back
       description: >-
@@ -428,6 +458,8 @@ paths:
                 $ref: '#/components/schemas/Rollback'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -438,6 +470,8 @@ paths:
       - $ref: '#/components/parameters/NodeID'
     post:
       operationId: startNodeChecksRollback
+      security:
+        - session: [operate]
       tags: [prechecks]
       summary: Roll a joining node's checks back
       description: >-
@@ -465,6 +499,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -535,6 +571,8 @@ paths:
           $ref: '#/components/responses/NotFound'
     delete:
       operationId: deleteCluster
+      security:
+        - session: [operate]
       tags: [clusters]
       summary: Delete a cluster
       description: >-
@@ -564,6 +602,8 @@ paths:
           description: The cluster is deleted, with nothing to roll back first.
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -574,6 +614,8 @@ paths:
       - $ref: '#/components/parameters/ClusterID'
     post:
       operationId: startPrecheck
+      security:
+        - session: [operate]
       tags: [prechecks]
       summary: Check the cluster's nodes
       description: >-
@@ -589,6 +631,8 @@ paths:
                 $ref: '#/components/schemas/PrecheckRun'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -619,6 +663,8 @@ paths:
       - $ref: '#/components/parameters/ClusterID'
     post:
       operationId: startChecksRollback
+      security:
+        - session: [operate]
       tags: [prechecks]
       summary: Roll the cluster's node checks back
       description: >-
@@ -644,6 +690,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -683,6 +731,8 @@ paths:
           format: uuid
     post:
       operationId: fixPrecheckIssues
+      security:
+        - session: [operate]
       tags: [prechecks]
       summary: Fix what the checks found, then check again
       description: >-
@@ -707,6 +757,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -761,6 +813,8 @@ paths:
       - $ref: '#/components/parameters/ClusterID'
     post:
       operationId: startSetup
+      security:
+        - session: [operate]
       tags: [setups]
       summary: Set the cluster's nodes up
       description: >-
@@ -779,6 +833,8 @@ paths:
                 $ref: '#/components/schemas/SetupRun'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -846,6 +902,8 @@ paths:
       - $ref: '#/components/parameters/ClusterID'
     post:
       operationId: startSetupRollback
+      security:
+        - session: [operate]
       tags: [setups]
       summary: Roll the cluster's setup back
       description: >-
@@ -863,6 +921,8 @@ paths:
                 $ref: '#/components/schemas/Rollback'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -958,6 +1018,8 @@ paths:
       - $ref: '#/components/parameters/ClusterID'
     post:
       operationId: startUpgrade
+      security:
+        - session: [operate]
       tags: [upgrades]
       summary: Upgrade the cluster's Kubernetes
       description: >-
@@ -984,6 +1046,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -994,6 +1058,8 @@ paths:
       - $ref: '#/components/parameters/ClusterID'
     post:
       operationId: startUpgradeRollback
+      security:
+        - session: [operate]
       tags: [upgrades]
       summary: Roll the cluster's latest upgrade back
       description: >-
@@ -1013,6 +1079,8 @@ paths:
                 $ref: '#/components/schemas/Rollback'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -1173,7 +1241,9 @@ components:
       description: >-
         The cookie signing in sets. It's HttpOnly, so no script reads it, Secure, and
         SameSite=Strict, so no other site's page sends it. A request for an operation that needs a
-        session gets a 401 without one, or once it ends.
+        session gets a 401 without one, or once it ends. An operation's scopes are the permissions
+        it needs too, which the signed-in person's role gives (see Permission); without them it gets
+        a 403.
 
   headers:
     SessionCookie:
@@ -2132,10 +2202,24 @@ components:
 
     Session:
       type: object
-      required: [user]
+      required: [user, permissions]
       properties:
         user:
           $ref: '#/components/schemas/User'
+        permissions:
+          type: array
+          description: What the signed-in person's role lets them do, as operations' scopes name it.
+          items:
+            $ref: '#/components/schemas/Permission'
+
+    Permission:
+      type: string
+      description: >-
+        Something a role lets a person do. operate creates, changes and removes clusters and nodes,
+        and runs their checks, fixes, setups, upgrades and rollbacks; operators and admins have it.
+        administer invites people and changes their roles; only admins have it. Everyone signed in
+        sees everything.
+      enum: [operate, administer]
 
     SignIn:
       type: object
@@ -2272,6 +2356,14 @@ components:
       description: >-
         No one is signed in, as the request has no session cookie, or its session ended after an
         hour unused, or twelve hours after signing in. Sign in again.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: >-
+        The signed-in person's role doesn't give the permission this needs. The detail says which
+        role does.
       content:
         application/problem+json:
           schema:

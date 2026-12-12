@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -75,7 +76,7 @@ func (u *Upgrades) StartRollback(ctx context.Context, clusterID uuid.UUID) (roll
 	if err != nil {
 		return rollback.Rollback{}, err
 	}
-	if _, err := u.store.jobs.InsertTx(ctx, tx, RollbackArgs{RollbackID: r.ID}, nil); err != nil {
+	if _, err := u.store.jobs.InsertTx(ctx, tx, RollbackArgs{RollbackID: r.ID, UpgradeID: runID}, nil); err != nil {
 		return rollback.Rollback{}, err
 	}
 	return r, tx.Commit(ctx)
@@ -102,8 +103,9 @@ func addedSince(ctx context.Context, tx pgx.Tx, clusterID, runID uuid.UUID) erro
 // release from before, the backup goes, and the upgrade with it.
 func (w *RollbackWorker) restore(ctx context.Context, job *river.Job[RollbackArgs], r rollback.Rollback, c clusters.Cluster, signer ssh.Signer,
 	known map[uuid.UUID]ssh.PublicKey, log runlog.Logger) error {
-	up, err := w.store.latestUpgrade(ctx, c.ID)
+	up, err := w.store.upgrade(ctx, `id = $1`, job.Args.UpgradeID)
 	if errors.Is(err, ErrNoRun) {
+		// A try before this one restored the nodes and removed the upgrade
 		log(uuid.Nil, runlog.Info, "There's no upgrade to roll back.")
 		return w.finishRestore(ctx, job, r, c, "", log)
 	}
@@ -286,8 +288,9 @@ func (w *RollbackWorker) restoreNodes(ctx context.Context, c clusters.Cluster, u
 	return "", nil
 }
 
-// checkBackup checks the node's backup has what restoring it takes: its files and packages, and on the control
-// plane, etcd's snapshot and the etcdutl that restores it. It returns the kubelet release the backup holds.
+// checkBackup checks the node's backup has what restoring it takes, whole: its files, read through, and packages, and
+// on the control plane, etcd's snapshot, as the etcdutl that restores it reads it. It returns the kubelet release the
+// backup holds.
 func (n *node) checkBackup(ctx context.Context, dir string, controlPlane bool) (string, error) {
 	if dir == "" {
 		return "", errors.New("the upgrade recorded no backup of the node")
@@ -300,10 +303,17 @@ func (n *node) checkBackup(ctx context.Context, dir string, controlPlane bool) (
 	for _, f := range files {
 		cmd += "test -s " + shellQuote(dir+"/"+f) + " && "
 	}
-	if _, ok, err := n.read(ctx, cmd+"true"); err != nil {
+	// Truncated, an archive or a snapshot is still there, but reading it through fails, saying why
+	cmd += "tar -tzf " + shellQuote(dir+"/files.tar.gz") + " 2>&1 > /dev/null"
+	if controlPlane {
+		cmd += " && " + shellQuote(dir+"/etcdutl") + " snapshot status " + shellQuote(dir+"/etcd.db") + " 2>&1 > /dev/null"
+	}
+	if out, ok, err := n.read(ctx, cmd); err != nil {
 		return "", err
 	} else if !ok {
-		return "", fmt.Errorf("the backup in %s is gone, or part of it is", dir)
+		// The first line says what's wrong, as gzip's "unexpected end of file"
+		why, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+		return "", fmt.Errorf("the backup in %s is gone, or damaged: %s", dir, cmp.Or(why, "part of it is missing"))
 	}
 	out, _, err := n.read(ctx, "cat "+shellQuote(dir+"/packages"))
 	if err != nil {
@@ -440,6 +450,21 @@ func (n *node) restorePackages(ctx context.Context, dir string) error {
 	return n.change(ctx, apt.WaitForLock("apt-mark hold "+strings.Join(held, " ")), "")
 }
 
+// removeUpgradeBackups removes the backup an upgrade left on each node a connected cluster came with, which its deletion
+// leaves as they are otherwise: the backup holds a snapshot of every Secret.
+func (w *RollbackWorker) removeUpgradeBackups(ctx context.Context, c clusters.Cluster, undo map[uuid.UUID][]recorded, signer ssh.Signer,
+	known map[uuid.UUID]ssh.PublicKey, log runlog.Logger) {
+	backups := map[uuid.UUID][]Change{}
+	for _, n := range c.Nodes {
+		for _, r := range undo[n.ID] {
+			if n.Connected && r.change.Kind == ChangeBackup {
+				backups[n.ID] = append(backups[n.ID], r.change)
+			}
+		}
+	}
+	w.removeBackups(ctx, c, backups, signer, known, log)
+}
+
 // removeBackups removes, from each node, what the upgrade left once it's rolled back: its backup, the copies it kept of
 // the apt sources it moved, and of a kubeconfig it renewed, each put back where it was. What's left only warns, since
 // every node is as it was.
@@ -447,6 +472,9 @@ func (w *RollbackWorker) removeBackups(ctx context.Context, c clusters.Cluster, 
 	known map[uuid.UUID]ssh.PublicKey, log runlog.Logger) {
 	var g jobs.Group
 	for _, n := range c.Nodes {
+		if len(byNode[n.ID]) == 0 {
+			continue
+		}
 		g.Go(func() {
 			nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
 			conn, err := connect(ctx, w.dial, targetOf(n), signer, known[n.ID], nodeLog)

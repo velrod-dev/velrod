@@ -250,17 +250,20 @@ func (u *upgrade) upgradeCRIO(ctx context.Context, s *stageChanges) error {
 		return err
 	}
 	minor := minorOf(u.To)
-	if minorOf(installed["cri-o"]) == minor {
-		return nil
+	if minorOf(installed["cri-o"]) != minor {
+		if err := s.moveRepo(ctx, crioSource, minor); err != nil {
+			return err
+		}
+		s.log(runlog.Info, fmt.Sprintf("Upgrading CRI-O to %s, as its minor versions follow Kubernetes'.", minor))
+		if err := s.change(ctx, apt.Get+" update", ""); err != nil {
+			return err
+		}
+		if err := s.apt(ctx, "install cri-o"); err != nil {
+			return err
+		}
 	}
-	if err := s.moveRepo(ctx, crioSource, minor); err != nil {
-		return err
-	}
-	s.log(runlog.Info, fmt.Sprintf("Upgrading CRI-O to %s, as its minor versions follow Kubernetes'.", minor))
-	if err := s.change(ctx, apt.Get+" update", ""); err != nil {
-		return err
-	}
-	if err := s.apt(ctx, "install cri-o"); err != nil {
+	// Installed, it runs once restarted, which a try that stopped part way may not have done
+	if running, err := s.runningCRIO(ctx); err != nil || minorOf(running) == minor {
 		return err
 	}
 	if err := s.change(ctx, "systemctl restart crio", ""); err != nil {
@@ -272,6 +275,17 @@ func (u *upgrade) upgradeCRIO(ctx context.Context, s *stageChanges) error {
 		return fmt.Errorf("CRI-O isn't listening on /var/run/crio/crio.sock after restarting; journalctl -u crio says why")
 	}
 	return nil
+}
+
+// runningCRIO is the release of the CRI-O that runs, like 1.37.5, empty when it doesn't answer.
+func (s *stageChanges) runningCRIO(ctx context.Context) (string, error) {
+	out, _, err := s.read(ctx, crictl(crioSocket)+" version 2>/dev/null")
+	for line := range strings.SplitSeq(out, "\n") {
+		if version, ok := strings.CutPrefix(strings.TrimSpace(line), "RuntimeVersion:"); ok {
+			return strings.TrimSpace(version), err
+		}
+	}
+	return "", err
 }
 
 // moveRepo points each apt source of the repository at the minor version, in whichever file it is, keeping a backup of

@@ -222,6 +222,8 @@ func deleteNext(ctx context.Context, tx pgx.Tx, sc scope.Scope) error {
 // RollbackArgs is the job that works one rollback.
 type RollbackArgs struct {
 	RollbackID uuid.UUID `json:"rollbackId"`
+	// UpgradeID is the upgrade a rollback of one restores, which its retries look for, rather than the latest
+	UpgradeID uuid.UUID `json:"upgradeId,omitzero"`
 }
 
 func (RollbackArgs) Kind() string { return "setup-rollback" }
@@ -302,12 +304,13 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 		return w.retryOrFail(ctx, job, err)
 	}
 
-	// What a node has left: changes to undo, or in a connected cluster, which stays up, leaving it, which a node whose
-	// changes are all undone may not have finished, as when deleting its Node failed
+	// What a node has left: changes to undo, or in a connected cluster, which stays up, leaving it, which a worker
+	// whose changes are all undone may not have finished, as when deleting its Node failed. The nodes a connected
+	// cluster came with never leave it, whatever upgrades changed on them.
 	pending := func(n nodes.Node) bool {
 		if c.Connected {
 			_, reached := undo[n.ID]
-			return reached
+			return reached && !n.Connected
 		}
 		return len(undo[n.ID]) > 0
 	}
@@ -356,6 +359,10 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 	bug := wg.Wait()
 	if err := firstErr(ctx.Err(), storeErr, bug); err != nil {
 		return w.retryOrFail(ctx, job, err)
+	}
+
+	if c.Connected && len(failed) == 0 {
+		w.removeUpgradeBackups(ctx, c, undo, signer, known, log)
 	}
 
 	failure := ""

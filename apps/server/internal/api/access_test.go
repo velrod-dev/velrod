@@ -13,9 +13,9 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/users"
 )
 
-// Every operation that changes anything needs the operate permission, and says it can answer 403, so a new action
-// can't be left open to viewers by mistake.
-func TestEveryChangeNeedsOperate(t *testing.T) {
+// Every operation that changes anything needs a permission, and says it can answer 403, so a new action can't be left
+// open to viewers by mistake. Reading clusters and nodes is everyone's.
+func TestEveryChangeNeedsAPermission(t *testing.T) {
 	spec, err := GetSwagger()
 	if err != nil {
 		t.Fatal(err)
@@ -35,11 +35,31 @@ func TestEveryChangeNeedsOperate(t *testing.T) {
 			if len(rule.needs) > 0 && op.Responses.Status(http.StatusForbidden) == nil {
 				t.Errorf("%s needs a permission, but the contract doesn't say it can answer 403", op.OperationID)
 			}
-			if method != http.MethodGet && !rule.public && !slices.Equal(rule.needs, []users.Permission{users.PermissionOperate}) {
-				t.Errorf("%s %s changes something, so it needs operate; it needs %v", method, path, rule.needs)
+			if method != http.MethodGet && !rule.public && len(rule.needs) != 1 {
+				t.Errorf("%s %s changes something, so it needs operate or administer; it needs %v", method, path, rule.needs)
 			}
-			if method == http.MethodGet && len(rule.needs) > 0 {
-				t.Errorf("%s only reads, which everyone signed in may, but it needs %v", op.OperationID, rule.needs)
+			if method == http.MethodGet && slices.Contains(op.Tags, "clusters") && len(rule.needs) > 0 {
+				t.Errorf("%s only reads clusters, which everyone signed in may, but it needs %v", op.OperationID, rule.needs)
+			}
+		}
+	}
+}
+
+// People and invitations are the admins' alone, reading them included, but for the session's own and what an
+// invitation's holder needs to join.
+func TestOnlyAdminsManagePeople(t *testing.T) {
+	spec, err := GetSwagger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedInOrPublic := []string{"getfirstadmin", "createfirstadmin", "getsession", "signin", "signout", "findinvite", "acceptinvite"}
+	for _, item := range spec.Paths.Map() {
+		for _, op := range item.Operations() {
+			if !slices.Contains(op.Tags, "users") || slices.Contains(signedInOrPublic, strings.ToLower(op.OperationID)) {
+				continue
+			}
+			if needs := operationAccess()[strings.ToLower(op.OperationID)].needs; !slices.Equal(needs, []users.Permission{users.PermissionAdminister}) {
+				t.Errorf("%s is about people, so it needs administer; it needs %v", op.OperationID, needs)
 			}
 		}
 	}

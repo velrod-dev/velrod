@@ -130,6 +130,18 @@ type SessionStore interface {
 	EndSession(ctx context.Context, token string) error
 }
 
+// UserStore keeps accounts and invitations, for admins to manage and invited people to join with.
+type UserStore interface {
+	Users(ctx context.Context) ([]users.User, error)
+	ChangeRole(ctx context.Context, id uuid.UUID, role users.Role) (users.User, error)
+	Remove(ctx context.Context, id uuid.UUID) error
+	Invite(ctx context.Context, by uuid.UUID, n users.NewInvite) (users.Invite, string, error)
+	Invites(ctx context.Context) ([]users.Invite, error)
+	Withdraw(ctx context.Context, id uuid.UUID) error
+	OpenInvite(ctx context.Context, token string) (users.Invite, error)
+	Join(ctx context.Context, token string, j users.Joining) (users.User, error)
+}
+
 // Credentials checks people's email and password, throttling each email's attempts.
 type Credentials interface {
 	Check(ctx context.Context, email, password string) (users.User, error)
@@ -150,6 +162,7 @@ type Stores struct {
 	FirstAdmin  FirstAdminStore
 	Sessions    SessionStore
 	Credentials Credentials
+	Users       UserStore
 }
 
 // server implements the operations of the OpenAPI contract.
@@ -535,7 +548,7 @@ func newHandler(impl StrictServerInterface, sessions SessionStore, dashboard htt
 				return
 			}
 			if forbidden, ok := errors.AsType[*forbiddenError](err); ok {
-				writeProblem(w, forbiddenProblem(forbidden))
+				writeProblem(w, forbiddenProblem(forbidden.needs))
 				return
 			}
 			slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)

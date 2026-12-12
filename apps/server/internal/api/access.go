@@ -28,12 +28,12 @@ func (e *forbiddenError) Error() string {
 // Which roles give each permission, for telling someone without it whom to ask
 var whoMay = map[users.Permission]string{
 	users.PermissionOperate:    "Changing clusters and nodes takes the operator or admin role. An admin can give it to you.",
-	users.PermissionAdminister: "Inviting people and changing roles takes the admin role.",
+	users.PermissionAdminister: "Inviting people, and seeing and changing who has an account, takes the admin role.",
 }
 
 // forbiddenProblem says what the operation took, and who can give it.
-func forbiddenProblem(e *forbiddenError) Problem {
-	return problem(http.StatusForbidden, "Not allowed", whoMay[e.needs])
+func forbiddenProblem(needs users.Permission) Problem {
+	return problem(http.StatusForbidden, "Not allowed", whoMay[needs])
 }
 
 // access is what an operation needs, as the contract's security says.

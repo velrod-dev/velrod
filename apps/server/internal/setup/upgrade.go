@@ -63,7 +63,8 @@ func (UpgradeArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAt
 
 // Start queues an upgrade of the cluster's Kubernetes, its workers going in mode. After an upgrade that failed, it
 // carries on from where that stopped, to the same release. Otherwise it reads the cluster's plan first and upgrades to
-// its target, returning an *UpgradeBlockedError with the plan's problems, or ErrUpToDate. It returns
+// its target, returning an *UpgradeBlockedError with the plan's problems, or ErrUpToDate. Carrying on returns a
+// *AddedSinceError for nodes added since the upgrade began. It returns
 // ErrRollbackUnfinished after a rollback of the upgrade failed part way, ErrClusterNotFound for an unknown cluster,
 // and scope's busy errors while anything of the cluster's waits or runs.
 func (u *Upgrades) Start(ctx context.Context, clusterID uuid.UUID, mode UpgradeMode) (UpgradeRun, error) {
@@ -113,6 +114,12 @@ func (u *Upgrades) Start(ctx context.Context, clusterID uuid.UUID, mode UpgradeM
 		return UpgradeRun{}, err
 	} else if latest.ID != failed.ID {
 		return UpgradeRun{}, scope.ErrUpgrading
+	}
+	// Carried on, the upgrade covers only the nodes it began with
+	if failed.ID != uuid.Nil {
+		if err := addedSince(ctx, tx, clusterID, failed.ID); err != nil {
+			return UpgradeRun{}, err
+		}
 	}
 
 	var runID uuid.UUID

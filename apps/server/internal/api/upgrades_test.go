@@ -104,6 +104,7 @@ func TestStartUpgrade(t *testing.T) {
 		{"an unknown mode", `{"mode":"sideways"}`, nil, http.StatusBadRequest, "Invalid upgrade"},
 		{"problems in the way", `{"mode":"one-at-a-time"}`, &setup.UpgradeBlockedError{Problems: []string{"worker-1 isn't Ready."}}, http.StatusConflict, "Can't upgrade yet"},
 		{"up to date", `{"mode":"one-at-a-time"}`, setup.ErrUpToDate, http.StatusConflict, "Up to date"},
+		{"a worker added since it stopped", `{"mode":"one-at-a-time"}`, &setup.AddedSinceError{Nodes: []string{"worker-3"}}, http.StatusConflict, "Added since"},
 		{"an upgrade under way", `{"mode":"one-at-a-time"}`, scope.ErrUpgrading, http.StatusConflict, "Upgrading"},
 		{"an unknown cluster", `{"mode":"one-at-a-time"}`, setup.ErrClusterNotFound, http.StatusNotFound, "Cluster not found"},
 	} {
@@ -132,7 +133,7 @@ func TestStartUpgradeRollback(t *testing.T) {
 	}{
 		{setup.ErrNoRun, http.StatusConflict, "Not upgraded"},
 		{setup.ErrBackupGone, http.StatusConflict, "Backup gone"},
-		{&setup.JoinedSinceError{Nodes: []string{"worker-3"}}, http.StatusConflict, "Joined since"},
+		{&setup.AddedSinceError{Nodes: []string{"worker-3"}}, http.StatusConflict, "Added since"},
 		{scope.ErrRollingBack, http.StatusConflict, "Already rolling back"},
 		{scope.ErrUpgrading, http.StatusConflict, "Upgrading"},
 		{setup.ErrClusterNotFound, http.StatusNotFound, "Cluster not found"},
@@ -142,8 +143,8 @@ func TestStartUpgradeRollback(t *testing.T) {
 			t.Errorf("%v: %d %+v", tc.err, rec.Code, p)
 		}
 	}
-	rec = do(t, handler(Stores{Upgrades: &fakeUpgrades{startErr: &setup.JoinedSinceError{Nodes: []string{"worker-3"}}}}), http.MethodPost, path, "")
+	rec = do(t, handler(Stores{Upgrades: &fakeUpgrades{startErr: &setup.AddedSinceError{Nodes: []string{"worker-3"}}}}), http.MethodPost, path, "")
 	if p := decodeProblem(t, rec); p.Detail == nil || !strings.Contains(*p.Detail, "Remove it first.") {
-		t.Errorf("joined since: %+v", p)
+		t.Errorf("added since: %+v", p)
 	}
 }

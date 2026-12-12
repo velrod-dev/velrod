@@ -28,6 +28,9 @@ const (
 	// The kubelet's own files, which kubeadm upgrade rewrites, and which go back with the rest of a backup
 	kubeletConfig = "/var/lib/kubelet/config.yaml"
 	kubeletFlags  = "/var/lib/kubelet/kubeadm-flags.env"
+
+	// cordonMark marks a Node the upgrade cordons, so a try after one that stopped part way still lets Pods back on it
+	cordonMark = "velrod.dev/upgrade-cordoned"
 )
 
 // The apt sources of Kubernetes' and CRI-O's repositories, one minor version each, as grep -E and Go find the version
@@ -179,7 +182,7 @@ func (u *upgrade) upgradeKubeadm(ctx context.Context, s *stageChanges, names ...
 
 // upgradeKubelet drains the node, upgrades CRI-O with a minor version, and the kubelet, with kubectl on the control
 // plane, restarts the kubelet, waits for the node to be Ready at the release, and lets Pods back on it. A node that
-// someone cordoned before stays cordoned. Drained one at a time, Pods leave as PodDisruptionBudgets allow; all at
+// someone cordoned before stays cordoned; the upgrade marks its own cordon, which a later try lifts. Drained one at a time, Pods leave as PodDisruptionBudgets allow; all at
 // once, they're deleted, since there's nowhere for them to go (kubernetes.io/docs/tasks/administer-cluster/
 // safely-drain-node, checked 2026-12-11).
 func (u *upgrade) upgradeKubelet(ctx context.Context, s *stageChanges, r stageRun) error {
@@ -188,9 +191,15 @@ func (u *upgrade) upgradeKubelet(ctx context.Context, s *stageChanges, r stageRu
 	if err != nil {
 		return fmt.Errorf("couldn't log in to %s to drain %s: %w", u.cp.node.Name, name, err)
 	}
-	cordoned, err := cp.cordoned(ctx, name)
+	kept, err := cp.cordonedBefore(ctx, name)
 	if err != nil {
 		return err
+	}
+	uncordon := kubectl + " uncordon " + shellQuote(name) + " && " + kubectl + " annotate node " + shellQuote(name) + " " + cordonMark + "-"
+	if !kept {
+		if err := cp.change(ctx, kubectl+" annotate node "+shellQuote(name)+" "+cordonMark+"=true --overwrite", ""); err != nil {
+			return err
+		}
 	}
 	drain := kubectl + " drain " + shellQuote(name) + " --ignore-daemonsets --delete-emptydir-data --timeout=" + drainTimeout.String()
 	if u.Mode == UpgradeAllAtOnce {
@@ -198,8 +207,8 @@ func (u *upgrade) upgradeKubelet(ctx context.Context, s *stageChanges, r stageRu
 	}
 	s.log(runlog.Info, fmt.Sprintf("Draining %s: no new Pods go to it, and its Pods move to other nodes, all but those DaemonSets run there.", name))
 	if err := cp.change(ctx, drain, ""); err != nil {
-		if !cordoned {
-			_ = cp.change(context.WithoutCancel(ctx), kubectl+" uncordon "+shellQuote(name), "")
+		if !kept {
+			_ = cp.change(context.WithoutCancel(ctx), uncordon, "")
 		}
 		return fmt.Errorf("couldn't drain %s, so it's left as it was, at Kubernetes %s. The log says which Pods wouldn't leave; once they can, "+
 			"start the upgrade again", name, u.From)
@@ -224,9 +233,9 @@ func (u *upgrade) upgradeKubelet(ctx context.Context, s *stageChanges, r stageRu
 	if err := waitFor(ctx, readyTimeout, func() (string, error) { return cp.notAt(ctx, name, u.To) }); err != nil {
 		return fmt.Errorf("%s wasn't Ready at Kubernetes %s in time: %w; journalctl -u kubelet on the node says why", name, u.To, err)
 	}
-	if cordoned {
+	if kept {
 		s.log(runlog.Info, fmt.Sprintf("%s stays cordoned, as it was before the upgrade.", name))
-	} else if err := cp.change(ctx, kubectl+" uncordon "+shellQuote(name), ""); err != nil {
+	} else if err := cp.change(ctx, uncordon, ""); err != nil {
 		return err
 	}
 	// kubeadm's docs leave clearing its backups to whoever upgrades; Velrod's own is what rolls the upgrade back
@@ -344,16 +353,19 @@ func (l limited) Run(ctx context.Context, cmd string, stdin io.Reader) (remote.O
 	return l.session.Run(ctx, cmd, stdin)
 }
 
-// cordoned is whether the node is cordoned, so the scheduler puts no new Pods on it.
-func (n *node) cordoned(ctx context.Context, name string) (bool, error) {
-	out, ok, err := n.read(ctx, kubectl+" get node "+shellQuote(name)+" -o jsonpath='{.spec.unschedulable}' 2>&1")
+// cordonedBefore is whether someone cordoned the node before the upgrade: cordoned, so the scheduler puts no new Pods on
+// it, without the upgrade's mark.
+func (n *node) cordonedBefore(ctx context.Context, name string) (bool, error) {
+	out, ok, err := n.read(ctx, kubectl+" get node "+shellQuote(name)+` -o jsonpath='{.spec.unschedulable}|{.metadata.annotations.`+
+		strings.ReplaceAll(cordonMark, ".", `\.`)+"}' 2>&1")
 	if err != nil {
 		return false, err
 	}
 	if !ok {
 		return false, fmt.Errorf("couldn't read %s's Node: %s", name, lastLine(out))
 	}
-	return strings.TrimSpace(out) == "true", nil
+	cordoned, marked, _ := strings.Cut(strings.TrimSpace(out), "|")
+	return cordoned == "true" && marked == "", nil
 }
 
 // notAt says what keeps the node from being Ready at the release, or nothing once it is.

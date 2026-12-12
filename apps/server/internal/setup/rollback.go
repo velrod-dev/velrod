@@ -162,13 +162,7 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 	switch {
 	case failure != "":
 	case r.Step == rollback.StepUpgrade:
-		// The upgrade goes, and the cluster's version is the one from before it again
-		if _, err := tx.Exec(ctx, `WITH gone AS (
-				DELETE FROM setup_runs WHERE id = `+latestUpgradeID+` RETURNING from_release
-			)
-			UPDATE clusters SET kubernetes_version = substring(gone.from_release from '^[0-9]+\.[0-9]+') FROM gone WHERE id = $1`, r.ClusterID); err != nil {
-			return err
-		}
+		// Restoring the nodes removed the upgrade already
 	default:
 		// A cluster's setup goes with every upgrade since, so its version is the one it was set up at again
 		if _, err := tx.Exec(ctx, `UPDATE clusters SET kubernetes_version = substring(first.from_release from '^[0-9]+\.[0-9]+')

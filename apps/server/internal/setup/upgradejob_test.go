@@ -217,11 +217,20 @@ func TestUpgradeStopsAtAFailedWorkerThenCarriesOn(t *testing.T) {
 		t.Errorf("stages = %v", stages)
 	}
 
+	// A worker that joined since isn't in it, so it doesn't carry on until that one goes
+	u := &Upgrades{store: NewStore(l.pool, l.inserter)}
+	late := joiningNode(t, l.pool, l.cluster, "worker-9")
+	if _, err := u.Start(t.Context(), l.cluster.ID, UpgradeAllAtOnce); err == nil || err.Error() != "worker-9 was added to the cluster after the upgrade began" {
+		t.Fatalf("with a node joined since: err = %v", err)
+	}
+	if _, err := l.pool.Exec(t.Context(), `DELETE FROM nodes WHERE id = $1`, late.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	// Started again, it carries on with what's left, to the same release, without a plan
 	l.mu.Lock()
 	l.ran, l.stage = nil, func(nodes.Node, string) error { return nil }
 	l.mu.Unlock()
-	u := &Upgrades{store: NewStore(l.pool, l.inserter)}
 	again, err := u.Start(t.Context(), l.cluster.ID, UpgradeAllAtOnce)
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +327,7 @@ func TestStartUpgradeRollback(t *testing.T) {
 
 	// A worker joined since, which the backup doesn't know
 	late := joiningNode(t, pool, c, "worker-9")
-	if _, err := u.StartRollback(ctx, c.ID); err == nil || err.Error() != "worker-9 joined the cluster after the upgrade" {
+	if _, err := u.StartRollback(ctx, c.ID); err == nil || err.Error() != "worker-9 was added to the cluster after the upgrade began" {
 		t.Fatalf("with a node joined since: err = %v", err)
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM nodes WHERE id = $1`, late.ID); err != nil {
@@ -354,5 +363,13 @@ func TestStartUpgradeRollback(t *testing.T) {
 	}
 	if _, err := u.StartRollback(ctx, c.ID); !errors.Is(err, ErrBackupGone) {
 		t.Errorf("after a later upgrade was rolled back: err = %v (the first is %s)", err, first)
+	}
+}
+
+func TestBackupOfIsTheLast(t *testing.T) {
+	// A backup that failed and ran again recorded a second, which replaced the first
+	changes := []Change{{Kind: ChangeBackup, Path: backupsDir + "/aaaaaaaa"}, {Kind: ChangeFile, Path: "/x"}, {Kind: ChangeBackup, Path: backupsDir + "/bbbbbbbb"}}
+	if got := backupOf(changes); got != backupsDir+"/bbbbbbbb" {
+		t.Errorf("backupOf = %q", got)
 	}
 }

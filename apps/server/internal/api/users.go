@@ -25,8 +25,9 @@ func (s *server) CreateFirstAdmin(ctx context.Context, req CreateFirstAdminReque
 	u, err := s.FirstAdmin.Create(ctx, b.SetupCode, users.New{Email: b.Email, Name: b.Name, Password: b.Password})
 	if errors.Is(err, users.ErrWrongSetupCode) {
 		slog.Warn("someone tried to create the first admin with a wrong setup code")
-		p := problem(http.StatusForbidden, "Wrong setup code", "The setup code isn't the one in Velrod's log.")
-		p.Errors = &[]FieldError{{Field: "setupCode", Message: "isn't the one in Velrod's log"}}
+		// It changes each time Velrod starts, so an older one from the log is the likely mistake
+		p := problem(http.StatusForbidden, "Wrong setup code", "The setup code isn't the one Velrod printed when it last started.")
+		p.Errors = &[]FieldError{{Field: "setupCode", Message: "isn't the one Velrod printed when it last started"}}
 		return CreateFirstAdmin403ApplicationProblemPlusJSONResponse{WrongSetupCodeApplicationProblemPlusJSONResponse(p)}, nil
 	}
 	if p, ok := invalidProblem("Invalid admin", err); ok {

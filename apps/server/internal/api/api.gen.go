@@ -982,8 +982,10 @@ type UpgradePlanNode struct {
 
 // UpgradeRun An upgrade of the cluster's Kubernetes, which takes its nodes through stages as a setup does: on the control plane backup, control-plane and kubelet, and on each worker backup, upgrade-node and kubelet.
 type UpgradeRun struct {
-	ClusterID openapi_types.UUID `json:"clusterId"`
-	CreatedAt time.Time          `json:"createdAt"`
+	// BackupKept Whether the backup taken right before the upgrade is still on the nodes, which rolling it back restores. A later upgrade, rolled back since, replaced it.
+	BackupKept bool               `json:"backupKept"`
+	ClusterID  openapi_types.UUID `json:"clusterId"`
+	CreatedAt  time.Time          `json:"createdAt"`
 
 	// Error Why a failed setup failed.
 	Error      *string    `json:"error,omitempty"`

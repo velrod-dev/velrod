@@ -59,9 +59,7 @@ func (u *Upgrades) StartRollback(ctx context.Context, clusterID uuid.UUID) (roll
 	}
 	var runID uuid.UUID
 	var gone bool
-	err = tx.QueryRow(ctx, `SELECT r.id, EXISTS (SELECT 1 FROM rollbacks b WHERE b.cluster_id = r.cluster_id AND b.step = 'upgrade'
-			AND b.status = 'done' AND b.created_at > r.created_at)
-		FROM setup_runs r WHERE r.id = `+latestUpgradeID, clusterID).Scan(&runID, &gone)
+	err = tx.QueryRow(ctx, `SELECT r.id, `+backupReplaced+` FROM setup_runs r WHERE r.id = `+latestUpgradeID, clusterID).Scan(&runID, &gone)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return rollback.Rollback{}, ErrNoRun

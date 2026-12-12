@@ -1353,7 +1353,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/SetupRun'
         - type: object
-          required: [fromRelease, toRelease, mode]
+          required: [fromRelease, toRelease, mode, backupKept]
           properties:
             fromRelease:
               type: string
@@ -1363,6 +1363,11 @@ components:
               examples: [v1.37.4]
             mode:
               $ref: '#/components/schemas/UpgradeMode'
+            backupKept:
+              type: boolean
+              description: >-
+                Whether the backup taken right before the upgrade is still on the nodes, which
+                rolling it back restores. A later upgrade, rolled back since, replaced it.
 
     UpgradePlan:
       type: object

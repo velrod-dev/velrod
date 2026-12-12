@@ -364,6 +364,8 @@ export type UpgradeRun = SetupRun & {
   fromRelease: string;
   toRelease: string;
   mode: UpgradeMode;
+  /** Whether the backup taken right before the upgrade is still on the nodes, which rolling it back restores. A later upgrade, rolled back since, replaced it. */
+  backupKept: boolean;
 };
 
 export interface UpgradePlanNode {

@@ -86,8 +86,9 @@ export function UpgradeStatus({
       : null
   const target = planned && plan.data?.target && plan.data.problems.length === 0 ? plan.data : undefined
   const retry = idle && !rollback && run && status === 'failed'
-  // Only the latest upgrade, finished, rolls back; again after a rollback that failed
-  const rollBack = idle && run && (status === 'done' || status === 'failed') ? (rollback ? 'Roll back again' : 'Roll back') : null
+  // Only the latest upgrade, finished, rolls back, while its backup is kept; again after a rollback that failed
+  const rollBack =
+    idle && run?.backupKept && (status === 'done' || status === 'failed') ? (rollback ? 'Roll back again' : 'Roll back') : null
 
   return (
     <>
@@ -135,6 +136,7 @@ export function UpgradeStatus({
                 <time dateTime={finished.to}>{finishedFormat.format(new Date(finished.to))}</time>, in {duration(finished.from, finished.to)}.
               </p>
             ) : null}
+            {run && !run.backupKept ? <p>A later upgrade replaced its backup, so it can't be rolled back.</p> : null}
           </div>
           {run ? <StageTable run={run} nodes={cluster.nodes} undoing={false} linkNodes /> : null}
         </div>

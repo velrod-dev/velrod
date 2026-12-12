@@ -364,6 +364,9 @@ func TestStartUpgradeRollback(t *testing.T) {
 	if _, err := u.StartRollback(ctx, c.ID); !errors.Is(err, ErrBackupGone) {
 		t.Errorf("after a later upgrade was rolled back: err = %v (the first is %s)", err, first)
 	}
+	if r, err := u.Latest(ctx, c.ID); err != nil || r.ID != first || r.BackupKept {
+		t.Errorf("latest = %+v, %v", r, err)
+	}
 }
 
 func TestBackupOfIsTheLast(t *testing.T) {

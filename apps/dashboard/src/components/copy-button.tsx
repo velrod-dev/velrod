@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CheckIcon, CopyIcon, XIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -7,32 +7,6 @@ type Outcome = 'copied' | 'failed'
 
 // VoiceOver skips a message identical to the previous one, so a repeat gets an unspoken no-break space
 let lastMessage = ''
-
-// Velrod is often served over plain HTTP on a LAN, where navigator.clipboard does not exist.
-// The legacy path needs the click's user activation, so it runs synchronously in that handler.
-// The field goes in host, since a modal dialog makes everything outside it inert, and an inert field can't be selected.
-function legacyCopy(text: string, host: Element) {
-  const previousFocus = document.activeElement
-  const field = Object.assign(document.createElement('textarea'), { value: text })
-  field.setAttribute('readonly', '')
-  field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0'
-  host.append(field)
-  field.select()
-  try {
-    return document.execCommand('copy')
-  } finally {
-    field.remove()
-    if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true })
-  }
-}
-
-async function writeToClipboard(text: string, host: Element) {
-  try {
-    await navigator.clipboard.writeText(text)
-  } catch {
-    if (!legacyCopy(text, host)) throw new Error('Copy failed')
-  }
-}
 
 // Says what gets copied: in its visible text, or with label for an icon-only button. text can be built on click.
 export function CopyButton({
@@ -77,11 +51,11 @@ export function CopyButton({
     }, 2000)
   }
 
-  // Never disabled while showing feedback: copying again is harmless, and disabling would drop focus
-  const copy = async (event: MouseEvent<HTMLButtonElement>) => {
-    const host = event.currentTarget.closest('dialog') ?? document.body
+  // Never disabled while showing feedback: copying again is harmless, and disabling would drop focus. Velrod is
+  // served over HTTPS only, so navigator.clipboard is always there, though the browser can still refuse.
+  const copy = async () => {
     try {
-      await writeToClipboard(typeof text === 'function' ? text() : text, host)
+      await navigator.clipboard.writeText(typeof text === 'function' ? text() : text)
       report(true)
     } catch {
       report(false)

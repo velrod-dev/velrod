@@ -597,27 +597,32 @@ func serve(ctx context.Context, ln net.Listener, handler http.Handler, tlsConfig
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return base },
 		TLSConfig:         tlsConfig,
+		ErrorLog:          serverLog,
 	}
 	srv.RegisterOnShutdown(endRequests)
+	// Plain HTTP on the same port gets only a redirect to HTTPS
+	redirect := &http.Server{Handler: http.HandlerFunc(redirectToHTTPS), ReadHeaderTimeout: 10 * time.Second, ErrorLog: serverLog}
 
-	errCh := make(chan error, 1)
+	tlsLn, plainLn := splitTLS(ln)
+	errCh := make(chan error, 2)
 	// The certificate comes from tlsConfig, so ServeTLS needs no files
-	go func() { errCh <- srv.ServeTLS(ln, "", "") }()
+	go func() { errCh <- srv.ServeTLS(tlsLn, "", "") }()
+	go func() { errCh <- redirect.Serve(plainLn) }()
 	slog.Info("api listening", "addr", ln.Addr().String())
 
+	var stopped error
 	select {
-	case err := <-errCh:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
+	case stopped = <-errCh:
+		if errors.Is(stopped, http.ErrServerClosed) {
+			stopped = nil
 		}
-		return err
 	case <-ctx.Done():
 	}
 
-	// Let in-flight requests finish, but don't hang forever
+	// Let in-flight requests finish, but don't hang forever. One server stopping on its own stops the other too.
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
+	if err := errors.Join(stopped, srv.Shutdown(shutdownCtx), redirect.Shutdown(shutdownCtx)); err != nil {
 		return err
 	}
 	slog.Info("api stopped")

@@ -107,7 +107,7 @@ func (s *server) SignIn(ctx context.Context, req SignInRequestObject) (SignInRes
 	}
 	if errors.Is(err, users.ErrWrongCredentials) {
 		slog.Info("sign-in refused", "email", strings.ToLower(strings.TrimSpace(req.Body.Email)))
-		p := problem(http.StatusUnauthorized, "Wrong email or password", "No account has this email and password.")
+		p := problem(http.StatusUnauthorized, "Wrong email or password", "No account has this email and password. Check both, and try again.")
 		return SignIn401ApplicationProblemPlusJSONResponse{WrongCredentialsApplicationProblemPlusJSONResponse(p)}, nil
 	}
 	if err != nil {

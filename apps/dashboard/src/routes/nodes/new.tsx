@@ -12,6 +12,7 @@ import {
   type Cluster,
   type NewNode,
 } from '@/api/api.gen'
+import { successData } from '@/api/fetch'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { FieldErrorText, FormErrors } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
@@ -87,7 +88,7 @@ function toNewNode(values: Map<string, string>): NewNode {
 }
 
 function NewNodePage() {
-  const { data: clusters } = useListClustersSuspense({ query: { select: (res) => res.data.items } })
+  const { data: clusters } = useListClustersSuspense({ query: { select: (res) => successData(res).items } })
   // A node always joins an existing cluster, so without one there is nothing to fill in yet
   return clusters.length === 0 ? <NoClusters /> : <AddNodeForm clusters={clusters} />
 }

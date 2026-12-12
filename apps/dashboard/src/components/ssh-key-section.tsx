@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from 'react'
 import { useGetSSHKeySuspense } from '@/api/api.gen'
+import { successData } from '@/api/fetch'
 import { CopyButton } from '@/components/copy-button'
 
 // Single-quotes a value for POSIX shells, so the command stays safe whatever the key holds
@@ -14,7 +15,7 @@ export function SSHKeySection({
 }: {
   instructions?: ReactNode
 }) {
-  const { data: key } = useGetSSHKeySuspense({ query: { select: (res) => res.data } })
+  const { data: key } = useGetSSHKeySuspense({ query: { select: (res) => successData(res) } })
   const command = authorizeCommand(key.publicKey)
   // A page can show it more than once, like on two steps of a form
   const headingId = useId()

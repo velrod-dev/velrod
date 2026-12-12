@@ -18,7 +18,8 @@ func (s *server) GetFirstAdmin(ctx context.Context, _ GetFirstAdminRequestObject
 	return GetFirstAdmin200JSONResponse{Needed: needed}, nil
 }
 
-// CreateFirstAdmin creates the first account, an admin, for whoever has the setup code from the API's log.
+// CreateFirstAdmin creates the first account, an admin, for whoever has the setup code from the API's log, and signs
+// them in.
 func (s *server) CreateFirstAdmin(ctx context.Context, req CreateFirstAdminRequestObject) (CreateFirstAdminResponseObject, error) {
 	b := req.Body
 	u, err := s.FirstAdmin.Create(ctx, b.SetupCode, users.New{Email: b.Email, Name: b.Name, Password: b.Password})
@@ -39,7 +40,11 @@ func (s *server) CreateFirstAdmin(ctx context.Context, req CreateFirstAdminReque
 		return nil, err
 	}
 	slog.Info("created the first admin", "user", u.ID)
-	return CreateFirstAdmin201JSONResponse(toAPIUser(u)), nil
+	token, err := s.startSession(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	return CreateFirstAdmin201JSONResponse{Body: Session{User: toAPIUser(u)}, Headers: CreateFirstAdmin201ResponseHeaders{SetCookie: sessionCookieFor(token)}}, nil
 }
 
 func toAPIUser(u users.User) User {

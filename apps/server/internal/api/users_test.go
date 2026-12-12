@@ -34,7 +34,7 @@ func (f *fakeFirstAdmin) Create(_ context.Context, code string, n users.New) (us
 
 func TestGetFirstAdmin(t *testing.T) {
 	for _, needed := range []bool{true, false} {
-		rec := do(t, handler(Stores{FirstAdmin: &fakeFirstAdmin{needed: needed}}), http.MethodGet, "/api/v1/first-admin", "")
+		rec := doSignedOut(t, handler(Stores{FirstAdmin: &fakeFirstAdmin{needed: needed}}), http.MethodGet, "/api/v1/first-admin", "")
 		var got FirstAdminStatus
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != http.StatusOK || err != nil || got.Needed != needed {
 			t.Errorf("status %d, body %s, want 200 with needed %v", rec.Code, rec.Body.String(), needed)
@@ -44,9 +44,10 @@ func TestGetFirstAdmin(t *testing.T) {
 
 const firstAdminBody = `{"setupCode":"CODE","email":"ada@example.com","name":"Ada","password":"correct horse battery staple"}`
 
+// Creating the first admin signs them in.
 func TestCreateFirstAdmin(t *testing.T) {
 	first := &fakeFirstAdmin{}
-	rec := do(t, handler(Stores{FirstAdmin: first}), http.MethodPost, "/api/v1/first-admin", firstAdminBody)
+	rec := doSignedOut(t, handler(Stores{FirstAdmin: first}), http.MethodPost, "/api/v1/first-admin", firstAdminBody)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201 (body %s)", rec.Code, rec.Body.String())
@@ -55,11 +56,12 @@ func TestCreateFirstAdmin(t *testing.T) {
 	if first.code != "CODE" || first.created != want {
 		t.Errorf("store got code %q and %+v, want CODE and %+v", first.code, first.created, want)
 	}
-	var u User
-	if err := json.Unmarshal(rec.Body.Bytes(), &u); err != nil {
+	wantSessionCookie(t, rec, "new-session-1")
+	var got Session
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if u.Email != "ada@example.com" || u.Role != Admin || u.CreatedAt.Location() != time.UTC {
+	if u := got.User; u.Email != "ada@example.com" || u.Role != Admin || u.CreatedAt.Location() != time.UTC {
 		t.Errorf("user = %+v", u)
 	}
 	if strings.Contains(rec.Body.String(), "password") {
@@ -80,7 +82,7 @@ func TestCreateFirstAdminErrors(t *testing.T) {
 		{"has an admin", users.ErrHasUsers, http.StatusConflict, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			rec := do(t, handler(Stores{FirstAdmin: &fakeFirstAdmin{err: c.err}}), http.MethodPost, "/api/v1/first-admin", firstAdminBody)
+			rec := doSignedOut(t, handler(Stores{FirstAdmin: &fakeFirstAdmin{err: c.err}}), http.MethodPost, "/api/v1/first-admin", firstAdminBody)
 			if rec.Code != c.wantStatus {
 				t.Fatalf("status = %d, want %d (body %s)", rec.Code, c.wantStatus, rec.Body.String())
 			}

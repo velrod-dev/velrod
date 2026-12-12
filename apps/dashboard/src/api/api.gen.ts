@@ -639,6 +639,16 @@ export interface User {
   createdAt: string;
 }
 
+export interface Session {
+  user: User;
+}
+
+export interface SignIn {
+  /** Its case, and spaces around it, don't matter. */
+  email: string;
+  password: string;
+}
+
 export interface FirstAdminStatus {
   /** Whether no one has an account yet, so the first admin can be created. */
   needed: boolean;
@@ -694,6 +704,21 @@ export type ConflictResponse = Problem;
  * Velrod didn't connect the cluster: it couldn't read it from its control plane, as discovering it says, or something keeps Velrod from managing it, or its Nodes aren't the ones the request names, or Velrod couldn't log in to a node as root, or a login reaches a server other than the one that runs its Node. The detail says which, and what to do; errors names each node with a login that failed, such as nodes[1], with a sentence that says why.
  */
 export type NotConnectedResponse = Problem;
+
+/**
+ * No one is signed in, as the request has no session cookie, or its session ended after an hour unused, or twelve hours after signing in. Sign in again.
+ */
+export type UnauthorizedResponse = Problem;
+
+/**
+ * No account has this email and password. It doesn't say which is wrong, so no one learns whether an account exists.
+ */
+export type WrongCredentialsResponse = Problem;
+
+/**
+ * The email had five sign-in attempts in fifteen minutes, so its next waits, even with the right password.
+ */
+export type TooManyAttemptsResponse = Problem;
 
 /**
  * The setup code isn't the one the API printed in its log when it last started. errors marks setupCode.
@@ -1152,12 +1177,19 @@ export type listClustersResponse200 = {
   status: 200
 }
 
+export type listClustersResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type listClustersResponseSuccess = (listClustersResponse200) & {
   headers: Headers;
 };
-;
+export type listClustersResponseError = (listClustersResponse401) & {
+  headers: Headers;
+};
 
-export type listClustersResponse = (listClustersResponseSuccess)
+export type listClustersResponse = (listClustersResponseSuccess | listClustersResponseError)
 
 export const getListClustersUrl = () => {
 
@@ -1193,7 +1225,7 @@ export const getListClustersQueryKey = () => {
     }
 
 
-export const getListClustersQueryOptions = <TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getListClustersQueryOptions = <TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -1212,14 +1244,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type ListClustersQueryResult = NonNullable<Awaited<ReturnType<typeof listClusters>>>
-export type ListClustersQueryError = ErrorType<unknown>
+export type ListClustersQueryError = ErrorType<UnauthorizedResponse>
 
 
 /**
  * Every cluster with its nodes, oldest first.
  * @summary List clusters
  */
-export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<UnauthorizedResponse>>(
   options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof listClusters>>,
@@ -1233,7 +1265,7 @@ export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>
  * Every cluster with its nodes, oldest first.
  * @summary List clusters
  */
-export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof listClusters>>,
@@ -1247,7 +1279,7 @@ export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>
  * Every cluster with its nodes, oldest first.
  * @summary List clusters
  */
-export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -1255,7 +1287,7 @@ export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>
  * Every cluster with its nodes, oldest first.
  * @summary List clusters
  */
-export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -1272,7 +1304,7 @@ export function useListClusters<TData = Awaited<ReturnType<typeof listClusters>>
 
 
 
-export const getListClustersSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getListClustersSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -1291,14 +1323,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type ListClustersSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listClusters>>>
-export type ListClustersSuspenseQueryError = ErrorType<unknown>
+export type ListClustersSuspenseQueryError = ErrorType<UnauthorizedResponse>
 
 
 /**
  * Every cluster with its nodes, oldest first.
  * @summary List clusters
  */
-export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<UnauthorizedResponse>>(
   options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -1306,7 +1338,7 @@ export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listCl
  * Every cluster with its nodes, oldest first.
  * @summary List clusters
  */
-export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -1314,7 +1346,7 @@ export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listCl
  * Every cluster with its nodes, oldest first.
  * @summary List clusters
  */
-export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -1322,7 +1354,7 @@ export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listCl
  * Every cluster with its nodes, oldest first.
  * @summary List clusters
  */
-export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<unknown>>(
+export function useListClustersSuspense<TData = Awaited<ReturnType<typeof listClusters>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listClusters>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -1350,6 +1382,11 @@ export type createClusterResponse400 = {
   status: 400
 }
 
+export type createClusterResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type createClusterResponse409 = {
   data: ConflictResponse
   status: 409
@@ -1358,7 +1395,7 @@ export type createClusterResponse409 = {
 export type createClusterResponseSuccess = (createClusterResponse201) & {
   headers: Headers;
 };
-export type createClusterResponseError = (createClusterResponse400 | createClusterResponse409) & {
+export type createClusterResponseError = (createClusterResponse400 | createClusterResponse401 | createClusterResponse409) & {
   headers: Headers;
 };
 
@@ -1393,7 +1430,7 @@ export const createCluster = async (newCluster: NewCluster, options?: Parameters
 
 export const getCreateClusterMutationKey = () => ['createCluster'] as const;
 
-export const getCreateClusterMutationOptions = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
+export const getCreateClusterMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCluster>>, TError,CreateClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof createCluster>>, TError,CreateClusterMutationVariables, TContext> => {
 
@@ -1422,14 +1459,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type CreateClusterMutationResult = NonNullable<Awaited<ReturnType<typeof createCluster>>>
     export type CreateClusterMutationBody = NewCluster
-    export type CreateClusterMutationError = ErrorType<BadRequestResponse | ConflictResponse>
+    export type CreateClusterMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse>
     export type CreateClusterMutationVariables = {data: NewCluster}
 
     /**
  * Records a cluster and all its nodes in one step, or none of it. A cluster has exactly one control plane node for now, and any number of workers. Velrod then starts checking the nodes over SSH, without changing anything on them.
  * @summary Create a cluster
  */
-export const useCreateCluster = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
+export const useCreateCluster = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCluster>>, TError,CreateClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof createCluster>>,
@@ -1450,6 +1487,11 @@ export type discoverClusterResponse400 = {
   status: 400
 }
 
+export type discoverClusterResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type discoverClusterResponse422 = {
   data: UnreadableResponse
   status: 422
@@ -1458,7 +1500,7 @@ export type discoverClusterResponse422 = {
 export type discoverClusterResponseSuccess = (discoverClusterResponse200) & {
   headers: Headers;
 };
-export type discoverClusterResponseError = (discoverClusterResponse400 | discoverClusterResponse422) & {
+export type discoverClusterResponseError = (discoverClusterResponse400 | discoverClusterResponse401 | discoverClusterResponse422) & {
   headers: Headers;
 };
 
@@ -1493,7 +1535,7 @@ export const discoverCluster = async (controlPlaneLogin: ControlPlaneLogin, opti
 
 export const getDiscoverClusterMutationKey = () => ['discoverCluster'] as const;
 
-export const getDiscoverClusterMutationOptions = <TError = ErrorType<BadRequestResponse | UnreadableResponse>,
+export const getDiscoverClusterMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | UnreadableResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof discoverCluster>>, TError,DiscoverClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof discoverCluster>>, TError,DiscoverClusterMutationVariables, TContext> => {
 
@@ -1522,14 +1564,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DiscoverClusterMutationResult = NonNullable<Awaited<ReturnType<typeof discoverCluster>>>
     export type DiscoverClusterMutationBody = ControlPlaneLogin
-    export type DiscoverClusterMutationError = ErrorType<BadRequestResponse | UnreadableResponse>
+    export type DiscoverClusterMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | UnreadableResponse>
     export type DiscoverClusterMutationVariables = {data: ControlPlaneLogin}
 
     /**
  * Logs in to the control plane of a cluster kubeadm made, over SSH with Velrod's own key, and reads the cluster's settings and nodes, changing nothing. Velrod needs root there, or passwordless sudo, to read kubeadm's admin.conf. Problems lists what keeps Velrod from connecting the cluster; it can be connected once there are none. Reading takes a minute at most.
  * @summary Read a cluster Velrod didn't create
  */
-export const useDiscoverCluster = <TError = ErrorType<BadRequestResponse | UnreadableResponse>,
+export const useDiscoverCluster = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | UnreadableResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof discoverCluster>>, TError,DiscoverClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof discoverCluster>>,
@@ -1550,6 +1592,11 @@ export type connectClusterResponse400 = {
   status: 400
 }
 
+export type connectClusterResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type connectClusterResponse409 = {
   data: ConflictResponse
   status: 409
@@ -1563,7 +1610,7 @@ export type connectClusterResponse422 = {
 export type connectClusterResponseSuccess = (connectClusterResponse201) & {
   headers: Headers;
 };
-export type connectClusterResponseError = (connectClusterResponse400 | connectClusterResponse409 | connectClusterResponse422) & {
+export type connectClusterResponseError = (connectClusterResponse400 | connectClusterResponse401 | connectClusterResponse409 | connectClusterResponse422) & {
   headers: Headers;
 };
 
@@ -1598,7 +1645,7 @@ export const connectCluster = async (connectClusterBody: ConnectCluster, options
 
 export const getConnectClusterMutationKey = () => ['connectCluster'] as const;
 
-export const getConnectClusterMutationOptions = <TError = ErrorType<BadRequestResponse | ConflictResponse | NotConnectedResponse>,
+export const getConnectClusterMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse | NotConnectedResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof connectCluster>>, TError,ConnectClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof connectCluster>>, TError,ConnectClusterMutationVariables, TContext> => {
 
@@ -1627,14 +1674,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ConnectClusterMutationResult = NonNullable<Awaited<ReturnType<typeof connectCluster>>>
     export type ConnectClusterMutationBody = ConnectCluster
-    export type ConnectClusterMutationError = ErrorType<BadRequestResponse | ConflictResponse | NotConnectedResponse>
+    export type ConnectClusterMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse | NotConnectedResponse>
     export type ConnectClusterMutationVariables = {data: ConnectCluster}
 
     /**
  * Reads the cluster again from its control plane, as discovering it does, then logs in to each of its other nodes, where Velrod needs root too, or passwordless sudo, and checks that each login reaches the server that runs its Node, going by the machine ID and system UUID the Node reports. It then records the cluster and its nodes in one step, or none of it, keeping the SSH host key each node presented. The cluster is set up already, so Velrod changes nothing on its nodes and starts no checks: it checks and sets up only the workers added to it later. Connecting takes a minute and a half at most.
  * @summary Connect a cluster Velrod didn't create
  */
-export const useConnectCluster = <TError = ErrorType<BadRequestResponse | ConflictResponse | NotConnectedResponse>,
+export const useConnectCluster = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse | NotConnectedResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof connectCluster>>, TError,ConnectClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof connectCluster>>,
@@ -1650,12 +1697,19 @@ export type listNodesResponse200 = {
   status: 200
 }
 
+export type listNodesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type listNodesResponseSuccess = (listNodesResponse200) & {
   headers: Headers;
 };
-;
+export type listNodesResponseError = (listNodesResponse401) & {
+  headers: Headers;
+};
 
-export type listNodesResponse = (listNodesResponseSuccess)
+export type listNodesResponse = (listNodesResponseSuccess | listNodesResponseError)
 
 export const getListNodesUrl = () => {
 
@@ -1691,7 +1745,7 @@ export const getListNodesQueryKey = () => {
     }
 
 
-export const getListNodesQueryOptions = <TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getListNodesQueryOptions = <TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -1710,14 +1764,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type ListNodesQueryResult = NonNullable<Awaited<ReturnType<typeof listNodes>>>
-export type ListNodesQueryError = ErrorType<unknown>
+export type ListNodesQueryError = ErrorType<UnauthorizedResponse>
 
 
 /**
  * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
-export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
   options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof listNodes>>,
@@ -1731,7 +1785,7 @@ export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TErr
  * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
-export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof listNodes>>,
@@ -1745,7 +1799,7 @@ export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TErr
  * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
-export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -1753,7 +1807,7 @@ export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TErr
  * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
-export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -1770,7 +1824,7 @@ export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TErr
 
 
 
-export const getListNodesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getListNodesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -1789,14 +1843,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type ListNodesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listNodes>>>
-export type ListNodesSuspenseQueryError = ErrorType<unknown>
+export type ListNodesSuspenseQueryError = ErrorType<UnauthorizedResponse>
 
 
 /**
  * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
-export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
   options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -1804,7 +1858,7 @@ export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes
  * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
-export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -1812,7 +1866,7 @@ export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes
  * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
-export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -1820,7 +1874,7 @@ export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes
  * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
-export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<unknown>>(
+export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -1848,6 +1902,11 @@ export type createNodeResponse400 = {
   status: 400
 }
 
+export type createNodeResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type createNodeResponse409 = {
   data: ConflictResponse
   status: 409
@@ -1856,7 +1915,7 @@ export type createNodeResponse409 = {
 export type createNodeResponseSuccess = (createNodeResponse201) & {
   headers: Headers;
 };
-export type createNodeResponseError = (createNodeResponse400 | createNodeResponse409) & {
+export type createNodeResponseError = (createNodeResponse400 | createNodeResponse401 | createNodeResponse409) & {
   headers: Headers;
 };
 
@@ -1891,7 +1950,7 @@ export const createNode = async (newNode: NewNode, options?: Parameters<typeof a
 
 export const getCreateNodeMutationKey = () => ['createNode'] as const;
 
-export const getCreateNodeMutationOptions = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
+export const getCreateNodeMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createNode>>, TError,CreateNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof createNode>>, TError,CreateNodeMutationVariables, TContext> => {
 
@@ -1920,14 +1979,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type CreateNodeMutationResult = NonNullable<Awaited<ReturnType<typeof createNode>>>
     export type CreateNodeMutationBody = NewNode
-    export type CreateNodeMutationError = ErrorType<BadRequestResponse | ConflictResponse>
+    export type CreateNodeMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse>
     export type CreateNodeMutationVariables = {data: NewNode}
 
     /**
  * Records a worker node in an existing cluster. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings. A worker added before the cluster is set up is checked and set up with the rest of the cluster. One added to a cluster that's set up joins it on its own: Velrod starts checking it right away, as startNodePrecheck does. A cluster whose setup is under way, failed or was rolled back part way refuses workers, as does one being rolled back.
  * @summary Add a worker to a cluster
  */
-export const useCreateNode = <TError = ErrorType<BadRequestResponse | ConflictResponse>,
+export const useCreateNode = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createNode>>, TError,CreateNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof createNode>>,
@@ -1943,6 +2002,11 @@ export type getNodeResponse200 = {
   status: 200
 }
 
+export type getNodeResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type getNodeResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -1951,7 +2015,7 @@ export type getNodeResponse404 = {
 export type getNodeResponseSuccess = (getNodeResponse200) & {
   headers: Headers;
 };
-export type getNodeResponseError = (getNodeResponse404) & {
+export type getNodeResponseError = (getNodeResponse401 | getNodeResponse404) & {
   headers: Headers;
 };
 
@@ -1991,7 +2055,7 @@ export const getGetNodeQueryKey = (nodeId: string,) => {
     }
 
 
-export const getGetNodeQueryOptions = <TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetNodeQueryOptions = <TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -2010,14 +2074,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetNodeQueryResult = NonNullable<Awaited<ReturnType<typeof getNode>>>
-export type GetNodeQueryError = ErrorType<NotFoundResponse>
+export type GetNodeQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * One node, with its cluster's name and where it is in checks, setup and rollbacks.
  * @summary Get a node
  */
-export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getNode>>,
@@ -2031,7 +2095,7 @@ export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError =
  * One node, with its cluster's name and where it is in checks, setup and rollbacks.
  * @summary Get a node
  */
-export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getNode>>,
@@ -2045,7 +2109,7 @@ export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError =
  * One node, with its cluster's name and where it is in checks, setup and rollbacks.
  * @summary Get a node
  */
-export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -2053,7 +2117,7 @@ export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError =
  * One node, with its cluster's name and where it is in checks, setup and rollbacks.
  * @summary Get a node
  */
-export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -2070,7 +2134,7 @@ export function useGetNode<TData = Awaited<ReturnType<typeof getNode>>, TError =
 
 
 
-export const getGetNodeSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetNodeSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -2089,14 +2153,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetNodeSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getNode>>>
-export type GetNodeSuspenseQueryError = ErrorType<NotFoundResponse>
+export type GetNodeSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * One node, with its cluster's name and where it is in checks, setup and rollbacks.
  * @summary Get a node
  */
-export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -2104,7 +2168,7 @@ export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, 
  * One node, with its cluster's name and where it is in checks, setup and rollbacks.
  * @summary Get a node
  */
-export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -2112,7 +2176,7 @@ export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, 
  * One node, with its cluster's name and where it is in checks, setup and rollbacks.
  * @summary Get a node
  */
-export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -2120,7 +2184,7 @@ export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, 
  * One node, with its cluster's name and where it is in checks, setup and rollbacks.
  * @summary Get a node
  */
-export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetNodeSuspense<TData = Awaited<ReturnType<typeof getNode>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNode>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -2148,6 +2212,11 @@ export type deleteNodeResponse204 = {
   status: 204
 }
 
+export type deleteNodeResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type deleteNodeResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -2161,7 +2230,7 @@ export type deleteNodeResponse409 = {
 export type deleteNodeResponseSuccess = (deleteNodeResponse202 | deleteNodeResponse204) & {
   headers: Headers;
 };
-export type deleteNodeResponseError = (deleteNodeResponse404 | deleteNodeResponse409) & {
+export type deleteNodeResponseError = (deleteNodeResponse401 | deleteNodeResponse404 | deleteNodeResponse409) & {
   headers: Headers;
 };
 
@@ -2205,7 +2274,7 @@ export const deleteNode = async (nodeId: string,
 
 export const getDeleteNodeMutationKey = () => ['deleteNode'] as const;
 
-export const getDeleteNodeMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const getDeleteNodeMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteNode>>, TError,DeleteNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof deleteNode>>, TError,DeleteNodeMutationVariables, TContext> => {
 
@@ -2234,14 +2303,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DeleteNodeMutationResult = NonNullable<Awaited<ReturnType<typeof deleteNode>>>
 
-    export type DeleteNodeMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type DeleteNodeMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type DeleteNodeMutationVariables = {nodeId: string;params?: DeleteNodeParams}
 
     /**
  * Removes a worker from its cluster in Velrod, with its checks and setups, and changes nothing on the server. With rollBack, it first takes the node out of the cluster and undoes what Velrod changed on it: it queues a rollback of the node's setup, its own or its share of the cluster's, which drains it from the control plane, undoes every change setup made on it and deletes its Node, then queues one of its checks, undoing the fixes they ran on it, and that one removes the node as it finishes. A worker that came with a cluster Velrod connected leaves it as kubeadm removes a node: drained, reset with kubeadm reset, and its Node deleted, keeping the packages, runtime and settings it came with. Follow them with getLatestNodeRollback; the node shows as rolling back meanwhile. If a rollback fails, the node stays, and removing it again carries on from where it stopped. The control plane goes only with its cluster. Other nodes go on beside it; it needs nothing waiting or running on the node or its whole cluster.
  * @summary Remove a worker from its cluster
  */
-export const useDeleteNode = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const useDeleteNode = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteNode>>, TError,DeleteNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof deleteNode>>,
@@ -2257,6 +2326,11 @@ export type startNodePrecheckResponse202 = {
   status: 202
 }
 
+export type startNodePrecheckResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type startNodePrecheckResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -2270,7 +2344,7 @@ export type startNodePrecheckResponse409 = {
 export type startNodePrecheckResponseSuccess = (startNodePrecheckResponse202) & {
   headers: Headers;
 };
-export type startNodePrecheckResponseError = (startNodePrecheckResponse404 | startNodePrecheckResponse409) & {
+export type startNodePrecheckResponseError = (startNodePrecheckResponse401 | startNodePrecheckResponse404 | startNodePrecheckResponse409) & {
   headers: Headers;
 };
 
@@ -2305,7 +2379,7 @@ export const startNodePrecheck = async (nodeId: string, options?: Parameters<typ
 
 export const getStartNodePrecheckMutationKey = () => ['startNodePrecheck'] as const;
 
-export const getStartNodePrecheckMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const getStartNodePrecheckMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodePrecheck>>, TError,StartNodePrecheckMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startNodePrecheck>>, TError,StartNodePrecheckMutationVariables, TContext> => {
 
@@ -2334,14 +2408,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartNodePrecheckMutationResult = NonNullable<Awaited<ReturnType<typeof startNodePrecheck>>>
 
-    export type StartNodePrecheckMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartNodePrecheckMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type StartNodePrecheckMutationVariables = {nodeId: string}
 
     /**
  * Queues a run of the checks on one worker added to a cluster that's set up already, which joins it on its own. The worker logs in to the node over SSH and checks it as it would before a cluster's setup; it also reads the cluster's other nodes, without changing anything, to tell whether the new one is a clone of any of them, and checks that the node reaches the API server and that no node in the cluster has its name already, as the control plane reports them. Follow the run's log with streamPrecheckLogs. Nodes of the same cluster are checked side by side. It needs the cluster to be set up, the node to have no setup of its own yet, nothing running on the whole cluster, and the node not being set up or rolled back.
  * @summary Check a node joining a cluster that's set up
  */
-export const useStartNodePrecheck = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const useStartNodePrecheck = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodePrecheck>>, TError,StartNodePrecheckMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startNodePrecheck>>,
@@ -2357,6 +2431,11 @@ export type getLatestNodePrecheckResponse200 = {
   status: 200
 }
 
+export type getLatestNodePrecheckResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type getLatestNodePrecheckResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -2365,7 +2444,7 @@ export type getLatestNodePrecheckResponse404 = {
 export type getLatestNodePrecheckResponseSuccess = (getLatestNodePrecheckResponse200) & {
   headers: Headers;
 };
-export type getLatestNodePrecheckResponseError = (getLatestNodePrecheckResponse404) & {
+export type getLatestNodePrecheckResponseError = (getLatestNodePrecheckResponse401 | getLatestNodePrecheckResponse404) & {
   headers: Headers;
 };
 
@@ -2405,7 +2484,7 @@ export const getGetLatestNodePrecheckQueryKey = (nodeId: string,) => {
     }
 
 
-export const getGetLatestNodePrecheckQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestNodePrecheckQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -2424,14 +2503,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestNodePrecheckQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestNodePrecheck>>>
-export type GetLatestNodePrecheckQueryError = ErrorType<NotFoundResponse>
+export type GetLatestNodePrecheckQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent run of the node's own checks, with its results once it's done.
  * @summary Get the latest check of a node joining a cluster
  */
-export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestNodePrecheck>>,
@@ -2445,7 +2524,7 @@ export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLa
  * The most recent run of the node's own checks, with its results once it's done.
  * @summary Get the latest check of a node joining a cluster
  */
-export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestNodePrecheck>>,
@@ -2459,7 +2538,7 @@ export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLa
  * The most recent run of the node's own checks, with its results once it's done.
  * @summary Get the latest check of a node joining a cluster
  */
-export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -2467,7 +2546,7 @@ export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLa
  * The most recent run of the node's own checks, with its results once it's done.
  * @summary Get the latest check of a node joining a cluster
  */
-export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -2484,7 +2563,7 @@ export function useGetLatestNodePrecheck<TData = Awaited<ReturnType<typeof getLa
 
 
 
-export const getGetLatestNodePrecheckSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestNodePrecheckSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -2503,14 +2582,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestNodePrecheckSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestNodePrecheck>>>
-export type GetLatestNodePrecheckSuspenseQueryError = ErrorType<NotFoundResponse>
+export type GetLatestNodePrecheckSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent run of the node's own checks, with its results once it's done.
  * @summary Get the latest check of a node joining a cluster
  */
-export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -2518,7 +2597,7 @@ export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<type
  * The most recent run of the node's own checks, with its results once it's done.
  * @summary Get the latest check of a node joining a cluster
  */
-export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -2526,7 +2605,7 @@ export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<type
  * The most recent run of the node's own checks, with its results once it's done.
  * @summary Get the latest check of a node joining a cluster
  */
-export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -2534,7 +2613,7 @@ export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<type
  * The most recent run of the node's own checks, with its results once it's done.
  * @summary Get the latest check of a node joining a cluster
  */
-export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodePrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodePrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -2557,6 +2636,11 @@ export type startNodeSetupResponse202 = {
   status: 202
 }
 
+export type startNodeSetupResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type startNodeSetupResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -2570,7 +2654,7 @@ export type startNodeSetupResponse409 = {
 export type startNodeSetupResponseSuccess = (startNodeSetupResponse202) & {
   headers: Headers;
 };
-export type startNodeSetupResponseError = (startNodeSetupResponse404 | startNodeSetupResponse409) & {
+export type startNodeSetupResponseError = (startNodeSetupResponse401 | startNodeSetupResponse404 | startNodeSetupResponse409) & {
   headers: Headers;
 };
 
@@ -2605,7 +2689,7 @@ export const startNodeSetup = async (nodeId: string, options?: Parameters<typeof
 
 export const getStartNodeSetupMutationKey = () => ['startNodeSetup'] as const;
 
-export const getStartNodeSetupMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const getStartNodeSetupMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeSetup>>, TError,StartNodeSetupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startNodeSetup>>, TError,StartNodeSetupMutationVariables, TContext> => {
 
@@ -2634,14 +2718,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartNodeSetupMutationResult = NonNullable<Awaited<ReturnType<typeof startNodeSetup>>>
 
-    export type StartNodeSetupMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartNodeSetupMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type StartNodeSetupMutationVariables = {nodeId: string}
 
     /**
  * Queues a setup of one worker added to a cluster that's set up already: its container runtime and its Kubernetes packages, at exactly the release the API server runs, since the kubelet must not be newer than it, then kubeadm join through the control plane. It needs a clean check of the node's own first: the latest must be finished, cover the node, have found no failures, and not have been rolled back since. After a setup of the node that failed, the new one carries on from where it stopped. Workers of the same cluster are set up side by side; nothing of the whole cluster's, or of the node's, may wait or run. Follow the log with streamSetupLogs.
  * @summary Set up a node joining a cluster that's set up
  */
-export const useStartNodeSetup = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const useStartNodeSetup = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeSetup>>, TError,StartNodeSetupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startNodeSetup>>,
@@ -2657,6 +2741,11 @@ export type getLatestNodeSetupResponse200 = {
   status: 200
 }
 
+export type getLatestNodeSetupResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type getLatestNodeSetupResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -2665,7 +2754,7 @@ export type getLatestNodeSetupResponse404 = {
 export type getLatestNodeSetupResponseSuccess = (getLatestNodeSetupResponse200) & {
   headers: Headers;
 };
-export type getLatestNodeSetupResponseError = (getLatestNodeSetupResponse404) & {
+export type getLatestNodeSetupResponseError = (getLatestNodeSetupResponse401 | getLatestNodeSetupResponse404) & {
   headers: Headers;
 };
 
@@ -2705,7 +2794,7 @@ export const getGetLatestNodeSetupQueryKey = (nodeId: string,) => {
     }
 
 
-export const getGetLatestNodeSetupQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestNodeSetupQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -2724,14 +2813,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestNodeSetupQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestNodeSetup>>>
-export type GetLatestNodeSetupQueryError = ErrorType<NotFoundResponse>
+export type GetLatestNodeSetupQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent setup of the node's own, with its stages.
  * @summary Get the latest setup of a node joining a cluster
  */
-export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestNodeSetup>>,
@@ -2745,7 +2834,7 @@ export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLates
  * The most recent setup of the node's own, with its stages.
  * @summary Get the latest setup of a node joining a cluster
  */
-export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestNodeSetup>>,
@@ -2759,7 +2848,7 @@ export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLates
  * The most recent setup of the node's own, with its stages.
  * @summary Get the latest setup of a node joining a cluster
  */
-export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -2767,7 +2856,7 @@ export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLates
  * The most recent setup of the node's own, with its stages.
  * @summary Get the latest setup of a node joining a cluster
  */
-export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -2784,7 +2873,7 @@ export function useGetLatestNodeSetup<TData = Awaited<ReturnType<typeof getLates
 
 
 
-export const getGetLatestNodeSetupSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestNodeSetupSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -2803,14 +2892,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestNodeSetupSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestNodeSetup>>>
-export type GetLatestNodeSetupSuspenseQueryError = ErrorType<NotFoundResponse>
+export type GetLatestNodeSetupSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent setup of the node's own, with its stages.
  * @summary Get the latest setup of a node joining a cluster
  */
-export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -2818,7 +2907,7 @@ export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof 
  * The most recent setup of the node's own, with its stages.
  * @summary Get the latest setup of a node joining a cluster
  */
-export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -2826,7 +2915,7 @@ export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof 
  * The most recent setup of the node's own, with its stages.
  * @summary Get the latest setup of a node joining a cluster
  */
-export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -2834,7 +2923,7 @@ export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof 
  * The most recent setup of the node's own, with its stages.
  * @summary Get the latest setup of a node joining a cluster
  */
-export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeSetupSuspense<TData = Awaited<ReturnType<typeof getLatestNodeSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -2857,6 +2946,11 @@ export type startNodeSetupRollbackResponse202 = {
   status: 202
 }
 
+export type startNodeSetupRollbackResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type startNodeSetupRollbackResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -2870,7 +2964,7 @@ export type startNodeSetupRollbackResponse409 = {
 export type startNodeSetupRollbackResponseSuccess = (startNodeSetupRollbackResponse202) & {
   headers: Headers;
 };
-export type startNodeSetupRollbackResponseError = (startNodeSetupRollbackResponse404 | startNodeSetupRollbackResponse409) & {
+export type startNodeSetupRollbackResponseError = (startNodeSetupRollbackResponse401 | startNodeSetupRollbackResponse404 | startNodeSetupRollbackResponse409) & {
   headers: Headers;
 };
 
@@ -2905,7 +2999,7 @@ export const startNodeSetupRollback = async (nodeId: string, options?: Parameter
 
 export const getStartNodeSetupRollbackMutationKey = () => ['startNodeSetupRollback'] as const;
 
-export const getStartNodeSetupRollbackMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const getStartNodeSetupRollbackMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeSetupRollback>>, TError,StartNodeSetupRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startNodeSetupRollback>>, TError,StartNodeSetupRollbackMutationVariables, TContext> => {
 
@@ -2934,14 +3028,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartNodeSetupRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startNodeSetupRollback>>>
 
-    export type StartNodeSetupRollbackMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartNodeSetupRollbackMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type StartNodeSetupRollbackMutationVariables = {nodeId: string}
 
     /**
  * Queues a rollback of the node's own setup, as it joined a cluster that's set up, the way kubeadm's docs remove a node: the worker drains it from the control plane, logs in to it over SSH and undoes every change its setup made, kubeadm join first, newest first, then deletes its Node from the cluster. Once it's done, the node's setups are removed, as if they never ran, and its checks stand, so it can be set up again. Follow the log with streamRollbackLogs. Other nodes' rollbacks go side by side. It needs a setup of the node's own, and nothing waiting or running on the node or its whole cluster.
  * @summary Roll a joining node's setup back
  */
-export const useStartNodeSetupRollback = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const useStartNodeSetupRollback = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeSetupRollback>>, TError,StartNodeSetupRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startNodeSetupRollback>>,
@@ -2962,6 +3056,11 @@ export type startNodeChecksRollbackResponse400 = {
   status: 400
 }
 
+export type startNodeChecksRollbackResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type startNodeChecksRollbackResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -2975,7 +3074,7 @@ export type startNodeChecksRollbackResponse409 = {
 export type startNodeChecksRollbackResponseSuccess = (startNodeChecksRollbackResponse202) & {
   headers: Headers;
 };
-export type startNodeChecksRollbackResponseError = (startNodeChecksRollbackResponse400 | startNodeChecksRollbackResponse404 | startNodeChecksRollbackResponse409) & {
+export type startNodeChecksRollbackResponseError = (startNodeChecksRollbackResponse400 | startNodeChecksRollbackResponse401 | startNodeChecksRollbackResponse404 | startNodeChecksRollbackResponse409) & {
   headers: Headers;
 };
 
@@ -3011,7 +3110,7 @@ export const startNodeChecksRollback = async (nodeId: string,
 
 export const getStartNodeChecksRollbackMutationKey = () => ['startNodeChecksRollback'] as const;
 
-export const getStartNodeChecksRollbackMutationOptions = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+export const getStartNodeChecksRollbackMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeChecksRollback>>, TError,StartNodeChecksRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startNodeChecksRollback>>, TError,StartNodeChecksRollbackMutationVariables, TContext> => {
 
@@ -3040,14 +3139,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartNodeChecksRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startNodeChecksRollback>>>
     export type StartNodeChecksRollbackMutationBody = ChecksRollbackRequest
-    export type StartNodeChecksRollbackMutationError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>
+    export type StartNodeChecksRollbackMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type StartNodeChecksRollbackMutationVariables = {nodeId: string;data: ChecksRollbackRequest}
 
     /**
  * Queues a rollback of the node's own checks, those of a worker joining a cluster that's set up, which removes them, as if none ran, so the node shows as not checked. With undoFixes, the worker first logs in to the node over SSH and undoes the fixes its checks ran, newest first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. Other nodes' rollbacks go side by side. It needs a check of the node's own to roll back, no setup of its own, which rests on it, and nothing waiting or running on the node or its whole cluster.
  * @summary Roll a joining node's checks back
  */
-export const useStartNodeChecksRollback = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+export const useStartNodeChecksRollback = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeChecksRollback>>, TError,StartNodeChecksRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startNodeChecksRollback>>,
@@ -3063,6 +3162,11 @@ export type listNodeAppliedFixesResponse200 = {
   status: 200
 }
 
+export type listNodeAppliedFixesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type listNodeAppliedFixesResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -3071,7 +3175,7 @@ export type listNodeAppliedFixesResponse404 = {
 export type listNodeAppliedFixesResponseSuccess = (listNodeAppliedFixesResponse200) & {
   headers: Headers;
 };
-export type listNodeAppliedFixesResponseError = (listNodeAppliedFixesResponse404) & {
+export type listNodeAppliedFixesResponseError = (listNodeAppliedFixesResponse401 | listNodeAppliedFixesResponse404) & {
   headers: Headers;
 };
 
@@ -3111,7 +3215,7 @@ export const getListNodeAppliedFixesQueryKey = (nodeId: string,) => {
     }
 
 
-export const getListNodeAppliedFixesQueryOptions = <TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getListNodeAppliedFixesQueryOptions = <TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -3130,14 +3234,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type ListNodeAppliedFixesQueryResult = NonNullable<Awaited<ReturnType<typeof listNodeAppliedFixes>>>
-export type ListNodeAppliedFixesQueryError = ErrorType<NotFoundResponse>
+export type ListNodeAppliedFixesQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes a joining node's checks ran
  */
-export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof listNodeAppliedFixes>>,
@@ -3151,7 +3255,7 @@ export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNo
  * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes a joining node's checks ran
  */
-export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof listNodeAppliedFixes>>,
@@ -3165,7 +3269,7 @@ export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNo
  * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes a joining node's checks ran
  */
-export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3173,7 +3277,7 @@ export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNo
  * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes a joining node's checks ran
  */
-export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -3190,7 +3294,7 @@ export function useListNodeAppliedFixes<TData = Awaited<ReturnType<typeof listNo
 
 
 
-export const getListNodeAppliedFixesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getListNodeAppliedFixesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -3209,14 +3313,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type ListNodeAppliedFixesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listNodeAppliedFixes>>>
-export type ListNodeAppliedFixesSuspenseQueryError = ErrorType<NotFoundResponse>
+export type ListNodeAppliedFixesSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes a joining node's checks ran
  */
-export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3224,7 +3328,7 @@ export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeo
  * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes a joining node's checks ran
  */
-export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3232,7 +3336,7 @@ export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeo
  * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes a joining node's checks ran
  */
-export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3240,7 +3344,7 @@ export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeo
  * Every fix the node's own checks ran on it, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes a joining node's checks ran
  */
-export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListNodeAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listNodeAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -3263,6 +3367,11 @@ export type getLatestNodeRollbackResponse200 = {
   status: 200
 }
 
+export type getLatestNodeRollbackResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type getLatestNodeRollbackResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -3271,7 +3380,7 @@ export type getLatestNodeRollbackResponse404 = {
 export type getLatestNodeRollbackResponseSuccess = (getLatestNodeRollbackResponse200) & {
   headers: Headers;
 };
-export type getLatestNodeRollbackResponseError = (getLatestNodeRollbackResponse404) & {
+export type getLatestNodeRollbackResponseError = (getLatestNodeRollbackResponse401 | getLatestNodeRollbackResponse404) & {
   headers: Headers;
 };
 
@@ -3311,7 +3420,7 @@ export const getGetLatestNodeRollbackQueryKey = (nodeId: string,) => {
     }
 
 
-export const getGetLatestNodeRollbackQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestNodeRollbackQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -3330,14 +3439,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestNodeRollbackQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestNodeRollback>>>
-export type GetLatestNodeRollbackQueryError = ErrorType<NotFoundResponse>
+export type GetLatestNodeRollbackQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of a joining node
  */
-export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestNodeRollback>>,
@@ -3351,7 +3460,7 @@ export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLa
  * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of a joining node
  */
-export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestNodeRollback>>,
@@ -3365,7 +3474,7 @@ export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLa
  * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of a joining node
  */
-export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3373,7 +3482,7 @@ export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLa
  * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of a joining node
  */
-export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -3390,7 +3499,7 @@ export function useGetLatestNodeRollback<TData = Awaited<ReturnType<typeof getLa
 
 
 
-export const getGetLatestNodeRollbackSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestNodeRollbackSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -3409,14 +3518,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestNodeRollbackSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestNodeRollback>>>
-export type GetLatestNodeRollbackSuspenseQueryError = ErrorType<NotFoundResponse>
+export type GetLatestNodeRollbackSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of a joining node
  */
-export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3424,7 +3533,7 @@ export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<type
  * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of a joining node
  */
-export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3432,7 +3541,7 @@ export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<type
  * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of a joining node
  */
-export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3440,7 +3549,7 @@ export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<type
  * The most recent rollback of the node's own steps. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of a joining node
  */
-export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestNodeRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestNodeRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestNodeRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -3463,6 +3572,11 @@ export type getClusterResponse200 = {
   status: 200
 }
 
+export type getClusterResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type getClusterResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -3471,7 +3585,7 @@ export type getClusterResponse404 = {
 export type getClusterResponseSuccess = (getClusterResponse200) & {
   headers: Headers;
 };
-export type getClusterResponseError = (getClusterResponse404) & {
+export type getClusterResponseError = (getClusterResponse401 | getClusterResponse404) & {
   headers: Headers;
 };
 
@@ -3511,7 +3625,7 @@ export const getGetClusterQueryKey = (clusterId: string,) => {
     }
 
 
-export const getGetClusterQueryOptions = <TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetClusterQueryOptions = <TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -3530,14 +3644,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetClusterQueryResult = NonNullable<Awaited<ReturnType<typeof getCluster>>>
-export type GetClusterQueryError = ErrorType<NotFoundResponse>
+export type GetClusterQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The cluster with its nodes, control planes first.
  * @summary Get a cluster
  */
-export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getCluster>>,
@@ -3551,7 +3665,7 @@ export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TE
  * The cluster with its nodes, control planes first.
  * @summary Get a cluster
  */
-export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getCluster>>,
@@ -3565,7 +3679,7 @@ export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TE
  * The cluster with its nodes, control planes first.
  * @summary Get a cluster
  */
-export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3573,7 +3687,7 @@ export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TE
  * The cluster with its nodes, control planes first.
  * @summary Get a cluster
  */
-export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -3590,7 +3704,7 @@ export function useGetCluster<TData = Awaited<ReturnType<typeof getCluster>>, TE
 
 
 
-export const getGetClusterSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetClusterSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -3609,14 +3723,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetClusterSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getCluster>>>
-export type GetClusterSuspenseQueryError = ErrorType<NotFoundResponse>
+export type GetClusterSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The cluster with its nodes, control planes first.
  * @summary Get a cluster
  */
-export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3624,7 +3738,7 @@ export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getClust
  * The cluster with its nodes, control planes first.
  * @summary Get a cluster
  */
-export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3632,7 +3746,7 @@ export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getClust
  * The cluster with its nodes, control planes first.
  * @summary Get a cluster
  */
-export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3640,7 +3754,7 @@ export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getClust
  * The cluster with its nodes, control planes first.
  * @summary Get a cluster
  */
-export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetClusterSuspense<TData = Awaited<ReturnType<typeof getCluster>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCluster>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -3668,6 +3782,11 @@ export type deleteClusterResponse204 = {
   status: 204
 }
 
+export type deleteClusterResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type deleteClusterResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -3681,7 +3800,7 @@ export type deleteClusterResponse409 = {
 export type deleteClusterResponseSuccess = (deleteClusterResponse202 | deleteClusterResponse204) & {
   headers: Headers;
 };
-export type deleteClusterResponseError = (deleteClusterResponse404 | deleteClusterResponse409) & {
+export type deleteClusterResponseError = (deleteClusterResponse401 | deleteClusterResponse404 | deleteClusterResponse409) & {
   headers: Headers;
 };
 
@@ -3725,7 +3844,7 @@ export const deleteCluster = async (clusterId: string,
 
 export const getDeleteClusterMutationKey = () => ['deleteCluster'] as const;
 
-export const getDeleteClusterMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const getDeleteClusterMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteCluster>>, TError,DeleteClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof deleteCluster>>, TError,DeleteClusterMutationVariables, TContext> => {
 
@@ -3754,14 +3873,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DeleteClusterMutationResult = NonNullable<Awaited<ReturnType<typeof deleteCluster>>>
 
-    export type DeleteClusterMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type DeleteClusterMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type DeleteClusterMutationVariables = {clusterId: string;params?: DeleteClusterParams}
 
     /**
  * Deletes the cluster from Velrod, with its nodes, checks and setups, and changes nothing on the nodes. With rollBack, it first undoes what Velrod changed on them: it queues a rollback of the cluster's setup, which queues one of its checks when it's done, undoing the fixes they ran, and that one deletes the cluster as it finishes. Follow them with getLatestRollback; the cluster shows as deleting meanwhile. If a rollback fails, the cluster stays, and deleting it again carries on from where it stopped. It needs nothing waiting or running on the cluster's nodes.
  * @summary Delete a cluster
  */
-export const useDeleteCluster = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const useDeleteCluster = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteCluster>>, TError,DeleteClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof deleteCluster>>,
@@ -3777,6 +3896,11 @@ export type startPrecheckResponse202 = {
   status: 202
 }
 
+export type startPrecheckResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type startPrecheckResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -3790,7 +3914,7 @@ export type startPrecheckResponse409 = {
 export type startPrecheckResponseSuccess = (startPrecheckResponse202) & {
   headers: Headers;
 };
-export type startPrecheckResponseError = (startPrecheckResponse404 | startPrecheckResponse409) & {
+export type startPrecheckResponseError = (startPrecheckResponse401 | startPrecheckResponse404 | startPrecheckResponse409) & {
   headers: Headers;
 };
 
@@ -3825,7 +3949,7 @@ export const startPrecheck = async (clusterId: string, options?: Parameters<type
 
 export const getStartPrecheckMutationKey = () => ['startPrecheck'] as const;
 
-export const getStartPrecheckMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const getStartPrecheckMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startPrecheck>>, TError,StartPrecheckMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startPrecheck>>, TError,StartPrecheckMutationVariables, TContext> => {
 
@@ -3854,14 +3978,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartPrecheckMutationResult = NonNullable<Awaited<ReturnType<typeof startPrecheck>>>
 
-    export type StartPrecheckMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartPrecheckMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type StartPrecheckMutationVariables = {clusterId: string}
 
     /**
  * Queues a run of the checks on every node of the cluster. The worker logs in to each node over SSH and checks it; follow its log with streamPrecheckLogs. The checks come before setup, so a cluster with a setup has it rolled back before its nodes are checked again.
  * @summary Check the cluster's nodes
  */
-export const useStartPrecheck = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const useStartPrecheck = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startPrecheck>>, TError,StartPrecheckMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startPrecheck>>,
@@ -3877,6 +4001,11 @@ export type getLatestPrecheckResponse200 = {
   status: 200
 }
 
+export type getLatestPrecheckResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type getLatestPrecheckResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -3885,7 +4014,7 @@ export type getLatestPrecheckResponse404 = {
 export type getLatestPrecheckResponseSuccess = (getLatestPrecheckResponse200) & {
   headers: Headers;
 };
-export type getLatestPrecheckResponseError = (getLatestPrecheckResponse404) & {
+export type getLatestPrecheckResponseError = (getLatestPrecheckResponse401 | getLatestPrecheckResponse404) & {
   headers: Headers;
 };
 
@@ -3925,7 +4054,7 @@ export const getGetLatestPrecheckQueryKey = (clusterId: string,) => {
     }
 
 
-export const getGetLatestPrecheckQueryOptions = <TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestPrecheckQueryOptions = <TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -3944,14 +4073,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestPrecheckQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestPrecheck>>>
-export type GetLatestPrecheckQueryError = ErrorType<NotFoundResponse>
+export type GetLatestPrecheckQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent run, with each node's results once it's done.
  * @summary Get the latest check of the cluster's nodes
  */
-export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestPrecheck>>,
@@ -3965,7 +4094,7 @@ export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatest
  * The most recent run, with each node's results once it's done.
  * @summary Get the latest check of the cluster's nodes
  */
-export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestPrecheck>>,
@@ -3979,7 +4108,7 @@ export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatest
  * The most recent run, with each node's results once it's done.
  * @summary Get the latest check of the cluster's nodes
  */
-export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -3987,7 +4116,7 @@ export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatest
  * The most recent run, with each node's results once it's done.
  * @summary Get the latest check of the cluster's nodes
  */
-export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -4004,7 +4133,7 @@ export function useGetLatestPrecheck<TData = Awaited<ReturnType<typeof getLatest
 
 
 
-export const getGetLatestPrecheckSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestPrecheckSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -4023,14 +4152,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestPrecheckSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestPrecheck>>>
-export type GetLatestPrecheckSuspenseQueryError = ErrorType<NotFoundResponse>
+export type GetLatestPrecheckSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent run, with each node's results once it's done.
  * @summary Get the latest check of the cluster's nodes
  */
-export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -4038,7 +4167,7 @@ export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof g
  * The most recent run, with each node's results once it's done.
  * @summary Get the latest check of the cluster's nodes
  */
-export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -4046,7 +4175,7 @@ export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof g
  * The most recent run, with each node's results once it's done.
  * @summary Get the latest check of the cluster's nodes
  */
-export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -4054,7 +4183,7 @@ export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof g
  * The most recent run, with each node's results once it's done.
  * @summary Get the latest check of the cluster's nodes
  */
-export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestPrecheckSuspense<TData = Awaited<ReturnType<typeof getLatestPrecheck>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestPrecheck>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -4082,6 +4211,11 @@ export type startChecksRollbackResponse400 = {
   status: 400
 }
 
+export type startChecksRollbackResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type startChecksRollbackResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -4095,7 +4229,7 @@ export type startChecksRollbackResponse409 = {
 export type startChecksRollbackResponseSuccess = (startChecksRollbackResponse202) & {
   headers: Headers;
 };
-export type startChecksRollbackResponseError = (startChecksRollbackResponse400 | startChecksRollbackResponse404 | startChecksRollbackResponse409) & {
+export type startChecksRollbackResponseError = (startChecksRollbackResponse400 | startChecksRollbackResponse401 | startChecksRollbackResponse404 | startChecksRollbackResponse409) & {
   headers: Headers;
 };
 
@@ -4131,7 +4265,7 @@ export const startChecksRollback = async (clusterId: string,
 
 export const getStartChecksRollbackMutationKey = () => ['startChecksRollback'] as const;
 
-export const getStartChecksRollbackMutationOptions = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+export const getStartChecksRollbackMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startChecksRollback>>, TError,StartChecksRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startChecksRollback>>, TError,StartChecksRollbackMutationVariables, TContext> => {
 
@@ -4160,14 +4294,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartChecksRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startChecksRollback>>>
     export type StartChecksRollbackMutationBody = ChecksRollbackRequest
-    export type StartChecksRollbackMutationError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>
+    export type StartChecksRollbackMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type StartChecksRollbackMutationVariables = {clusterId: string;data: ChecksRollbackRequest}
 
     /**
  * Queues a rollback of the cluster's checks, which removes every check, its nodes' own included, as if none ran, so the cluster shows as never checked. With undoFixes, the worker first logs in to each node over SSH and undoes the fixes the checks ran, newest first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. It needs a check to roll back, none waiting or running, and no setup, which is rolled back first.
  * @summary Roll the cluster's node checks back
  */
-export const useStartChecksRollback = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+export const useStartChecksRollback = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startChecksRollback>>, TError,StartChecksRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startChecksRollback>>,
@@ -4183,6 +4317,11 @@ export type listAppliedFixesResponse200 = {
   status: 200
 }
 
+export type listAppliedFixesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type listAppliedFixesResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -4191,7 +4330,7 @@ export type listAppliedFixesResponse404 = {
 export type listAppliedFixesResponseSuccess = (listAppliedFixesResponse200) & {
   headers: Headers;
 };
-export type listAppliedFixesResponseError = (listAppliedFixesResponse404) & {
+export type listAppliedFixesResponseError = (listAppliedFixesResponse401 | listAppliedFixesResponse404) & {
   headers: Headers;
 };
 
@@ -4231,7 +4370,7 @@ export const getListAppliedFixesQueryKey = (clusterId: string,) => {
     }
 
 
-export const getListAppliedFixesQueryOptions = <TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getListAppliedFixesQueryOptions = <TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -4250,14 +4389,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type ListAppliedFixesQueryResult = NonNullable<Awaited<ReturnType<typeof listAppliedFixes>>>
-export type ListAppliedFixesQueryError = ErrorType<NotFoundResponse>
+export type ListAppliedFixesQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
-export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof listAppliedFixes>>,
@@ -4271,7 +4410,7 @@ export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listApplie
  * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
-export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof listAppliedFixes>>,
@@ -4285,7 +4424,7 @@ export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listApplie
  * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
-export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -4293,7 +4432,7 @@ export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listApplie
  * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
-export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -4310,7 +4449,7 @@ export function useListAppliedFixes<TData = Awaited<ReturnType<typeof listApplie
 
 
 
-export const getListAppliedFixesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getListAppliedFixesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -4329,14 +4468,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type ListAppliedFixesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listAppliedFixes>>>
-export type ListAppliedFixesSuspenseQueryError = ErrorType<NotFoundResponse>
+export type ListAppliedFixesSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
-export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -4344,7 +4483,7 @@ export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof li
  * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
-export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -4352,7 +4491,7 @@ export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof li
  * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
-export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -4360,7 +4499,7 @@ export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof li
  * Every fix the cluster's checks ran on its nodes, its joining nodes' own included, in whole or in part, that no rollback has undone, newest first, with what undoing it runs, or why it can't be undone.
  * @summary List the fixes the checks ran
  */
-export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<NotFoundResponse>>(
+export function useListAppliedFixesSuspense<TData = Awaited<ReturnType<typeof listAppliedFixes>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAppliedFixes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -4388,6 +4527,11 @@ export type fixPrecheckIssuesResponse400 = {
   status: 400
 }
 
+export type fixPrecheckIssuesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type fixPrecheckIssuesResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -4401,7 +4545,7 @@ export type fixPrecheckIssuesResponse409 = {
 export type fixPrecheckIssuesResponseSuccess = (fixPrecheckIssuesResponse202) & {
   headers: Headers;
 };
-export type fixPrecheckIssuesResponseError = (fixPrecheckIssuesResponse400 | fixPrecheckIssuesResponse404 | fixPrecheckIssuesResponse409) & {
+export type fixPrecheckIssuesResponseError = (fixPrecheckIssuesResponse400 | fixPrecheckIssuesResponse401 | fixPrecheckIssuesResponse404 | fixPrecheckIssuesResponse409) & {
   headers: Headers;
 };
 
@@ -4437,7 +4581,7 @@ export const fixPrecheckIssues = async (runId: string,
 
 export const getFixPrecheckIssuesMutationKey = () => ['fixPrecheckIssues'] as const;
 
-export const getFixPrecheckIssuesMutationOptions = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+export const getFixPrecheckIssuesMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof fixPrecheckIssues>>, TError,FixPrecheckIssuesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof fixPrecheckIssues>>, TError,FixPrecheckIssuesMutationVariables, TContext> => {
 
@@ -4466,14 +4610,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type FixPrecheckIssuesMutationResult = NonNullable<Awaited<ReturnType<typeof fixPrecheckIssues>>>
     export type FixPrecheckIssuesMutationBody = FixPrecheckIssuesRequest
-    export type FixPrecheckIssuesMutationError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>
+    export type FixPrecheckIssuesMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type FixPrecheckIssuesMutationVariables = {runId: string;data: FixPrecheckIssuesRequest}
 
     /**
  * Queues a run that applies the picked fixes, then checks every node again. Each fix is the one stored with its result, so what runs is what was shown: its commands run as root over SSH on the result's node, and a fix that restarts its node waits for it to come back. Follow the run's log with streamPrecheckLogs. Like the checks, fixes come before setup.
  * @summary Fix what the checks found, then check again
  */
-export const useFixPrecheckIssues = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+export const useFixPrecheckIssues = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof fixPrecheckIssues>>, TError,FixPrecheckIssuesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof fixPrecheckIssues>>,
@@ -4489,6 +4633,11 @@ export type streamPrecheckLogsResponse200 = {
   status: 200
 }
 
+export type streamPrecheckLogsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type streamPrecheckLogsResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -4497,7 +4646,7 @@ export type streamPrecheckLogsResponse404 = {
 export type streamPrecheckLogsResponseSuccess = (streamPrecheckLogsResponse200) & {
   headers: Headers;
 };
-export type streamPrecheckLogsResponseError = (streamPrecheckLogsResponse404) & {
+export type streamPrecheckLogsResponseError = (streamPrecheckLogsResponse401 | streamPrecheckLogsResponse404) & {
   headers: Headers;
 };
 
@@ -4544,7 +4693,7 @@ export const getStreamPrecheckLogsQueryKey = (runId: string,) => {
     }
 
 
-export const getStreamPrecheckLogsQueryOptions = <TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getStreamPrecheckLogsQueryOptions = <TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -4563,7 +4712,7 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type StreamPrecheckLogsQueryResult = NonNullable<Awaited<ReturnType<typeof streamPrecheckLogs>>>
-export type StreamPrecheckLogsQueryError = ErrorType<NotFoundResponse>
+export type StreamPrecheckLogsQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
@@ -4577,7 +4726,7 @@ export type StreamPrecheckLogsQueryError = ErrorType<NotFoundResponse>
  * - Comments keep an idle connection open.
  * @summary Follow a run's log live
  */
-export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof streamPrecheckLogs>>,
@@ -4598,7 +4747,7 @@ export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPr
  * - Comments keep an idle connection open.
  * @summary Follow a run's log live
  */
-export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof streamPrecheckLogs>>,
@@ -4619,7 +4768,7 @@ export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPr
  * - Comments keep an idle connection open.
  * @summary Follow a run's log live
  */
-export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -4634,7 +4783,7 @@ export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPr
  * - Comments keep an idle connection open.
  * @summary Follow a run's log live
  */
-export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -4651,7 +4800,7 @@ export function useStreamPrecheckLogs<TData = Awaited<ReturnType<typeof streamPr
 
 
 
-export const getStreamPrecheckLogsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getStreamPrecheckLogsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -4670,7 +4819,7 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type StreamPrecheckLogsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof streamPrecheckLogs>>>
-export type StreamPrecheckLogsSuspenseQueryError = ErrorType<NotFoundResponse>
+export type StreamPrecheckLogsSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
@@ -4684,7 +4833,7 @@ export type StreamPrecheckLogsSuspenseQueryError = ErrorType<NotFoundResponse>
  * - Comments keep an idle connection open.
  * @summary Follow a run's log live
  */
-export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -4699,7 +4848,7 @@ export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof 
  * - Comments keep an idle connection open.
  * @summary Follow a run's log live
  */
-export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -4714,7 +4863,7 @@ export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof 
  * - Comments keep an idle connection open.
  * @summary Follow a run's log live
  */
-export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -4729,7 +4878,7 @@ export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof 
  * - Comments keep an idle connection open.
  * @summary Follow a run's log live
  */
-export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamPrecheckLogsSuspense<TData = Awaited<ReturnType<typeof streamPrecheckLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamPrecheckLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -4752,6 +4901,11 @@ export type startSetupResponse202 = {
   status: 202
 }
 
+export type startSetupResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type startSetupResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -4765,7 +4919,7 @@ export type startSetupResponse409 = {
 export type startSetupResponseSuccess = (startSetupResponse202) & {
   headers: Headers;
 };
-export type startSetupResponseError = (startSetupResponse404 | startSetupResponse409) & {
+export type startSetupResponseError = (startSetupResponse401 | startSetupResponse404 | startSetupResponse409) & {
   headers: Headers;
 };
 
@@ -4800,7 +4954,7 @@ export const startSetup = async (clusterId: string, options?: Parameters<typeof 
 
 export const getStartSetupMutationKey = () => ['startSetup'] as const;
 
-export const getStartSetupMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const getStartSetupMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSetup>>, TError,StartSetupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startSetup>>, TError,StartSetupMutationVariables, TContext> => {
 
@@ -4829,14 +4983,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartSetupMutationResult = NonNullable<Awaited<ReturnType<typeof startSetup>>>
 
-    export type StartSetupMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartSetupMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type StartSetupMutationVariables = {clusterId: string}
 
     /**
  * Queues a setup of every node of the cluster. It needs a clean check first: the latest check must be finished, cover every node, and have found no failures; warnings are fine. A cluster whose setup is done is rolled back before it's set up again. After a setup that failed, the new one takes its place and carries on from where it stopped: the stages that are done stay done. The worker logs in to each node over SSH and takes it through each stage; follow its log with streamSetupLogs.
  * @summary Set the cluster's nodes up
  */
-export const useStartSetup = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const useStartSetup = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSetup>>, TError,StartSetupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startSetup>>,
@@ -4852,6 +5006,11 @@ export type getLatestSetupResponse200 = {
   status: 200
 }
 
+export type getLatestSetupResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type getLatestSetupResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -4860,7 +5019,7 @@ export type getLatestSetupResponse404 = {
 export type getLatestSetupResponseSuccess = (getLatestSetupResponse200) & {
   headers: Headers;
 };
-export type getLatestSetupResponseError = (getLatestSetupResponse404) & {
+export type getLatestSetupResponseError = (getLatestSetupResponse401 | getLatestSetupResponse404) & {
   headers: Headers;
 };
 
@@ -4900,7 +5059,7 @@ export const getGetLatestSetupQueryKey = (clusterId: string,) => {
     }
 
 
-export const getGetLatestSetupQueryOptions = <TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestSetupQueryOptions = <TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -4919,14 +5078,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestSetupQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestSetup>>>
-export type GetLatestSetupQueryError = ErrorType<NotFoundResponse>
+export type GetLatestSetupQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent setup, with each node's stages and what they changed.
  * @summary Get the latest setup of the cluster's nodes
  */
-export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestSetup>>,
@@ -4940,7 +5099,7 @@ export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSet
  * The most recent setup, with each node's stages and what they changed.
  * @summary Get the latest setup of the cluster's nodes
  */
-export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestSetup>>,
@@ -4954,7 +5113,7 @@ export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSet
  * The most recent setup, with each node's stages and what they changed.
  * @summary Get the latest setup of the cluster's nodes
  */
-export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -4962,7 +5121,7 @@ export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSet
  * The most recent setup, with each node's stages and what they changed.
  * @summary Get the latest setup of the cluster's nodes
  */
-export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -4979,7 +5138,7 @@ export function useGetLatestSetup<TData = Awaited<ReturnType<typeof getLatestSet
 
 
 
-export const getGetLatestSetupSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestSetupSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -4998,14 +5157,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestSetupSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestSetup>>>
-export type GetLatestSetupSuspenseQueryError = ErrorType<NotFoundResponse>
+export type GetLatestSetupSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent setup, with each node's stages and what they changed.
  * @summary Get the latest setup of the cluster's nodes
  */
-export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5013,7 +5172,7 @@ export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getL
  * The most recent setup, with each node's stages and what they changed.
  * @summary Get the latest setup of the cluster's nodes
  */
-export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5021,7 +5180,7 @@ export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getL
  * The most recent setup, with each node's stages and what they changed.
  * @summary Get the latest setup of the cluster's nodes
  */
-export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5029,7 +5188,7 @@ export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getL
  * The most recent setup, with each node's stages and what they changed.
  * @summary Get the latest setup of the cluster's nodes
  */
-export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestSetupSuspense<TData = Awaited<ReturnType<typeof getLatestSetup>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestSetup>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -5052,6 +5211,11 @@ export type streamSetupLogsResponse200 = {
   status: 200
 }
 
+export type streamSetupLogsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type streamSetupLogsResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -5060,7 +5224,7 @@ export type streamSetupLogsResponse404 = {
 export type streamSetupLogsResponseSuccess = (streamSetupLogsResponse200) & {
   headers: Headers;
 };
-export type streamSetupLogsResponseError = (streamSetupLogsResponse404) & {
+export type streamSetupLogsResponseError = (streamSetupLogsResponse401 | streamSetupLogsResponse404) & {
   headers: Headers;
 };
 
@@ -5100,7 +5264,7 @@ export const getStreamSetupLogsQueryKey = (runId: string,) => {
     }
 
 
-export const getStreamSetupLogsQueryOptions = <TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getStreamSetupLogsQueryOptions = <TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -5119,14 +5283,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type StreamSetupLogsQueryResult = NonNullable<Awaited<ReturnType<typeof streamSetupLogs>>>
-export type StreamSetupLogsQueryError = ErrorType<NotFoundResponse>
+export type StreamSetupLogsQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
  * @summary Follow a setup's log live, or an upgrade's
  */
-export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof streamSetupLogs>>,
@@ -5140,7 +5304,7 @@ export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetup
  * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
  * @summary Follow a setup's log live, or an upgrade's
  */
-export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof streamSetupLogs>>,
@@ -5154,7 +5318,7 @@ export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetup
  * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
  * @summary Follow a setup's log live, or an upgrade's
  */
-export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5162,7 +5326,7 @@ export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetup
  * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
  * @summary Follow a setup's log live, or an upgrade's
  */
-export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -5179,7 +5343,7 @@ export function useStreamSetupLogs<TData = Awaited<ReturnType<typeof streamSetup
 
 
 
-export const getStreamSetupLogsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getStreamSetupLogsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -5198,14 +5362,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type StreamSetupLogsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof streamSetupLogs>>>
-export type StreamSetupLogsSuspenseQueryError = ErrorType<NotFoundResponse>
+export type StreamSetupLogsSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
  * @summary Follow a setup's log live, or an upgrade's
  */
-export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5213,7 +5377,7 @@ export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof str
  * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
  * @summary Follow a setup's log live, or an upgrade's
  */
-export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5221,7 +5385,7 @@ export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof str
  * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
  * @summary Follow a setup's log live, or an upgrade's
  */
-export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5229,7 +5393,7 @@ export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof str
  * A Server-Sent Events stream of the setup's log, the same as streamPrecheckLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`. An upgrade takes the nodes through stages as a setup does, and its log streams here too.
  * @summary Follow a setup's log live, or an upgrade's
  */
-export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamSetupLogsSuspense<TData = Awaited<ReturnType<typeof streamSetupLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamSetupLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -5252,6 +5416,11 @@ export type startSetupRollbackResponse202 = {
   status: 202
 }
 
+export type startSetupRollbackResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type startSetupRollbackResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -5265,7 +5434,7 @@ export type startSetupRollbackResponse409 = {
 export type startSetupRollbackResponseSuccess = (startSetupRollbackResponse202) & {
   headers: Headers;
 };
-export type startSetupRollbackResponseError = (startSetupRollbackResponse404 | startSetupRollbackResponse409) & {
+export type startSetupRollbackResponseError = (startSetupRollbackResponse401 | startSetupRollbackResponse404 | startSetupRollbackResponse409) & {
   headers: Headers;
 };
 
@@ -5300,7 +5469,7 @@ export const startSetupRollback = async (clusterId: string, options?: Parameters
 
 export const getStartSetupRollbackMutationKey = () => ['startSetupRollback'] as const;
 
-export const getStartSetupRollbackMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const getStartSetupRollbackMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSetupRollback>>, TError,StartSetupRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startSetupRollback>>, TError,StartSetupRollbackMutationVariables, TContext> => {
 
@@ -5329,14 +5498,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartSetupRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startSetupRollback>>>
 
-    export type StartSetupRollbackMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartSetupRollbackMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type StartSetupRollbackMutationVariables = {clusterId: string}
 
     /**
  * Queues a rollback of the cluster's setup. The worker logs in to each node over SSH and undoes every change any setup made there, newest first. Once every node is back as it was, the setups are removed, as if they never ran; follow its log with streamRollbackLogs. It needs a setup to roll back, and none waiting or running, nor a check.
  * @summary Roll the cluster's setup back
  */
-export const useStartSetupRollback = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const useStartSetupRollback = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSetupRollback>>, TError,StartSetupRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startSetupRollback>>,
@@ -5352,6 +5521,11 @@ export type getLatestRollbackResponse200 = {
   status: 200
 }
 
+export type getLatestRollbackResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type getLatestRollbackResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -5360,7 +5534,7 @@ export type getLatestRollbackResponse404 = {
 export type getLatestRollbackResponseSuccess = (getLatestRollbackResponse200) & {
   headers: Headers;
 };
-export type getLatestRollbackResponseError = (getLatestRollbackResponse404) & {
+export type getLatestRollbackResponseError = (getLatestRollbackResponse401 | getLatestRollbackResponse404) & {
   headers: Headers;
 };
 
@@ -5400,7 +5574,7 @@ export const getGetLatestRollbackQueryKey = (clusterId: string,) => {
     }
 
 
-export const getGetLatestRollbackQueryOptions = <TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestRollbackQueryOptions = <TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -5419,14 +5593,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestRollbackQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestRollback>>>
-export type GetLatestRollbackQueryError = ErrorType<NotFoundResponse>
+export type GetLatestRollbackQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of the cluster
  */
-export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestRollback>>,
@@ -5440,7 +5614,7 @@ export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatest
  * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of the cluster
  */
-export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestRollback>>,
@@ -5454,7 +5628,7 @@ export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatest
  * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of the cluster
  */
-export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5462,7 +5636,7 @@ export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatest
  * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of the cluster
  */
-export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -5479,7 +5653,7 @@ export function useGetLatestRollback<TData = Awaited<ReturnType<typeof getLatest
 
 
 
-export const getGetLatestRollbackSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestRollbackSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -5498,14 +5672,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestRollbackSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestRollback>>>
-export type GetLatestRollbackSuspenseQueryError = ErrorType<NotFoundResponse>
+export type GetLatestRollbackSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of the cluster
  */
-export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5513,7 +5687,7 @@ export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof g
  * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of the cluster
  */
-export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5521,7 +5695,7 @@ export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof g
  * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of the cluster
  */
-export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5529,7 +5703,7 @@ export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof g
  * The most recent rollback of the whole cluster, of its checks or its setup; its nodes' own aren't counted. One that's done removed what it rolled back, and only its log is left.
  * @summary Get the latest rollback of the cluster
  */
-export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestRollbackSuspense<TData = Awaited<ReturnType<typeof getLatestRollback>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestRollback>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -5552,6 +5726,11 @@ export type streamRollbackLogsResponse200 = {
   status: 200
 }
 
+export type streamRollbackLogsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type streamRollbackLogsResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -5560,7 +5739,7 @@ export type streamRollbackLogsResponse404 = {
 export type streamRollbackLogsResponseSuccess = (streamRollbackLogsResponse200) & {
   headers: Headers;
 };
-export type streamRollbackLogsResponseError = (streamRollbackLogsResponse404) & {
+export type streamRollbackLogsResponseError = (streamRollbackLogsResponse401 | streamRollbackLogsResponse404) & {
   headers: Headers;
 };
 
@@ -5600,7 +5779,7 @@ export const getStreamRollbackLogsQueryKey = (runId: string,) => {
     }
 
 
-export const getStreamRollbackLogsQueryOptions = <TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getStreamRollbackLogsQueryOptions = <TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -5619,14 +5798,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type StreamRollbackLogsQueryResult = NonNullable<Awaited<ReturnType<typeof streamRollbackLogs>>>
-export type StreamRollbackLogsQueryError = ErrorType<NotFoundResponse>
+export type StreamRollbackLogsQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
  * @summary Follow a rollback's log live
  */
-export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof streamRollbackLogs>>,
@@ -5640,7 +5819,7 @@ export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRo
  * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
  * @summary Follow a rollback's log live
  */
-export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof streamRollbackLogs>>,
@@ -5654,7 +5833,7 @@ export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRo
  * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
  * @summary Follow a rollback's log live
  */
-export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5662,7 +5841,7 @@ export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRo
  * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
  * @summary Follow a rollback's log live
  */
-export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -5679,7 +5858,7 @@ export function useStreamRollbackLogs<TData = Awaited<ReturnType<typeof streamRo
 
 
 
-export const getStreamRollbackLogsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getStreamRollbackLogsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -5698,14 +5877,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type StreamRollbackLogsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof streamRollbackLogs>>>
-export type StreamRollbackLogsSuspenseQueryError = ErrorType<NotFoundResponse>
+export type StreamRollbackLogsSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
  * @summary Follow a rollback's log live
  */
-export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5713,7 +5892,7 @@ export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof 
  * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
  * @summary Follow a rollback's log live
  */
-export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5721,7 +5900,7 @@ export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof 
  * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
  * @summary Follow a rollback's log live
  */
-export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5729,7 +5908,7 @@ export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof 
  * A Server-Sent Events stream of the rollback's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <SetupRunStatus>}`, and the stream ends after `done` or `failed`.
  * @summary Follow a rollback's log live
  */
-export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<NotFoundResponse>>(
+export function useStreamRollbackLogsSuspense<TData = Awaited<ReturnType<typeof streamRollbackLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  runId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamRollbackLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -5752,6 +5931,11 @@ export type getUpgradePlanResponse200 = {
   status: 200
 }
 
+export type getUpgradePlanResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type getUpgradePlanResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -5760,7 +5944,7 @@ export type getUpgradePlanResponse404 = {
 export type getUpgradePlanResponseSuccess = (getUpgradePlanResponse200) & {
   headers: Headers;
 };
-export type getUpgradePlanResponseError = (getUpgradePlanResponse404) & {
+export type getUpgradePlanResponseError = (getUpgradePlanResponse401 | getUpgradePlanResponse404) & {
   headers: Headers;
 };
 
@@ -5800,7 +5984,7 @@ export const getGetUpgradePlanQueryKey = (clusterId: string,) => {
     }
 
 
-export const getGetUpgradePlanQueryOptions = <TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetUpgradePlanQueryOptions = <TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -5819,14 +6003,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetUpgradePlanQueryResult = NonNullable<Awaited<ReturnType<typeof getUpgradePlan>>>
-export type GetUpgradePlanQueryError = ErrorType<NotFoundResponse>
+export type GetUpgradePlanQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
  * @summary Plan an upgrade of the cluster's Kubernetes
  */
-export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getUpgradePlan>>,
@@ -5840,7 +6024,7 @@ export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePl
  * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
  * @summary Plan an upgrade of the cluster's Kubernetes
  */
-export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getUpgradePlan>>,
@@ -5854,7 +6038,7 @@ export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePl
  * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
  * @summary Plan an upgrade of the cluster's Kubernetes
  */
-export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5862,7 +6046,7 @@ export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePl
  * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
  * @summary Plan an upgrade of the cluster's Kubernetes
  */
-export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -5879,7 +6063,7 @@ export function useGetUpgradePlan<TData = Awaited<ReturnType<typeof getUpgradePl
 
 
 
-export const getGetUpgradePlanSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetUpgradePlanSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -5898,14 +6082,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetUpgradePlanSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getUpgradePlan>>>
-export type GetUpgradePlanSuspenseQueryError = ErrorType<NotFoundResponse>
+export type GetUpgradePlanSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
  * @summary Plan an upgrade of the cluster's Kubernetes
  */
-export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5913,7 +6097,7 @@ export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getU
  * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
  * @summary Plan an upgrade of the cluster's Kubernetes
  */
-export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5921,7 +6105,7 @@ export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getU
  * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
  * @summary Plan an upgrade of the cluster's Kubernetes
  */
-export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -5929,7 +6113,7 @@ export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getU
  * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says what upgrading its Kubernetes would do. The target is the next release as the version skew policy recommends: the newest patch release of the cluster's minor version, then once it runs that, the next minor version's newest, when Velrod manages that minor version. Problems lists what keeps the upgrade from starting, and warnings what it does to the workloads, in both modes or in one. Reading takes a minute at most.
  * @summary Plan an upgrade of the cluster's Kubernetes
  */
-export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetUpgradePlanSuspense<TData = Awaited<ReturnType<typeof getUpgradePlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getUpgradePlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -5957,6 +6141,11 @@ export type startUpgradeResponse400 = {
   status: 400
 }
 
+export type startUpgradeResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type startUpgradeResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -5970,7 +6159,7 @@ export type startUpgradeResponse409 = {
 export type startUpgradeResponseSuccess = (startUpgradeResponse202) & {
   headers: Headers;
 };
-export type startUpgradeResponseError = (startUpgradeResponse400 | startUpgradeResponse404 | startUpgradeResponse409) & {
+export type startUpgradeResponseError = (startUpgradeResponse400 | startUpgradeResponse401 | startUpgradeResponse404 | startUpgradeResponse409) & {
   headers: Headers;
 };
 
@@ -6006,7 +6195,7 @@ export const startUpgrade = async (clusterId: string,
 
 export const getStartUpgradeMutationKey = () => ['startUpgrade'] as const;
 
-export const getStartUpgradeMutationOptions = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+export const getStartUpgradeMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startUpgrade>>, TError,StartUpgradeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startUpgrade>>, TError,StartUpgradeMutationVariables, TContext> => {
 
@@ -6035,14 +6224,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartUpgradeMutationResult = NonNullable<Awaited<ReturnType<typeof startUpgrade>>>
     export type StartUpgradeMutationBody = StartUpgradeRequest
-    export type StartUpgradeMutationError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>
+    export type StartUpgradeMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type StartUpgradeMutationVariables = {clusterId: string;data: StartUpgradeRequest}
 
     /**
  * Queues an upgrade to the plan's target, as getUpgradePlan reads it again: every node is backed up first, with a snapshot of etcd on the control plane that rolling the upgrade back restores, then the control plane is upgraded with kubeadm upgrade apply, then the workers with kubeadm upgrade node, in the mode given, each drained while its kubelet is upgraded. After an upgrade that failed, it carries on from where that stopped, to the same release. Follow it with streamSetupLogs.
  * @summary Upgrade the cluster's Kubernetes
  */
-export const useStartUpgrade = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse>,
+export const useStartUpgrade = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startUpgrade>>, TError,StartUpgradeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startUpgrade>>,
@@ -6058,6 +6247,11 @@ export type startUpgradeRollbackResponse202 = {
   status: 202
 }
 
+export type startUpgradeRollbackResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type startUpgradeRollbackResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -6071,7 +6265,7 @@ export type startUpgradeRollbackResponse409 = {
 export type startUpgradeRollbackResponseSuccess = (startUpgradeRollbackResponse202) & {
   headers: Headers;
 };
-export type startUpgradeRollbackResponseError = (startUpgradeRollbackResponse404 | startUpgradeRollbackResponse409) & {
+export type startUpgradeRollbackResponseError = (startUpgradeRollbackResponse401 | startUpgradeRollbackResponse404 | startUpgradeRollbackResponse409) & {
   headers: Headers;
 };
 
@@ -6106,7 +6300,7 @@ export const startUpgradeRollback = async (clusterId: string, options?: Paramete
 
 export const getStartUpgradeRollbackMutationKey = () => ['startUpgradeRollback'] as const;
 
-export const getStartUpgradeRollbackMutationOptions = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const getStartUpgradeRollbackMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startUpgradeRollback>>, TError,StartUpgradeRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startUpgradeRollback>>, TError,StartUpgradeRollbackMutationVariables, TContext> => {
 
@@ -6135,14 +6329,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartUpgradeRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startUpgradeRollback>>>
 
-    export type StartUpgradeRollbackMutationError = ErrorType<NotFoundResponse | ConflictResponse>
+    export type StartUpgradeRollbackMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
     export type StartUpgradeRollbackMutationVariables = {clusterId: string}
 
     /**
  * Queues a rollback of the cluster's latest upgrade, done or failed, which restores every node from the backup taken right before it: with the API server stopped, etcd from its snapshot, then each node's /etc/kubernetes, kubelet config, apt sources and packages, and every kubelet restarted. Whatever changed in the cluster after the backup is lost. Once every node is Ready at the release from before, the upgrade is removed, as if it never ran; follow it with streamRollbackLogs. Only the latest upgrade can be rolled back, and not once a node has joined since.
  * @summary Roll the cluster's latest upgrade back
  */
-export const useStartUpgradeRollback = <TError = ErrorType<NotFoundResponse | ConflictResponse>,
+export const useStartUpgradeRollback = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startUpgradeRollback>>, TError,StartUpgradeRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startUpgradeRollback>>,
@@ -6158,6 +6352,11 @@ export type getLatestUpgradeResponse200 = {
   status: 200
 }
 
+export type getLatestUpgradeResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type getLatestUpgradeResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -6166,7 +6365,7 @@ export type getLatestUpgradeResponse404 = {
 export type getLatestUpgradeResponseSuccess = (getLatestUpgradeResponse200) & {
   headers: Headers;
 };
-export type getLatestUpgradeResponseError = (getLatestUpgradeResponse404) & {
+export type getLatestUpgradeResponseError = (getLatestUpgradeResponse401 | getLatestUpgradeResponse404) & {
   headers: Headers;
 };
 
@@ -6206,7 +6405,7 @@ export const getGetLatestUpgradeQueryKey = (clusterId: string,) => {
     }
 
 
-export const getGetLatestUpgradeQueryOptions = <TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestUpgradeQueryOptions = <TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -6225,14 +6424,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestUpgradeQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestUpgrade>>>
-export type GetLatestUpgradeQueryError = ErrorType<NotFoundResponse>
+export type GetLatestUpgradeQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent upgrade, with each node's stages and what they changed.
  * @summary Get the cluster's latest upgrade
  */
-export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestUpgrade>>,
@@ -6246,7 +6445,7 @@ export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestU
  * The most recent upgrade, with each node's stages and what they changed.
  * @summary Get the cluster's latest upgrade
  */
-export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getLatestUpgrade>>,
@@ -6260,7 +6459,7 @@ export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestU
  * The most recent upgrade, with each node's stages and what they changed.
  * @summary Get the cluster's latest upgrade
  */
-export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -6268,7 +6467,7 @@ export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestU
  * The most recent upgrade, with each node's stages and what they changed.
  * @summary Get the cluster's latest upgrade
  */
-export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -6285,7 +6484,7 @@ export function useGetLatestUpgrade<TData = Awaited<ReturnType<typeof getLatestU
 
 
 
-export const getGetLatestUpgradeSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetLatestUpgradeSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -6304,14 +6503,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetLatestUpgradeSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getLatestUpgrade>>>
-export type GetLatestUpgradeSuspenseQueryError = ErrorType<NotFoundResponse>
+export type GetLatestUpgradeSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
 
 
 /**
  * The most recent upgrade, with each node's stages and what they changed.
  * @summary Get the cluster's latest upgrade
  */
-export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -6319,7 +6518,7 @@ export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof ge
  * The most recent upgrade, with each node's stages and what they changed.
  * @summary Get the cluster's latest upgrade
  */
-export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -6327,7 +6526,7 @@ export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof ge
  * The most recent upgrade, with each node's stages and what they changed.
  * @summary Get the cluster's latest upgrade
  */
-export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -6335,7 +6534,7 @@ export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof ge
  * The most recent upgrade, with each node's stages and what they changed.
  * @summary Get the cluster's latest upgrade
  */
-export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<NotFoundResponse>>(
+export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof getLatestUpgrade>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
  clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getLatestUpgrade>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -6358,12 +6557,19 @@ export type getSSHKeyResponse200 = {
   status: 200
 }
 
+export type getSSHKeyResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
 export type getSSHKeyResponseSuccess = (getSSHKeyResponse200) & {
   headers: Headers;
 };
-;
+export type getSSHKeyResponseError = (getSSHKeyResponse401) & {
+  headers: Headers;
+};
 
-export type getSSHKeyResponse = (getSSHKeyResponseSuccess)
+export type getSSHKeyResponse = (getSSHKeyResponseSuccess | getSSHKeyResponseError)
 
 export const getGetSSHKeyUrl = () => {
 
@@ -6399,7 +6605,7 @@ export const getGetSSHKeyQueryKey = () => {
     }
 
 
-export const getGetSSHKeyQueryOptions = <TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetSSHKeyQueryOptions = <TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -6418,14 +6624,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetSSHKeyQueryResult = NonNullable<Awaited<ReturnType<typeof getSSHKey>>>
-export type GetSSHKeyQueryError = ErrorType<unknown>
+export type GetSSHKeyQueryError = ErrorType<UnauthorizedResponse>
 
 
 /**
  * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
-export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<UnauthorizedResponse>>(
   options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getSSHKey>>,
@@ -6439,7 +6645,7 @@ export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TErr
  * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
-export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getSSHKey>>,
@@ -6453,7 +6659,7 @@ export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TErr
  * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
-export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -6461,7 +6667,7 @@ export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TErr
  * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
-export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -6478,7 +6684,7 @@ export function useGetSSHKey<TData = Awaited<ReturnType<typeof getSSHKey>>, TErr
 
 
 
-export const getGetSSHKeySuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const getGetSSHKeySuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -6497,14 +6703,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type GetSSHKeySuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getSSHKey>>>
-export type GetSSHKeySuspenseQueryError = ErrorType<unknown>
+export type GetSSHKeySuspenseQueryError = ErrorType<UnauthorizedResponse>
 
 
 /**
  * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
-export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<UnauthorizedResponse>>(
   options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -6512,7 +6718,7 @@ export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey
  * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
-export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -6520,7 +6726,7 @@ export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey
  * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
-export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -6528,7 +6734,7 @@ export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey
  * The public half of the key pair Velrod logs in to nodes with. Add it to the `~/.ssh/authorized_keys` file of each node's SSH user. Velrod creates the key the first time the API starts, and its private half never leaves the server.
  * @summary Get Velrod's public SSH key
  */
-export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<unknown>>(
+export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey>>, TError = ErrorType<UnauthorizedResponse>>(
   options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSSHKey>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -6740,7 +6946,7 @@ export function useGetFirstAdminSuspense<TData = Awaited<ReturnType<typeof getFi
 
 
 export type createFirstAdminResponse201 = {
-  data: User
+  data: Session
   status: 201
 }
 
@@ -6777,7 +6983,7 @@ export const getCreateFirstAdminUrl = () => {
 }
 
 /**
- * Creates the first account, an admin, for whoever has the setup code the API printed in its log when it started. It works only while no one has an account: everyone else joins by invitation.
+ * Creates the first account, an admin, for whoever has the setup code the API printed in its log when it started, and signs them in. It works only while no one has an account: everyone else joins by invitation.
  * @summary Create the first admin
  */
 export const createFirstAdmin = async (newFirstAdmin: NewFirstAdmin, options?: Parameters<typeof apiFetch>[1]): Promise<createFirstAdminResponse> => {
@@ -6830,7 +7036,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type CreateFirstAdminMutationVariables = {data: NewFirstAdmin}
 
     /**
- * Creates the first account, an admin, for whoever has the setup code the API printed in its log when it started. It works only while no one has an account: everyone else joins by invitation.
+ * Creates the first account, an admin, for whoever has the setup code the API printed in its log when it started, and signs them in. It works only while no one has an account: everyone else joins by invitation.
  * @summary Create the first admin
  */
 export const useCreateFirstAdmin = <TError = ErrorType<BadRequestResponse | WrongSetupCodeResponse | ConflictResponse>,
@@ -6842,4 +7048,397 @@ export const useCreateFirstAdmin = <TError = ErrorType<BadRequestResponse | Wron
         TContext
       > => {
       return useMutation(getCreateFirstAdminMutationOptions(options), queryClient);
+    }
+
+export type getSessionResponse200 = {
+  data: Session
+  status: 200
+}
+
+export type getSessionResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getSessionResponseSuccess = (getSessionResponse200) & {
+  headers: Headers;
+};
+export type getSessionResponseError = (getSessionResponse401) & {
+  headers: Headers;
+};
+
+export type getSessionResponse = (getSessionResponseSuccess | getSessionResponseError)
+
+export const getGetSessionUrl = () => {
+
+
+
+
+  return `/api/v1/session`
+}
+
+/**
+ * The account the session cookie signs in, while its session lasts.
+ * @summary Say who is signed in
+ */
+export const getSession = async ( options?: Parameters<typeof apiFetch>[1]): Promise<getSessionResponse> => {
+
+  return apiFetch<getSessionResponse>(getGetSessionUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetSessionQueryKey = () => {
+    return [
+    `/api/v1/session`
+    ] as const;
+    }
+
+
+export const getGetSessionQueryOptions = <TData = Awaited<ReturnType<typeof getSession>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSession>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetSessionQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getSession>>> = ({ signal }) => getSession({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getSession>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetSessionQueryResult = NonNullable<Awaited<ReturnType<typeof getSession>>>
+export type GetSessionQueryError = ErrorType<UnauthorizedResponse>
+
+
+/**
+ * The account the session cookie signs in, while its session lasts.
+ * @summary Say who is signed in
+ */
+export function useGetSession<TData = Awaited<ReturnType<typeof getSession>>, TError = ErrorType<UnauthorizedResponse>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSession>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getSession>>,
+          TError,
+          Awaited<ReturnType<typeof getSession>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The account the session cookie signs in, while its session lasts.
+ * @summary Say who is signed in
+ */
+export function useGetSession<TData = Awaited<ReturnType<typeof getSession>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSession>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getSession>>,
+          TError,
+          Awaited<ReturnType<typeof getSession>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The account the session cookie signs in, while its session lasts.
+ * @summary Say who is signed in
+ */
+export function useGetSession<TData = Awaited<ReturnType<typeof getSession>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSession>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The account the session cookie signs in, while its session lasts.
+ * @summary Say who is signed in
+ */
+export function useGetSession<TData = Awaited<ReturnType<typeof getSession>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSession>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetSessionQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetSessionSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getSession>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSession>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetSessionQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getSession>>> = ({ signal }) => getSession({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSession>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetSessionSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getSession>>>
+export type GetSessionSuspenseQueryError = ErrorType<UnauthorizedResponse>
+
+
+/**
+ * The account the session cookie signs in, while its session lasts.
+ * @summary Say who is signed in
+ */
+export function useGetSessionSuspense<TData = Awaited<ReturnType<typeof getSession>>, TError = ErrorType<UnauthorizedResponse>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSession>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The account the session cookie signs in, while its session lasts.
+ * @summary Say who is signed in
+ */
+export function useGetSessionSuspense<TData = Awaited<ReturnType<typeof getSession>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSession>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The account the session cookie signs in, while its session lasts.
+ * @summary Say who is signed in
+ */
+export function useGetSessionSuspense<TData = Awaited<ReturnType<typeof getSession>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSession>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The account the session cookie signs in, while its session lasts.
+ * @summary Say who is signed in
+ */
+export function useGetSessionSuspense<TData = Awaited<ReturnType<typeof getSession>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getSession>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetSessionSuspenseQueryOptions(options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type signInResponse201 = {
+  data: Session
+  status: 201
+}
+
+export type signInResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type signInResponse401 = {
+  data: WrongCredentialsResponse
+  status: 401
+}
+
+export type signInResponse429 = {
+  data: TooManyAttemptsResponse
+  status: 429
+}
+
+export type signInResponseSuccess = (signInResponse201) & {
+  headers: Headers;
+};
+export type signInResponseError = (signInResponse400 | signInResponse401 | signInResponse429) & {
+  headers: Headers;
+};
+
+export type signInResponse = (signInResponseSuccess | signInResponseError)
+
+export const getSignInUrl = () => {
+
+
+
+
+  return `/api/v1/session`
+}
+
+/**
+ * Signs in with an email and password, starting a session that ends after an hour unused, or twelve hours after signing in. A session the browser holds already ends. Each email gets five attempts in fifteen minutes, whether or not it has an account.
+ * @summary Sign in
+ */
+export const signIn = async (signInBody: SignIn, options?: Parameters<typeof apiFetch>[1]): Promise<signInResponse> => {
+
+  return apiFetch<signInResponse>(getSignInUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(signInBody)
+  }
+);}
+
+
+
+
+
+export const getSignInMutationKey = () => ['signIn'] as const;
+
+export const getSignInMutationOptions = <TError = ErrorType<BadRequestResponse | WrongCredentialsResponse | TooManyAttemptsResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof signIn>>, TError,SignInMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof signIn>>, TError,SignInMutationVariables, TContext> => {
+
+const mutationKey = getSignInMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof signIn>>, SignInMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  signIn(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SignInMutationResult = NonNullable<Awaited<ReturnType<typeof signIn>>>
+    export type SignInMutationBody = SignIn
+    export type SignInMutationError = ErrorType<BadRequestResponse | WrongCredentialsResponse | TooManyAttemptsResponse>
+    export type SignInMutationVariables = {data: SignIn}
+
+    /**
+ * Signs in with an email and password, starting a session that ends after an hour unused, or twelve hours after signing in. A session the browser holds already ends. Each email gets five attempts in fifteen minutes, whether or not it has an account.
+ * @summary Sign in
+ */
+export const useSignIn = <TError = ErrorType<BadRequestResponse | WrongCredentialsResponse | TooManyAttemptsResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof signIn>>, TError,SignInMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof signIn>>,
+        TError,
+        SignInMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSignInMutationOptions(options), queryClient);
+    }
+
+export type signOutResponse204 = {
+  data: void
+  status: 204
+}
+
+export type signOutResponseSuccess = (signOutResponse204) & {
+  headers: Headers;
+};
+;
+
+export type signOutResponse = (signOutResponseSuccess)
+
+export const getSignOutUrl = () => {
+
+
+
+
+  return `/api/v1/session`
+}
+
+/**
+ * Ends the session the browser holds, if it has one, and removes its cookie.
+ * @summary Sign out
+ */
+export const signOut = async ( options?: Parameters<typeof apiFetch>[1]): Promise<signOutResponse> => {
+
+  return apiFetch<signOutResponse>(getSignOutUrl(),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getSignOutMutationKey = () => ['signOut'] as const;
+
+export const getSignOutMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof signOut>>, TError,void, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof signOut>>, TError,void, TContext> => {
+
+const mutationKey = getSignOutMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof signOut>>, void> = () => {
+
+
+          return  signOut(requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SignOutMutationResult = NonNullable<Awaited<ReturnType<typeof signOut>>>
+
+    export type SignOutMutationError = ErrorType<unknown>
+
+
+    /**
+ * Ends the session the browser holds, if it has one, and removes its cookie.
+ * @summary Sign out
+ */
+export const useSignOut = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof signOut>>, TError,void, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof signOut>>,
+        TError,
+        void,
+        TContext
+      > => {
+      return useMutation(getSignOutMutationOptions(options), queryClient);
     }

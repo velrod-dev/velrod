@@ -2,6 +2,7 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { LoaderCircleIcon, NetworkIcon, PlugIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { getListClustersSuspenseQueryOptions, useListClustersSuspense, type Cluster } from '@/api/api.gen'
+import { successData } from '@/api/fetch'
 import {
   DataTable,
   DataTableBody,
@@ -47,8 +48,11 @@ function ClustersPage() {
   const { deleted } = Route.useSearch()
   const { data: clusters } = useListClustersSuspense({
     query: {
-      select: (res) => res.data.items,
-      refetchInterval: (query) => (query.state.data?.data.items.some((c) => c.deleting) ? deletingPoll : false),
+      select: (res) => successData(res).items,
+      refetchInterval: (query) => {
+        const res = query.state.data
+        return res && successData(res).items.some((c) => c.deleting) ? deletingPoll : false
+      },
     },
   })
   const [notice, setNotice] = useState(deleted ? `Deleted ${deleted}.` : '')

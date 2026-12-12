@@ -1,6 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDownIcon, ArrowUpIcon, WrapTextIcon } from 'lucide-react'
-import { useCallback, useRef, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
 import type { LogLevel } from '@/api/api.gen'
 import { Button } from '@/components/ui/button'
 import type { LogRow } from '@/lib/logs'
@@ -69,6 +69,25 @@ export function LogTable({
     useFlushSync: false,
   })
   const following = virtualizer.isAtEnd(followThreshold)
+
+  // The virtualizer follows new lines, but not the log's box shrinking, as when a row above it grows: follow that too
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    let atEnd = true
+    const onScroll = () => {
+      atEnd = el.scrollHeight - el.clientHeight - el.scrollTop <= followThreshold
+    }
+    const resize = new ResizeObserver(() => {
+      if (atEnd) virtualizer.scrollToEnd()
+    })
+    el.addEventListener('scroll', onScroll, { passive: true })
+    resize.observe(el)
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      resize.disconnect()
+    }
+  }, [virtualizer])
   const atTop = (virtualizer.scrollOffset ?? 0) < 1
   // A log that fits needs no jumping
   const scrollable = !(atTop && virtualizer.isAtEnd(0))

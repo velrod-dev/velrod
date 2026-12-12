@@ -31,7 +31,7 @@ export function SSHKeySection({
       <CodeBlock text={command} copyLabel="Copy command" />
       {/* The command is what most people need, so the raw key waits behind a disclosure */}
       <details className="text-sm">
-        <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground outline-ring/50 hover:text-foreground focus-visible:outline-3">
+        <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground outline-ring hover:text-foreground focus-visible:outline-3">
           Public key and fingerprint
         </summary>
         <div className="mt-3 flex flex-col gap-2">

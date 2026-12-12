@@ -516,7 +516,7 @@ function NoWorkers({
         <button
           type="button"
           onClick={onAllowWorkloads}
-          className="rounded-sm text-foreground underline underline-offset-4 outline-hidden hover:text-primary focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="rounded-sm text-foreground underline underline-offset-4 outline-hidden hover:text-primary focus-visible:ring-3 focus-visible:ring-ring"
         >
           allow workloads on the control plane
         </button>
@@ -672,7 +672,7 @@ function CheckboxField({ id, name, label, hint }: { id: string; name: string; la
             id={id}
             name={name}
             aria-describedby={`${id}-hint`}
-            className="peer size-4 appearance-none rounded-[4px] border border-input bg-background outline-hidden checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto"
+            className="peer size-4 appearance-none rounded-[4px] border border-input bg-background outline-hidden checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto"
           />
           <CheckIcon
             aria-hidden="true"

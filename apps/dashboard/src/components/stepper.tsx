@@ -60,7 +60,7 @@ export function Stepper({
                 <button
                   type="button"
                   onClick={() => onSelect(i)}
-                  className="flex items-center gap-2 rounded-md outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50 hover:[&>span:last-child]:text-foreground"
+                  className="flex items-center gap-2 rounded-md outline-hidden focus-visible:ring-3 focus-visible:ring-ring hover:[&>span:last-child]:text-foreground"
                 >
                   {marker}
                 </button>

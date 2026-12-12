@@ -163,7 +163,7 @@ function ClusterList({ clusters, handlers }: { clusters: Cluster[]; handlers: De
                 <Link
                   to="/clusters/$clusterId"
                   params={{ clusterId: cluster.id }}
-                  className="rounded-sm underline-offset-4 outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                  className="rounded-sm underline-offset-4 outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring"
                 >
                   {cluster.name}
                 </Link>

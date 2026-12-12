@@ -14,7 +14,7 @@ export function NodeLink({ node, inline = false }: { node: Named; inline?: boole
       to="/nodes/$nodeId"
       params={{ nodeId: node.id }}
       className={cn(
-        'rounded-sm underline-offset-4 outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50',
+        'rounded-sm underline-offset-4 outline-hidden focus-visible:ring-3 focus-visible:ring-ring',
         inline ? 'underline' : 'hover:underline',
       )}
     >

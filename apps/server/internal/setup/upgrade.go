@@ -147,7 +147,15 @@ func (u *Upgrades) Start(ctx context.Context, clusterID uuid.UUID, mode UpgradeM
 
 // Latest returns the cluster's most recent upgrade with its stages, or ErrNoRun.
 func (u *Upgrades) Latest(ctx context.Context, clusterID uuid.UUID) (UpgradeRun, error) {
-	return u.store.upgrade(ctx, `cluster_id = $1 AND kind = 'upgrade' ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID)
+	return u.store.latestUpgrade(ctx, clusterID)
+}
+
+// latestUpgradeID is the ID of the cluster $1's latest upgrade, in SQL: the one upgrade that can be carried on or
+// rolled back.
+const latestUpgradeID = `(SELECT id FROM setup_runs WHERE cluster_id = $1 AND kind = 'upgrade' ORDER BY created_at DESC, id DESC LIMIT 1)`
+
+func (s *Store) latestUpgrade(ctx context.Context, clusterID uuid.UUID) (UpgradeRun, error) {
+	return s.upgrade(ctx, `id = `+latestUpgradeID, clusterID)
 }
 
 const upgradeColumns = runColumns + `, from_release, to_release, mode`
@@ -178,8 +186,8 @@ type querier interface {
 // its ID is nil otherwise.
 func (s *Store) failedUpgrade(ctx context.Context, q querier, clusterID uuid.UUID) (UpgradeRun, error) {
 	var r UpgradeRun
-	err := q.QueryRow(ctx, `SELECT id, from_release, to_release FROM setup_runs WHERE cluster_id = $1 AND kind = 'upgrade' AND status = 'failed'
-		AND created_at = (SELECT max(created_at) FROM setup_runs WHERE cluster_id = $1 AND kind = 'upgrade')`, clusterID).Scan(&r.ID, &r.From, &r.To)
+	err := q.QueryRow(ctx, `SELECT id, from_release, to_release FROM setup_runs WHERE id = `+latestUpgradeID+` AND status = 'failed'`, clusterID).
+		Scan(&r.ID, &r.From, &r.To)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return UpgradeRun{}, nil
 	}
@@ -190,7 +198,7 @@ func (s *Store) failedUpgrade(ctx context.Context, q querier, clusterID uuid.UUI
 func (s *Store) rollbackFailed(ctx context.Context, q querier, clusterID uuid.UUID) (bool, error) {
 	var failed bool
 	err := q.QueryRow(ctx, `SELECT coalesce((SELECT b.status = 'failed' FROM rollbacks b WHERE b.cluster_id = $1 AND b.step = 'upgrade'
-		AND b.created_at > (SELECT max(created_at) FROM setup_runs WHERE cluster_id = $1 AND kind = 'upgrade')
+		AND b.created_at > (SELECT created_at FROM setup_runs WHERE id = `+latestUpgradeID+`)
 		ORDER BY b.created_at DESC, b.id DESC LIMIT 1), false)`, clusterID).Scan(&failed)
 	return failed, err
 }

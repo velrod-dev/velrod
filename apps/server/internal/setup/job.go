@@ -18,7 +18,6 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
-	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -124,116 +123,68 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) (err error) {
 }
 
 func (w *Worker) work(ctx context.Context, j runJob[Args]) error {
-	job := j.job
-	clusterID, nodeID, err := w.store.begin(ctx, job.Args.RunID)
+	clusterID, nodeID, err := w.store.begin(ctx, j.runID)
 	if errors.Is(err, errRunGone) {
 		return nil
 	}
 	if err != nil {
 		return j.retryOrFail(ctx, err)
 	}
-	c, err := w.clusters.Get(ctx, clusterID)
-	if errors.Is(err, clusters.ErrNotFound) {
-		return nil
+	sr, err := j.prepare(ctx, w.clusters, w.keys, w.dial, clusterID)
+	if sr == nil {
+		return err
 	}
-	if err != nil {
-		return j.retryOrFail(ctx, err)
-	}
-	log := w.store.logger(ctx, job.Args.RunID)
-	if job.Attempt > 1 {
-		log(uuid.Nil, runlog.Info, fmt.Sprintf("Trying again, from where it stopped: attempt %d of %d.", job.Attempt, job.MaxAttempts))
-	}
-	signer, err := w.keys.Signer(ctx)
-	if err != nil {
-		// Trying again won't help: the key is missing, or the encryption key doesn't open it
-		message := fmt.Sprintf("Velrod couldn't read its SSH key: %v.", err)
-		log(uuid.Nil, runlog.Error, message)
-		return j.giveUp(ctx, message)
-	}
-	known, err := nodes.HostKeys(ctx, w.store.pool, c.ID)
-	if err != nil {
-		return j.retryOrFail(ctx, err)
-	}
-	left, err := w.store.remaining(ctx, job.Args.RunID)
-	if err != nil {
-		return j.retryOrFail(ctx, err)
-	}
+	c, cp, log := sr.base.cluster, sr.base.controlPlane, sr.log
 
+	var todo []nodes.Node
 	var names []string
 	for _, n := range c.Nodes {
-		if len(left[n.ID]) > 0 {
-			names = append(names, n.Name)
+		if len(sr.left[n.ID]) > 0 {
+			todo, names = append(todo, n), append(names, n.Name)
 		}
 	}
 	log(uuid.Nil, runlog.Info, fmt.Sprintf("Setting up %s.", prose.JoinAnd(names)))
-	// The cluster has one control plane, listed first; set up on an earlier try, it's ready for the workers already
-	first := c.Nodes[0]
-	cp := newControlPlane(first, func(ctx context.Context) (*node, error) {
-		return connect(ctx, w.dial, remote.Target{Address: first.Address, Port: first.SSHPort, User: first.SSHUser}, signer, known[first.ID],
-			func(level runlog.Level, message string) { log(first.ID, level, message) })
-	})
-	if len(left[first.ID]) == 0 {
+	// Set up on an earlier try, the control plane is ready for the workers already
+	if len(sr.left[cp.node.ID]) == 0 {
 		cp.done(true)
 	}
-	run := stagedRun{store: w.store, dial: w.dial, stage: w.stage, wait: waitToJoin}
-	var mu sync.Mutex
-	var failed, joined []string
-	var storeErr error
-	// A bug on one node fails the job, rather than crash the worker
-	var wg jobs.Group
-	for _, n := range c.Nodes {
-		if len(left[n.ID]) == 0 {
-			continue
+	sr.stage, sr.wait, sr.base.joining = w.stage, waitToJoin, nodeID != nil
+	sr.ended = func(n nodes.Node, ok bool) {
+		if n.ID == cp.node.ID {
+			cp.done(ok)
 		}
-		wg.Go(func() {
-			var ok bool
-			var err error
-			if n.ID == first.ID {
-				// Even when it hits a bug, so the workers waiting for it go on
-				defer func() { cp.done(ok && err == nil) }()
-			}
-			var end nodeEnd
-			end, err = run.runNode(ctx, stageRun{cluster: c, node: n, runID: job.Args.RunID, controlPlane: cp, joining: nodeID != nil},
-				signer, known[n.ID], left[n.ID], log)
-			ok = end == nodeDone
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				storeErr = err
-			} else if !ok {
-				failed = append(failed, n.Name)
-			} else if slices.Contains(left[n.ID], StageJoin) {
-				joined = append(joined, n.Name)
-			}
-		})
 	}
-	bug := wg.Wait()
+	failed, err := sr.each(ctx, todo, sr.left)
 	// The workers' join token goes, and CoreDNS rebalances across every node that joined, on this try or an earlier one
-	inCluster := 1 + len(joined)
+	joined, inCluster := 0, 1
 	for _, n := range c.Nodes[1:] {
-		if len(left[n.ID]) == 0 {
+		switch left := sr.left[n.ID]; {
+		case len(left) == 0:
+			inCluster++
+		case slices.Contains(left, StageJoin) && !slices.Contains(failed, n.Name):
+			joined++
 			inCluster++
 		}
 	}
 	if nodeID != nil {
 		// A node joining on its own counts the nodes the API server has, which other nodes' runs may be adding to
 		inCluster = 0
-		if len(joined) > 0 {
-			if inCluster, err = cp.nodeCount(ctx); err != nil {
-				log(first.ID, runlog.Warning, "Velrod couldn't count the cluster's nodes, so CoreDNS keeps running where it is: "+prose.Sentence(err))
+		if joined > 0 {
+			var countErr error
+			if inCluster, countErr = cp.nodeCount(ctx); countErr != nil {
+				log(cp.node.ID, runlog.Warning, "Velrod couldn't count the cluster's nodes, so CoreDNS keeps running where it is: "+prose.Sentence(countErr))
 			}
 		}
 	}
 	cp.finish(ctx, inCluster)
 	// Stopped part way, by a shutdown, the database or a bug on a node: try again from where it stopped
-	if err := firstErr(ctx.Err(), storeErr, bug); err != nil {
+	if err := firstErr(ctx.Err(), err); err != nil {
 		return j.retryOrFail(ctx, err)
 	}
 
 	failure := ""
 	if len(failed) > 0 {
-		// Nodes keep the order the cluster lists them in, whichever failed first
-		failure = fmt.Sprintf("Setup failed on %s.", prose.JoinAnd(inOrder(c, failed)))
+		failure = fmt.Sprintf("Setup failed on %s.", prose.JoinAnd(failed))
 		log(uuid.Nil, runlog.Error, failure)
 	} else if nodeID != nil {
 		log(uuid.Nil, runlog.Success, fmt.Sprintf("Finished: %s has joined %s.", prose.JoinAnd(names), c.Name))
@@ -243,7 +194,7 @@ func (w *Worker) work(ctx context.Context, j runJob[Args]) error {
 	if err := j.finish(ctx, failure); err != nil {
 		return j.retryOrFail(ctx, err)
 	}
-	slog.Info("set up nodes", "cluster", c.Name, "run", job.Args.RunID, "failed", len(failed))
+	slog.Info("set up nodes", "cluster", c.Name, "run", j.runID, "failed", len(failed))
 	return nil
 }
 
@@ -256,65 +207,138 @@ func waitToJoin(ctx context.Context, r stageRun, stage string) error {
 	return r.controlPlane.wait(ctx)
 }
 
-// stagedRun takes nodes through the stages of a run, a setup's or an upgrade's, recording how each goes.
+// stagedRun takes a run's nodes through their stages, a setup's or an upgrade's, recording how each goes.
 type stagedRun struct {
-	store *Store
-	dial  dialFunc
+	store  *Store
+	dial   dialFunc
+	signer ssh.Signer
+	known  map[uuid.UUID]ssh.PublicKey
+	log    runlog.Logger
+	// left is the stages each node had left as the run began, in order
+	left map[uuid.UUID][]string
+	// base is what each node's stages run with, but the node and its login
+	base  stageRun
 	stage stageFunc
-	// wait waits before a stage for what it needs of other nodes; errNotNow leaves the stage, and those after, to a
-	// later try, and another error fails it
-	wait func(ctx context.Context, r stageRun, stage string) error
+	// wait, when set, waits before a stage for what it needs of other nodes, which the stage's time limit doesn't
+	// count; ended, when set, hears whether each node's stages got through, even after a bug, for what waits on it
+	wait  func(ctx context.Context, r stageRun, stage string) error
+	ended func(n nodes.Node, ok bool)
 }
 
-// errNotNow means a stage didn't start, as the run stopped before the node got to it.
-var errNotNow = errors.New("the run stopped before this stage")
+// prepare reads what the run's nodes need once its job has begun on the cluster: the cluster, Velrod's SSH key, the
+// nodes' host keys and the stages each has left. With nothing to go on with, it returns no run, and what the job
+// returns: nil once the cluster is gone.
+func (j runJob[T]) prepare(ctx context.Context, cs ClusterGetter, keys SignerSource, dial dialFunc, clusterID uuid.UUID) (*stagedRun, error) {
+	c, err := cs.Get(ctx, clusterID)
+	if errors.Is(err, clusters.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, j.retryOrFail(ctx, err)
+	}
+	log := j.store.logger(ctx, j.runID)
+	if j.job.Attempt > 1 {
+		log(uuid.Nil, runlog.Info, fmt.Sprintf("Trying again, from where it stopped: attempt %d of %d.", j.job.Attempt, j.job.MaxAttempts))
+	}
+	signer, err := keys.Signer(ctx)
+	if err != nil {
+		// Trying again won't help: the key is missing, or the encryption key doesn't open it
+		message := fmt.Sprintf("Velrod couldn't read its SSH key: %v.", err)
+		log(uuid.Nil, runlog.Error, message)
+		return nil, j.giveUp(ctx, message)
+	}
+	known, err := nodes.HostKeys(ctx, j.store.pool, c.ID)
+	if err != nil {
+		return nil, j.retryOrFail(ctx, err)
+	}
+	left, err := j.store.remaining(ctx, j.runID)
+	if err != nil {
+		return nil, j.retryOrFail(ctx, err)
+	}
+	sr := &stagedRun{store: j.store, dial: dial, signer: signer, known: known, log: log, left: left}
+	// The cluster has one control plane, listed first, which the workers join through, and drain through
+	first := c.Nodes[0]
+	sr.base = stageRun{cluster: c, runID: j.runID, controlPlane: newControlPlane(first, func(ctx context.Context) (*node, error) {
+		return sr.connect(ctx, first)
+	})}
+	return sr, nil
+}
 
-// nodeEnd is where a node's stages ended.
-type nodeEnd int
+// connect logs in to the node, logging to its part of the run's log.
+func (sr *stagedRun) connect(ctx context.Context, n nodes.Node) (*node, error) {
+	return connect(ctx, sr.dial, targetOf(n), sr.signer, sr.known[n.ID], func(level runlog.Level, message string) { sr.log(n.ID, level, message) })
+}
 
-const (
-	nodeDone nodeEnd = iota
-	nodeFailed
-	// nodeStopped left a stage to a later try, without failing it
-	nodeStopped
-)
+// each takes the nodes through the stages each has in stages, side by side, and returns those that didn't get through,
+// in the cluster's order. Its error means the run stopped part way, by the database or a bug on a node.
+func (sr *stagedRun) each(ctx context.Context, list []nodes.Node, stages map[uuid.UUID][]string) ([]string, error) {
+	var mu sync.Mutex
+	var failed []string
+	var storeErr error
+	var g jobs.Group
+	for _, n := range list {
+		if len(stages[n.ID]) == 0 {
+			continue
+		}
+		g.Go(func() {
+			ok := false
+			if sr.ended != nil {
+				// Even when it hits a bug, so what waits on it goes on
+				defer func() { sr.ended(n, ok) }()
+			}
+			r := sr.base
+			r.node = n
+			got, err := sr.runNode(ctx, r, stages[n.ID])
+			ok = got && err == nil
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				storeErr = err
+			}
+			if !ok {
+				failed = append(failed, n.Name)
+			}
+		})
+	}
+	bug := g.Wait()
+	return inOrder(sr.base.cluster, failed), firstErr(storeErr, bug)
+}
 
-// runNode takes r's node through its stages, in order, until one fails. It reports where they ended, and an error
-// only when it couldn't record how they went.
-func (sr stagedRun) runNode(ctx context.Context, r stageRun, signer ssh.Signer, known ssh.PublicKey, left []string, log runlog.Logger) (nodeEnd, error) {
+// runNode takes r's node through its stages left, in order, until one fails. It reports whether they all got
+// through, and an error only when it couldn't record how they went.
+func (sr *stagedRun) runNode(ctx context.Context, r stageRun, left []string) (bool, error) {
 	runID, n := r.runID, r.node
-	nodeLog := func(level runlog.Level, message string) { log(n.ID, level, message) }
-	target := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
+	nodeLog := func(level runlog.Level, message string) { sr.log(n.ID, level, message) }
+	target := targetOf(n)
 
 	nodeLog(runlog.Info, fmt.Sprintf("Connecting to %s on port %d as %s.", target.Address, target.Port, target.User))
-	conn, err := connect(ctx, sr.dial, target, signer, known, nodeLog)
+	conn, err := sr.connect(ctx, n)
 	if err != nil {
 		// Nothing runs without a login, so the first stage left carries the failure
 		message := prose.Sentence(err)
 		nodeLog(runlog.Error, message)
 		if err := sr.store.startStage(ctx, runID, n.ID, left[0]); err != nil {
-			return nodeFailed, err
+			return false, err
 		}
-		return nodeFailed, sr.store.finishStage(ctx, runID, n.ID, left[0], nil, message)
+		return false, sr.store.finishStage(ctx, runID, n.ID, left[0], nil, message)
 	}
 	defer conn.close()
 	r.conn = conn
 
 	for _, stage := range left {
 		title := stageTitles[stage]
-		// What a stage waits for doesn't count against its time limit
-		if err := sr.wait(ctx, r, stage); errors.Is(err, errNotNow) {
-			return nodeStopped, nil
-		} else if err != nil {
-			message := prose.Sentence(err)
-			nodeLog(runlog.Error, title+": "+message)
-			if err := sr.store.startStage(ctx, runID, n.ID, stage); err != nil {
-				return nodeFailed, err
+		if sr.wait != nil {
+			if err := sr.wait(ctx, r, stage); err != nil {
+				message := prose.Sentence(err)
+				nodeLog(runlog.Error, title+": "+message)
+				if err := sr.store.startStage(ctx, runID, n.ID, stage); err != nil {
+					return false, err
+				}
+				return false, sr.store.finishStage(context.WithoutCancel(ctx), runID, n.ID, stage, nil, message)
 			}
-			return nodeFailed, sr.store.finishStage(context.WithoutCancel(ctx), runID, n.ID, stage, nil, message)
 		}
 		if err := sr.store.startStage(ctx, runID, n.ID, stage); err != nil {
-			return nodeFailed, err
+			return false, err
 		}
 		nodeLog(runlog.Info, title+": starting.")
 		stageCtx, cancel := context.WithTimeout(ctx, stageTimeout)
@@ -334,13 +358,13 @@ func (sr stagedRun) runNode(ctx context.Context, r stageRun, signer ssh.Signer, 
 		}
 		// Recorded even as the worker stops, since what the stage changed is what undoing it needs
 		if err := sr.store.finishStage(context.WithoutCancel(ctx), runID, n.ID, stage, changes, failure); err != nil {
-			return nodeFailed, err
+			return false, err
 		}
 		if failure != "" {
-			return nodeFailed, nil
+			return false, nil
 		}
 	}
-	return nodeDone, nil
+	return true, nil
 }
 
 // runJob is the River job that works a staged run, a setup or an upgrade, which noun names in messages.

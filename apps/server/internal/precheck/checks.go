@@ -560,14 +560,7 @@ func (n node) ports() (tcp, udp []port) {
 	if n.cluster.CNI == clusters.CNICilium {
 		tcp = append(tcp, port{4240, "Cilium's health checks"})
 	}
-	return tcp, []port{{8472, n.cniName() + "'s VXLAN network"}}
-}
-
-func (n node) cniName() string {
-	if n.cluster.CNI == clusters.CNICilium {
-		return "Cilium"
-	}
-	return "Flannel"
+	return tcp, []port{{8472, n.cluster.CNI.Name() + "'s VXLAN network"}}
 }
 
 func busyPorts(protocol string, want []port, listening []listener) []string {

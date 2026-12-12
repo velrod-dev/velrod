@@ -1,7 +1,6 @@
 package setup
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,7 +18,6 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
-	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -181,7 +179,7 @@ func (u *Upgrades) read(ctx context.Context, c clusters.Cluster, signer ssh.Sign
 	var logins jobs.Group
 	for i, n := range c.Nodes {
 		logins.Go(func() {
-			conn, err := connect(ctx, u.dial, remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}, signer, known[n.ID],
+			conn, err := connect(ctx, u.dial, targetOf(n), signer, known[n.ID],
 				func(runlog.Level, string) {})
 			if err != nil {
 				loginProblems[i] = n.Name + ": " + prose.Sentence(err)
@@ -495,19 +493,39 @@ func nodeUpgradeProblems(ctx context.Context, n *node, c clusters.Cluster, nd no
 
 // aptPackages reads the versions of those of names dpkg has installed, like kubeadm 1.37.3-1.1, by name.
 func (n *node) aptPackages(ctx context.Context, names ...string) (map[string]string, error) {
-	// Names dpkg doesn't know make it exit 1, after it lists the others
-	out, _, err := n.read(ctx, `dpkg-query -W -f='${Package} ${Version} ${db:Status-Abbrev}\n' `+quoteAll(names)+" 2>/dev/null")
+	out, _, err := n.read(ctx, listPackages(names))
 	if err != nil {
 		return nil, err
 	}
 	installed := map[string]string{}
-	for line := range strings.SplitSeq(out, "\n") {
-		// The status's second letter is i once it's installed, as in "hi" for one held
-		if f := strings.Fields(line); len(f) == 3 && len(f[2]) >= 2 && f[2][1] == 'i' {
-			installed[f[0]] = f[1]
-		}
+	for _, p := range parsePackages(out) {
+		installed[p.name] = p.version
 	}
 	return installed, nil
+}
+
+// listPackages lists those of names dpkg knows, each as its name, version and status, like kubeadm 1.37.3-1.1 hi.
+// Names it doesn't know make it exit 1, after it lists the others.
+func listPackages(names []string) string {
+	return `dpkg-query -W -f='${Package} ${Version} ${db:Status-Abbrev}\n' ` + quoteAll(names) + " 2>/dev/null"
+}
+
+// installedPackage is a package dpkg has installed, as listPackages lists it.
+type installedPackage struct {
+	name, version string
+	held          bool
+}
+
+// parsePackages reads what listPackages printed, leaving out the packages dpkg knows but hasn't installed.
+func parsePackages(out string) []installedPackage {
+	var list []installedPackage
+	for line := range strings.SplitSeq(out, "\n") {
+		// The status's second letter is i once it's installed, and its first h once it's held, as in "hi"
+		if f := strings.Fields(line); len(f) == 3 && len(f[2]) >= 2 && f[2][1] == 'i' {
+			list = append(list, installedPackage{name: f[0], version: f[1], held: f[2][0] == 'h'})
+		}
+	}
+	return list
 }
 
 // upgradeWarnings says what an upgrade to the plan's target does to the cluster's workloads, in each mode.
@@ -535,12 +553,10 @@ func upgradeWarnings(c clusters.Cluster, k clusterReading, p *UpgradePlan) []Upg
 	}
 	if minorOf(p.Target) != minorOf(p.Release) {
 		warnings = append(warnings, UpgradeWarning{Message: fmt.Sprintf("Velrod leaves %s as it is. Check that it supports Kubernetes %s first.",
-			cmp.Or(cniNames[c.CNI], string(c.CNI)), minorOf(p.Target))})
+			c.CNI.Name(), minorOf(p.Target))})
 	}
 	return warnings
 }
-
-var cniNames = map[clusters.CNI]string{clusters.CNIFlannel: "Flannel", clusters.CNICilium: "Cilium"}
 
 // gib says a size in GiB, to a tenth.
 func gib(bytes int64) string {

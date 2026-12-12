@@ -40,6 +40,14 @@ const (
 	CNICilium  CNI = "cilium"
 )
 
+// Name is the add-on's name, as its project writes it.
+func (c CNI) Name() string {
+	if c == CNICilium {
+		return "Cilium"
+	}
+	return "Flannel"
+}
+
 // Cluster is a cluster's settings and its nodes.
 type Cluster struct {
 	ID                uuid.UUID

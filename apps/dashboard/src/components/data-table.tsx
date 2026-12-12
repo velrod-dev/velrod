@@ -19,7 +19,8 @@ export function DataTable({ caption, children }: { caption: string; children: Re
         tabIndex={0}
         role="region"
         aria-labelledby={captionId}
-        className={`max-h-[min(32rem,80vh)] overflow-auto rounded-lg border focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none ${headerBand}`}
+        // Positioned, so visually hidden text inside scrolls with the table rather than widening the page
+        className={`relative max-h-[min(32rem,80vh)] overflow-auto rounded-lg border focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none ${headerBand}`}
       >
         <table className="w-full text-sm @max-xl:block">
           <caption id={captionId} className="sr-only">

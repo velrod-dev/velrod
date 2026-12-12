@@ -107,7 +107,7 @@ func toAPIUpgrade(r setup.UpgradeRun) UpgradeRun {
 	run := toAPISetup(r.Run)
 	return UpgradeRun{ID: run.ID, ClusterID: run.ClusterID, Status: run.Status, Error: run.Error, CreatedAt: run.CreatedAt,
 		StartedAt: run.StartedAt, FinishedAt: run.FinishedAt, Nodes: run.Nodes,
-		FromRelease: "v" + r.From, ToRelease: "v" + r.To, Mode: UpgradeMode(r.Mode)}
+		FromRelease: "v" + r.From, ToRelease: "v" + r.To, Mode: UpgradeMode(r.Mode), BackupKept: r.BackupKept}
 }
 
 func toAPIUpgradePlan(p setup.UpgradePlan) UpgradePlan {

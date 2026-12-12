@@ -31,6 +31,8 @@ type UpgradeRun struct {
 	// From and To are the releases it upgrades from and to, like 1.37.3 and 1.37.4
 	From, To string
 	Mode     UpgradeMode
+	// BackupKept is whether its backup is still on the nodes, which rolling it back restores
+	BackupKept bool
 }
 
 var (
@@ -165,14 +167,19 @@ func (s *Store) latestUpgrade(ctx context.Context, clusterID uuid.UUID) (Upgrade
 	return s.upgrade(ctx, `id = `+latestUpgradeID, clusterID)
 }
 
-const upgradeColumns = runColumns + `, from_release, to_release, mode`
+// backupReplaced is whether a later upgrade of the upgrade r's cluster, rolled back since, replaced r's backup, in SQL:
+// only the latest upgrade keeps one.
+const backupReplaced = `EXISTS (SELECT 1 FROM rollbacks b WHERE b.cluster_id = r.cluster_id AND b.step = 'upgrade' AND b.status = 'done'
+	AND b.created_at > r.created_at)`
 
-// upgrade reads the upgrade where says, with its stages, or ErrNoRun.
+const upgradeColumns = runColumns + `, from_release, to_release, mode, NOT ` + backupReplaced
+
+// upgrade reads the upgrade r where says, with its stages, or ErrNoRun.
 func (s *Store) upgrade(ctx context.Context, where string, arg any) (UpgradeRun, error) {
 	var r UpgradeRun
 	var started, finished *time.Time
-	err := s.pool.QueryRow(ctx, `SELECT `+upgradeColumns+` FROM setup_runs WHERE kind = 'upgrade' AND `+where, arg).
-		Scan(&r.ID, &r.ClusterID, &r.NodeID, &r.Status, &r.Error, &r.CreatedAt, &started, &finished, &r.From, &r.To, &r.Mode)
+	err := s.pool.QueryRow(ctx, `SELECT `+upgradeColumns+` FROM setup_runs r WHERE kind = 'upgrade' AND `+where, arg).
+		Scan(&r.ID, &r.ClusterID, &r.NodeID, &r.Status, &r.Error, &r.CreatedAt, &started, &finished, &r.From, &r.To, &r.Mode, &r.BackupKept)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return UpgradeRun{}, ErrNoRun
 	}

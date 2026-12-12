@@ -1,6 +1,7 @@
 import { useId, useImperativeHandle, useRef, type ReactNode, type Ref } from 'react'
 import { FormErrors } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 
 // Opens the dialog from elsewhere, such as an item in a menu
 export type ConfirmDialogHandle = { open: () => void }
@@ -18,6 +19,7 @@ export function ConfirmDialog({
   intro,
   children,
   confirm,
+  pendingLabel = 'Starting…',
   destructive = false,
   pending,
   error,
@@ -31,8 +33,10 @@ export function ConfirmDialog({
   variant?: 'default' | 'outline' | 'ghost'
   title: string
   intro: ReactNode
-  children: ReactNode
+  children?: ReactNode
   confirm: string
+  // The confirm button's text while what it starts is under way
+  pendingLabel?: string
   destructive?: boolean
   pending: boolean
   error: string | undefined
@@ -67,13 +71,14 @@ export function ConfirmDialog({
         // In the top layer it still inherits from where it sits, like a table cell's alignment and no wrapping
         className="m-auto max-h-[min(40rem,calc(100dvh-2rem))] w-[min(34rem,calc(100%-2rem))] flex-col rounded-xl bg-popover text-start text-sm whitespace-normal text-popover-foreground ring-1 ring-foreground/10 backdrop:bg-black/50 open:flex"
       >
-        <header className="flex shrink-0 flex-col gap-1 border-b px-5 py-4">
+        {/* With no body, the footer's border alone divides it */}
+        <header className={cn('flex shrink-0 flex-col gap-1 px-5 py-4', children && 'border-b')}>
           <h1 id={titleId} className="text-base font-medium">
             {title}
           </h1>
           <p className="text-muted-foreground">{intro}</p>
         </header>
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">{children}</div>
+        {children ? <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">{children}</div> : null}
         <footer className="flex shrink-0 flex-col gap-3 border-t px-5 py-3">
           <FormErrors title={errorTitle} errors={error ? [error] : []} />
           <form method="dialog" className="flex flex-wrap justify-end gap-2">
@@ -86,7 +91,7 @@ export function ConfirmDialog({
               onClick={() => onConfirm(() => dialogRef.current?.close())}
               disabled={pending}
             >
-              {pending ? 'Starting…' : confirm}
+              {pending ? pendingLabel : confirm}
             </Button>
           </form>
         </footer>

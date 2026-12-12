@@ -28,7 +28,7 @@ import { TableHead, TableRow } from '@/components/ui/table'
 import { clusterSummary } from '@/lib/clusters'
 import { busyStatuses, roleLabels } from '@/lib/nodes'
 
-export const Route = createFileRoute('/nodes/')({
+export const Route = createFileRoute('/_signed-in/nodes/')({
   staticData: { title: 'Nodes' },
   head: () => ({ meta: [{ title: 'Nodes | Velrod' }] }),
   // Set after adding a node, or when its page sees it removed, to confirm it on the list

@@ -1,9 +1,11 @@
 import { Link, useMatchRoute } from '@tanstack/react-router'
 import { NetworkIcon, ServerIcon } from 'lucide-react'
+import { UserMenu } from '@/components/user-menu'
 import { VelrodLogo } from '@/components/velrod-logo'
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarHeader,
   SidebarMenu,
@@ -62,6 +64,9 @@ export function AppSidebar() {
           </SidebarGroup>
         </nav>
       </SidebarContent>
+      <SidebarFooter className="px-0 group-data-[collapsible=icon]:px-2">
+        <UserMenu />
+      </SidebarFooter>
       <SidebarRail />
     </Sidebar>
   )

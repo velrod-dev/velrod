@@ -39,7 +39,7 @@ import { formSearch } from '@/lib/form-search'
 import { nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 
-export const Route = createFileRoute('/nodes/new')({
+export const Route = createFileRoute('/_signed-in/nodes/new')({
   staticData: { title: 'Add node' },
   head: () => ({ meta: [{ title: 'Add node | Velrod' }] }),
   // What the person has entered so far, by control name

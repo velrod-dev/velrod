@@ -1,5 +1,6 @@
-import { CircleAlertIcon } from 'lucide-react'
-import type { ComponentProps, ReactNode } from 'react'
+import { CircleAlertIcon, EyeIcon, EyeOffIcon } from 'lucide-react'
+import { useState, type ComponentProps, type ReactNode } from 'react'
+import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
@@ -30,7 +31,8 @@ type TextFieldProps = {
   optional?: boolean
 } & Omit<ComponentProps<typeof Input>, 'id' | 'name' | 'required'>
 
-// A labelled text input with its hint and inline error; required unless optional
+// A labelled text input with its hint and inline error; required unless optional. A password one can be shown, so
+// people can check what they typed.
 export function TextField({
   id,
   name,
@@ -43,6 +45,8 @@ export function TextField({
   ...inputProps
 }: TextFieldProps) {
   const message = serverError ?? constraintMessage
+  const [revealed, setRevealed] = useState(false)
+  const password = inputProps.type === 'password'
   return (
     <Field>
       <FieldLabel htmlFor={id}>
@@ -51,21 +55,38 @@ export function TextField({
       </FieldLabel>
       {/* Hints sit above the input so autofill popups and on-screen keyboards don't cover them */}
       {hint ? <FieldDescription id={`${id}-hint`}>{hint}</FieldDescription> : null}
-      <Input
-        {...inputProps}
-        id={id}
-        name={name}
-        required={!optional}
-        aria-describedby={hint ? `${id}-hint` : undefined}
-        data-error={`${id}-error`}
-        className="peer h-9 pointer-coarse:h-12"
-        onInput={() => onEdit?.(name)}
-        onInvalid={(e) => {
-          // Give the browser's own bubble the same clear message as the inline error
-          if (!e.currentTarget.validity.customError) e.currentTarget.setCustomValidity(message)
-        }}
-      />
-      <FieldErrorText id={`${id}-error`} className="peer-user-invalid:flex">
+      {/* The input sits in a wrapper with a password's toggle, so the wrapper is the peer that reveals the error */}
+      <div className="peer relative">
+        <Input
+          {...inputProps}
+          type={password && revealed ? 'text' : inputProps.type}
+          id={id}
+          name={name}
+          required={!optional}
+          aria-describedby={hint ? `${id}-hint` : undefined}
+          data-error={`${id}-error`}
+          className={cn('h-9 pointer-coarse:h-12', password && 'pe-10 pointer-coarse:pe-13', inputProps.className)}
+          onInput={() => onEdit?.(name)}
+          onInvalid={(e) => {
+            // Give the browser's own bubble the same clear message as the inline error
+            if (!e.currentTarget.validity.customError) e.currentTarget.setCustomValidity(message)
+          }}
+        />
+        {password ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-pressed={revealed}
+            onClick={() => setRevealed((shown) => !shown)}
+            className="absolute inset-y-0 inset-e-1 my-auto text-muted-foreground pointer-coarse:size-10"
+          >
+            {revealed ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
+            <span className="sr-only">Show password</span>
+          </Button>
+        ) : null}
+      </div>
+      <FieldErrorText id={`${id}-error`} className="peer-has-[input:user-invalid]:flex">
         {message}
       </FieldErrorText>
     </Field>

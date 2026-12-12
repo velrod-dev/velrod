@@ -1,0 +1,40 @@
+import type { QueryClient } from '@tanstack/react-query'
+import { getGetFirstAdminQueryOptions, getGetSessionQueryOptions, type Role, type User } from '@/api/api.gen'
+import { ApiError, successData } from '@/api/fetch'
+
+export const roleLabels: Record<Role, string> = { admin: 'Admin', operator: 'Operator', viewer: 'Viewer' }
+
+// The pages anyone can open, signed in or not; going back to one after signing in makes no sense
+const signedOutPaths = ['/sign-in', '/setup']
+
+// Who the browser's session cookie signs in, or undefined when no one is signed in or the session ended
+export async function signedInUser(queryClient: QueryClient): Promise<User | undefined> {
+  try {
+    return successData(await queryClient.ensureQueryData(getGetSessionQueryOptions())).user
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return undefined
+    throw err
+  }
+}
+
+// Whether Velrod has no account yet, so its first admin is still to be created. Asked afresh each time, as it changes
+// once someone creates it.
+export async function firstAdminNeeded(queryClient: QueryClient): Promise<boolean> {
+  return successData(await queryClient.fetchQuery(getGetFirstAdminQueryOptions())).needed
+}
+
+/**
+ * The page to go back to after signing in, from a sign-in link's redirect parameter, or undefined. Only a page on
+ * Velrod itself counts, so a link can't send someone elsewhere once they sign in.
+ */
+export function safeRedirect(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  let url: URL
+  try {
+    url = new URL(value, window.location.origin)
+  } catch {
+    return undefined
+  }
+  if (url.origin !== window.location.origin || signedOutPaths.includes(url.pathname)) return undefined
+  return url.pathname + url.search + url.hash
+}

@@ -48,7 +48,7 @@ import { nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 import { roleLabels } from '@/lib/nodes'
 
-export const Route = createFileRoute('/clusters/connect')({
+export const Route = createFileRoute('/_signed-in/clusters/connect')({
   staticData: { title: 'Connect existing cluster' },
   head: () => ({ meta: [{ title: 'Connect existing cluster | Velrod' }] }),
   // What the person has entered so far, by control name

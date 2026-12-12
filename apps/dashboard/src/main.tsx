@@ -1,11 +1,29 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createRouter } from '@tanstack/react-router'
+import { getGetSessionQueryKey } from '@/api/api.gen'
+import { ApiError } from '@/api/fetch'
 import { routeTree } from './routeTree.gen'
 import './index.css'
 
-const queryClient = new QueryClient()
+const signedOut = (error: unknown) => error instanceof ApiError && error.status === 401
+
+// A request refused for want of a session while one was held means it ended: forget it, and run the routes' checks
+// again, which send anyone signed out to sign in and bring them back after. Without one held there's nothing to
+// forget, as when those checks find no session, or a wrong password is refused, so nothing runs again.
+const onError = (error: unknown) => {
+  if (!signedOut(error) || queryClient.getQueryData(getGetSessionQueryKey()) === undefined) return
+  queryClient.removeQueries({ queryKey: getGetSessionQueryKey() })
+  void router.invalidate()
+}
+
+const queryClient = new QueryClient({
+  queryCache: new QueryCache({ onError }),
+  mutationCache: new MutationCache({ onError }),
+  // Asking again doesn't bring a session back
+  defaultOptions: { queries: { retry: (failures, error) => !signedOut(error) && failures < 3 } },
+})
 
 const router = createRouter({
   routeTree,

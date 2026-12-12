@@ -9,91 +9,128 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
-import { Route as ClustersIndexRouteImport } from './routes/clusters/index'
-import { Route as ClustersClusterIdRouteImport } from './routes/clusters/$clusterId'
-import { Route as ClustersConnectRouteImport } from './routes/clusters/connect'
-import { Route as ClustersNewRouteImport } from './routes/clusters/new'
-import { Route as NodesIndexRouteImport } from './routes/nodes/index'
-import { Route as NodesNodeIdRouteImport } from './routes/nodes/$nodeId'
-import { Route as NodesNewRouteImport } from './routes/nodes/new'
+import { Route as SignedInRouteImport } from './routes/_signed-in'
+import { Route as SetupRouteImport } from './routes/setup'
+import { Route as SignInRouteImport } from './routes/sign-in'
+import { Route as SignedInIndexRouteImport } from './routes/_signed-in/index'
+import { Route as SignedInSplatRouteImport } from './routes/_signed-in/$'
+import { Route as SignedInClustersIndexRouteImport } from './routes/_signed-in/clusters/index'
+import { Route as SignedInClustersClusterIdRouteImport } from './routes/_signed-in/clusters/$clusterId'
+import { Route as SignedInClustersConnectRouteImport } from './routes/_signed-in/clusters/connect'
+import { Route as SignedInClustersNewRouteImport } from './routes/_signed-in/clusters/new'
+import { Route as SignedInNodesIndexRouteImport } from './routes/_signed-in/nodes/index'
+import { Route as SignedInNodesNodeIdRouteImport } from './routes/_signed-in/nodes/$nodeId'
+import { Route as SignedInNodesNewRouteImport } from './routes/_signed-in/nodes/new'
 
-const IndexRoute = IndexRouteImport.update({
+const SignedInRoute = SignedInRouteImport.update({
+  id: '/_signed-in',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SetupRoute = SetupRouteImport.update({
+  id: '/setup',
+  path: '/setup',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SignInRoute = SignInRouteImport.update({
+  id: '/sign-in',
+  path: '/sign-in',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SignedInIndexRoute = SignedInIndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => SignedInRoute,
 } as any)
-const ClustersIndexRoute = ClustersIndexRouteImport.update({
+const SignedInSplatRoute = SignedInSplatRouteImport.update({
+  id: '/$',
+  path: '/$',
+  getParentRoute: () => SignedInRoute,
+} as any)
+const SignedInClustersIndexRoute = SignedInClustersIndexRouteImport.update({
   id: '/clusters/',
   path: '/clusters/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => SignedInRoute,
 } as any)
-const ClustersClusterIdRoute = ClustersClusterIdRouteImport.update({
-  id: '/clusters/$clusterId',
-  path: '/clusters/$clusterId',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ClustersConnectRoute = ClustersConnectRouteImport.update({
+const SignedInClustersClusterIdRoute =
+  SignedInClustersClusterIdRouteImport.update({
+    id: '/clusters/$clusterId',
+    path: '/clusters/$clusterId',
+    getParentRoute: () => SignedInRoute,
+  } as any)
+const SignedInClustersConnectRoute = SignedInClustersConnectRouteImport.update({
   id: '/clusters/connect',
   path: '/clusters/connect',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => SignedInRoute,
 } as any)
-const ClustersNewRoute = ClustersNewRouteImport.update({
+const SignedInClustersNewRoute = SignedInClustersNewRouteImport.update({
   id: '/clusters/new',
   path: '/clusters/new',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => SignedInRoute,
 } as any)
-const NodesIndexRoute = NodesIndexRouteImport.update({
+const SignedInNodesIndexRoute = SignedInNodesIndexRouteImport.update({
   id: '/nodes/',
   path: '/nodes/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => SignedInRoute,
 } as any)
-const NodesNodeIdRoute = NodesNodeIdRouteImport.update({
+const SignedInNodesNodeIdRoute = SignedInNodesNodeIdRouteImport.update({
   id: '/nodes/$nodeId',
   path: '/nodes/$nodeId',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => SignedInRoute,
 } as any)
-const NodesNewRoute = NodesNewRouteImport.update({
+const SignedInNodesNewRoute = SignedInNodesNewRouteImport.update({
   id: '/nodes/new',
   path: '/nodes/new',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => SignedInRoute,
 } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
-  '/clusters/$clusterId': typeof ClustersClusterIdRoute
-  '/clusters/connect': typeof ClustersConnectRoute
-  '/clusters/new': typeof ClustersNewRoute
-  '/nodes/$nodeId': typeof NodesNodeIdRoute
-  '/nodes/new': typeof NodesNewRoute
-  '/clusters/': typeof ClustersIndexRoute
-  '/nodes/': typeof NodesIndexRoute
+  '/': typeof SignedInIndexRoute
+  '/setup': typeof SetupRoute
+  '/sign-in': typeof SignInRoute
+  '/$': typeof SignedInSplatRoute
+  '/clusters/$clusterId': typeof SignedInClustersClusterIdRoute
+  '/clusters/connect': typeof SignedInClustersConnectRoute
+  '/clusters/new': typeof SignedInClustersNewRoute
+  '/nodes/$nodeId': typeof SignedInNodesNodeIdRoute
+  '/nodes/new': typeof SignedInNodesNewRoute
+  '/clusters/': typeof SignedInClustersIndexRoute
+  '/nodes/': typeof SignedInNodesIndexRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
-  '/clusters/$clusterId': typeof ClustersClusterIdRoute
-  '/clusters/connect': typeof ClustersConnectRoute
-  '/clusters/new': typeof ClustersNewRoute
-  '/nodes/$nodeId': typeof NodesNodeIdRoute
-  '/nodes/new': typeof NodesNewRoute
-  '/clusters': typeof ClustersIndexRoute
-  '/nodes': typeof NodesIndexRoute
+  '/setup': typeof SetupRoute
+  '/sign-in': typeof SignInRoute
+  '/$': typeof SignedInSplatRoute
+  '/': typeof SignedInIndexRoute
+  '/clusters/$clusterId': typeof SignedInClustersClusterIdRoute
+  '/clusters/connect': typeof SignedInClustersConnectRoute
+  '/clusters/new': typeof SignedInClustersNewRoute
+  '/nodes/$nodeId': typeof SignedInNodesNodeIdRoute
+  '/nodes/new': typeof SignedInNodesNewRoute
+  '/clusters': typeof SignedInClustersIndexRoute
+  '/nodes': typeof SignedInNodesIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
-  '/clusters/$clusterId': typeof ClustersClusterIdRoute
-  '/clusters/connect': typeof ClustersConnectRoute
-  '/clusters/new': typeof ClustersNewRoute
-  '/nodes/$nodeId': typeof NodesNodeIdRoute
-  '/nodes/new': typeof NodesNewRoute
-  '/clusters/': typeof ClustersIndexRoute
-  '/nodes/': typeof NodesIndexRoute
+  '/_signed-in': typeof SignedInRouteWithChildren
+  '/setup': typeof SetupRoute
+  '/sign-in': typeof SignInRoute
+  '/_signed-in/$': typeof SignedInSplatRoute
+  '/_signed-in/': typeof SignedInIndexRoute
+  '/_signed-in/clusters/$clusterId': typeof SignedInClustersClusterIdRoute
+  '/_signed-in/clusters/connect': typeof SignedInClustersConnectRoute
+  '/_signed-in/clusters/new': typeof SignedInClustersNewRoute
+  '/_signed-in/nodes/$nodeId': typeof SignedInNodesNodeIdRoute
+  '/_signed-in/nodes/new': typeof SignedInNodesNewRoute
+  '/_signed-in/clusters/': typeof SignedInClustersIndexRoute
+  '/_signed-in/nodes/': typeof SignedInNodesIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/setup'
+    | '/sign-in'
+    | '/$'
     | '/clusters/$clusterId'
     | '/clusters/connect'
     | '/clusters/new'
@@ -103,6 +140,9 @@ export interface FileRouteTypes {
     | '/nodes/'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/setup'
+    | '/sign-in'
+    | '/$'
     | '/'
     | '/clusters/$clusterId'
     | '/clusters/connect'
@@ -113,97 +153,147 @@ export interface FileRouteTypes {
     | '/nodes'
   id:
     | '__root__'
-    | '/'
-    | '/clusters/$clusterId'
-    | '/clusters/connect'
-    | '/clusters/new'
-    | '/nodes/$nodeId'
-    | '/nodes/new'
-    | '/clusters/'
-    | '/nodes/'
+    | '/_signed-in'
+    | '/setup'
+    | '/sign-in'
+    | '/_signed-in/$'
+    | '/_signed-in/'
+    | '/_signed-in/clusters/$clusterId'
+    | '/_signed-in/clusters/connect'
+    | '/_signed-in/clusters/new'
+    | '/_signed-in/nodes/$nodeId'
+    | '/_signed-in/nodes/new'
+    | '/_signed-in/clusters/'
+    | '/_signed-in/nodes/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
-  ClustersClusterIdRoute: typeof ClustersClusterIdRoute
-  ClustersConnectRoute: typeof ClustersConnectRoute
-  ClustersNewRoute: typeof ClustersNewRoute
-  NodesNodeIdRoute: typeof NodesNodeIdRoute
-  NodesNewRoute: typeof NodesNewRoute
-  ClustersIndexRoute: typeof ClustersIndexRoute
-  NodesIndexRoute: typeof NodesIndexRoute
+  SignedInRoute: typeof SignedInRouteWithChildren
+  SetupRoute: typeof SetupRoute
+  SignInRoute: typeof SignInRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
+    '/_signed-in': {
+      id: '/_signed-in'
+      path: ''
+      fullPath: '/'
+      preLoaderRoute: typeof SignedInRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/setup': {
+      id: '/setup'
+      path: '/setup'
+      fullPath: '/setup'
+      preLoaderRoute: typeof SetupRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/sign-in': {
+      id: '/sign-in'
+      path: '/sign-in'
+      fullPath: '/sign-in'
+      preLoaderRoute: typeof SignInRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_signed-in/': {
+      id: '/_signed-in/'
       path: '/'
       fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof SignedInIndexRouteImport
+      parentRoute: typeof SignedInRoute
     }
-    '/clusters/': {
-      id: '/clusters/'
+    '/_signed-in/$': {
+      id: '/_signed-in/$'
+      path: '/$'
+      fullPath: '/$'
+      preLoaderRoute: typeof SignedInSplatRouteImport
+      parentRoute: typeof SignedInRoute
+    }
+    '/_signed-in/clusters/': {
+      id: '/_signed-in/clusters/'
       path: '/clusters'
       fullPath: '/clusters/'
-      preLoaderRoute: typeof ClustersIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof SignedInClustersIndexRouteImport
+      parentRoute: typeof SignedInRoute
     }
-    '/clusters/$clusterId': {
-      id: '/clusters/$clusterId'
+    '/_signed-in/clusters/$clusterId': {
+      id: '/_signed-in/clusters/$clusterId'
       path: '/clusters/$clusterId'
       fullPath: '/clusters/$clusterId'
-      preLoaderRoute: typeof ClustersClusterIdRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof SignedInClustersClusterIdRouteImport
+      parentRoute: typeof SignedInRoute
     }
-    '/clusters/connect': {
-      id: '/clusters/connect'
+    '/_signed-in/clusters/connect': {
+      id: '/_signed-in/clusters/connect'
       path: '/clusters/connect'
       fullPath: '/clusters/connect'
-      preLoaderRoute: typeof ClustersConnectRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof SignedInClustersConnectRouteImport
+      parentRoute: typeof SignedInRoute
     }
-    '/clusters/new': {
-      id: '/clusters/new'
+    '/_signed-in/clusters/new': {
+      id: '/_signed-in/clusters/new'
       path: '/clusters/new'
       fullPath: '/clusters/new'
-      preLoaderRoute: typeof ClustersNewRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof SignedInClustersNewRouteImport
+      parentRoute: typeof SignedInRoute
     }
-    '/nodes/': {
-      id: '/nodes/'
+    '/_signed-in/nodes/': {
+      id: '/_signed-in/nodes/'
       path: '/nodes'
       fullPath: '/nodes/'
-      preLoaderRoute: typeof NodesIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof SignedInNodesIndexRouteImport
+      parentRoute: typeof SignedInRoute
     }
-    '/nodes/$nodeId': {
-      id: '/nodes/$nodeId'
+    '/_signed-in/nodes/$nodeId': {
+      id: '/_signed-in/nodes/$nodeId'
       path: '/nodes/$nodeId'
       fullPath: '/nodes/$nodeId'
-      preLoaderRoute: typeof NodesNodeIdRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof SignedInNodesNodeIdRouteImport
+      parentRoute: typeof SignedInRoute
     }
-    '/nodes/new': {
-      id: '/nodes/new'
+    '/_signed-in/nodes/new': {
+      id: '/_signed-in/nodes/new'
       path: '/nodes/new'
       fullPath: '/nodes/new'
-      preLoaderRoute: typeof NodesNewRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof SignedInNodesNewRouteImport
+      parentRoute: typeof SignedInRoute
     }
   }
 }
 
+interface SignedInRouteChildren {
+  SignedInSplatRoute: typeof SignedInSplatRoute
+  SignedInIndexRoute: typeof SignedInIndexRoute
+  SignedInClustersClusterIdRoute: typeof SignedInClustersClusterIdRoute
+  SignedInClustersConnectRoute: typeof SignedInClustersConnectRoute
+  SignedInClustersNewRoute: typeof SignedInClustersNewRoute
+  SignedInNodesNodeIdRoute: typeof SignedInNodesNodeIdRoute
+  SignedInNodesNewRoute: typeof SignedInNodesNewRoute
+  SignedInClustersIndexRoute: typeof SignedInClustersIndexRoute
+  SignedInNodesIndexRoute: typeof SignedInNodesIndexRoute
+}
+
+const SignedInRouteChildren: SignedInRouteChildren = {
+  SignedInSplatRoute: SignedInSplatRoute,
+  SignedInIndexRoute: SignedInIndexRoute,
+  SignedInClustersClusterIdRoute: SignedInClustersClusterIdRoute,
+  SignedInClustersConnectRoute: SignedInClustersConnectRoute,
+  SignedInClustersNewRoute: SignedInClustersNewRoute,
+  SignedInNodesNodeIdRoute: SignedInNodesNodeIdRoute,
+  SignedInNodesNewRoute: SignedInNodesNewRoute,
+  SignedInClustersIndexRoute: SignedInClustersIndexRoute,
+  SignedInNodesIndexRoute: SignedInNodesIndexRoute,
+}
+
+const SignedInRouteWithChildren = SignedInRoute._addFileChildren(
+  SignedInRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
-  ClustersClusterIdRoute: ClustersClusterIdRoute,
-  ClustersConnectRoute: ClustersConnectRoute,
-  ClustersNewRoute: ClustersNewRoute,
-  NodesNodeIdRoute: NodesNodeIdRoute,
-  NodesNewRoute: NodesNewRoute,
-  ClustersIndexRoute: ClustersIndexRoute,
-  NodesIndexRoute: NodesIndexRoute,
+  SignedInRoute: SignedInRouteWithChildren,
+  SetupRoute: SetupRoute,
+  SignInRoute: SignInRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

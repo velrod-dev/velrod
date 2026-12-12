@@ -26,7 +26,7 @@ import { TableHead, TableRow } from '@/components/ui/table'
 import { cniLabels, nodeSummary, runtimeLabels } from '@/lib/clusters'
 import { cn } from '@/lib/utils'
 
-export const Route = createFileRoute('/clusters/')({
+export const Route = createFileRoute('/_signed-in/clusters/')({
   staticData: { title: 'Clusters' },
   head: () => ({ meta: [{ title: 'Clusters | Velrod' }] }),
   // Set when a cluster's page sees it deleted, to confirm it on the list

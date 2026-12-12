@@ -33,7 +33,7 @@ import { isFinished, latestNodePrecheckQuery, tally } from '@/lib/prechecks'
 import { latestNodeRollbackQuery } from '@/lib/rollbacks'
 import { latestNodeSetupQuery, latestSetupQuery } from '@/lib/setups'
 
-export const Route = createFileRoute('/nodes/$nodeId')({
+export const Route = createFileRoute('/_signed-in/nodes/$nodeId')({
   staticData: { fill: true },
   validateSearch: validateLogSearch,
   loader: async ({ context: { queryClient }, params: { nodeId } }) => {

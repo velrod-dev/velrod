@@ -37,7 +37,7 @@ import { busyStatuses } from '@/lib/nodes'
 import { latestSetupQuery } from '@/lib/setups'
 import { latestUpgradeQuery, upgradePlanQuery } from '@/lib/upgrades'
 
-export const Route = createFileRoute('/clusters/$clusterId')({
+export const Route = createFileRoute('/_signed-in/clusters/$clusterId')({
   staticData: { fill: true },
   validateSearch: validateLogSearch,
   loader: async ({ context: { queryClient }, params: { clusterId } }) => {

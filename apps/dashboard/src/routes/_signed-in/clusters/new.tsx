@@ -32,7 +32,7 @@ import { formSearch, type FormSearch } from '@/lib/form-search'
 import { identifierInput, nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 
-export const Route = createFileRoute('/clusters/new')({
+export const Route = createFileRoute('/_signed-in/clusters/new')({
   staticData: { title: 'Create cluster' },
   head: () => ({ meta: [{ title: 'Create cluster | Velrod' }] }),
   // What the person has entered so far, by control name

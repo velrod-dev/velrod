@@ -53,7 +53,7 @@ export function ChoiceGroup<T extends string>({
             // Selection stays neutral, so a chosen card never looks like the red of an error
             <label
               key={choice.value}
-              className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-muted/50 has-checked:border-foreground/40 has-checked:bg-muted/60 has-focus-visible:border-ring has-focus-visible:ring-3 has-focus-visible:ring-ring/50 has-[:user-invalid]:border-destructive pointer-coarse:p-4"
+              className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-muted/50 has-checked:border-foreground/40 has-checked:bg-muted/60 has-focus-visible:border-ring has-focus-visible:ring-3 has-focus-visible:ring-ring has-[:user-invalid]:border-destructive pointer-coarse:p-4"
             >
               <input
                 type="radio"

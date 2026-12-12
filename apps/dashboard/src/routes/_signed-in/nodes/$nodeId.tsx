@@ -63,7 +63,7 @@ export const Route = createFileRoute('/_signed-in/nodes/$nodeId')({
   component: NodePage,
 })
 
-const linkClass = 'rounded-sm underline underline-offset-4 outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50'
+const linkClass = 'rounded-sm underline underline-offset-4 outline-hidden focus-visible:ring-3 focus-visible:ring-ring'
 
 function NodePage() {
   const { nodeId } = Route.useParams()

@@ -3,6 +3,7 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -577,16 +578,16 @@ func sameOriginOrLink(r *http.Request) bool {
 		dest != "object" && dest != "embed"
 }
 
-// Serve listens on addr and serves handler until ctx is cancelled, then shuts down gracefully.
-func Serve(ctx context.Context, addr string, handler http.Handler) error {
+// Serve listens on addr and serves handler over TLS with tlsConfig until ctx is cancelled, then shuts down gracefully.
+func Serve(ctx context.Context, addr string, handler http.Handler, tlsConfig *tls.Config) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	return serve(ctx, ln, handler)
+	return serve(ctx, ln, handler, tlsConfig)
 }
 
-func serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
+func serve(ctx context.Context, ln net.Listener, handler http.Handler, tlsConfig *tls.Config) error {
 	// Requests' contexts end when shutdown starts, so live log streams stop instead of holding it up
 	base, endRequests := context.WithCancel(context.WithoutCancel(ctx))
 	defer endRequests()
@@ -595,11 +596,13 @@ func serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
 		// No WriteTimeout: live log streams (SSE) keep responses open for a long time
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return base },
+		TLSConfig:         tlsConfig,
 	}
 	srv.RegisterOnShutdown(endRequests)
 
 	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Serve(ln) }()
+	// The certificate comes from tlsConfig, so ServeTLS needs no files
+	go func() { errCh <- srv.ServeTLS(ln, "", "") }()
 	slog.Info("api listening", "addr", ln.Addr().String())
 
 	select {

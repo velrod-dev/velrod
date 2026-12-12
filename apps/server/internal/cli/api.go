@@ -1,9 +1,14 @@
 package cli
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -19,15 +24,22 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
+	"github.com/velrod-dev/velrod/apps/server/internal/tlscerts"
 	"github.com/velrod-dev/velrod/apps/server/internal/users"
 	"github.com/velrod-dev/velrod/apps/server/internal/web"
 )
 
-// addrEnv sets the address the API listens on, as --addr does
-const addrEnv = "VELROD_ADDR"
+const (
+	// addrEnv sets the address the API listens on, as --addr does
+	addrEnv = "VELROD_ADDR"
+	// certFileEnv and keyFileEnv name a TLS certificate and its private key for the API to serve, as --tls-cert-file and
+	// --tls-key-file do
+	certFileEnv = "VELROD_TLS_CERT_FILE"
+	keyFileEnv  = "VELROD_TLS_KEY_FILE"
+)
 
 func newAPICmd() *cobra.Command {
-	var addr string
+	var addr, certFile, keyFile string
 	var hosts []string
 
 	cmd := &cobra.Command{
@@ -35,7 +47,8 @@ func newAPICmd() *cobra.Command {
 		Short: "Run the HTTP API server",
 		Long: "Run the HTTP API server, which serves the dashboard too. Reads the database connection from DATABASE_URL, " +
 			"the key that encrypts stored secrets from " + secrets.KeyEnv + ", the address to listen on from " + addrEnv +
-			", and the hostnames it's reached at, beyond localhost and IP addresses, from " + api.HostsEnv + ".",
+			", the hostnames it's reached at, beyond localhost and IP addresses, from " + api.HostsEnv +
+			", and a TLS certificate to serve in place of Velrod's own from " + certFileEnv + " and " + keyFileEnv + ".",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			url, err := database.URLFromEnv()
@@ -61,6 +74,11 @@ func newAPICmd() *cobra.Command {
 				slog.Info("created velrod's ssh key", "fingerprint", key.Fingerprint)
 			} else {
 				slog.Info("ssh key ready", "fingerprint", key.Fingerprint)
+			}
+
+			tlsConfig, err := serverTLS(cmd.Context(), tlscerts.NewStore(pool, box), hostnames(hosts), certFile, keyFile)
+			if err != nil {
+				return err
 			}
 
 			firstAdmin := users.NewFirstAdmin(users.NewStore(pool))
@@ -94,17 +112,45 @@ func newAPICmd() *cobra.Command {
 				Connector:  connect.NewConnector(keys),
 				Upgrades:   setup.NewUpgrades(setups, clusterStore, keys),
 				FirstAdmin: firstAdmin,
-			}, web.Handler(dashboard), hostnames(hosts)))
+			}, web.Handler(dashboard), hostnames(hosts)), tlsConfig)
 		},
 	}
 	defaultAddr := os.Getenv(addrEnv)
 	if defaultAddr == "" {
-		defaultAddr = "127.0.0.1:8080"
+		defaultAddr = "127.0.0.1:8443"
 	}
 	cmd.Flags().StringVar(&addr, "addr", defaultAddr, "address to listen on, which "+addrEnv+" also sets")
+	cmd.Flags().StringVar(&certFile, "tls-cert-file", os.Getenv(certFileEnv),
+		"PEM file with a TLS certificate, and any intermediates after it, to serve in place of Velrod's own, read again whenever it changes, which "+certFileEnv+" also sets")
+	cmd.Flags().StringVar(&keyFile, "tls-key-file", os.Getenv(keyFileEnv),
+		"PEM file with the private key of --tls-cert-file, which "+keyFileEnv+" also sets")
 	cmd.Flags().StringSliceVar(&hosts, "allowed-hosts", strings.Split(os.Getenv(api.HostsEnv), ","),
 		"hostnames the dashboard is reached at, beyond localhost and IP addresses, which "+api.HostsEnv+" also sets")
 	return cmd
+}
+
+// serverTLS serves the certificate in certFile and keyFile when they're given, read again whenever they change, or
+// else Velrod's own, for localhost and hosts.
+func serverTLS(ctx context.Context, store *tlscerts.Store, hosts []string, certFile, keyFile string) (*tls.Config, error) {
+	var certs interface {
+		Certificate() *x509.Certificate
+		GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error)
+	}
+	var err error
+	switch {
+	case certFile != "" && keyFile != "":
+		certs, err = tlscerts.LoadFiles(certFile, keyFile)
+	case certFile != "" || keyFile != "":
+		return nil, fmt.Errorf("set both %s and %s, or neither to serve Velrod's own certificate", certFileEnv, keyFileEnv)
+	default:
+		certs, err = tlscerts.NewOwn(ctx, store, hosts)
+	}
+	if err != nil {
+		return nil, err
+	}
+	leaf := certs.Certificate()
+	slog.Info("tls certificate ready", "expires", leaf.NotAfter.Format(time.DateOnly), "fingerprint", tlscerts.Fingerprint(leaf))
+	return &tls.Config{GetCertificate: certs.GetCertificate}, nil
 }
 
 // hostnames writes each name as a Host header has it, lowercase and without a trailing dot, leaving out empty ones.

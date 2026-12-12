@@ -542,16 +542,20 @@ func TestStreamPrecheckLogsEnds(t *testing.T) {
 			}
 			ctx, shutdown := context.WithCancel(t.Context())
 			served := make(chan error, 1)
-			go func() { served <- serve(ctx, ln, handler(Stores{Prechecks: store})) }()
+			tlsConfig, client := testTLS(t)
+			go func() { served <- serve(ctx, ln, handler(Stores{Prechecks: store}), tlsConfig) }()
 
 			reqCtx, leave := context.WithCancel(t.Context())
 			defer leave()
-			req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://"+ln.Addr().String()+"/api/v1/prechecks/"+uuid.NewString()+"/logs", nil)
-			resp, err := http.DefaultClient.Do(req)
+			req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://"+ln.Addr().String()+"/api/v1/prechecks/"+uuid.NewString()+"/logs", nil)
+			resp, err := client.Do(req)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer resp.Body.Close()
+			if resp.ProtoMajor != 2 {
+				t.Fatalf("streamed over %s, want HTTP/2", resp.Proto)
+			}
 			<-store.polled
 
 			if how == "client leaves" {

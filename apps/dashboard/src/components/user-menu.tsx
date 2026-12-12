@@ -11,8 +11,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
+import { useAllowed } from '@/hooks/use-allowed'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
-import { roleLabels } from '@/lib/session'
+import { operateTakes, roleLabels } from '@/lib/session'
 
 // Up to two letters for a name, as the collapsed sidebar shows it: the first and last words' first letters
 function initials(name: string) {
@@ -25,6 +26,7 @@ function initials(name: string) {
 // Who is signed in, at the foot of the sidebar, with signing out
 export function UserMenu() {
   const { user } = useRouteContext({ from: '/_signed-in' })
+  const operate = useAllowed('operate')
   const signOut = useSignOut()
   const router = useRouter()
   const queryClient = useQueryClient()
@@ -63,6 +65,7 @@ export function UserMenu() {
           <DropdownMenuContent side="top" className="min-w-56">
             <DropdownMenuGroup>
               <DropdownMenuLabel className="truncate">{user.email}</DropdownMenuLabel>
+              {operate ? null : <p className="max-w-56 px-1.5 pb-1.5 text-xs text-pretty text-muted-foreground">{operateTakes}</p>}
               <DropdownMenuItem onClick={leave}>
                 <LogOutIcon aria-hidden="true" />
                 Sign out

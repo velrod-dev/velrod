@@ -25,6 +25,7 @@ import { SetupStatus } from '@/components/setup-status'
 import { StatusRow } from '@/components/status-row'
 import { UpgradeStatus } from '@/components/upgrade-status'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { useAllowed } from '@/hooks/use-allowed'
 import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
 import { useRunViews } from '@/hooks/use-run-views'
 import { clusterSummary, cniLabels, plural, runtimeLabels } from '@/lib/clusters'
@@ -196,15 +197,18 @@ function useCheckNodes(clusterId: string, onStarted: () => void) {
 
 function NotChecked({ cluster, onStarted }: { cluster: Cluster; onStarted: () => void }) {
   const { checkNodes, pending, error } = useCheckNodes(cluster.id, onStarted)
+  const operate = useAllowed('operate')
   return (
     <div className="flex flex-col items-start gap-3 border-b px-4 pt-1 pb-4">
       <p className="text-sm text-muted-foreground">
         These nodes haven't been checked yet. Velrod logs in to each node over SSH and checks everything setup needs.
         The checks only read: they change nothing on the nodes.
       </p>
-      <Button type="button" onClick={checkNodes} disabled={pending}>
-        {pending ? 'Starting…' : 'Check nodes'}
-      </Button>
+      {operate ? (
+        <Button type="button" onClick={checkNodes} disabled={pending}>
+          {pending ? 'Starting…' : 'Check nodes'}
+        </Button>
+      ) : null}
       <FormErrors title="Couldn't start the checks." errors={error ? [error] : []} />
     </div>
   )
@@ -356,6 +360,7 @@ function removalState(cluster: Cluster, rollback: Rollback, status: RunStatus) {
 const connectedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 
 function ConnectedNotice({ cluster }: { cluster: Cluster }) {
+  const operate = useAllowed('operate')
   return (
     <section aria-labelledby="connected-heading" className="flex flex-col items-start gap-3 border-b px-4 pt-3 pb-4">
       <h2 id="connected-heading" className="text-sm font-medium">
@@ -367,9 +372,11 @@ function ConnectedNotice({ cluster }: { cluster: Cluster }) {
         check or set up the nodes it came with, and changes nothing on them. Workers you add are checked and set up,
         then join the cluster.
       </p>
-      <Link to="/nodes/new" search={{ clusterId: cluster.id }} className={buttonVariants()}>
-        Add worker
-      </Link>
+      {operate ? (
+        <Link to="/nodes/new" search={{ clusterId: cluster.id }} className={buttonVariants()}>
+          Add worker
+        </Link>
+      ) : null}
     </section>
   )
 }
@@ -535,6 +542,7 @@ function RunStatus({
   onOpenChange: (open: boolean) => void
 }) {
   const { checkNodes, pending, error } = useCheckNodes(cluster.id, onStarted)
+  const operate = useAllowed('operate')
   // Takes focus when a run starts from the button, which then goes away
   const summaryRef = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -582,11 +590,14 @@ function RunStatus({
   } else if (failedNodes.length > 0) {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = `${nameList(failedNodes)} ${failedNodes.length === 1 ? 'needs' : 'need'} fixing`
-    text = 'Resolve issues lists what to fix on each node, and runs the fixes Velrod has once you allow them, then checks again.'
+    // A viewer has no Resolve issues, so the log is where they read what failed
+    text = operate
+      ? 'Resolve issues lists what to fix on each node, and runs the fixes Velrod has once you allow them, then checks again.'
+      : 'The log says what failed on each node. An operator or admin can fix it, then check again.'
   } else if (totals.warnings > 0) {
     icon = <TriangleAlertIcon aria-hidden="true" className="size-4 text-warning" />
     title = 'Ready, with warnings'
-    text = 'Nothing blocks setup, but read the warnings in Resolve issues: they say what to look at, or what setup will change.'
+    text = `Nothing blocks setup, but read the warnings in ${operate ? 'Resolve issues' : 'the log'}: they say what to look at, or what setup will change.`
   } else {
     icon = <CircleCheckIcon aria-hidden="true" className="size-4 text-success" />
     title = 'All checks passed'
@@ -607,7 +618,7 @@ function RunStatus({
       onOpenChange={onOpenChange}
       summaryRef={summaryRef}
       actions={
-        actions ? (
+        actions && operate ? (
           <>
             {rollBack ? <RollBackChecks cluster={cluster} scope={scope} label={rollBack} onStarted={onStarted} /> : null}
             {issues.length > 0 ? <ResolveIssues scope={scope} run={run} nodes={issues} onStarted={onStarted} /> : null}

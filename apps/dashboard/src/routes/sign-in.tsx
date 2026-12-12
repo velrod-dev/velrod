@@ -7,13 +7,13 @@ import { FormErrors, TextField } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
-import { firstAdminNeeded, safeRedirect, signedInUser } from '@/lib/session'
+import { firstAdminNeeded, safeRedirect, signedInSession } from '@/lib/session'
 
 export const Route = createFileRoute('/sign-in')({
   // The page to go back to; anything that isn't a page on Velrod is dropped
   validateSearch: (search: Record<string, unknown>): { redirect?: string } => ({ redirect: safeRedirect(search.redirect) }),
   beforeLoad: async ({ context: { queryClient }, search }) => {
-    if (await signedInUser(queryClient)) throw redirect({ href: search.redirect ?? '/' })
+    if (await signedInSession(queryClient)) throw redirect({ href: search.redirect ?? '/' })
     // Until there's an account, there's no one to sign in as
     if (await firstAdminNeeded(queryClient)) throw redirect({ to: '/setup' })
   },

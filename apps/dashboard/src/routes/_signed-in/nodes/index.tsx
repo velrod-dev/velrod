@@ -25,6 +25,7 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { TableHead, TableRow } from '@/components/ui/table'
+import { useAllowed } from '@/hooks/use-allowed'
 import { clusterSummary } from '@/lib/clusters'
 import { busyStatuses, roleLabels } from '@/lib/nodes'
 
@@ -149,6 +150,8 @@ function NodeGroups({ clusters, handlers }: { clusters: Cluster[]; handlers: Rem
 
 // A cluster's nodes, control planes first, under its name and what it runs
 function ClusterNodes({ cluster, handlers }: { cluster: Cluster; handlers: RemovalHandlers }) {
+  // A viewer has no actions, so no column for them either
+  const operate = useAllowed('operate')
   return (
     <section className="flex flex-col gap-3">
       <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
@@ -171,7 +174,7 @@ function ClusterNodes({ cluster, handlers }: { cluster: Cluster; handlers: Remov
           <p className="text-sm text-muted-foreground">{clusterSummary(cluster)}</p>
         </div>
         {/* The cluster is chosen already, so the form opens on the node's own step */}
-        {cluster.deleting ? null : (
+        {cluster.deleting || !operate ? null : (
           <Link
             to="/nodes/new"
             search={{ clusterId: cluster.id, step: 'node' }}
@@ -194,9 +197,11 @@ function ClusterNodes({ cluster, handlers }: { cluster: Cluster; handlers: Remov
             <TableHead scope="col" className="w-[9%]">SSH port</TableHead>
             <TableHead scope="col" className="w-[11%]">SSH user</TableHead>
             <TableHead scope="col">Added</TableHead>
-            <TableHead scope="col" className="w-16 px-4">
-              <span className="sr-only">Actions</span>
-            </TableHead>
+            {operate ? (
+              <TableHead scope="col" className="w-16 px-4">
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            ) : null}
           </TableRow>
         </DataTableHeader>
         <DataTableBody>
@@ -222,9 +227,11 @@ function ClusterNodes({ cluster, handlers }: { cluster: Cluster; handlers: Remov
                 <time dateTime={node.createdAt}>{addedFormat.format(new Date(node.createdAt))}</time>
               </DataTableCell>
               {/* The control plane goes only with its cluster */}
-              <DataTableCell label="Actions" className="px-4 py-1 text-end @max-xl:py-1">
-                {node.role === 'worker' && !node.removing && !cluster.deleting ? <NodeMenu node={node} {...handlers} /> : null}
-              </DataTableCell>
+              {operate ? (
+                <DataTableCell label="Actions" className="px-4 py-1 text-end @max-xl:py-1">
+                  {node.role === 'worker' && !node.removing && !cluster.deleting ? <NodeMenu node={node} {...handlers} /> : null}
+                </DataTableCell>
+              ) : null}
             </DataTableRow>
           ))}
         </DataTableBody>

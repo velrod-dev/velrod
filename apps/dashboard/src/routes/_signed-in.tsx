@@ -6,20 +6,21 @@ import { PageBody } from '@/components/page-body'
 import { buttonVariants } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { useAllowed } from '@/hooks/use-allowed'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
-import { signedInUser } from '@/lib/session'
+import { signedInSession } from '@/lib/session'
 import { cn } from '@/lib/utils'
 
 // The sidebar saves its open state in this cookie; read it back so the choice survives reloads
 const sidebarDefaultOpen = !document.cookie.split('; ').includes('sidebar_state=false')
 
 // Every page past signing in: anyone not signed in goes to sign in, and comes back here once they have. Pages get who
-// is signed in from this check, so nothing on them waits on the session again, even as it ends.
+// is signed in, and what they may do, from this check, so nothing on them waits on the session again, even as it ends.
 export const Route = createFileRoute('/_signed-in')({
   beforeLoad: async ({ context: { queryClient }, location }) => {
-    const user = await signedInUser(queryClient)
-    if (!user) throw redirect({ to: '/sign-in', search: { redirect: location.href } })
-    return { user }
+    const session = await signedInSession(queryClient)
+    if (!session) throw redirect({ to: '/sign-in', search: { redirect: location.href } })
+    return { user: session.user, permissions: session.permissions }
   },
   component: SignedInLayout,
   notFoundComponent: NotFound,
@@ -50,6 +51,7 @@ function useFillLayout() {
 function SignedInLayout() {
   const title = usePageTitle()
   const fill = useFillLayout()
+  const operate = useAllowed('operate')
 
   return (
     <TooltipProvider>
@@ -69,6 +71,10 @@ function SignedInLayout() {
               <h1 id={MAIN_CONTENT_ID} tabIndex={-1} className="truncate text-[0.9375rem] font-medium">
                 {title}
               </h1>
+              {/* Every page shows a viewer no action they can't take; this says why there are none */}
+              {operate ? null : (
+                <span className="shrink-0 rounded-md border px-1.5 py-0.5 text-xs text-muted-foreground">View only</span>
+              )}
               <ColorSchemeToggle className="ms-auto -me-1.5" />
             </div>
             {fill ? (

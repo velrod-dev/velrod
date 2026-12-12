@@ -6,6 +6,7 @@ import { ApiError, successData } from '@/api/fetch'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { NodeLink } from '@/components/node-links'
 import { StatusRow } from '@/components/status-row'
+import { useAllowed } from '@/hooks/use-allowed'
 import type { RunStatus } from '@/hooks/use-run-log'
 import { plural } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
@@ -129,6 +130,7 @@ export function SetupStatus({
   const names = new Map(cluster.nodes.map((n) => [n.id, n.name]))
   // Takes focus when a setup starts from the dialog, whose button then goes away
   const summaryRef = useRef<HTMLElement>(null)
+  const operate = useAllowed('operate')
   useEffect(() => {
     if (focus) summaryRef.current?.focus()
   }, [focus])
@@ -195,7 +197,7 @@ export function SetupStatus({
       onOpenChange={onOpenChange}
       summaryRef={summaryRef}
       actions={
-        action || rollBack ? (
+        operate && (action || rollBack) ? (
           <>
             {rollBack ? (
               <RollBackSetup

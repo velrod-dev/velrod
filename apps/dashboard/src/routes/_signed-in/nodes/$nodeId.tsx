@@ -24,6 +24,7 @@ import { NodeStatusLabel } from '@/components/node-status'
 import { PageBody } from '@/components/page-body'
 import { RemoveNode } from '@/components/remove-node'
 import { StatusRow } from '@/components/status-row'
+import { useAllowed } from '@/hooks/use-allowed'
 import { displayStatus, useRunLog, type RunStatus } from '@/hooks/use-run-log'
 import { useRunViews } from '@/hooks/use-run-views'
 import { plural } from '@/lib/clusters'
@@ -153,6 +154,7 @@ const Mono = ({ children }: { children: ReactNode }) => (
 
 // The node's settings, with the button that removes it beside them
 function Settings({ node, cluster, remove }: { node: Node; cluster: Cluster; remove: ReactNode }) {
+  const operate = useAllowed('operate')
   const rows: { term: string; value: ReactNode }[] = [
     { term: 'Cluster', value: <ClusterLink cluster={cluster} /> },
     { term: 'Role', value: roleLabels[node.role] },
@@ -172,7 +174,7 @@ function Settings({ node, cluster, remove }: { node: Node; cluster: Cluster; rem
           {roleLabels[node.role]} of {cluster.name} · {node.address}
         </span>
       }
-      actions={remove}
+      actions={operate ? remove : undefined}
     >
       <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 pt-1 text-sm">
         {rows.map(({ term, value }) => (

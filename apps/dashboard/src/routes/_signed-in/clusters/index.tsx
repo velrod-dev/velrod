@@ -23,6 +23,7 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { TableHead, TableRow } from '@/components/ui/table'
+import { useAllowed } from '@/hooks/use-allowed'
 import { cniLabels, nodeSummary, runtimeLabels } from '@/lib/clusters'
 import { cn } from '@/lib/utils'
 
@@ -116,6 +117,7 @@ function ClusterActions({ className }: { className?: string }) {
 }
 
 function EmptyClusters() {
+  const operate = useAllowed('operate')
   return (
     <Empty className="border border-dashed">
       <EmptyHeader>
@@ -126,21 +128,25 @@ function EmptyClusters() {
           <h2>No clusters yet</h2>
         </EmptyTitle>
         <EmptyDescription>
-          Velrod creates Kubernetes clusters with kubeadm on apt-based Linux servers it reaches over SSH. You can
-          also connect a cluster you already run.
+          Velrod creates Kubernetes clusters with kubeadm on apt-based Linux servers it reaches over SSH.{' '}
+          {operate ? 'You can also connect a cluster you already run.' : 'An operator or admin can create one, or connect one already running.'}
         </EmptyDescription>
       </EmptyHeader>
-      <EmptyContent>
-        <ClusterActions className="justify-center" />
-      </EmptyContent>
+      {operate ? (
+        <EmptyContent>
+          <ClusterActions className="justify-center" />
+        </EmptyContent>
+      ) : null}
     </Empty>
   )
 }
 
 function ClusterList({ clusters, handlers }: { clusters: Cluster[]; handlers: DeletionHandlers }) {
+  // A viewer has no actions, so no column for them either
+  const operate = useAllowed('operate')
   return (
     <div className="flex flex-col gap-4">
-      <ClusterActions className="justify-end" />
+      {operate ? <ClusterActions className="justify-end" /> : null}
 
       <DataTable caption="Clusters">
         <DataTableHeader>
@@ -151,9 +157,11 @@ function ClusterList({ clusters, handlers }: { clusters: Cluster[]; handlers: De
             <TableHead scope="col">CNI</TableHead>
             <TableHead scope="col">Nodes</TableHead>
             <TableHead scope="col">Created</TableHead>
-            <TableHead scope="col" className="px-4">
-              <span className="sr-only">Actions</span>
-            </TableHead>
+            {operate ? (
+              <TableHead scope="col" className="px-4">
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            ) : null}
           </TableRow>
         </DataTableHeader>
         <DataTableBody>
@@ -183,9 +191,11 @@ function ClusterList({ clusters, handlers }: { clusters: Cluster[]; handlers: De
               <DataTableCell label="Created">
                 <time dateTime={cluster.createdAt}>{createdFormat.format(new Date(cluster.createdAt))}</time>
               </DataTableCell>
-              <DataTableCell label="Actions" className="px-4 py-1 text-end @max-xl:py-1">
-                {cluster.deleting ? null : <ClusterMenu cluster={cluster} {...handlers} />}
-              </DataTableCell>
+              {operate ? (
+                <DataTableCell label="Actions" className="px-4 py-1 text-end @max-xl:py-1">
+                  {cluster.deleting ? null : <ClusterMenu cluster={cluster} {...handlers} />}
+                </DataTableCell>
+              ) : null}
             </DataTableRow>
           ))}
         </DataTableBody>

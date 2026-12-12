@@ -14,6 +14,7 @@ import { ApiError, successData } from '@/api/fetch'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StageTable } from '@/components/setup-status'
 import { StatusRow } from '@/components/status-row'
+import { useAllowed } from '@/hooks/use-allowed'
 import type { RunStatus } from '@/hooks/use-run-log'
 import { duration, finishedFormat } from '@/lib/format'
 import { latestNodePrecheckQuery } from '@/lib/prechecks'
@@ -55,6 +56,7 @@ export function NodeSetupStatus({
   const [open, setOpen] = useState(true)
   // Takes focus when a setup starts from the dialog, whose button then goes away
   const summaryRef = useRef<HTMLElement>(null)
+  const operate = useAllowed('operate')
   useEffect(() => {
     if (focus) summaryRef.current?.focus()
   }, [focus])
@@ -113,7 +115,7 @@ export function NodeSetupStatus({
       onOpenChange={setOpen}
       summaryRef={summaryRef}
       actions={
-        action || rollBack ? (
+        operate && (action || rollBack) ? (
           <>
             {rollBack ? <RollBackNodeSetup node={node} cluster={cluster} label={rollBack} onStarted={onStarted} /> : null}
             {action ? <StartNodeSetup node={node} cluster={cluster} label={action} primary={!run} onStarted={onStarted} /> : null}

@@ -47,8 +47,10 @@ import { formSearch, restoreValues } from '@/lib/form-search'
 import { nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 import { roleLabels } from '@/lib/nodes'
+import { requirePermission } from '@/lib/session'
 
 export const Route = createFileRoute('/_signed-in/clusters/connect')({
+  beforeLoad: ({ context }) => requirePermission(context.permissions, 'operate', '/clusters'),
   staticData: { title: 'Connect existing cluster' },
   head: () => ({ meta: [{ title: 'Connect existing cluster | Velrod' }] }),
   // What the person has entered so far, by control name

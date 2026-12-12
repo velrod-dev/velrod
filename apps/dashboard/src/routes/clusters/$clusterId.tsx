@@ -35,7 +35,7 @@ import { clusterScope } from '@/lib/run-scope'
 import { latestRollbackQuery } from '@/lib/rollbacks'
 import { busyStatuses } from '@/lib/nodes'
 import { latestSetupQuery } from '@/lib/setups'
-import { latestUpgradeQuery, upgradeMessage, upgradePlanQuery } from '@/lib/upgrades'
+import { latestUpgradeQuery, upgradePlanQuery } from '@/lib/upgrades'
 
 export const Route = createFileRoute('/clusters/$clusterId')({
   staticData: { fill: true },
@@ -225,13 +225,13 @@ const nodesIdle = (cluster: Cluster) => !cluster.nodes.some((n) => busyStatuses.
 function useRollbackEnd(cluster: Cluster, onRolledBack: (step: Rollback['step']) => void) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  // Whichever step it rolled back, the upgrade and the cluster's version may have gone back with it
+  const onUpgradeEnd = useUpgradeEnd(cluster)
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
     void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
     void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
-    void queryClient.invalidateQueries({ queryKey: latestUpgradeQuery(cluster.id).queryKey })
-    void queryClient.invalidateQueries({ queryKey: upgradePlanQuery(cluster.id).queryKey })
-    void queryClient.invalidateQueries({ queryKey: getGetClusterSuspenseQueryOptions(cluster.id).queryKey })
+    onUpgradeEnd()
   }
   return (end: 'done' | 'failed', rollback: Rollback) => {
     // Done, it removed its step; either way, what's left of the step changed
@@ -291,7 +291,6 @@ function ConnectedCluster({
   const [open, setOpen] = useState(true)
   const [upgradeOpen, setUpgradeOpen] = useState(true)
   const status = rollback ? displayStatus(rollback.status, logs.rollback.status) : undefined
-  const upgradeStatus = upgrade ? displayStatus(upgrade.status, logs.upgrade.status) : undefined
   // Removing the workers Velrod set up is a rollback of their setup, on the way to deleting the cluster
   const removing = rollback?.step === 'setup' && status ? removalState(cluster, rollback, status) : null
 
@@ -308,9 +307,9 @@ function ConnectedCluster({
         <UpgradeStatus
           cluster={cluster}
           run={upgrade}
-          status={upgradeStatus}
-          rollback={rollback?.step === 'upgrade' ? rollback : null}
-          rollbackStatus={rollback?.step === 'upgrade' ? status : undefined}
+          logStatus={logs.upgrade.status}
+          rollback={rollback}
+          rollbackStatus={status}
           idle={!upgrading && !rollingBack && nodesIdle(cluster)}
           focus={started === 'upgrade'}
           onStarted={() => onStarted('upgrade')}
@@ -318,7 +317,6 @@ function ConnectedCluster({
           onOpenChange={setUpgradeOpen}
         />
       )}
-      {upgrade && upgradeStatus ? <Announcement message={upgradeMessage(upgrade, upgradeStatus)} /> : null}
       {rollback && status ? <Announcement message={rollbackMessage(cluster, rollback, status)} /> : null}
       {following ? (
         <LogPanel
@@ -416,7 +414,6 @@ function Runs({
   const status = displayStatus(run.status, logs.checks.status)
   const setupStatus = setup ? displayStatus(setup.status, logs.setup.status) : undefined
   const rollbackStatus = rollback ? displayStatus(rollback.status, logs.rollback.status) : undefined
-  const upgradeStatus = upgrade ? displayStatus(upgrade.status, logs.upgrade.status) : undefined
   const totals = tally(run.nodes.flatMap((n) => n.results))
   const checked = new Set(run.nodes.map((n) => n.nodeId))
   // What the server asks of a setup and a rollback, so their buttons only show when they would start one
@@ -483,9 +480,9 @@ function Runs({
         <UpgradeStatus
           cluster={cluster}
           run={upgrade}
-          status={upgradeStatus}
-          rollback={rollback?.step === 'upgrade' ? rollback : null}
-          rollbackStatus={rollback?.step === 'upgrade' ? rollbackStatus : undefined}
+          logStatus={logs.upgrade.status}
+          rollback={rollback}
+          rollbackStatus={rollbackStatus}
           idle={!settingUp && !upgrading && !rollingBack && nodesIdle(cluster)}
           focus={started === 'upgrade'}
           onStarted={() => onStarted('upgrade')}
@@ -495,7 +492,6 @@ function Runs({
       ) : null}
       <Announcement message={checksMessage(cluster, run, status, totals)} />
       {setup && setupStatus ? <Announcement message={setupMessage(cluster, setup, setupStatus)} /> : null}
-      {upgrade && upgradeStatus ? <Announcement message={upgradeMessage(upgrade, upgradeStatus)} /> : null}
       {rollback && rollbackStatus ? <Announcement message={rollbackMessage(cluster, rollback, rollbackStatus)} /> : null}
       {following ? (
         <LogPanel

@@ -12,12 +12,13 @@ import {
   type UpgradeWarning,
 } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
+import { Announcement } from '@/components/announcement'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StageTable } from '@/components/setup-status'
 import { StatusRow } from '@/components/status-row'
 import { Button } from '@/components/ui/button'
-import type { RunStatus } from '@/hooks/use-run-log'
+import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
 import { plural } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
 import { latestRollbackQuery } from '@/lib/rollbacks'
@@ -43,9 +44,9 @@ const icons = {
 export function UpgradeStatus({
   cluster,
   run,
-  status,
-  rollback,
-  rollbackStatus,
+  logStatus,
+  rollback: latestRollback,
+  rollbackStatus: latestRollbackStatus,
   idle,
   focus,
   onStarted,
@@ -53,10 +54,10 @@ export function UpgradeStatus({
   onOpenChange,
 }: {
   cluster: Cluster
-  // The latest upgrade, or null before the first, or once the last was rolled back
+  // The latest upgrade, or null before the first, or once the last was rolled back, and the status its log reports
   run: UpgradeRun | null
-  status: RunStatus | undefined
-  // A rollback of it waiting, running or failed; one that's done removed the upgrade with it
+  logStatus: RunStatus | undefined
+  // The cluster's rollback waiting, running or failed, of whichever step; one that's done removed what it rolled back
   rollback: Rollback | null
   rollbackStatus: RunStatus | undefined
   // Nothing else of the cluster's waits or runs, so an upgrade or a rollback could start
@@ -66,6 +67,10 @@ export function UpgradeStatus({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
+  const status = run ? displayStatus(run.status, logStatus) : undefined
+  // Only a rollback of the upgrade is this row's
+  const rollback = latestRollback?.step === 'upgrade' ? latestRollback : null
+  const rollbackStatus = rollback ? latestRollbackStatus : undefined
   const summaryRef = useRef<HTMLElement>(null)
   useEffect(() => {
     if (focus) summaryRef.current?.focus()
@@ -75,63 +80,76 @@ export function UpgradeStatus({
   const plan = useQuery({ ...upgradePlanQuery(cluster.id), enabled: planned })
 
   const { icon, title, text } = rowState(cluster, run, status, rollback, rollbackStatus, planned ? plan : undefined)
-  const finished = run && (status === 'done' || status === 'failed') && run.startedAt && run.finishedAt
+  const finished =
+    run && (status === 'done' || status === 'failed') && run.startedAt && run.finishedAt
+      ? { run, from: run.startedAt, to: run.finishedAt }
+      : null
   const target = planned && plan.data?.target && plan.data.problems.length === 0 ? plan.data : undefined
   const retry = idle && !rollback && run && status === 'failed'
   // Only the latest upgrade, finished, rolls back; again after a rollback that failed
   const rollBack = idle && run && (status === 'done' || status === 'failed') ? (rollback ? 'Roll back again' : 'Roll back') : null
 
   return (
-    <StatusRow
-      label="Upgrade"
-      icon={icon}
-      title={title}
-      open={open}
-      onOpenChange={onOpenChange}
-      summaryRef={summaryRef}
-      actions={
-        rollBack || retry || target || plan.error ? (
-          <>
-            {rollBack && run ? (
-              <RollBackUpgrade
-                cluster={cluster}
-                run={run}
-                // Setup's row has a Roll back too, so the name says which
-                label={
-                  <>
-                    {rollBack}
-                    <span className="sr-only"> the upgrade</span>
-                  </>
-                }
-                onStarted={onStarted}
-              />
+    <>
+      <StatusRow
+        label="Upgrade"
+        icon={icon}
+        title={title}
+        open={open}
+        onOpenChange={onOpenChange}
+        summaryRef={summaryRef}
+        actions={
+          rollBack || retry || target || plan.error ? (
+            <>
+              {rollBack && run ? (
+                <RollBackUpgrade
+                  cluster={cluster}
+                  run={run}
+                  // Setup's row has a Roll back too, so the name says which
+                  label={
+                    <>
+                      {rollBack}
+                      <span className="sr-only"> the upgrade</span>
+                    </>
+                  }
+                  onStarted={onStarted}
+                />
+              ) : null}
+              {retry && run ? <StartUpgrade cluster={cluster} retry={run} onStarted={onStarted} /> : null}
+              {target ? <StartUpgrade cluster={cluster} plan={target} onStarted={onStarted} /> : null}
+              {plan.error && planned ? (
+                <Button type="button" size="sm" variant="outline" onClick={() => void plan.refetch()} disabled={plan.isFetching}>
+                  {plan.isFetching ? 'Reading…' : 'Read again'}
+                </Button>
+              ) : null}
+            </>
+          ) : undefined
+        }
+      >
+        <div className="flex flex-col gap-3 text-sm">
+          <div className="flex flex-col gap-0.5 text-muted-foreground">
+            {typeof text === 'string' ? <p>{text}</p> : text}
+            {finished ? (
+              <p>
+                {status === 'done' ? `Upgraded from Kubernetes ${release(finished.run.fromRelease)}, ${modeWords[finished.run.mode]}, ` : 'Stopped '}
+                <time dateTime={finished.to}>{finishedFormat.format(new Date(finished.to))}</time>, in {duration(finished.from, finished.to)}.
+              </p>
             ) : null}
-            {retry && run ? <StartUpgrade cluster={cluster} retry={run} onStarted={onStarted} /> : null}
-            {target ? <StartUpgrade cluster={cluster} plan={target} onStarted={onStarted} /> : null}
-            {plan.error && planned ? (
-              <Button type="button" size="sm" variant="outline" onClick={() => void plan.refetch()} disabled={plan.isFetching}>
-                {plan.isFetching ? 'Reading…' : 'Read again'}
-              </Button>
-            ) : null}
-          </>
-        ) : undefined
-      }
-    >
-      <div className="flex flex-col gap-3 text-sm">
-        <div className="flex flex-col gap-0.5 text-muted-foreground">
-          {typeof text === 'string' ? <p>{text}</p> : text}
-          {finished ? (
-            <p>
-              {status === 'done' ? `Upgraded from Kubernetes ${release(run.fromRelease)}, ${modeWords[run.mode]}, ` : 'Stopped '}
-              <time dateTime={run.finishedAt}>{finishedFormat.format(new Date(run.finishedAt!))}</time>, in{' '}
-              {duration(run.startedAt!, run.finishedAt!)}.
-            </p>
-          ) : null}
+          </div>
+          {run ? <StageTable run={run} nodes={cluster.nodes} undoing={false} linkNodes /> : null}
         </div>
-        {run ? <StageTable run={run} nodes={cluster.nodes} undoing={false} linkNodes /> : null}
-      </div>
-    </StatusRow>
+      </StatusRow>
+      {run && status ? <Announcement message={upgradeMessage(run, status)} /> : null}
+    </>
   )
+}
+
+// What a screen reader hears as an upgrade moves on
+function upgradeMessage(run: UpgradeRun, status: RunStatus) {
+  if (status === 'queued') return "Waiting for Velrod's worker to start the upgrade."
+  if (status === 'running') return `Upgrading to Kubernetes ${release(run.toRelease)}.`
+  if (status === 'failed') return `The upgrade stopped. ${run.error ?? ''}`
+  return `Upgrade finished: every node runs Kubernetes ${release(run.toRelease)}.`
 }
 
 type RowState = { icon: ReactNode; title: string; text: ReactNode }

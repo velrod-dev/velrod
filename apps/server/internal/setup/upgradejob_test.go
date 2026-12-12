@@ -369,6 +369,52 @@ func TestStartUpgradeRollback(t *testing.T) {
 	}
 }
 
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestRollbackOfAnUpgradeRemovedSinceFinishes(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := createCluster(t, pool, "prod", 1)
+	setUpCluster(t, pool, c)
+	key := newSigner(t).PublicKey()
+	for _, n := range c.Nodes {
+		if err := nodes.RecordHostKey(ctx, pool, n.ID, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := upgraded(t, pool, c.ID, "1.37.3", "1.37.4")
+	second := upgraded(t, pool, c.ID, "1.37.4", "1.37.5")
+	u := &Upgrades{store: NewStore(pool, inserter)}
+	r, err := u.StartRollback(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A try before restored the nodes and removed the second upgrade, then stopped before recording the rollback
+	if _, err := pool.Exec(ctx, `DELETE FROM setup_runs WHERE id = $1`, second); err != nil {
+		t.Fatal(err)
+	}
+	signer := newSigner(t)
+	rw := NewRollbackWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	rw.dial = func(_ context.Context, target remote.Target, _ ssh.Signer, _ ssh.PublicKey) (session, error) {
+		t.Errorf("logged in to %s", target.Address)
+		return nil, errors.New("no node to log in to")
+	}
+	next := work(t, pool, func(workers *river.Workers) { river.AddWorker(workers, rw) })
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("rollback ended as %s", kind)
+	}
+	// It finishes, leaving the first upgrade as it was, rather than restore that from a backup it no longer has
+	if latest, err := rollback.NewStore(pool).Latest(ctx, c.ID); err != nil || latest.ID != r.ID || latest.Status != rollback.Done {
+		t.Errorf("rollback = %+v, %v", latest, err)
+	}
+	if latest, err := u.Latest(ctx, c.ID); err != nil || latest.ID != first || latest.Status != RunDone {
+		t.Errorf("latest upgrade = %+v, %v", latest, err)
+	}
+}
+
 func TestBackupOfIsTheLast(t *testing.T) {
 	// A backup that failed and ran again recorded a second, which replaced the first
 	changes := []Change{{Kind: ChangeBackup, Path: backupsDir + "/aaaaaaaa"}, {Kind: ChangeFile, Path: "/x"}, {Kind: ChangeBackup, Path: backupsDir + "/bbbbbbbb"}}

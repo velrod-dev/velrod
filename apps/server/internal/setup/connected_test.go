@@ -191,6 +191,43 @@ func TestDeletingAConnectedClusterRemovesOnlyTheWorkersVelrodSetUp(t *testing.T)
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestDeletingAnUpgradedConnectedClusterLeavesTheNodesItCameWith(t *testing.T) {
+	quickNetwork(t, time.Minute)
+	l := newJoinedLab(t)
+	// Upgraded since, which gave every node stages, and left a backup on the control plane
+	up := upgraded(t, l.pool, l.c.ID, "1.37.3", "1.37.4")
+	backup := backupsDir + "/" + up.String()[:8]
+	if _, err := l.pool.Exec(t.Context(), `UPDATE setup_stages SET changes = jsonb_build_array(jsonb_build_object('kind', 'backup', 'path', $3::text))
+		WHERE run_id = $1 AND node_id = $2 AND stage = 'backup'`, up, l.c.Nodes[0].ID, backup); err != nil {
+		t.Fatal(err)
+	}
+
+	if kind := l.deleteRollingBack(t); kind != river.EventKindJobCompleted {
+		t.Fatalf("setup rollback ended as %s", kind)
+	}
+	if kind := l.next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("checks rollback ended as %s", kind)
+	}
+	// w2 leaves; the nodes the cluster came with stay in it, as they were, but for the upgrade's backup
+	var drained []string
+	for _, cmd := range *l.ran {
+		if _, args, ok := strings.Cut(cmd, " drain "); ok {
+			drained = append(drained, strings.Fields(strings.NewReplacer("'", " ", `\`, " ").Replace(args))[0])
+		}
+	}
+	if !slices.Equal(drained, []string{"w2"}) || l.at("cp-1", "kubeadm reset") != -1 {
+		t.Errorf("drained %q; the control plane reset: %v", drained, l.at("cp-1", "kubeadm reset") != -1)
+	}
+	if l.at("w2", "kubeadm reset --force") == -1 || l.at("cp-1", "rm -rf ") == -1 || l.at("cp-1", backup) == -1 {
+		t.Errorf("w2 left: %v; the backup went: %v\n%s", l.at("w2", "kubeadm reset --force") != -1, l.at("cp-1", backup) != -1,
+			strings.Join(*l.ran, "\n"))
+	}
+	if names := l.cpMachine.nodeNames(); !slices.Equal(names, []string{"cp-1", "worker-1"}) {
+		t.Errorf("the cluster's Nodes = %q, want the two it came with", names)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestDeletingAConnectedClusterAgainFinishesRemovingItsWorkers(t *testing.T) {
 	quickNetwork(t, time.Minute)
 	l := newJoinedLab(t)

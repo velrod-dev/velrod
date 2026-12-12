@@ -56,8 +56,8 @@ func (s *Store) createFirstAdmin(ctx context.Context, n New) (User, error) {
 	// A no-op once committed
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Holds back any other account until this transaction ends, so two can't both be first
-	if _, err := tx.Exec(ctx, `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+	// So two can't both be first
+	if err := lockUsers(ctx, tx); err != nil {
 		return User{}, err
 	}
 	var has bool
@@ -77,6 +77,14 @@ func (s *Store) createFirstAdmin(ctx context.Context, n New) (User, error) {
 		return User{}, err
 	}
 	return u, nil
+}
+
+// lockUsers holds back every other change to who has an account, and with which role, until tx ends, so what tx
+// checks stays true until it commits: that no one has an account, or that another admin remains. Every such change
+// takes it first, so none waits on another in a cycle. Sign-ins and sessions only read accounts, and carry on.
+func lockUsers(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`)
+	return err
 }
 
 // FirstAdmin lets whoever has the setup code create the first account, an admin, while no one has one. The code is

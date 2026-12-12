@@ -51,6 +51,13 @@ func (r Role) Permissions() []Permission {
 	return []Permission{}
 }
 
+// valid reports whether r is one of the three roles.
+func (r Role) valid() bool {
+	return r == RoleAdmin || r == RoleOperator || r == RoleViewer
+}
+
+const roleProblem = "must be admin, operator or viewer"
+
 // Can reports whether the role gives p.
 func (r Role) Can(p Permission) bool {
 	return slices.Contains(r.Permissions(), p)
@@ -87,8 +94,8 @@ const (
 func (n New) normalize() (valid, error) {
 	v := valid{email: strings.TrimSpace(n.Email), name: strings.TrimSpace(n.Name)}
 	var errs validation.Errors
-	if !isEmail(v.email) || len(v.email) > maxEmailLength {
-		errs.Add("email", "must be an email address, like ada@example.com")
+	if !validEmail(v.email) {
+		errs.Add("email", emailProblem)
 	}
 	if length := utf8.RuneCountInString(v.name); length == 0 || length > maxNameLength || strings.ContainsFunc(v.name, unicode.IsControl) {
 		errs.Add("name", fmt.Sprintf("must be 1 to %d characters, with no line breaks", maxNameLength))
@@ -104,6 +111,13 @@ func (n New) normalize() (valid, error) {
 		return valid{}, err
 	}
 	return v, errs.Err()
+}
+
+const emailProblem = "must be an email address, like ada@example.com"
+
+// validEmail is whether s is an address the database takes, of a length mail can be sent to.
+func validEmail(s string) bool {
+	return isEmail(s) && len(s) <= maxEmailLength
 }
 
 // isEmail is whether s has an address's shape: one @, with text on either side and no spaces or control characters.

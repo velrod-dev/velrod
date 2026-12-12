@@ -38,6 +38,10 @@ func (s *server) StartUpgrade(ctx context.Context, req StartUpgradeRequestObject
 	if blocked, ok := errors.AsType[*setup.UpgradeBlockedError](err); ok {
 		return conflict("Can't upgrade yet", blocked.Error())
 	}
+	if added, ok := errors.AsType[*setup.AddedSinceError](err); ok {
+		return conflict("Added since", fmt.Sprintf("The upgrade that stopped doesn't cover %s, added to the cluster after it began. Remove %s "+
+			"first, then carry the upgrade on or roll it back.", prose.JoinAnd(added.Nodes), prose.Agree(len(added.Nodes), "it", "them")))
+	}
 	switch {
 	case errors.Is(err, setup.ErrClusterNotFound):
 		return StartUpgrade404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
@@ -63,9 +67,9 @@ func (s *server) StartUpgradeRollback(ctx context.Context, req StartUpgradeRollb
 	conflict := func(title, detail string) (StartUpgradeRollbackResponseObject, error) {
 		return StartUpgradeRollback409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, title, detail))}, nil
 	}
-	if joined, ok := errors.AsType[*setup.JoinedSinceError](err); ok {
-		return conflict("Joined since", fmt.Sprintf("The upgrade's backup doesn't know %s, which joined the cluster after it and would be left "+
-			"newer than the API server. Remove %s first.", prose.JoinAnd(joined.Nodes), prose.Agree(len(joined.Nodes), "it", "them")))
+	if added, ok := errors.AsType[*setup.AddedSinceError](err); ok {
+		return conflict("Added since", fmt.Sprintf("The upgrade's backup doesn't cover %s, added to the cluster after the upgrade began. "+
+			"Remove %s first.", prose.JoinAnd(added.Nodes), prose.Agree(len(added.Nodes), "it", "them")))
 	}
 	switch {
 	case errors.Is(err, setup.ErrClusterNotFound):

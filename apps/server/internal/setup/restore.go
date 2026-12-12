@@ -29,19 +29,20 @@ import (
 // backup with its own.
 var ErrBackupGone = errors.New("a later upgrade replaced the upgrade's backup")
 
-// JoinedSinceError names the nodes that joined the cluster after its latest upgrade, which the upgrade's backup doesn't
-// know, so rolling it back would leave them newer than the API server.
-type JoinedSinceError struct {
+// AddedSinceError names the nodes added to the cluster after its latest upgrade began, which the upgrade doesn't
+// cover: carrying it on would back them up at the new release, and rolling it back could leave them newer than the API
+// server.
+type AddedSinceError struct {
 	Nodes []string
 }
 
-func (e *JoinedSinceError) Error() string {
-	return fmt.Sprintf("%s joined the cluster after the upgrade", prose.JoinAnd(e.Nodes))
+func (e *AddedSinceError) Error() string {
+	return fmt.Sprintf("%s %s added to the cluster after the upgrade began", prose.JoinAnd(e.Nodes), prose.Agree(len(e.Nodes), "was", "were"))
 }
 
 // StartRollback queues a rollback of the cluster's latest upgrade, which restores every node from the backup taken
 // right before it: the cluster loses whatever changed in it since. It returns ErrNoRun when the cluster has no upgrade,
-// ErrBackupGone when a later one replaced its backup, a *JoinedSinceError for nodes the backup doesn't know, and
+// ErrBackupGone when a later one replaced its backup, a *AddedSinceError for nodes the backup doesn't know, and
 // scope's busy errors while anything of the cluster's waits or runs.
 func (u *Upgrades) StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error) {
 	tx, err := u.store.pool.Begin(ctx)
@@ -69,14 +70,8 @@ func (u *Upgrades) StartRollback(ctx context.Context, clusterID uuid.UUID) (roll
 	case gone:
 		return rollback.Rollback{}, ErrBackupGone
 	}
-	rows, _ := tx.Query(ctx, `SELECT name FROM nodes n WHERE cluster_id = $1
-		AND NOT EXISTS (SELECT 1 FROM setup_stages st WHERE st.run_id = $2 AND st.node_id = n.id) ORDER BY created_at, id`, clusterID, runID)
-	joined, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	if err := addedSince(ctx, tx, clusterID, runID); err != nil {
 		return rollback.Rollback{}, err
-	}
-	if len(joined) > 0 {
-		return rollback.Rollback{}, &JoinedSinceError{Nodes: joined}
 	}
 	r, err := rollback.Insert(ctx, tx, sc, rollback.StepUpgrade, false, false)
 	if err != nil {
@@ -88,6 +83,20 @@ func (u *Upgrades) StartRollback(ctx context.Context, clusterID uuid.UUID) (roll
 	return r, tx.Commit(ctx)
 }
 
+// addedSince returns a *AddedSinceError for the cluster's nodes the upgrade has no stages for.
+func addedSince(ctx context.Context, tx pgx.Tx, clusterID, runID uuid.UUID) error {
+	rows, _ := tx.Query(ctx, `SELECT name FROM nodes n WHERE cluster_id = $1
+		AND NOT EXISTS (SELECT 1 FROM setup_stages st WHERE st.run_id = $2 AND st.node_id = n.id) ORDER BY created_at, id`, clusterID, runID)
+	added, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	if len(added) > 0 {
+		return &AddedSinceError{Nodes: added}
+	}
+	return nil
+}
+
 // restore rolls the cluster's latest upgrade back from its backup, as the etcd docs restore a cluster: with every API
 // server stopped, etcd restored from the snapshot, then each node's files and packages, the control plane first, and
 // every kubelet restarted (kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd, checked 2026-12-11).
@@ -97,7 +106,8 @@ func (w *RollbackWorker) restore(ctx context.Context, job *river.Job[RollbackArg
 	known map[uuid.UUID]ssh.PublicKey, log runlog.Logger) error {
 	up, err := w.store.latestUpgrade(ctx, c.ID)
 	if errors.Is(err, ErrNoRun) {
-		return w.finishRestore(ctx, job, r, c, "There's no upgrade to roll back.", log)
+		log(uuid.Nil, runlog.Info, "There's no upgrade to roll back.")
+		return w.finishRestore(ctx, job, r, c, "", log)
 	}
 	if err != nil {
 		return w.retryOrFail(ctx, job, err)
@@ -109,7 +119,8 @@ func (w *RollbackWorker) restore(ctx context.Context, job *river.Job[RollbackArg
 	for _, n := range up.Nodes {
 		for _, st := range n.Stages {
 			byNode[n.NodeID] = append(byNode[n.NodeID], st.Changes...)
-			changed = changed || st.ID == StageUpgradeControlPlane && st.Status != StagePending
+			// A stage carried on keeps what it changed on an earlier try, while it waits to run again
+			changed = changed || st.ID != StageBackup && (st.Status != StagePending || len(st.Changes) > 0)
 		}
 	}
 	failure := ""
@@ -121,9 +132,20 @@ func (w *RollbackWorker) restore(ctx context.Context, job *river.Job[RollbackArg
 		log(uuid.Nil, runlog.Info, "The upgrade stopped before it changed anything, so there's nothing to restore, only its backups to remove.")
 	}
 	if failure == "" {
+		// The upgrade goes before its backups do, so a try after this one finds nothing left to roll back
+		if err := w.store.dropUpgrade(ctx, up); err != nil {
+			return w.retryOrFail(ctx, job, err)
+		}
 		w.removeBackups(ctx, c, byNode, signer, known, log)
 	}
 	return w.finishRestore(ctx, job, r, c, failure, log)
+}
+
+// dropUpgrade removes the upgrade, rolled back, and makes the cluster's version the one from before it again.
+func (s *Store) dropUpgrade(ctx context.Context, up UpgradeRun) error {
+	_, err := s.pool.Exec(ctx, `WITH gone AS (DELETE FROM setup_runs WHERE id = $1 RETURNING cluster_id)
+		UPDATE clusters c SET kubernetes_version = $2 FROM gone WHERE c.id = gone.cluster_id`, up.ID, minorOf(up.From))
+	return err
 }
 
 func (w *RollbackWorker) finishRestore(ctx context.Context, job *river.Job[RollbackArgs], r rollback.Rollback, c clusters.Cluster, failure string,
@@ -140,9 +162,10 @@ func (w *RollbackWorker) finishRestore(ctx context.Context, job *river.Job[Rollb
 	return nil
 }
 
-// backupOf is where the node's backup from the upgrade is, as its backup stage recorded it.
+// backupOf is where the node's backup from the upgrade is: the last its backup stage recorded, as one that failed and
+// ran again replaced the one before.
 func backupOf(changes []Change) string {
-	for _, c := range changes {
+	for _, c := range slices.Backward(changes) {
 		if c.Kind == ChangeBackup {
 			return c.Path
 		}
@@ -164,6 +187,8 @@ func (w *RollbackWorker) restoreNodes(ctx context.Context, c clusters.Cluster, u
 			}
 		}
 	}()
+	// The release each node's kubelet ran before the upgrade, which its backup holds; skew lets a worker's be older
+	releases := make([]string, len(c.Nodes))
 	var failed []string
 	var mu sync.Mutex
 	each := func(list []nodes.Node, do func(i int, n nodes.Node) error) error {
@@ -189,7 +214,8 @@ func (w *RollbackWorker) restoreNodes(ctx context.Context, c clusters.Cluster, u
 			return err
 		}
 		conns[i] = conn
-		return conn.checkBackup(ctx, backupOf(byNode[n.ID]), n.Role == nodes.RoleControlPlane)
+		releases[i], err = conn.checkBackup(ctx, backupOf(byNode[n.ID]), n.Role == nodes.RoleControlPlane)
+		return err
 	}); bug != nil {
 		return "", bug
 	}
@@ -228,16 +254,21 @@ func (w *RollbackWorker) restoreNodes(ctx context.Context, c clusters.Cluster, u
 		return fmt.Sprintf("Restoring %s failed. Roll back again to carry on.", prose.JoinAnd(inOrder(c, failed))), nil
 	}
 
-	log(uuid.Nil, runlog.Info, fmt.Sprintf("Waiting for every node to be Ready at Kubernetes %s.", up.From))
+	at := make([]string, len(c.Nodes))
+	for i, n := range c.Nodes {
+		at[i] = n.Name + " at " + releases[i]
+	}
+	log(uuid.Nil, runlog.Info, fmt.Sprintf("Waiting for every node to be Ready at the release it ran before the upgrade: %s.", prose.JoinAnd(at)))
 	if err := waitFor(ctx, readyTimeout, func() (string, error) {
-		for _, n := range c.Nodes {
-			if waiting, err := cp.notAt(ctx, n.Name, up.From); err != nil || waiting != "" {
+		for i, n := range c.Nodes {
+			if waiting, err := cp.notAt(ctx, n.Name, releases[i]); err != nil || waiting != "" {
 				return n.Name + ": " + waiting, err
 			}
 		}
 		return "", nil
 	}); err != nil {
-		return fmt.Sprintf("The nodes weren't all Ready at Kubernetes %s in time: %s. journalctl -u kubelet on the node says why.", up.From, prose.Sentence(err)), nil
+		return fmt.Sprintf("The nodes weren't all Ready at the releases they ran before the upgrade in time: %s. journalctl -u kubelet on the node says why.",
+			prose.Sentence(err)), nil
 	}
 	after, _, err := cp.read(ctx, kubectl+" get nodes -o jsonpath='{.items[*].metadata.name}'")
 	if err != nil {
@@ -258,10 +289,10 @@ func (w *RollbackWorker) restoreNodes(ctx context.Context, c clusters.Cluster, u
 }
 
 // checkBackup checks the node's backup has what restoring it takes: its files and packages, and on the control
-// plane, etcd's snapshot and the etcdutl that restores it.
-func (n *node) checkBackup(ctx context.Context, dir string, controlPlane bool) error {
+// plane, etcd's snapshot and the etcdutl that restores it. It returns the kubelet release the backup holds.
+func (n *node) checkBackup(ctx context.Context, dir string, controlPlane bool) (string, error) {
 	if dir == "" {
-		return errors.New("the upgrade recorded no backup of the node")
+		return "", errors.New("the upgrade recorded no backup of the node")
 	}
 	files := []string{"files.tar.gz", "packages"}
 	if controlPlane {
@@ -272,11 +303,21 @@ func (n *node) checkBackup(ctx context.Context, dir string, controlPlane bool) e
 		cmd += "test -s " + shellQuote(dir+"/"+f) + " && "
 	}
 	if _, ok, err := n.read(ctx, cmd+"true"); err != nil {
-		return err
+		return "", err
 	} else if !ok {
-		return fmt.Errorf("the backup in %s is gone, or part of it is", dir)
+		return "", fmt.Errorf("the backup in %s is gone, or part of it is", dir)
 	}
-	return nil
+	out, _, err := n.read(ctx, "cat "+shellQuote(dir+"/packages"))
+	if err != nil {
+		return "", err
+	}
+	for _, p := range parsePackages(out) {
+		if p.name == "kubelet" {
+			release, _, _ := strings.Cut(p.version, "-")
+			return release, nil
+		}
+	}
+	return "", fmt.Errorf("the backup in %s lists no kubelet", dir)
 }
 
 // The flags in etcd's static Pod that say which member it is, which a restored snapshot must keep

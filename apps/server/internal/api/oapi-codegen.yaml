@@ -4,6 +4,8 @@ generate:
   std-http-server: true
   strict-server: true
   models: true
+  # The contract itself, which says which operations need a session
+  embedded-spec: true
 output: api.gen.go
 output-options:
   # Idiomatic Go names: ID, SSHPort, HTTP rather than Id, SshPort, Http

@@ -81,6 +81,11 @@ func (f *fakeClusters) List(context.Context) ([]clusters.Cluster, error) { retur
 
 // handler builds the API over fakes; stores left out become empty ones
 func handler(s Stores) http.Handler {
+	return NewHandler(testStores(s), nil, testHosts)
+}
+
+// testStores fills in the stores s leaves out with fakes, among them sessions where testToken signs in testUser.
+func testStores(s Stores) Stores {
 	if s.DB == nil {
 		s.DB = fakePinger{}
 	}
@@ -96,7 +101,10 @@ func handler(s Stores) http.Handler {
 	if s.Prechecks == nil {
 		s.Prechecks = &fakePrechecks{}
 	}
-	return NewHandler(s, nil, testHosts)
+	if s.Sessions == nil {
+		s.Sessions = newFakeSessions()
+	}
+	return s
 }
 
 // testHosts holds the host httptest's requests are for
@@ -109,15 +117,41 @@ type fakeKeys struct {
 
 func (f fakeKeys) Get(context.Context) (sshkeys.Key, error) { return f.key, f.err }
 
+// do sends a request signed in as testUser.
 func do(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	return send(h, signedIn(req), body)
+}
+
+// doSignedOut sends a request without a session cookie.
+func doSignedOut(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return send(h, httptest.NewRequest(method, path, strings.NewReader(body)), body)
+}
+
+func send(h http.Handler, req *http.Request, body string) *httptest.ResponseRecorder {
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+// signedIn adds the cookie of testUser's session to req.
+func signedIn(req *http.Request) *http.Request {
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: testToken})
+	return req
+}
+
+// getSignedIn gets url signed in as testUser.
+func getSignedIn(url string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(signedIn(req))
 }
 
 func decodeProblem(t *testing.T, rec *httptest.ResponseRecorder) Problem {
@@ -183,7 +217,7 @@ func (*failingServer) GetLiveness(context.Context, GetLivenessRequestObject) (Ge
 }
 
 func TestHandlerErrorsDoNotReachClients(t *testing.T) {
-	rec := do(t, newHandler(&failingServer{}, nil, testHosts), http.MethodGet, "/healthz", "")
+	rec := do(t, newHandler(&failingServer{}, newFakeSessions(), nil, testHosts), http.MethodGet, "/healthz", "")
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
@@ -592,7 +626,7 @@ func TestServeShutsDownWhenContextIsCancelled(t *testing.T) {
 func TestRoutingBesideTheDashboard(t *testing.T) {
 	s := Stores{DB: fakePinger{}, Clusters: &fakeClusters{}, Nodes: &fakeNodes{}, SSHKeys: fakeKeys{}, Prechecks: &fakePrechecks{}}
 	dashboard := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "dashboard") })
-	h := NewHandler(s, dashboard, testHosts)
+	h := NewHandler(testStores(s), dashboard, testHosts)
 
 	for _, path := range []string{"/", "/clusters/01a24c86-9f71-703b-a8d7-02651f045d8f", "/assets/index-Kmvvoj1b.js"} {
 		if rec := do(t, h, http.MethodGet, path, ""); rec.Body.String() != "dashboard" {
@@ -659,7 +693,7 @@ func TestCrossSiteRequestsAreRefused(t *testing.T) {
 }
 
 func TestRequestsForOtherHostsAreRefused(t *testing.T) {
-	h := NewHandler(Stores{Clusters: &fakeClusters{}}, nil, []string{"velrod.tailnet.example"})
+	h := NewHandler(testStores(Stores{Clusters: &fakeClusters{}}), nil, []string{"velrod.tailnet.example"})
 	for _, c := range []struct {
 		host    string
 		refused bool

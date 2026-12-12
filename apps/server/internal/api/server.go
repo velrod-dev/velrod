@@ -123,19 +123,33 @@ type FirstAdminStore interface {
 	Create(ctx context.Context, code string, n users.New) (users.User, error)
 }
 
+// SessionStore starts, reads and ends the sessions people are signed in with.
+type SessionStore interface {
+	StartSession(ctx context.Context, userID uuid.UUID) (string, error)
+	SessionUser(ctx context.Context, token string) (users.User, error)
+	EndSession(ctx context.Context, token string) error
+}
+
+// Credentials checks people's email and password, throttling each email's attempts.
+type Credentials interface {
+	Check(ctx context.Context, email, password string) (users.User, error)
+}
+
 // Stores are what the API reads and writes.
 type Stores struct {
-	DB         Pinger
-	Clusters   ClusterStore
-	Nodes      NodeStore
-	SSHKeys    SSHKeyStore
-	Prechecks  PrecheckStore
-	Setups     SetupStore
-	Rollbacks  RollbackStore
-	Deletions  DeletionStore
-	Connector  Connector
-	Upgrades   UpgradeStore
-	FirstAdmin FirstAdminStore
+	DB          Pinger
+	Clusters    ClusterStore
+	Nodes       NodeStore
+	SSHKeys     SSHKeyStore
+	Prechecks   PrecheckStore
+	Setups      SetupStore
+	Rollbacks   RollbackStore
+	Deletions   DeletionStore
+	Connector   Connector
+	Upgrades    UpgradeStore
+	FirstAdmin  FirstAdminStore
+	Sessions    SessionStore
+	Credentials Credentials
 }
 
 // server implements the operations of the OpenAPI contract.
@@ -485,19 +499,27 @@ func writeProblem(w http.ResponseWriter, p Problem) {
 	_ = json.NewEncoder(w).Encode(p)
 }
 
+// maxBodyBytes bounds a request body, far past any the dashboard sends.
+const maxBodyBytes = 1 << 20
+
 // HostsEnv names the hostnames the API answers at beyond localhost and IP addresses, comma-separated.
 const HostsEnv = "VELROD_ALLOWED_HOSTS"
 
 // NewHandler returns the HTTP handler with every operation of the contract registered, its API answering at localhost,
 // IP addresses and hosts.
 func NewHandler(stores Stores, dashboard http.Handler, hosts []string) http.Handler {
-	return newHandler(&server{stores}, dashboard, hosts)
+	return newHandler(&server{stores}, stores.Sessions, dashboard, hosts)
 }
 
-func newHandler(impl StrictServerInterface, dashboard http.Handler, hosts []string) http.Handler {
-	strict := NewStrictHandlerWithOptions(impl, nil, StrictHTTPServerOptions{
+func newHandler(impl StrictServerInterface, sessions SessionStore, dashboard http.Handler, hosts []string) http.Handler {
+	strict := NewStrictHandlerWithOptions(impl, []StrictMiddlewareFunc{requireSession(sessions)}, StrictHTTPServerOptions{
 		// Malformed requests, such as a body that isn't JSON; the message describes the client's input
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				writeProblem(w, problem(http.StatusRequestEntityTooLarge, "Request too large",
+					fmt.Sprintf("A request body can have %d bytes at most.", maxBodyBytes)))
+				return
+			}
 			writeProblem(w, problem(http.StatusBadRequest, "Malformed request", err.Error()))
 		},
 		// The generated default writes err.Error() to the client, which can leak internals
@@ -505,6 +527,11 @@ func newHandler(impl StrictServerInterface, dashboard http.Handler, hosts []stri
 			// An upgrade stops whatever else would change the cluster, whichever operation asked
 			if errors.Is(err, scope.ErrUpgrading) {
 				writeProblem(w, problem(http.StatusConflict, "Upgrading", "The cluster is being upgraded. Try again once that's over."))
+				return
+			}
+			// Every operation that needs a session refuses a request without one alike
+			if errors.Is(err, errNotSignedIn) {
+				writeProblem(w, problem(http.StatusUnauthorized, "Sign in first", "No one is signed in, or the session ended. Sign in again."))
 				return
 			}
 			slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
@@ -532,6 +559,10 @@ func protect(next http.Handler, hosts []string) http.Handler {
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Add("Vary", "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest")
+			// Answers say what's on someone's clusters, for whoever is signed in, so nothing between keeps them
+			h.Set("Cache-Control", "no-store")
+			// Signing in needs no session, so how much anyone can send is bounded before it's read
+			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 			if name := hostName(r.Host); !knownHost(name, hosts) {
 				writeProblem(w, problem(http.StatusForbidden, "Unknown host",
 					fmt.Sprintf("Velrod's API answers at localhost and IP addresses only. To reach it at %s, add that to %s.", name, HostsEnv)))

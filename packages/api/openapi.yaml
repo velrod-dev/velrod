@@ -34,12 +34,19 @@ tags:
       Upgrading a cluster's Kubernetes with kubeadm, one release at a time, as the version skew
       policy recommends.
   - name: users
-    description: The people who sign in to Velrod, each with one role over everything it manages.
+    description: >-
+      The people who sign in to Velrod, each with one role over everything it manages, and the
+      sessions they're signed in with.
+
+# Every operation needs a session, unless it says otherwise
+security:
+  - session: []
 
 paths:
   /healthz:
     get:
       operationId: getLiveness
+      security: []
       tags: [health]
       summary: Check that the process is up
       description: >-
@@ -57,6 +64,7 @@ paths:
   /readyz:
     get:
       operationId: getReadiness
+      security: []
       tags: [health]
       summary: Check that the process can do useful work
       description: >-
@@ -91,6 +99,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ClusterList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
     post:
       operationId: createCluster
       tags: [clusters]
@@ -114,6 +124,8 @@ paths:
                 $ref: '#/components/schemas/Cluster'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '409':
           $ref: '#/components/responses/Conflict'
 
@@ -143,6 +155,8 @@ paths:
                 $ref: '#/components/schemas/DiscoveredCluster'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '422':
           $ref: '#/components/responses/Unreadable'
 
@@ -174,6 +188,8 @@ paths:
                 $ref: '#/components/schemas/Cluster'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -194,6 +210,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NodeList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
     post:
       operationId: createNode
       tags: [nodes]
@@ -220,6 +238,8 @@ paths:
                 $ref: '#/components/schemas/Node'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '409':
           $ref: '#/components/responses/Conflict'
 
@@ -238,6 +258,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Node'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
     delete:
@@ -273,6 +295,8 @@ paths:
                 $ref: '#/components/schemas/Rollback'
         '204':
           description: The node is removed, with nothing to roll back first.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -302,6 +326,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PrecheckRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -322,6 +348,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PrecheckRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -348,6 +376,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SetupRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -368,6 +398,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SetupRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -394,6 +426,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Rollback'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -429,6 +463,8 @@ paths:
                 $ref: '#/components/schemas/Rollback'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -451,6 +487,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AppliedFixList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -471,6 +509,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Rollback'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -489,6 +529,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Cluster'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
     delete:
@@ -520,6 +562,8 @@ paths:
                 $ref: '#/components/schemas/Rollback'
         '204':
           description: The cluster is deleted, with nothing to roll back first.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -543,6 +587,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PrecheckRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -563,6 +609,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PrecheckRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -594,6 +642,8 @@ paths:
                 $ref: '#/components/schemas/Rollback'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -617,6 +667,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AppliedFixList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -653,6 +705,8 @@ paths:
                 $ref: '#/components/schemas/PrecheckRun'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -697,6 +751,8 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -721,6 +777,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SetupRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -741,6 +799,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SetupRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -776,6 +836,8 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -799,6 +861,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Rollback'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -822,6 +886,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Rollback'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -856,6 +922,8 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -880,6 +948,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpgradePlan'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -912,6 +982,8 @@ paths:
                 $ref: '#/components/schemas/UpgradeRun'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -939,6 +1011,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Rollback'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -959,6 +1033,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpgradeRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -978,10 +1054,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SSHKey'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /api/v1/first-admin:
     get:
       operationId: getFirstAdmin
+      security: []
       tags: [users]
       summary: Say whether Velrod needs its first admin
       description: >-
@@ -996,12 +1075,13 @@ paths:
                 $ref: '#/components/schemas/FirstAdminStatus'
     post:
       operationId: createFirstAdmin
+      security: []
       tags: [users]
       summary: Create the first admin
       description: >-
         Creates the first account, an admin, for whoever has the setup code the API printed in its
-        log when it started. It works only while no one has an account: everyone else joins by
-        invitation.
+        log when it started, and signs them in. It works only while no one has an account: everyone
+        else joins by invitation.
       requestBody:
         required: true
         content:
@@ -1010,11 +1090,14 @@ paths:
               $ref: '#/components/schemas/NewFirstAdmin'
       responses:
         '201':
-          description: The first admin was created.
+          description: The first admin was created and signed in.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SessionCookie'
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/User'
+                $ref: '#/components/schemas/Session'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
@@ -1022,7 +1105,83 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /api/v1/session:
+    get:
+      operationId: getSession
+      tags: [users]
+      summary: Say who is signed in
+      description: The account the session cookie signs in, while its session lasts.
+      responses:
+        '200':
+          description: Who is signed in.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      operationId: signIn
+      tags: [users]
+      security: []
+      summary: Sign in
+      description: >-
+        Signs in with an email and password, starting a session that ends after an hour unused, or
+        twelve hours after signing in. A session the browser holds already ends. Each email gets
+        five attempts in fifteen minutes, whether or not it has an account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignIn'
+      responses:
+        '201':
+          description: Signed in.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/WrongCredentials'
+        '429':
+          $ref: '#/components/responses/TooManyAttempts'
+    delete:
+      operationId: signOut
+      tags: [users]
+      security: []
+      summary: Sign out
+      description: Ends the session the browser holds, if it has one, and removes its cookie.
+      responses:
+        '204':
+          description: Signed out.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SessionCookie'
+
 components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-velrod_session
+      description: >-
+        The cookie signing in sets. It's HttpOnly, so no script reads it, Secure, and
+        SameSite=Strict, so no other site's page sends it. A request for an operation that needs a
+        session gets a 401 without one, or once it ends.
+
+  headers:
+    SessionCookie:
+      description: >-
+        Sets the session cookie, __Host-velrod_session, or removes it on signing out.
+      schema:
+        type: string
+
   schemas:
     NodeRole:
       type: string
@@ -1971,6 +2130,26 @@ components:
           type: string
           format: date-time
 
+    Session:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+
+    SignIn:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          description: Its case, and spaces around it, don't matter.
+          examples: [ada@example.com]
+        password:
+          type: string
+          format: password
+
     FirstAdminStatus:
       type: object
       required: [needed]
@@ -2085,6 +2264,35 @@ components:
         server other than the one that runs its Node. The detail says which, and what to do;
         errors names each node with a login that failed, such as nodes[1], with a sentence that
         says why.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: >-
+        No one is signed in, as the request has no session cookie, or its session ended after an
+        hour unused, or twelve hours after signing in. Sign in again.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    WrongCredentials:
+      description: >-
+        No account has this email and password. It doesn't say which is wrong, so no one learns
+        whether an account exists.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TooManyAttempts:
+      description: >-
+        The email had five sign-in attempts in fifteen minutes, so its next waits, even with the
+        right password.
+      headers:
+        Retry-After:
+          description: Seconds until the email may try again.
+          schema:
+            type: integer
       content:
         application/problem+json:
           schema:

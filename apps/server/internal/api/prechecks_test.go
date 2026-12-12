@@ -462,7 +462,7 @@ func TestStreamPrecheckLogs(t *testing.T) {
 	srv := httptest.NewServer(handler(Stores{Prechecks: store}))
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/api/v1/prechecks/" + uuid.NewString() + "/logs")
+	resp, err := getSignedIn(srv.URL + "/api/v1/prechecks/" + uuid.NewString() + "/logs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +512,7 @@ func TestStreamPrecheckLogsResumes(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/prechecks/"+uuid.NewString()+"/logs", nil)
 	// What an EventSource sends when it reconnects
 	req.Header.Set("Last-Event-ID", "2")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(signedIn(req))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +548,7 @@ func TestStreamPrecheckLogsEnds(t *testing.T) {
 			reqCtx, leave := context.WithCancel(t.Context())
 			defer leave()
 			req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://"+ln.Addr().String()+"/api/v1/prechecks/"+uuid.NewString()+"/logs", nil)
-			resp, err := client.Do(req)
+			resp, err := client.Do(signedIn(req))
 			if err != nil {
 				t.Fatal(err)
 			}

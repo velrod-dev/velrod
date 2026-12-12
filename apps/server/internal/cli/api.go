@@ -81,7 +81,8 @@ func newAPICmd() *cobra.Command {
 				return err
 			}
 
-			firstAdmin := users.NewFirstAdmin(users.NewStore(pool))
+			accounts := users.NewStore(pool)
+			firstAdmin := users.NewFirstAdmin(accounts)
 			needed, err := firstAdmin.Needed(cmd.Context())
 			if err != nil {
 				return err
@@ -101,17 +102,19 @@ func newAPICmd() *cobra.Command {
 			}
 			clusterStore, setups := clusters.NewStore(pool), setup.NewStore(pool, jobClient)
 			return api.Serve(cmd.Context(), addr, api.NewHandler(api.Stores{
-				DB:         pool,
-				Clusters:   clusterStore,
-				Nodes:      nodes.NewStore(pool),
-				SSHKeys:    keys,
-				Prechecks:  precheck.NewStore(pool, jobClient),
-				Setups:     setups,
-				Rollbacks:  rollback.NewStore(pool),
-				Deletions:  deletion.NewStore(pool, jobClient),
-				Connector:  connect.NewConnector(keys),
-				Upgrades:   setup.NewUpgrades(setups, clusterStore, keys),
-				FirstAdmin: firstAdmin,
+				DB:          pool,
+				Clusters:    clusterStore,
+				Nodes:       nodes.NewStore(pool),
+				SSHKeys:     keys,
+				Prechecks:   precheck.NewStore(pool, jobClient),
+				Setups:      setups,
+				Rollbacks:   rollback.NewStore(pool),
+				Deletions:   deletion.NewStore(pool, jobClient),
+				Connector:   connect.NewConnector(keys),
+				Upgrades:    setup.NewUpgrades(setups, clusterStore, keys),
+				FirstAdmin:  firstAdmin,
+				Sessions:    accounts,
+				Credentials: users.NewSignIn(accounts),
 			}, web.Handler(dashboard), hostnames(hosts)), tlsConfig)
 		},
 	}

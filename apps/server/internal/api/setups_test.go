@@ -306,7 +306,7 @@ func TestStreamSetupLogs(t *testing.T) {
 	srv := httptest.NewServer(handler(Stores{Setups: store}))
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/api/v1/setups/" + uuid.NewString() + "/logs")
+	resp, err := getSignedIn(srv.URL + "/api/v1/setups/" + uuid.NewString() + "/logs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,7 +524,7 @@ func TestStreamRollbackLogs(t *testing.T) {
 	store := &fakeRollbacks{status: rollback.Done, lines: []runlog.Line{{ID: 1, Time: at, Level: runlog.Info, Message: "Rolling setup back on cp."}}}
 	srv := httptest.NewServer(handler(Stores{Rollbacks: store}))
 	defer srv.Close()
-	resp, err := http.Get(srv.URL + "/api/v1/rollbacks/" + uuid.NewString() + "/logs")
+	resp, err := getSignedIn(srv.URL + "/api/v1/rollbacks/" + uuid.NewString() + "/logs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +545,7 @@ func TestStreamRollbackLogs(t *testing.T) {
 	// One that deletes its cluster goes with it as it finishes, which ends the stream as done
 	srv = httptest.NewServer(handler(Stores{Rollbacks: &fakeRollbacks{status: rollback.Running, goneAfter: 2}}))
 	defer srv.Close()
-	resp, err = http.Get(srv.URL + "/api/v1/rollbacks/" + uuid.NewString() + "/logs")
+	resp, err = getSignedIn(srv.URL + "/api/v1/rollbacks/" + uuid.NewString() + "/logs")
 	if err != nil {
 		t.Fatal(err)
 	}

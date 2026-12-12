@@ -7,13 +7,19 @@ package api
 
 import (
 	"bytes"
+	"compress/flate"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"path"
+	"strings"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
@@ -915,6 +921,11 @@ type SSHPort = int
 // Examples: root
 type SSHUser = string
 
+// Session defines model for Session.
+type Session struct {
+	User User `json:"user"`
+}
+
 // SetupChange defines model for SetupChange.
 type SetupChange struct {
 	// Kind A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, what an upgrade changes backed up, or a node upgraded with kubeadm.
@@ -983,6 +994,15 @@ type SetupStage struct {
 
 // SetupStageStatus defines model for SetupStageStatus.
 type SetupStageStatus string
+
+// SignIn defines model for SignIn.
+type SignIn struct {
+	// Email Its case, and spaces around it, don't matter.
+	//
+	// Examples: ada@example.com
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
 
 // StartUpgradeRequest defines model for StartUpgradeRequest.
 type StartUpgradeRequest struct {
@@ -1103,8 +1123,17 @@ type NotConnected = Problem
 // NotFound An error, as RFC 9457 problem details.
 type NotFound = Problem
 
+// TooManyAttempts An error, as RFC 9457 problem details.
+type TooManyAttempts = Problem
+
+// Unauthorized An error, as RFC 9457 problem details.
+type Unauthorized = Problem
+
 // Unreadable An error, as RFC 9457 problem details.
 type Unreadable = Problem
+
+// WrongCredentials An error, as RFC 9457 problem details.
+type WrongCredentials = Problem
 
 // WrongSetupCode An error, as RFC 9457 problem details.
 type WrongSetupCode = Problem
@@ -1165,6 +1194,9 @@ type StartNodeChecksRollbackJSONRequestBody = ChecksRollbackRequest
 
 // FixPrecheckIssuesJSONRequestBody defines body for FixPrecheckIssues for application/json ContentType.
 type FixPrecheckIssuesJSONRequestBody = FixPrecheckIssuesRequest
+
+// SignInJSONRequestBody defines body for SignIn for application/json ContentType.
+type SignInJSONRequestBody = SignIn
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
@@ -1273,6 +1305,15 @@ type ServerInterface interface {
 	// StreamRollbackLogs Follow a rollback's log live
 	// (GET /api/v1/rollbacks/{runId}/logs)
 	StreamRollbackLogs(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID, params StreamRollbackLogsParams)
+	// SignOut Sign out
+	// (DELETE /api/v1/session)
+	SignOut(w http.ResponseWriter, r *http.Request)
+	// GetSession Say who is signed in
+	// (GET /api/v1/session)
+	GetSession(w http.ResponseWriter, r *http.Request)
+	// SignIn Sign in
+	// (POST /api/v1/session)
+	SignIn(w http.ResponseWriter, r *http.Request)
 	// StreamSetupLogs Follow a setup's log live, or an upgrade's
 	// (GET /api/v1/setups/{runId}/logs)
 	StreamSetupLogs(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID, params StreamSetupLogsParams)
@@ -2190,6 +2231,48 @@ func (siw *ServerInterfaceWrapper) StreamRollbackLogs(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// SignOut operation middleware
+func (siw *ServerInterfaceWrapper) SignOut(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SignOut(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSession operation middleware
+func (siw *ServerInterfaceWrapper) GetSession(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSession(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SignIn operation middleware
+func (siw *ServerInterfaceWrapper) SignIn(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SignIn(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // StreamSetupLogs operation middleware
 func (siw *ServerInterfaceWrapper) StreamSetupLogs(w http.ResponseWriter, r *http.Request) {
 
@@ -2441,6 +2524,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/ssh-key", wrapper.GetSSHKey)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/first-admin", wrapper.GetFirstAdmin)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/first-admin", wrapper.CreateFirstAdmin)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/session", wrapper.SignOut)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/session", wrapper.GetSession)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/session", wrapper.SignIn)
 
 	return m
 }
@@ -2453,7 +2539,20 @@ type NotConnectedApplicationProblemPlusJSONResponse Problem
 
 type NotFoundApplicationProblemPlusJSONResponse Problem
 
+type TooManyAttemptsResponseHeaders struct {
+	RetryAfter *int
+}
+type TooManyAttemptsApplicationProblemPlusJSONResponse struct {
+	Body Problem
+
+	Headers TooManyAttemptsResponseHeaders
+}
+
+type UnauthorizedApplicationProblemPlusJSONResponse Problem
+
 type UnreadableApplicationProblemPlusJSONResponse Problem
+
+type WrongCredentialsApplicationProblemPlusJSONResponse Problem
 
 type WrongSetupCodeApplicationProblemPlusJSONResponse Problem
 
@@ -2474,6 +2573,22 @@ func (response ListClusters200JSONResponse) VisitListClustersResponse(w http.Res
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListClusters401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListClusters401ApplicationProblemPlusJSONResponse) VisitListClustersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -2512,6 +2627,22 @@ func (response CreateCluster400ApplicationProblemPlusJSONResponse) VisitCreateCl
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateCluster401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateCluster401ApplicationProblemPlusJSONResponse) VisitCreateClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -2566,6 +2697,22 @@ func (response ConnectCluster400ApplicationProblemPlusJSONResponse) VisitConnect
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectCluster401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ConnectCluster401ApplicationProblemPlusJSONResponse) VisitConnectClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -2640,6 +2787,22 @@ func (response DiscoverCluster400ApplicationProblemPlusJSONResponse) VisitDiscov
 	return err
 }
 
+type DiscoverCluster401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response DiscoverCluster401ApplicationProblemPlusJSONResponse) VisitDiscoverClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type DiscoverCluster422ApplicationProblemPlusJSONResponse struct {
 	UnreadableApplicationProblemPlusJSONResponse
 }
@@ -2685,6 +2848,22 @@ type DeleteCluster204Response struct {
 func (response DeleteCluster204Response) VisitDeleteClusterResponse(w http.ResponseWriter) error {
 	w.WriteHeader(204)
 	return nil
+}
+
+type DeleteCluster401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteCluster401ApplicationProblemPlusJSONResponse) VisitDeleteClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
 }
 
 type DeleteCluster404ApplicationProblemPlusJSONResponse struct {
@@ -2741,6 +2920,22 @@ func (response GetCluster200JSONResponse) VisitGetClusterResponse(w http.Respons
 	return err
 }
 
+type GetCluster401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetCluster401ApplicationProblemPlusJSONResponse) VisitGetClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetCluster404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -2775,6 +2970,22 @@ func (response StartPrecheck202JSONResponse) VisitStartPrecheckResponse(w http.R
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartPrecheck401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StartPrecheck401ApplicationProblemPlusJSONResponse) VisitStartPrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -2833,6 +3044,22 @@ func (response ListAppliedFixes200JSONResponse) VisitListAppliedFixesResponse(w 
 	return err
 }
 
+type ListAppliedFixes401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListAppliedFixes401ApplicationProblemPlusJSONResponse) VisitListAppliedFixesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListAppliedFixes404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -2867,6 +3094,22 @@ func (response GetLatestPrecheck200JSONResponse) VisitGetLatestPrecheckResponse(
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLatestPrecheck401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetLatestPrecheck401ApplicationProblemPlusJSONResponse) VisitGetLatestPrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -2926,6 +3169,22 @@ func (response StartChecksRollback400ApplicationProblemPlusJSONResponse) VisitSt
 	return err
 }
 
+type StartChecksRollback401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StartChecksRollback401ApplicationProblemPlusJSONResponse) VisitStartChecksRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StartChecksRollback404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -2980,6 +3239,22 @@ func (response GetLatestRollback200JSONResponse) VisitGetLatestRollbackResponse(
 	return err
 }
 
+type GetLatestRollback401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetLatestRollback401ApplicationProblemPlusJSONResponse) VisitGetLatestRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetLatestRollback404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -3014,6 +3289,22 @@ func (response StartSetup202JSONResponse) VisitStartSetupResponse(w http.Respons
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartSetup401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StartSetup401ApplicationProblemPlusJSONResponse) VisitStartSetupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -3072,6 +3363,22 @@ func (response GetLatestSetup200JSONResponse) VisitGetLatestSetupResponse(w http
 	return err
 }
 
+type GetLatestSetup401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetLatestSetup401ApplicationProblemPlusJSONResponse) VisitGetLatestSetupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetLatestSetup404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -3106,6 +3413,22 @@ func (response StartSetupRollback202JSONResponse) VisitStartSetupRollbackRespons
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartSetupRollback401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StartSetupRollback401ApplicationProblemPlusJSONResponse) VisitStartSetupRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -3160,6 +3483,22 @@ func (response GetUpgradePlan200JSONResponse) VisitGetUpgradePlanResponse(w http
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetUpgradePlan401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetUpgradePlan401ApplicationProblemPlusJSONResponse) VisitGetUpgradePlanResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -3219,6 +3558,22 @@ func (response StartUpgrade400ApplicationProblemPlusJSONResponse) VisitStartUpgr
 	return err
 }
 
+type StartUpgrade401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StartUpgrade401ApplicationProblemPlusJSONResponse) VisitStartUpgradeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StartUpgrade404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -3273,6 +3628,22 @@ func (response GetLatestUpgrade200JSONResponse) VisitGetLatestUpgradeResponse(w 
 	return err
 }
 
+type GetLatestUpgrade401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetLatestUpgrade401ApplicationProblemPlusJSONResponse) VisitGetLatestUpgradeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetLatestUpgrade404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -3307,6 +3678,22 @@ func (response StartUpgradeRollback202JSONResponse) VisitStartUpgradeRollbackRes
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartUpgradeRollback401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StartUpgradeRollback401ApplicationProblemPlusJSONResponse) VisitStartUpgradeRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -3372,15 +3759,31 @@ type CreateFirstAdminResponseObject interface {
 	VisitCreateFirstAdminResponse(w http.ResponseWriter) error
 }
 
-type CreateFirstAdmin201JSONResponse User
+type CreateFirstAdmin201ResponseHeaders struct {
+	SetCookie *string
+}
+
+type CreateFirstAdmin201JSONResponse struct {
+	Body    Session
+	Headers CreateFirstAdmin201ResponseHeaders
+}
 
 func (response CreateFirstAdmin201JSONResponse) VisitCreateFirstAdminResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.SetCookie != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Set-Cookie", *response.Headers.SetCookie, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Set-Cookie: %w", err)
+			}
+			w.Header().Set("Set-Cookie", v)
+		}
+	}
 	w.WriteHeader(201)
 	_, err := buf.WriteTo(w)
 	return err
@@ -3455,6 +3858,22 @@ func (response ListNodes200JSONResponse) VisitListNodesResponse(w http.ResponseW
 	return err
 }
 
+type ListNodes401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListNodes401ApplicationProblemPlusJSONResponse) VisitListNodesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateNodeRequestObject struct {
 	Body *CreateNodeJSONRequestBody
 }
@@ -3489,6 +3908,22 @@ func (response CreateNode400ApplicationProblemPlusJSONResponse) VisitCreateNodeR
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateNode401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateNode401ApplicationProblemPlusJSONResponse) VisitCreateNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -3538,6 +3973,22 @@ type DeleteNode204Response struct {
 func (response DeleteNode204Response) VisitDeleteNodeResponse(w http.ResponseWriter) error {
 	w.WriteHeader(204)
 	return nil
+}
+
+type DeleteNode401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteNode401ApplicationProblemPlusJSONResponse) VisitDeleteNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
 }
 
 type DeleteNode404ApplicationProblemPlusJSONResponse struct {
@@ -3594,6 +4045,22 @@ func (response GetNode200JSONResponse) VisitGetNodeResponse(w http.ResponseWrite
 	return err
 }
 
+type GetNode401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetNode401ApplicationProblemPlusJSONResponse) VisitGetNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetNode404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -3628,6 +4095,22 @@ func (response StartNodePrecheck202JSONResponse) VisitStartNodePrecheckResponse(
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartNodePrecheck401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StartNodePrecheck401ApplicationProblemPlusJSONResponse) VisitStartNodePrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -3686,6 +4169,22 @@ func (response ListNodeAppliedFixes200JSONResponse) VisitListNodeAppliedFixesRes
 	return err
 }
 
+type ListNodeAppliedFixes401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListNodeAppliedFixes401ApplicationProblemPlusJSONResponse) VisitListNodeAppliedFixesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListNodeAppliedFixes404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -3720,6 +4219,22 @@ func (response GetLatestNodePrecheck200JSONResponse) VisitGetLatestNodePrecheckR
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLatestNodePrecheck401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetLatestNodePrecheck401ApplicationProblemPlusJSONResponse) VisitGetLatestNodePrecheckResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -3779,6 +4294,22 @@ func (response StartNodeChecksRollback400ApplicationProblemPlusJSONResponse) Vis
 	return err
 }
 
+type StartNodeChecksRollback401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StartNodeChecksRollback401ApplicationProblemPlusJSONResponse) VisitStartNodeChecksRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StartNodeChecksRollback404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -3833,6 +4364,22 @@ func (response GetLatestNodeRollback200JSONResponse) VisitGetLatestNodeRollbackR
 	return err
 }
 
+type GetLatestNodeRollback401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetLatestNodeRollback401ApplicationProblemPlusJSONResponse) VisitGetLatestNodeRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetLatestNodeRollback404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -3867,6 +4414,22 @@ func (response StartNodeSetup202JSONResponse) VisitStartNodeSetupResponse(w http
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartNodeSetup401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StartNodeSetup401ApplicationProblemPlusJSONResponse) VisitStartNodeSetupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -3925,6 +4488,22 @@ func (response GetLatestNodeSetup200JSONResponse) VisitGetLatestNodeSetupRespons
 	return err
 }
 
+type GetLatestNodeSetup401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetLatestNodeSetup401ApplicationProblemPlusJSONResponse) VisitGetLatestNodeSetupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetLatestNodeSetup404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -3959,6 +4538,22 @@ func (response StartNodeSetupRollback202JSONResponse) VisitStartNodeSetupRollbac
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartNodeSetupRollback401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StartNodeSetupRollback401ApplicationProblemPlusJSONResponse) VisitStartNodeSetupRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -4030,6 +4625,22 @@ func (response FixPrecheckIssues400ApplicationProblemPlusJSONResponse) VisitFixP
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type FixPrecheckIssues401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response FixPrecheckIssues401ApplicationProblemPlusJSONResponse) VisitFixPrecheckIssuesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -4118,6 +4729,22 @@ func (response StreamPrecheckLogs200TextEventStreamResponse) VisitStreamPrecheck
 	}
 }
 
+type StreamPrecheckLogs401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StreamPrecheckLogs401ApplicationProblemPlusJSONResponse) VisitStreamPrecheckLogsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StreamPrecheckLogs404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -4186,6 +4813,22 @@ func (response StreamRollbackLogs200TextEventStreamResponse) VisitStreamRollback
 	}
 }
 
+type StreamRollbackLogs401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StreamRollbackLogs401ApplicationProblemPlusJSONResponse) VisitStreamRollbackLogsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StreamRollbackLogs404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -4198,6 +4841,167 @@ func (response StreamRollbackLogs404ApplicationProblemPlusJSONResponse) VisitStr
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SignOutRequestObject struct {
+}
+
+type SignOutResponseObject interface {
+	VisitSignOutResponse(w http.ResponseWriter) error
+}
+
+type SignOut204ResponseHeaders struct {
+	SetCookie *string
+}
+
+type SignOut204Response struct {
+	Headers SignOut204ResponseHeaders
+}
+
+func (response SignOut204Response) VisitSignOutResponse(w http.ResponseWriter) error {
+	if response.Headers.SetCookie != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Set-Cookie", *response.Headers.SetCookie, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Set-Cookie: %w", err)
+			}
+			w.Header().Set("Set-Cookie", v)
+		}
+	}
+	w.WriteHeader(204)
+	return nil
+}
+
+type GetSessionRequestObject struct {
+}
+
+type GetSessionResponseObject interface {
+	VisitGetSessionResponse(w http.ResponseWriter) error
+}
+
+type GetSession200JSONResponse Session
+
+func (response GetSession200JSONResponse) VisitGetSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSession401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetSession401ApplicationProblemPlusJSONResponse) VisitGetSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SignInRequestObject struct {
+	Body *SignInJSONRequestBody
+}
+
+type SignInResponseObject interface {
+	VisitSignInResponse(w http.ResponseWriter) error
+}
+
+type SignIn201ResponseHeaders struct {
+	SetCookie *string
+}
+
+type SignIn201JSONResponse struct {
+	Body    Session
+	Headers SignIn201ResponseHeaders
+}
+
+func (response SignIn201JSONResponse) VisitSignInResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.SetCookie != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Set-Cookie", *response.Headers.SetCookie, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Set-Cookie: %w", err)
+			}
+			w.Header().Set("Set-Cookie", v)
+		}
+	}
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SignIn400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response SignIn400ApplicationProblemPlusJSONResponse) VisitSignInResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SignIn401ApplicationProblemPlusJSONResponse struct {
+	WrongCredentialsApplicationProblemPlusJSONResponse
+}
+
+func (response SignIn401ApplicationProblemPlusJSONResponse) VisitSignInResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.WrongCredentialsApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SignIn429ApplicationProblemPlusJSONResponse struct {
+	TooManyAttemptsApplicationProblemPlusJSONResponse
+}
+
+func (response SignIn429ApplicationProblemPlusJSONResponse) VisitSignInResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(429)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -4254,6 +5058,22 @@ func (response StreamSetupLogs200TextEventStreamResponse) VisitStreamSetupLogsRe
 	}
 }
 
+type StreamSetupLogs401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StreamSetupLogs401ApplicationProblemPlusJSONResponse) VisitStreamSetupLogsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StreamSetupLogs404ApplicationProblemPlusJSONResponse struct {
 	NotFoundApplicationProblemPlusJSONResponse
 }
@@ -4287,6 +5107,22 @@ func (response GetSSHKey200JSONResponse) VisitGetSSHKeyResponse(w http.ResponseW
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSSHKey401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetSSHKey401ApplicationProblemPlusJSONResponse) VisitGetSSHKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -4445,6 +5281,15 @@ type StrictServerInterface interface {
 	// StreamRollbackLogs Follow a rollback's log live
 	// (GET /api/v1/rollbacks/{runId}/logs)
 	StreamRollbackLogs(ctx context.Context, request StreamRollbackLogsRequestObject) (StreamRollbackLogsResponseObject, error)
+	// SignOut Sign out
+	// (DELETE /api/v1/session)
+	SignOut(ctx context.Context, request SignOutRequestObject) (SignOutResponseObject, error)
+	// GetSession Say who is signed in
+	// (GET /api/v1/session)
+	GetSession(ctx context.Context, request GetSessionRequestObject) (GetSessionResponseObject, error)
+	// SignIn Sign in
+	// (POST /api/v1/session)
+	SignIn(ctx context.Context, request SignInRequestObject) (SignInResponseObject, error)
 	// StreamSetupLogs Follow a setup's log live, or an upgrade's
 	// (GET /api/v1/setups/{runId}/logs)
 	StreamSetupLogs(ctx context.Context, request StreamSetupLogsRequestObject) (StreamSetupLogsResponseObject, error)
@@ -5462,6 +6307,85 @@ func (sh *strictHandler) StreamRollbackLogs(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+// SignOut operation middleware
+func (sh *strictHandler) SignOut(w http.ResponseWriter, r *http.Request) {
+	var request SignOutRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SignOut(ctx, request.(SignOutRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SignOut")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SignOutResponseObject); ok {
+		if err := validResponse.VisitSignOutResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSession operation middleware
+func (sh *strictHandler) GetSession(w http.ResponseWriter, r *http.Request) {
+	var request GetSessionRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSession(ctx, request.(GetSessionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSession")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSessionResponseObject); ok {
+		if err := validResponse.VisitGetSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SignIn operation middleware
+func (sh *strictHandler) SignIn(w http.ResponseWriter, r *http.Request) {
+	var request SignInRequestObject
+
+	var body SignInJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SignIn(ctx, request.(SignInRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SignIn")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SignInResponseObject); ok {
+		if err := validResponse.VisitSignInResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // StreamSetupLogs operation middleware
 func (sh *strictHandler) StreamSetupLogs(w http.ResponseWriter, r *http.Request, runID openapi_types.UUID, params StreamSetupLogsParams) {
 	var request StreamSetupLogsRequestObject
@@ -5559,4 +6483,325 @@ func (sh *strictHandler) GetReadiness(w http.ResponseWriter, r *http.Request) {
 	} else if response != nil {
 		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
 	}
+}
+
+// Base64 encoded, compressed with deflate, json marshaled OpenAPI spec.
+// Stored as a slice of fixed-width chunks rather than one concatenated
+// const string: with thousands of chunks the chained `+` fold is several
+// times slower for the Go compiler than parsing a slice literal.
+var swaggerSpec = []string{
+	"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",
+}
+
+// decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,
+// after base64-decoding and flate-decompressing the embedded blob.
+func decodeSpec() ([]byte, error) {
+	encoded := strings.Join(swaggerSpec, "")
+	compressed, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("error base64 decoding spec: %w", err)
+	}
+	zr := flate.NewReader(bytes.NewReader(compressed))
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(zr); err != nil {
+		return nil, fmt.Errorf("read flate: %w", err)
+	}
+	if err := zr.Close(); err != nil {
+		return nil, fmt.Errorf("close flate reader: %w", err)
+	}
+
+	return buf.Bytes(), nil
+}
+
+var rawSpec = decodeSpecCached()
+
+// a naive cache of the decoded OpenAPI spec
+func decodeSpecCached() func() ([]byte, error) {
+	data, err := decodeSpec()
+	return func() ([]byte, error) {
+		return data, err
+	}
+}
+
+// Constructs a synthetic filesystem for resolving external references when loading openapi specifications.
+func PathToRawSpec(pathToFile string) map[string]func() ([]byte, error) {
+	res := make(map[string]func() ([]byte, error))
+	if len(pathToFile) > 0 {
+		res[pathToFile] = rawSpec
+	}
+
+	return res
+}
+
+// GetSpec returns the OpenAPI specification corresponding to the generated
+// code in this file. External references in the spec are resolved through
+// PathToRawSpec; externally-referenced files must be embedded in their
+// corresponding Go packages (via the import-mapping feature). URL-based
+// external refs are not supported.
+func GetSpec() (swagger *openapi3.T, err error) {
+	resolvePath := PathToRawSpec("")
+
+	loader := openapi3.NewLoader()
+	loader.IsExternalRefsAllowed = true
+	loader.ReadFromURIFunc = func(loader *openapi3.Loader, url *url.URL) ([]byte, error) {
+		pathToFile := url.String()
+		pathToFile = path.Clean(pathToFile)
+		getSpec, ok := resolvePath[pathToFile]
+		if !ok {
+			err1 := fmt.Errorf("path not found: %s", pathToFile)
+			return nil, err1
+		}
+		return getSpec()
+	}
+	var specData []byte
+	specData, err = rawSpec()
+	if err != nil {
+		return
+	}
+	swagger, err = loader.LoadFromData(specData)
+	if err != nil {
+		return
+	}
+	return
+}
+
+// GetSpecJSON returns the raw JSON bytes of the embedded OpenAPI
+// specification: decompressed but not unmarshaled. External references
+// are not resolved here; the bytes are the spec exactly as embedded by
+// codegen. The result is cached at package init time, so repeated calls
+// are cheap.
+func GetSpecJSON() ([]byte, error) {
+	return rawSpec()
+}
+
+// GetSwagger returns the OpenAPI specification corresponding to the
+// generated code in this file.
+//
+// Deprecated: GetSwagger predates kin-openapi renaming openapi3.Swagger
+// to openapi3.T. Use [GetSpec] instead. This wrapper is retained for
+// backwards compatibility.
+func GetSwagger() (*openapi3.T, error) {
+	return GetSpec()
 }

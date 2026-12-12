@@ -273,6 +273,33 @@ func nameOf(c clusters.Cluster, id uuid.UUID) string {
 	return ""
 }
 
+// upgraded records a finished upgrade of the cluster from one release to another, after any recorded before it.
+func upgraded(t *testing.T, pool *pgxpool.Pool, clusterID uuid.UUID, from, to string) uuid.UUID {
+	t.Helper()
+	ctx := t.Context()
+	time.Sleep(2 * time.Millisecond)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var id uuid.UUID
+	if err := tx.QueryRow(ctx, `INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode, status)
+		VALUES ($1, 'upgrade', $2, $3, 'one-at-a-time', 'done') RETURNING id`, clusterID, from, to).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertStages(ctx, tx, id, clusterID, upgradeStages); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE setup_stages SET status = 'done' WHERE run_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestStartUpgradeRollback(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
@@ -287,31 +314,7 @@ func TestStartUpgradeRollback(t *testing.T) {
 	if _, err := u.StartRollback(ctx, c.ID); !errors.Is(err, ErrNoRun) {
 		t.Fatalf("never upgraded: err = %v", err)
 	}
-	upgraded := func(from, to string) uuid.UUID {
-		t.Helper()
-		time.Sleep(2 * time.Millisecond)
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		var id uuid.UUID
-		if err := tx.QueryRow(ctx, `INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode, status)
-			VALUES ($1, 'upgrade', $2, $3, 'one-at-a-time', 'done') RETURNING id`, c.ID, from, to).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		if err := insertStages(ctx, tx, id, c.ID, upgradeStages); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, `UPDATE setup_stages SET status = 'done' WHERE run_id = $1`, id); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-	first := upgraded("1.37.3", "1.37.4")
+	first := upgraded(t, pool, c.ID, "1.37.3", "1.37.4")
 
 	// A worker joined since, which the backup doesn't know
 	late := joiningNode(t, pool, c, "worker-9")
@@ -341,7 +344,7 @@ func TestStartUpgradeRollback(t *testing.T) {
 	}
 
 	// A later upgrade, rolled back, took the first's backup with it
-	second := upgraded("1.37.4", "1.37.5")
+	second := upgraded(t, pool, c.ID, "1.37.4", "1.37.5")
 	time.Sleep(2 * time.Millisecond)
 	if _, err := pool.Exec(ctx, `INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'upgrade', 'done')`, c.ID); err != nil {
 		t.Fatal(err)

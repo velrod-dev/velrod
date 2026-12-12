@@ -207,6 +207,27 @@ func (e PrecheckStatus) Valid() bool {
 	}
 }
 
+// Defines values for Role.
+const (
+	Admin    Role = "admin"
+	Operator Role = "operator"
+	Viewer   Role = "viewer"
+)
+
+// Valid indicates whether the value is a known member of the Role enum.
+func (e Role) Valid() bool {
+	switch e {
+	case Admin:
+		return true
+	case Operator:
+		return true
+	case Viewer:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RollbackStep.
 const (
 	RollbackStepChecks  RollbackStep = "checks"
@@ -518,6 +539,12 @@ type FieldError struct {
 	Message string `json:"message"`
 }
 
+// FirstAdminStatus defines model for FirstAdminStatus.
+type FirstAdminStatus struct {
+	// Needed Whether no one has an account yet, so the first admin can be created.
+	Needed bool `json:"needed"`
+}
+
 // FixPrecheckIssuesRequest defines model for FixPrecheckIssuesRequest.
 type FixPrecheckIssuesRequest struct {
 	// Fixes The results to fix, each by its node and check. Each must have a fix.
@@ -612,6 +639,25 @@ type NewClusterNode struct {
 	//
 	// Examples: root
 	SSHUser SSHUser `json:"sshUser"`
+}
+
+// NewFirstAdmin defines model for NewFirstAdmin.
+type NewFirstAdmin struct {
+	// Email What the admin signs in with. Velrod sends no mail, so it's only checked for its shape; no two accounts share one, whatever its case.
+	//
+	// Examples: ada@example.com
+	Email string `json:"email"`
+
+	// Name How Velrod shows the admin to others, up to 100 characters.
+	//
+	// Examples: Ada Lovelace
+	Name string `json:"name"`
+
+	// Password 15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so a passphrase of a few words works well.
+	Password string `json:"password"`
+
+	// SetupCode The code the API printed in its log when it started, which `docker compose logs api` shows. Its case, and spaces around it, don't matter.
+	SetupCode string `json:"setupCode"`
 }
 
 // NewNode defines model for NewNode.
@@ -803,7 +849,7 @@ type Problem struct {
 	// Detail What went wrong in this particular request.
 	Detail *string `json:"detail,omitempty"`
 
-	// Errors The fields that failed validation, when the problem is invalid input, or the nodes whose logins failed, for a cluster Velrod didn't connect.
+	// Errors The fields that failed validation, when the problem is invalid input, the nodes whose logins failed, for a cluster Velrod didn't connect, or the setup code, when it's wrong.
 	Errors *[]FieldError `json:"errors,omitempty"`
 
 	// Status The HTTP status code.
@@ -812,6 +858,9 @@ type Problem struct {
 	// Title A short summary of the kind of problem.
 	Title string `json:"title"`
 }
+
+// Role What a person can do in Velrod, everywhere in it. An admin does everything, including inviting people and changing their roles; an operator creates, changes and removes clusters and nodes; a viewer sees them, with their logs.
+type Role string
 
 // Rollback defines model for Rollback.
 type Rollback struct {
@@ -1021,6 +1070,21 @@ type UpgradeWarning struct {
 	Mode *UpgradeMode `json:"mode,omitempty"`
 }
 
+// User defines model for User.
+type User struct {
+	CreatedAt time.Time `json:"createdAt"`
+
+	// Email Examples: ada@example.com
+	Email string             `json:"email"`
+	ID    openapi_types.UUID `json:"id"`
+
+	// Name Examples: Ada Lovelace
+	Name string `json:"name"`
+
+	// Role What a person can do in Velrod, everywhere in it. An admin does everything, including inviting people and changing their roles; an operator creates, changes and removes clusters and nodes; a viewer sees them, with their logs.
+	Role Role `json:"role"`
+}
+
 // ClusterID defines model for ClusterID.
 type ClusterID = openapi_types.UUID
 
@@ -1041,6 +1105,9 @@ type NotFound = Problem
 
 // Unreadable An error, as RFC 9457 problem details.
 type Unreadable = Problem
+
+// WrongSetupCode An error, as RFC 9457 problem details.
+type WrongSetupCode = Problem
 
 // DeleteClusterParams defines parameters for DeleteCluster.
 type DeleteClusterParams struct {
@@ -1086,6 +1153,9 @@ type StartChecksRollbackJSONRequestBody = ChecksRollbackRequest
 
 // StartUpgradeJSONRequestBody defines body for StartUpgrade for application/json ContentType.
 type StartUpgradeJSONRequestBody = StartUpgradeRequest
+
+// CreateFirstAdminJSONRequestBody defines body for CreateFirstAdmin for application/json ContentType.
+type CreateFirstAdminJSONRequestBody = NewFirstAdmin
 
 // CreateNodeJSONRequestBody defines body for CreateNode for application/json ContentType.
 type CreateNodeJSONRequestBody = NewNode
@@ -1152,6 +1222,12 @@ type ServerInterface interface {
 	// StartUpgradeRollback Roll the cluster's latest upgrade back
 	// (POST /api/v1/clusters/{clusterId}/upgrades/rollback)
 	StartUpgradeRollback(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// GetFirstAdmin Say whether Velrod needs its first admin
+	// (GET /api/v1/first-admin)
+	GetFirstAdmin(w http.ResponseWriter, r *http.Request)
+	// CreateFirstAdmin Create the first admin
+	// (POST /api/v1/first-admin)
+	CreateFirstAdmin(w http.ResponseWriter, r *http.Request)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request)
@@ -1647,6 +1723,34 @@ func (siw *ServerInterfaceWrapper) StartUpgradeRollback(w http.ResponseWriter, r
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.StartUpgradeRollback(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetFirstAdmin operation middleware
+func (siw *ServerInterfaceWrapper) GetFirstAdmin(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetFirstAdmin(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateFirstAdmin operation middleware
+func (siw *ServerInterfaceWrapper) CreateFirstAdmin(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateFirstAdmin(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2335,6 +2439,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/upgrades/rollback", wrapper.StartUpgradeRollback)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/clusters/{clusterId}/upgrades/latest", wrapper.GetLatestUpgrade)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/ssh-key", wrapper.GetSSHKey)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/first-admin", wrapper.GetFirstAdmin)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/first-admin", wrapper.CreateFirstAdmin)
 
 	return m
 }
@@ -2348,6 +2454,8 @@ type NotConnectedApplicationProblemPlusJSONResponse Problem
 type NotFoundApplicationProblemPlusJSONResponse Problem
 
 type UnreadableApplicationProblemPlusJSONResponse Problem
+
+type WrongSetupCodeApplicationProblemPlusJSONResponse Problem
 
 type ListClustersRequestObject struct {
 }
@@ -3224,6 +3332,97 @@ type StartUpgradeRollback409ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response StartUpgradeRollback409ApplicationProblemPlusJSONResponse) VisitStartUpgradeRollbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetFirstAdminRequestObject struct {
+}
+
+type GetFirstAdminResponseObject interface {
+	VisitGetFirstAdminResponse(w http.ResponseWriter) error
+}
+
+type GetFirstAdmin200JSONResponse FirstAdminStatus
+
+func (response GetFirstAdmin200JSONResponse) VisitGetFirstAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateFirstAdminRequestObject struct {
+	Body *CreateFirstAdminJSONRequestBody
+}
+
+type CreateFirstAdminResponseObject interface {
+	VisitCreateFirstAdminResponse(w http.ResponseWriter) error
+}
+
+type CreateFirstAdmin201JSONResponse User
+
+func (response CreateFirstAdmin201JSONResponse) VisitCreateFirstAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateFirstAdmin400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CreateFirstAdmin400ApplicationProblemPlusJSONResponse) VisitCreateFirstAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateFirstAdmin403ApplicationProblemPlusJSONResponse struct {
+	WrongSetupCodeApplicationProblemPlusJSONResponse
+}
+
+func (response CreateFirstAdmin403ApplicationProblemPlusJSONResponse) VisitCreateFirstAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.WrongSetupCodeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateFirstAdmin409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CreateFirstAdmin409ApplicationProblemPlusJSONResponse) VisitCreateFirstAdminResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
@@ -4195,6 +4394,12 @@ type StrictServerInterface interface {
 	// StartUpgradeRollback Roll the cluster's latest upgrade back
 	// (POST /api/v1/clusters/{clusterId}/upgrades/rollback)
 	StartUpgradeRollback(ctx context.Context, request StartUpgradeRollbackRequestObject) (StartUpgradeRollbackResponseObject, error)
+	// GetFirstAdmin Say whether Velrod needs its first admin
+	// (GET /api/v1/first-admin)
+	GetFirstAdmin(ctx context.Context, request GetFirstAdminRequestObject) (GetFirstAdminResponseObject, error)
+	// CreateFirstAdmin Create the first admin
+	// (POST /api/v1/first-admin)
+	CreateFirstAdmin(ctx context.Context, request CreateFirstAdminRequestObject) (CreateFirstAdminResponseObject, error)
 	// ListNodes List nodes
 	// (GET /api/v1/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
@@ -4785,6 +4990,61 @@ func (sh *strictHandler) StartUpgradeRollback(w http.ResponseWriter, r *http.Req
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(StartUpgradeRollbackResponseObject); ok {
 		if err := validResponse.VisitStartUpgradeRollbackResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetFirstAdmin operation middleware
+func (sh *strictHandler) GetFirstAdmin(w http.ResponseWriter, r *http.Request) {
+	var request GetFirstAdminRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetFirstAdmin(ctx, request.(GetFirstAdminRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetFirstAdmin")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetFirstAdminResponseObject); ok {
+		if err := validResponse.VisitGetFirstAdminResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateFirstAdmin operation middleware
+func (sh *strictHandler) CreateFirstAdmin(w http.ResponseWriter, r *http.Request) {
+	var request CreateFirstAdminRequestObject
+
+	var body CreateFirstAdminJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateFirstAdmin(ctx, request.(CreateFirstAdminRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateFirstAdmin")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateFirstAdminResponseObject); ok {
+		if err := validResponse.VisitCreateFirstAdminResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

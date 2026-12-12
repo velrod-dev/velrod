@@ -19,6 +19,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
+	"github.com/velrod-dev/velrod/apps/server/internal/users"
 	"github.com/velrod-dev/velrod/apps/server/internal/web"
 )
 
@@ -62,6 +63,15 @@ func newAPICmd() *cobra.Command {
 				slog.Info("ssh key ready", "fingerprint", key.Fingerprint)
 			}
 
+			firstAdmin := users.NewFirstAdmin(users.NewStore(pool))
+			needed, err := firstAdmin.Needed(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if needed {
+				slog.Info("velrod has no admin yet: create one in the dashboard with this setup code", "code", firstAdmin.Code())
+			}
+
 			// Insert-only: the API queues jobs, and the worker runs them
 			jobClient, err := jobs.NewClient(pool, nil)
 			if err != nil {
@@ -73,16 +83,17 @@ func newAPICmd() *cobra.Command {
 			}
 			clusterStore, setups := clusters.NewStore(pool), setup.NewStore(pool, jobClient)
 			return api.Serve(cmd.Context(), addr, api.NewHandler(api.Stores{
-				DB:        pool,
-				Clusters:  clusterStore,
-				Nodes:     nodes.NewStore(pool),
-				SSHKeys:   keys,
-				Prechecks: precheck.NewStore(pool, jobClient),
-				Setups:    setups,
-				Rollbacks: rollback.NewStore(pool),
-				Deletions: deletion.NewStore(pool, jobClient),
-				Connector: connect.NewConnector(keys),
-				Upgrades:  setup.NewUpgrades(setups, clusterStore, keys),
+				DB:         pool,
+				Clusters:   clusterStore,
+				Nodes:      nodes.NewStore(pool),
+				SSHKeys:    keys,
+				Prechecks:  precheck.NewStore(pool, jobClient),
+				Setups:     setups,
+				Rollbacks:  rollback.NewStore(pool),
+				Deletions:  deletion.NewStore(pool, jobClient),
+				Connector:  connect.NewConnector(keys),
+				Upgrades:   setup.NewUpgrades(setups, clusterStore, keys),
+				FirstAdmin: firstAdmin,
 			}, web.Handler(dashboard), hostnames(hosts)))
 		},
 	}

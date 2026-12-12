@@ -619,6 +619,42 @@ export interface Rollback {
   finishedAt?: string;
 }
 
+/**
+ * What a person can do in Velrod, everywhere in it. An admin does everything, including inviting people and changing their roles; an operator creates, changes and removes clusters and nodes; a viewer sees them, with their logs.
+ */
+export type Role = typeof Role[keyof typeof Role];
+
+
+export const Role = {
+  admin: 'admin',
+  operator: 'operator',
+  viewer: 'viewer',
+} as const;
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+  createdAt: string;
+}
+
+export interface FirstAdminStatus {
+  /** Whether no one has an account yet, so the first admin can be created. */
+  needed: boolean;
+}
+
+export interface NewFirstAdmin {
+  /** The code the API printed in its log when it started, which `docker compose logs api` shows. Its case, and spaces around it, don't matter. */
+  setupCode: string;
+  /** What the admin signs in with. Velrod sends no mail, so it's only checked for its shape; no two accounts share one, whatever its case. */
+  email: string;
+  /** How Velrod shows the admin to others, up to 100 characters. */
+  name: string;
+  /** 15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so a passphrase of a few words works well. */
+  password: string;
+}
+
 export interface FieldError {
   /** The request body field, as named in this contract. Fields inside arrays carry their path, such as nodes[1].address. */
   field: string;
@@ -635,7 +671,7 @@ export interface Problem {
   status: number;
   /** What went wrong in this particular request. */
   detail?: string;
-  /** The fields that failed validation, when the problem is invalid input, or the nodes whose logins failed, for a cluster Velrod didn't connect. */
+  /** The fields that failed validation, when the problem is invalid input, the nodes whose logins failed, for a cluster Velrod didn't connect, or the setup code, when it's wrong. */
   errors?: FieldError[];
 }
 
@@ -658,6 +694,11 @@ export type ConflictResponse = Problem;
  * Velrod didn't connect the cluster: it couldn't read it from its control plane, as discovering it says, or something keeps Velrod from managing it, or its Nodes aren't the ones the request names, or Velrod couldn't log in to a node as root, or a login reaches a server other than the one that runs its Node. The detail says which, and what to do; errors names each node with a login that failed, such as nodes[1], with a sentence that says why.
  */
 export type NotConnectedResponse = Problem;
+
+/**
+ * The setup code isn't the one the API printed in its log when it last started. errors marks setupCode.
+ */
+export type WrongSetupCodeResponse = Problem;
 
 /**
  * Velrod couldn't read a cluster from the server it was given: it couldn't log in, or run commands as root, the server isn't a kubeadm control plane, or the API server didn't answer. The detail says which, and what to do.
@@ -6498,3 +6539,307 @@ export function useGetSSHKeySuspense<TData = Awaited<ReturnType<typeof getSSHKey
 
   return withQueryKey(query, queryOptions.queryKey);
 }
+
+
+
+
+
+
+
+export type getFirstAdminResponse200 = {
+  data: FirstAdminStatus
+  status: 200
+}
+
+export type getFirstAdminResponseSuccess = (getFirstAdminResponse200) & {
+  headers: Headers;
+};
+;
+
+export type getFirstAdminResponse = (getFirstAdminResponseSuccess)
+
+export const getGetFirstAdminUrl = () => {
+
+
+
+
+  return `/api/v1/first-admin`
+}
+
+/**
+ * Velrod needs its first admin until someone has an account. Each time the API starts without one, it prints a new setup code in its log for creating it.
+ * @summary Say whether Velrod needs its first admin
+ */
+export const getFirstAdmin = async ( options?: Parameters<typeof apiFetch>[1]): Promise<getFirstAdminResponse> => {
+
+  return apiFetch<getFirstAdminResponse>(getGetFirstAdminUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetFirstAdminQueryKey = () => {
+    return [
+    `/api/v1/first-admin`
+    ] as const;
+    }
+
+
+export const getGetFirstAdminQueryOptions = <TData = Awaited<ReturnType<typeof getFirstAdmin>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getFirstAdmin>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetFirstAdminQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getFirstAdmin>>> = ({ signal }) => getFirstAdmin({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getFirstAdmin>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetFirstAdminQueryResult = NonNullable<Awaited<ReturnType<typeof getFirstAdmin>>>
+export type GetFirstAdminQueryError = ErrorType<unknown>
+
+
+/**
+ * Velrod needs its first admin until someone has an account. Each time the API starts without one, it prints a new setup code in its log for creating it.
+ * @summary Say whether Velrod needs its first admin
+ */
+export function useGetFirstAdmin<TData = Awaited<ReturnType<typeof getFirstAdmin>>, TError = ErrorType<unknown>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getFirstAdmin>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getFirstAdmin>>,
+          TError,
+          Awaited<ReturnType<typeof getFirstAdmin>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Velrod needs its first admin until someone has an account. Each time the API starts without one, it prints a new setup code in its log for creating it.
+ * @summary Say whether Velrod needs its first admin
+ */
+export function useGetFirstAdmin<TData = Awaited<ReturnType<typeof getFirstAdmin>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getFirstAdmin>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getFirstAdmin>>,
+          TError,
+          Awaited<ReturnType<typeof getFirstAdmin>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Velrod needs its first admin until someone has an account. Each time the API starts without one, it prints a new setup code in its log for creating it.
+ * @summary Say whether Velrod needs its first admin
+ */
+export function useGetFirstAdmin<TData = Awaited<ReturnType<typeof getFirstAdmin>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getFirstAdmin>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Velrod needs its first admin until someone has an account. Each time the API starts without one, it prints a new setup code in its log for creating it.
+ * @summary Say whether Velrod needs its first admin
+ */
+export function useGetFirstAdmin<TData = Awaited<ReturnType<typeof getFirstAdmin>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getFirstAdmin>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetFirstAdminQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetFirstAdminSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getFirstAdmin>>, TError = ErrorType<unknown>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getFirstAdmin>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetFirstAdminQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getFirstAdmin>>> = ({ signal }) => getFirstAdmin({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getFirstAdmin>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetFirstAdminSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getFirstAdmin>>>
+export type GetFirstAdminSuspenseQueryError = ErrorType<unknown>
+
+
+/**
+ * Velrod needs its first admin until someone has an account. Each time the API starts without one, it prints a new setup code in its log for creating it.
+ * @summary Say whether Velrod needs its first admin
+ */
+export function useGetFirstAdminSuspense<TData = Awaited<ReturnType<typeof getFirstAdmin>>, TError = ErrorType<unknown>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getFirstAdmin>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Velrod needs its first admin until someone has an account. Each time the API starts without one, it prints a new setup code in its log for creating it.
+ * @summary Say whether Velrod needs its first admin
+ */
+export function useGetFirstAdminSuspense<TData = Awaited<ReturnType<typeof getFirstAdmin>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getFirstAdmin>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Velrod needs its first admin until someone has an account. Each time the API starts without one, it prints a new setup code in its log for creating it.
+ * @summary Say whether Velrod needs its first admin
+ */
+export function useGetFirstAdminSuspense<TData = Awaited<ReturnType<typeof getFirstAdmin>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getFirstAdmin>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Velrod needs its first admin until someone has an account. Each time the API starts without one, it prints a new setup code in its log for creating it.
+ * @summary Say whether Velrod needs its first admin
+ */
+export function useGetFirstAdminSuspense<TData = Awaited<ReturnType<typeof getFirstAdmin>>, TError = ErrorType<unknown>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getFirstAdmin>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetFirstAdminSuspenseQueryOptions(options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type createFirstAdminResponse201 = {
+  data: User
+  status: 201
+}
+
+export type createFirstAdminResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type createFirstAdminResponse403 = {
+  data: WrongSetupCodeResponse
+  status: 403
+}
+
+export type createFirstAdminResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type createFirstAdminResponseSuccess = (createFirstAdminResponse201) & {
+  headers: Headers;
+};
+export type createFirstAdminResponseError = (createFirstAdminResponse400 | createFirstAdminResponse403 | createFirstAdminResponse409) & {
+  headers: Headers;
+};
+
+export type createFirstAdminResponse = (createFirstAdminResponseSuccess | createFirstAdminResponseError)
+
+export const getCreateFirstAdminUrl = () => {
+
+
+
+
+  return `/api/v1/first-admin`
+}
+
+/**
+ * Creates the first account, an admin, for whoever has the setup code the API printed in its log when it started. It works only while no one has an account: everyone else joins by invitation.
+ * @summary Create the first admin
+ */
+export const createFirstAdmin = async (newFirstAdmin: NewFirstAdmin, options?: Parameters<typeof apiFetch>[1]): Promise<createFirstAdminResponse> => {
+
+  return apiFetch<createFirstAdminResponse>(getCreateFirstAdminUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(newFirstAdmin)
+  }
+);}
+
+
+
+
+
+export const getCreateFirstAdminMutationKey = () => ['createFirstAdmin'] as const;
+
+export const getCreateFirstAdminMutationOptions = <TError = ErrorType<BadRequestResponse | WrongSetupCodeResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createFirstAdmin>>, TError,CreateFirstAdminMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createFirstAdmin>>, TError,CreateFirstAdminMutationVariables, TContext> => {
+
+const mutationKey = getCreateFirstAdminMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createFirstAdmin>>, CreateFirstAdminMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  createFirstAdmin(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateFirstAdminMutationResult = NonNullable<Awaited<ReturnType<typeof createFirstAdmin>>>
+    export type CreateFirstAdminMutationBody = NewFirstAdmin
+    export type CreateFirstAdminMutationError = ErrorType<BadRequestResponse | WrongSetupCodeResponse | ConflictResponse>
+    export type CreateFirstAdminMutationVariables = {data: NewFirstAdmin}
+
+    /**
+ * Creates the first account, an admin, for whoever has the setup code the API printed in its log when it started. It works only while no one has an account: everyone else joins by invitation.
+ * @summary Create the first admin
+ */
+export const useCreateFirstAdmin = <TError = ErrorType<BadRequestResponse | WrongSetupCodeResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createFirstAdmin>>, TError,CreateFirstAdminMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createFirstAdmin>>,
+        TError,
+        CreateFirstAdminMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateFirstAdminMutationOptions(options), queryClient);
+    }

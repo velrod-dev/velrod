@@ -33,6 +33,8 @@ tags:
     description: >-
       Upgrading a cluster's Kubernetes with kubeadm, one release at a time, as the version skew
       policy recommends.
+  - name: users
+    description: The people who sign in to Velrod, each with one role over everything it manages.
 
 paths:
   /healthz:
@@ -977,6 +979,49 @@ paths:
               schema:
                 $ref: '#/components/schemas/SSHKey'
 
+  /api/v1/first-admin:
+    get:
+      operationId: getFirstAdmin
+      tags: [users]
+      summary: Say whether Velrod needs its first admin
+      description: >-
+        Velrod needs its first admin until someone has an account. Each time the API starts
+        without one, it prints a new setup code in its log for creating it.
+      responses:
+        '200':
+          description: Whether Velrod needs its first admin.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FirstAdminStatus'
+    post:
+      operationId: createFirstAdmin
+      tags: [users]
+      summary: Create the first admin
+      description: >-
+        Creates the first account, an admin, for whoever has the setup code the API printed in its
+        log when it started. It works only while no one has an account: everyone else joins by
+        invitation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewFirstAdmin'
+      responses:
+        '201':
+          description: The first admin was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/WrongSetupCode'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
 components:
   schemas:
     NodeRole:
@@ -1899,6 +1944,68 @@ components:
           description: What the change did, in a sentence.
           examples: [Installed kubelet 1.37.3-1.1.]
 
+    Role:
+      type: string
+      description: >-
+        What a person can do in Velrod, everywhere in it. An admin does everything, including
+        inviting people and changing their roles; an operator creates, changes and removes clusters
+        and nodes; a viewer sees them, with their logs.
+      enum: [admin, operator, viewer]
+
+    User:
+      type: object
+      required: [id, email, name, role, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          examples: [ada@example.com]
+        name:
+          type: string
+          examples: [Ada Lovelace]
+        role:
+          $ref: '#/components/schemas/Role'
+        createdAt:
+          type: string
+          format: date-time
+
+    FirstAdminStatus:
+      type: object
+      required: [needed]
+      properties:
+        needed:
+          type: boolean
+          description: Whether no one has an account yet, so the first admin can be created.
+
+    NewFirstAdmin:
+      type: object
+      additionalProperties: false
+      required: [setupCode, email, name, password]
+      properties:
+        setupCode:
+          type: string
+          description: >-
+            The code the API printed in its log when it started, which `docker compose logs api`
+            shows. Its case, and spaces around it, don't matter.
+        email:
+          type: string
+          description: >-
+            What the admin signs in with. Velrod sends no mail, so it's only checked for its shape;
+            no two accounts share one, whatever its case.
+          examples: [ada@example.com]
+        name:
+          type: string
+          description: How Velrod shows the admin to others, up to 100 characters.
+          examples: [Ada Lovelace]
+        password:
+          type: string
+          format: password
+          description: >-
+            15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so
+            a passphrase of a few words works well.
+
     Problem:
       type: object
       description: An error, as RFC 9457 problem details.
@@ -1916,8 +2023,8 @@ components:
         errors:
           type: array
           description: >-
-            The fields that failed validation, when the problem is invalid input, or the nodes
-            whose logins failed, for a cluster Velrod didn't connect.
+            The fields that failed validation, when the problem is invalid input, the nodes whose
+            logins failed, for a cluster Velrod didn't connect, or the setup code, when it's wrong.
           items:
             $ref: '#/components/schemas/FieldError'
 
@@ -1978,6 +2085,14 @@ components:
         server other than the one that runs its Node. The detail says which, and what to do;
         errors names each node with a login that failed, such as nodes[1], with a sentence that
         says why.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    WrongSetupCode:
+      description: >-
+        The setup code isn't the one the API printed in its log when it last started. errors marks
+        setupCode.
       content:
         application/problem+json:
           schema:

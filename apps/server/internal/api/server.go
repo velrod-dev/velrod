@@ -28,6 +28,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
+	"github.com/velrod-dev/velrod/apps/server/internal/users"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
@@ -115,18 +116,25 @@ type UpgradeStore interface {
 	StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error)
 }
 
+// FirstAdminStore creates the first account, an admin, for whoever has the setup code from the API's log.
+type FirstAdminStore interface {
+	Needed(ctx context.Context) (bool, error)
+	Create(ctx context.Context, code string, n users.New) (users.User, error)
+}
+
 // Stores are what the API reads and writes.
 type Stores struct {
-	DB        Pinger
-	Clusters  ClusterStore
-	Nodes     NodeStore
-	SSHKeys   SSHKeyStore
-	Prechecks PrecheckStore
-	Setups    SetupStore
-	Rollbacks RollbackStore
-	Deletions DeletionStore
-	Connector Connector
-	Upgrades  UpgradeStore
+	DB         Pinger
+	Clusters   ClusterStore
+	Nodes      NodeStore
+	SSHKeys    SSHKeyStore
+	Prechecks  PrecheckStore
+	Setups     SetupStore
+	Rollbacks  RollbackStore
+	Deletions  DeletionStore
+	Connector  Connector
+	Upgrades   UpgradeStore
+	FirstAdmin FirstAdminStore
 }
 
 // server implements the operations of the OpenAPI contract.

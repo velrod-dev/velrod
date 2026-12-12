@@ -101,16 +101,24 @@ func (n New) normalize() (valid, error) {
 		errs.Add("name", fmt.Sprintf("must be 1 to %d characters, with no line breaks", maxNameLength))
 	}
 	var err error
-	v.passwordHash, err = passwords.Hash(n.Password)
+	if v.passwordHash, err = hashPassword(n.Password, &errs); err != nil {
+		return valid{}, err
+	}
+	return v, errs.Err()
+}
+
+// hashPassword hashes password, or adds to errs, naming the password field, if it's too short or too long.
+func hashPassword(password string, errs *validation.Errors) (string, error) {
+	hash, err := passwords.Hash(password)
 	switch {
 	case errors.Is(err, passwords.ErrTooShort):
 		errs.Add("password", fmt.Sprintf("must have at least %d characters", passwords.MinLength))
 	case errors.Is(err, passwords.ErrTooLong):
 		errs.Add("password", fmt.Sprintf("can't have more than %d characters", passwords.MaxLength))
-	case err != nil:
-		return valid{}, err
+	default:
+		return hash, err
 	}
-	return v, errs.Err()
+	return "", nil
 }
 
 const emailProblem = "must be an email address, like ada@example.com"

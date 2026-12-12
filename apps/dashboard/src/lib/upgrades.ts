@@ -1,7 +1,6 @@
 import { queryOptions } from '@tanstack/react-query'
 import { getLatestUpgrade, getUpgradePlan, type UpgradePlan, type UpgradeRun } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
-import type { RunStatus } from '@/hooks/use-run-log'
 import { pollWhileActive } from '@/lib/setups'
 
 // The cluster's latest upgrade, or null if it was never upgraded, or its last upgrade was rolled back
@@ -31,11 +30,3 @@ export const upgradePlanQuery = (clusterId: string) =>
 
 // A release as the person reads it, without the v the API writes, like 1.37.4
 export const release = (r: string) => r.replace(/^v/, '')
-
-// What a screen reader hears as an upgrade moves on
-export function upgradeMessage(run: UpgradeRun, status: RunStatus) {
-  if (status === 'queued') return "Waiting for Velrod's worker to start the upgrade."
-  if (status === 'running') return `Upgrading to Kubernetes ${release(run.toRelease)}.`
-  if (status === 'failed') return `The upgrade stopped. ${run.error ?? ''}`
-  return `Upgrade finished: every node runs Kubernetes ${release(run.toRelease)}.`
-}

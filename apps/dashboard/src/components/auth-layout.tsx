@@ -5,7 +5,7 @@ import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 
 // A page before signing in: one short form under its heading, near the top on phones so the keyboard leaves the
 // submit button in view, and centered on larger screens
-export function AuthLayout({ title, intro, children }: { title: string; intro?: ReactNode; children: ReactNode }) {
+export function AuthLayout({ title, intro, children }: { title: string; intro?: ReactNode; children?: ReactNode }) {
   return (
     <div className="relative flex min-h-dvh flex-col items-center px-4 pt-12 pb-8 sm:justify-center sm:pt-8">
       <ColorSchemeToggle className="absolute inset-e-3 top-3" />

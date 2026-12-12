@@ -1,6 +1,7 @@
 import { Link, useMatchRoute } from '@tanstack/react-router'
-import { NetworkIcon, ServerIcon } from 'lucide-react'
+import { NetworkIcon, ServerIcon, UsersIcon } from 'lucide-react'
 import { UserMenu } from '@/components/user-menu'
+import { useAllowed } from '@/hooks/use-allowed'
 import { VelrodLogo } from '@/components/velrod-logo'
 import {
   Sidebar,
@@ -16,14 +17,17 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar'
 
+// Users is for admins alone, as the page is
 const navItems = [
-  { title: 'Clusters', to: '/clusters', icon: NetworkIcon },
-  { title: 'Nodes', to: '/nodes', icon: ServerIcon },
+  { title: 'Clusters', to: '/clusters', icon: NetworkIcon, admin: false },
+  { title: 'Nodes', to: '/nodes', icon: ServerIcon, admin: false },
+  { title: 'Users', to: '/users', icon: UsersIcon, admin: true },
 ] as const
 
 export function AppSidebar() {
   const matchRoute = useMatchRoute()
   const { setOpenMobile } = useSidebar()
+  const administer = useAllowed('administer')
   // On phones the sidebar is a drawer; following a link should dismiss it
   const closeDrawer = () => setOpenMobile(false)
 
@@ -47,7 +51,7 @@ export function AppSidebar() {
         <nav aria-label="Primary">
           <SidebarGroup className="px-0 group-data-[collapsible=icon]:px-2">
             <SidebarMenu className="gap-0.5">
-              {navItems.map((item) => (
+              {navItems.filter((item) => !item.admin || administer).map((item) => (
                 <SidebarMenuItem key={item.to}>
                   <SidebarMenuButton
                     tooltip={item.title}

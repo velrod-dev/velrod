@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as SignedInRouteImport } from './routes/_signed-in'
+import { Route as JoinRouteImport } from './routes/join'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as SignInRouteImport } from './routes/sign-in'
 import { Route as SignedInIndexRouteImport } from './routes/_signed-in/index'
@@ -21,9 +22,16 @@ import { Route as SignedInClustersNewRouteImport } from './routes/_signed-in/clu
 import { Route as SignedInNodesIndexRouteImport } from './routes/_signed-in/nodes/index'
 import { Route as SignedInNodesNodeIdRouteImport } from './routes/_signed-in/nodes/$nodeId'
 import { Route as SignedInNodesNewRouteImport } from './routes/_signed-in/nodes/new'
+import { Route as SignedInUsersIndexRouteImport } from './routes/_signed-in/users/index'
+import { Route as SignedInUsersInviteRouteImport } from './routes/_signed-in/users/invite'
 
 const SignedInRoute = SignedInRouteImport.update({
   id: '/_signed-in',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const JoinRoute = JoinRouteImport.update({
+  id: '/join',
+  path: '/join',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SetupRoute = SetupRouteImport.update({
@@ -82,9 +90,20 @@ const SignedInNodesNewRoute = SignedInNodesNewRouteImport.update({
   path: '/nodes/new',
   getParentRoute: () => SignedInRoute,
 } as any)
+const SignedInUsersIndexRoute = SignedInUsersIndexRouteImport.update({
+  id: '/users/',
+  path: '/users/',
+  getParentRoute: () => SignedInRoute,
+} as any)
+const SignedInUsersInviteRoute = SignedInUsersInviteRouteImport.update({
+  id: '/users/invite',
+  path: '/users/invite',
+  getParentRoute: () => SignedInRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof SignedInIndexRoute
+  '/join': typeof JoinRoute
   '/setup': typeof SetupRoute
   '/sign-in': typeof SignInRoute
   '/$': typeof SignedInSplatRoute
@@ -93,10 +112,13 @@ export interface FileRoutesByFullPath {
   '/clusters/new': typeof SignedInClustersNewRoute
   '/nodes/$nodeId': typeof SignedInNodesNodeIdRoute
   '/nodes/new': typeof SignedInNodesNewRoute
+  '/users/invite': typeof SignedInUsersInviteRoute
   '/clusters/': typeof SignedInClustersIndexRoute
   '/nodes/': typeof SignedInNodesIndexRoute
+  '/users/': typeof SignedInUsersIndexRoute
 }
 export interface FileRoutesByTo {
+  '/join': typeof JoinRoute
   '/setup': typeof SetupRoute
   '/sign-in': typeof SignInRoute
   '/$': typeof SignedInSplatRoute
@@ -106,12 +128,15 @@ export interface FileRoutesByTo {
   '/clusters/new': typeof SignedInClustersNewRoute
   '/nodes/$nodeId': typeof SignedInNodesNodeIdRoute
   '/nodes/new': typeof SignedInNodesNewRoute
+  '/users/invite': typeof SignedInUsersInviteRoute
   '/clusters': typeof SignedInClustersIndexRoute
   '/nodes': typeof SignedInNodesIndexRoute
+  '/users': typeof SignedInUsersIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_signed-in': typeof SignedInRouteWithChildren
+  '/join': typeof JoinRoute
   '/setup': typeof SetupRoute
   '/sign-in': typeof SignInRoute
   '/_signed-in/$': typeof SignedInSplatRoute
@@ -121,13 +146,16 @@ export interface FileRoutesById {
   '/_signed-in/clusters/new': typeof SignedInClustersNewRoute
   '/_signed-in/nodes/$nodeId': typeof SignedInNodesNodeIdRoute
   '/_signed-in/nodes/new': typeof SignedInNodesNewRoute
+  '/_signed-in/users/invite': typeof SignedInUsersInviteRoute
   '/_signed-in/clusters/': typeof SignedInClustersIndexRoute
   '/_signed-in/nodes/': typeof SignedInNodesIndexRoute
+  '/_signed-in/users/': typeof SignedInUsersIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/join'
     | '/setup'
     | '/sign-in'
     | '/$'
@@ -136,10 +164,13 @@ export interface FileRouteTypes {
     | '/clusters/new'
     | '/nodes/$nodeId'
     | '/nodes/new'
+    | '/users/invite'
     | '/clusters/'
     | '/nodes/'
+    | '/users/'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/join'
     | '/setup'
     | '/sign-in'
     | '/$'
@@ -149,11 +180,14 @@ export interface FileRouteTypes {
     | '/clusters/new'
     | '/nodes/$nodeId'
     | '/nodes/new'
+    | '/users/invite'
     | '/clusters'
     | '/nodes'
+    | '/users'
   id:
     | '__root__'
     | '/_signed-in'
+    | '/join'
     | '/setup'
     | '/sign-in'
     | '/_signed-in/$'
@@ -163,12 +197,15 @@ export interface FileRouteTypes {
     | '/_signed-in/clusters/new'
     | '/_signed-in/nodes/$nodeId'
     | '/_signed-in/nodes/new'
+    | '/_signed-in/users/invite'
     | '/_signed-in/clusters/'
     | '/_signed-in/nodes/'
+    | '/_signed-in/users/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   SignedInRoute: typeof SignedInRouteWithChildren
+  JoinRoute: typeof JoinRoute
   SetupRoute: typeof SetupRoute
   SignInRoute: typeof SignInRoute
 }
@@ -180,6 +217,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof SignedInRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/join': {
+      id: '/join'
+      path: '/join'
+      fullPath: '/join'
+      preLoaderRoute: typeof JoinRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/setup': {
@@ -259,6 +303,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignedInNodesNewRouteImport
       parentRoute: typeof SignedInRoute
     }
+    '/_signed-in/users/': {
+      id: '/_signed-in/users/'
+      path: '/users'
+      fullPath: '/users/'
+      preLoaderRoute: typeof SignedInUsersIndexRouteImport
+      parentRoute: typeof SignedInRoute
+    }
+    '/_signed-in/users/invite': {
+      id: '/_signed-in/users/invite'
+      path: '/users/invite'
+      fullPath: '/users/invite'
+      preLoaderRoute: typeof SignedInUsersInviteRouteImport
+      parentRoute: typeof SignedInRoute
+    }
   }
 }
 
@@ -270,8 +328,10 @@ interface SignedInRouteChildren {
   SignedInClustersNewRoute: typeof SignedInClustersNewRoute
   SignedInNodesNodeIdRoute: typeof SignedInNodesNodeIdRoute
   SignedInNodesNewRoute: typeof SignedInNodesNewRoute
+  SignedInUsersInviteRoute: typeof SignedInUsersInviteRoute
   SignedInClustersIndexRoute: typeof SignedInClustersIndexRoute
   SignedInNodesIndexRoute: typeof SignedInNodesIndexRoute
+  SignedInUsersIndexRoute: typeof SignedInUsersIndexRoute
 }
 
 const SignedInRouteChildren: SignedInRouteChildren = {
@@ -282,8 +342,10 @@ const SignedInRouteChildren: SignedInRouteChildren = {
   SignedInClustersNewRoute: SignedInClustersNewRoute,
   SignedInNodesNodeIdRoute: SignedInNodesNodeIdRoute,
   SignedInNodesNewRoute: SignedInNodesNewRoute,
+  SignedInUsersInviteRoute: SignedInUsersInviteRoute,
   SignedInClustersIndexRoute: SignedInClustersIndexRoute,
   SignedInNodesIndexRoute: SignedInNodesIndexRoute,
+  SignedInUsersIndexRoute: SignedInUsersIndexRoute,
 }
 
 const SignedInRouteWithChildren = SignedInRoute._addFileChildren(
@@ -292,6 +354,7 @@ const SignedInRouteWithChildren = SignedInRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   SignedInRoute: SignedInRouteWithChildren,
+  JoinRoute: JoinRoute,
   SetupRoute: SetupRoute,
   SignInRoute: SignInRoute,
 }

@@ -640,7 +640,7 @@ export interface User {
 }
 
 /**
- * Something a role lets a person do. operate creates, changes and removes clusters and nodes, and runs their checks, fixes, setups, upgrades and rollbacks; operators and admins have it. administer invites people and changes their roles; only admins have it. Everyone signed in sees everything.
+ * Something a role lets a person do. operate creates, changes and removes clusters and nodes, and runs their checks, fixes, setups, upgrades and rollbacks; operators and admins have it. administer invites people, and sees and changes who has an account, with which role; only admins have it. Everyone signed in sees every cluster and node.
  */
 export type Permission = typeof Permission[keyof typeof Permission];
 
@@ -678,6 +678,56 @@ export interface NewFirstAdmin {
   password: string;
 }
 
+export interface UserList {
+  items: User[];
+}
+
+export interface UserUpdate {
+  role: Role;
+}
+
+export interface Invite {
+  id: string;
+  /** What the person invited signs in with, once they join. */
+  email: string;
+  role: Role;
+  /** The name of the admin who made it. */
+  invitedBy: string;
+  createdAt: string;
+  /** When its link stops working, seven days after it was made. */
+  expiresAt: string;
+}
+
+export interface InviteList {
+  items: Invite[];
+}
+
+export interface NewInvite {
+  /** What the person invited will sign in with. Velrod sends no mail, so it's only checked for its shape; no two accounts share one, whatever its case. */
+  email: string;
+  role: Role;
+}
+
+export interface CreatedInvite {
+  invite: Invite;
+  /** The secret for the invitation's link, which the dashboard opens at /join#token. Whoever has it can join, so hand it only to the person invited. */
+  token: string;
+}
+
+export interface InviteToken {
+  /** The secret from the invitation's link. */
+  token: string;
+}
+
+export interface AcceptedInvite {
+  /** The secret from the invitation's link. */
+  token: string;
+  /** How Velrod shows them to others, up to 100 characters. */
+  name: string;
+  /** 15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so a passphrase of a few words works well. */
+  password: string;
+}
+
 export interface FieldError {
   /** The request body field, as named in this contract. Fields inside arrays carry their path, such as nodes[1].address. */
   field: string;
@@ -694,7 +744,7 @@ export interface Problem {
   status: number;
   /** What went wrong in this particular request. */
   detail?: string;
-  /** The fields that failed validation, when the problem is invalid input, the nodes whose logins failed, for a cluster Velrod didn't connect, or the setup code, when it's wrong. */
+  /** The fields that failed validation, when the problem is invalid input, the nodes whose logins failed, for a cluster Velrod didn't connect, the setup code, when it's wrong, or the email, when someone has an account with it. */
   errors?: FieldError[];
 }
 
@@ -742,6 +792,21 @@ export type TooManyAttemptsResponse = Problem;
  * The setup code isn't the one the API printed in its log when it last started. errors marks setupCode.
  */
 export type WrongSetupCodeResponse = Problem;
+
+/**
+ * The change would leave Velrod with no admin, and so no one to invite people or change roles. Make someone else an admin first.
+ */
+export type LastAdminResponse = Problem;
+
+/**
+ * Someone already has an account with this email, whatever its case. errors marks email.
+ */
+export type EmailTakenResponse = Problem;
+
+/**
+ * No open invitation has the token: it was used, replaced, withdrawn, or seven days have passed since it was made. An admin can invite the person again.
+ */
+export type InviteEndedResponse = Problem;
 
 /**
  * Velrod couldn't read a cluster from the server it was given: it couldn't log in, or run commands as root, the server isn't a kubeadm control plane, or the API server didn't answer. The detail says which, and what to do.
@@ -7544,4 +7609,1050 @@ export const useSignOut = <TError = ErrorType<unknown>,
         TContext
       > => {
       return useMutation(getSignOutMutationOptions(options), queryClient);
+    }
+
+export type listUsersResponse200 = {
+  data: UserList
+  status: 200
+}
+
+export type listUsersResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listUsersResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type listUsersResponseSuccess = (listUsersResponse200) & {
+  headers: Headers;
+};
+export type listUsersResponseError = (listUsersResponse401 | listUsersResponse403) & {
+  headers: Headers;
+};
+
+export type listUsersResponse = (listUsersResponseSuccess | listUsersResponseError)
+
+export const getListUsersUrl = () => {
+
+
+
+
+  return `/api/v1/users`
+}
+
+/**
+ * Everyone who can sign in, by name, with their roles.
+ * @summary List everyone with an account
+ */
+export const listUsers = async ( options?: Parameters<typeof apiFetch>[1]): Promise<listUsersResponse> => {
+
+  return apiFetch<listUsersResponse>(getListUsersUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListUsersQueryKey = () => {
+    return [
+    `/api/v1/users`
+    ] as const;
+    }
+
+
+export const getListUsersQueryOptions = <TData = Awaited<ReturnType<typeof listUsers>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listUsers>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListUsersQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listUsers>>> = ({ signal }) => listUsers({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listUsers>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListUsersQueryResult = NonNullable<Awaited<ReturnType<typeof listUsers>>>
+export type ListUsersQueryError = ErrorType<UnauthorizedResponse | ForbiddenResponse>
+
+
+/**
+ * Everyone who can sign in, by name, with their roles.
+ * @summary List everyone with an account
+ */
+export function useListUsers<TData = Awaited<ReturnType<typeof listUsers>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listUsers>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listUsers>>,
+          TError,
+          Awaited<ReturnType<typeof listUsers>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Everyone who can sign in, by name, with their roles.
+ * @summary List everyone with an account
+ */
+export function useListUsers<TData = Awaited<ReturnType<typeof listUsers>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listUsers>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listUsers>>,
+          TError,
+          Awaited<ReturnType<typeof listUsers>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Everyone who can sign in, by name, with their roles.
+ * @summary List everyone with an account
+ */
+export function useListUsers<TData = Awaited<ReturnType<typeof listUsers>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listUsers>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Everyone who can sign in, by name, with their roles.
+ * @summary List everyone with an account
+ */
+export function useListUsers<TData = Awaited<ReturnType<typeof listUsers>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listUsers>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListUsersQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListUsersSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listUsers>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listUsers>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListUsersQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listUsers>>> = ({ signal }) => listUsers({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listUsers>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListUsersSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listUsers>>>
+export type ListUsersSuspenseQueryError = ErrorType<UnauthorizedResponse | ForbiddenResponse>
+
+
+/**
+ * Everyone who can sign in, by name, with their roles.
+ * @summary List everyone with an account
+ */
+export function useListUsersSuspense<TData = Awaited<ReturnType<typeof listUsers>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listUsers>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Everyone who can sign in, by name, with their roles.
+ * @summary List everyone with an account
+ */
+export function useListUsersSuspense<TData = Awaited<ReturnType<typeof listUsers>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listUsers>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Everyone who can sign in, by name, with their roles.
+ * @summary List everyone with an account
+ */
+export function useListUsersSuspense<TData = Awaited<ReturnType<typeof listUsers>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listUsers>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Everyone who can sign in, by name, with their roles.
+ * @summary List everyone with an account
+ */
+export function useListUsersSuspense<TData = Awaited<ReturnType<typeof listUsers>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listUsers>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListUsersSuspenseQueryOptions(options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type updateUserResponse200 = {
+  data: User
+  status: 200
+}
+
+export type updateUserResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type updateUserResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type updateUserResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type updateUserResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type updateUserResponse409 = {
+  data: LastAdminResponse
+  status: 409
+}
+
+export type updateUserResponseSuccess = (updateUserResponse200) & {
+  headers: Headers;
+};
+export type updateUserResponseError = (updateUserResponse400 | updateUserResponse401 | updateUserResponse403 | updateUserResponse404 | updateUserResponse409) & {
+  headers: Headers;
+};
+
+export type updateUserResponse = (updateUserResponseSuccess | updateUserResponseError)
+
+export const getUpdateUserUrl = (userId: string,) => {
+
+
+
+
+  return `/api/v1/users/${userId}`
+}
+
+/**
+ * Gives someone another role, from their next request on, without signing them out. An admin who stops being one has their open invitations withdrawn, as those give a role they no longer could. Velrod always keeps an admin, so the only one can't stop being one.
+ * @summary Change someone's role
+ */
+export const updateUser = async (userId: string,
+    userUpdate: UserUpdate, options?: Parameters<typeof apiFetch>[1]): Promise<updateUserResponse> => {
+
+  return apiFetch<updateUserResponse>(getUpdateUserUrl(userId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(userUpdate)
+  }
+);}
+
+
+
+
+
+export const getUpdateUserMutationKey = () => ['updateUser'] as const;
+
+export const getUpdateUserMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | LastAdminResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateUser>>, TError,UpdateUserMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateUser>>, TError,UpdateUserMutationVariables, TContext> => {
+
+const mutationKey = getUpdateUserMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateUser>>, UpdateUserMutationVariables> = (props) => {
+          const {userId,data} = props ?? {};
+
+          return  updateUser(userId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateUserMutationResult = NonNullable<Awaited<ReturnType<typeof updateUser>>>
+    export type UpdateUserMutationBody = UserUpdate
+    export type UpdateUserMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | LastAdminResponse>
+    export type UpdateUserMutationVariables = {userId: string;data: UserUpdate}
+
+    /**
+ * Gives someone another role, from their next request on, without signing them out. An admin who stops being one has their open invitations withdrawn, as those give a role they no longer could. Velrod always keeps an admin, so the only one can't stop being one.
+ * @summary Change someone's role
+ */
+export const useUpdateUser = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | LastAdminResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateUser>>, TError,UpdateUserMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof updateUser>>,
+        TError,
+        UpdateUserMutationVariables,
+        TContext
+      > => {
+      return useMutation(getUpdateUserMutationOptions(options), queryClient);
+    }
+
+export type deleteUserResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteUserResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type deleteUserResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type deleteUserResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type deleteUserResponse409 = {
+  data: LastAdminResponse
+  status: 409
+}
+
+export type deleteUserResponseSuccess = (deleteUserResponse204) & {
+  headers: Headers;
+};
+export type deleteUserResponseError = (deleteUserResponse401 | deleteUserResponse403 | deleteUserResponse404 | deleteUserResponse409) & {
+  headers: Headers;
+};
+
+export type deleteUserResponse = (deleteUserResponseSuccess | deleteUserResponseError)
+
+export const getDeleteUserUrl = (userId: string,) => {
+
+
+
+
+  return `/api/v1/users/${userId}`
+}
+
+/**
+ * Removes an account, which signs its owner out everywhere at once, with the invitations they made. Velrod always keeps an admin, so the only one can't be removed.
+ * @summary Remove someone's account
+ */
+export const deleteUser = async (userId: string, options?: Parameters<typeof apiFetch>[1]): Promise<deleteUserResponse> => {
+
+  return apiFetch<deleteUserResponse>(getDeleteUserUrl(userId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteUserMutationKey = () => ['deleteUser'] as const;
+
+export const getDeleteUserMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | LastAdminResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteUser>>, TError,DeleteUserMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteUser>>, TError,DeleteUserMutationVariables, TContext> => {
+
+const mutationKey = getDeleteUserMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteUser>>, DeleteUserMutationVariables> = (props) => {
+          const {userId} = props ?? {};
+
+          return  deleteUser(userId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteUserMutationResult = NonNullable<Awaited<ReturnType<typeof deleteUser>>>
+
+    export type DeleteUserMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | LastAdminResponse>
+    export type DeleteUserMutationVariables = {userId: string}
+
+    /**
+ * Removes an account, which signs its owner out everywhere at once, with the invitations they made. Velrod always keeps an admin, so the only one can't be removed.
+ * @summary Remove someone's account
+ */
+export const useDeleteUser = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | LastAdminResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteUser>>, TError,DeleteUserMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteUser>>,
+        TError,
+        DeleteUserMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeleteUserMutationOptions(options), queryClient);
+    }
+
+export type listInvitesResponse200 = {
+  data: InviteList
+  status: 200
+}
+
+export type listInvitesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listInvitesResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type listInvitesResponseSuccess = (listInvitesResponse200) & {
+  headers: Headers;
+};
+export type listInvitesResponseError = (listInvitesResponse401 | listInvitesResponse403) & {
+  headers: Headers;
+};
+
+export type listInvitesResponse = (listInvitesResponseSuccess | listInvitesResponseError)
+
+export const getListInvitesUrl = () => {
+
+
+
+
+  return `/api/v1/invites`
+}
+
+/**
+ * The invitations no one has accepted yet, and that haven't ended, newest first.
+ * @summary List the open invitations
+ */
+export const listInvites = async ( options?: Parameters<typeof apiFetch>[1]): Promise<listInvitesResponse> => {
+
+  return apiFetch<listInvitesResponse>(getListInvitesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListInvitesQueryKey = () => {
+    return [
+    `/api/v1/invites`
+    ] as const;
+    }
+
+
+export const getListInvitesQueryOptions = <TData = Awaited<ReturnType<typeof listInvites>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listInvites>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListInvitesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listInvites>>> = ({ signal }) => listInvites({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listInvites>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListInvitesQueryResult = NonNullable<Awaited<ReturnType<typeof listInvites>>>
+export type ListInvitesQueryError = ErrorType<UnauthorizedResponse | ForbiddenResponse>
+
+
+/**
+ * The invitations no one has accepted yet, and that haven't ended, newest first.
+ * @summary List the open invitations
+ */
+export function useListInvites<TData = Awaited<ReturnType<typeof listInvites>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listInvites>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listInvites>>,
+          TError,
+          Awaited<ReturnType<typeof listInvites>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The invitations no one has accepted yet, and that haven't ended, newest first.
+ * @summary List the open invitations
+ */
+export function useListInvites<TData = Awaited<ReturnType<typeof listInvites>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listInvites>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listInvites>>,
+          TError,
+          Awaited<ReturnType<typeof listInvites>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The invitations no one has accepted yet, and that haven't ended, newest first.
+ * @summary List the open invitations
+ */
+export function useListInvites<TData = Awaited<ReturnType<typeof listInvites>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listInvites>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The invitations no one has accepted yet, and that haven't ended, newest first.
+ * @summary List the open invitations
+ */
+export function useListInvites<TData = Awaited<ReturnType<typeof listInvites>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listInvites>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListInvitesQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListInvitesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listInvites>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listInvites>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListInvitesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listInvites>>> = ({ signal }) => listInvites({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listInvites>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListInvitesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listInvites>>>
+export type ListInvitesSuspenseQueryError = ErrorType<UnauthorizedResponse | ForbiddenResponse>
+
+
+/**
+ * The invitations no one has accepted yet, and that haven't ended, newest first.
+ * @summary List the open invitations
+ */
+export function useListInvitesSuspense<TData = Awaited<ReturnType<typeof listInvites>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listInvites>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The invitations no one has accepted yet, and that haven't ended, newest first.
+ * @summary List the open invitations
+ */
+export function useListInvitesSuspense<TData = Awaited<ReturnType<typeof listInvites>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listInvites>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The invitations no one has accepted yet, and that haven't ended, newest first.
+ * @summary List the open invitations
+ */
+export function useListInvitesSuspense<TData = Awaited<ReturnType<typeof listInvites>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listInvites>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The invitations no one has accepted yet, and that haven't ended, newest first.
+ * @summary List the open invitations
+ */
+export function useListInvitesSuspense<TData = Awaited<ReturnType<typeof listInvites>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listInvites>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListInvitesSuspenseQueryOptions(options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type createInviteResponse201 = {
+  data: CreatedInvite
+  status: 201
+}
+
+export type createInviteResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type createInviteResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type createInviteResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type createInviteResponse409 = {
+  data: EmailTakenResponse
+  status: 409
+}
+
+export type createInviteResponseSuccess = (createInviteResponse201) & {
+  headers: Headers;
+};
+export type createInviteResponseError = (createInviteResponse400 | createInviteResponse401 | createInviteResponse403 | createInviteResponse409) & {
+  headers: Headers;
+};
+
+export type createInviteResponse = (createInviteResponseSuccess | createInviteResponseError)
+
+export const getCreateInviteUrl = () => {
+
+
+
+
+  return `/api/v1/invites`
+}
+
+/**
+ * Makes an invitation for an email, with the role its account gets, and returns the token for its link, which works once, for seven days. Velrod keeps only the token's hash, so this is the only time it's shown. Inviting the same email again replaces the invitation, and its link stops working.
+ * @summary Invite someone
+ */
+export const createInvite = async (newInvite: NewInvite, options?: Parameters<typeof apiFetch>[1]): Promise<createInviteResponse> => {
+
+  return apiFetch<createInviteResponse>(getCreateInviteUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(newInvite)
+  }
+);}
+
+
+
+
+
+export const getCreateInviteMutationKey = () => ['createInvite'] as const;
+
+export const getCreateInviteMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | EmailTakenResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createInvite>>, TError,CreateInviteMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createInvite>>, TError,CreateInviteMutationVariables, TContext> => {
+
+const mutationKey = getCreateInviteMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createInvite>>, CreateInviteMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  createInvite(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateInviteMutationResult = NonNullable<Awaited<ReturnType<typeof createInvite>>>
+    export type CreateInviteMutationBody = NewInvite
+    export type CreateInviteMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | EmailTakenResponse>
+    export type CreateInviteMutationVariables = {data: NewInvite}
+
+    /**
+ * Makes an invitation for an email, with the role its account gets, and returns the token for its link, which works once, for seven days. Velrod keeps only the token's hash, so this is the only time it's shown. Inviting the same email again replaces the invitation, and its link stops working.
+ * @summary Invite someone
+ */
+export const useCreateInvite = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | EmailTakenResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createInvite>>, TError,CreateInviteMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createInvite>>,
+        TError,
+        CreateInviteMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateInviteMutationOptions(options), queryClient);
+    }
+
+export type withdrawInviteResponse204 = {
+  data: void
+  status: 204
+}
+
+export type withdrawInviteResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type withdrawInviteResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type withdrawInviteResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type withdrawInviteResponseSuccess = (withdrawInviteResponse204) & {
+  headers: Headers;
+};
+export type withdrawInviteResponseError = (withdrawInviteResponse401 | withdrawInviteResponse403 | withdrawInviteResponse404) & {
+  headers: Headers;
+};
+
+export type withdrawInviteResponse = (withdrawInviteResponseSuccess | withdrawInviteResponseError)
+
+export const getWithdrawInviteUrl = (inviteId: string,) => {
+
+
+
+
+  return `/api/v1/invites/${inviteId}`
+}
+
+/**
+ * Ends an open invitation, so its link stops working.
+ * @summary Withdraw an invitation
+ */
+export const withdrawInvite = async (inviteId: string, options?: Parameters<typeof apiFetch>[1]): Promise<withdrawInviteResponse> => {
+
+  return apiFetch<withdrawInviteResponse>(getWithdrawInviteUrl(inviteId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getWithdrawInviteMutationKey = () => ['withdrawInvite'] as const;
+
+export const getWithdrawInviteMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof withdrawInvite>>, TError,WithdrawInviteMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof withdrawInvite>>, TError,WithdrawInviteMutationVariables, TContext> => {
+
+const mutationKey = getWithdrawInviteMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof withdrawInvite>>, WithdrawInviteMutationVariables> = (props) => {
+          const {inviteId} = props ?? {};
+
+          return  withdrawInvite(inviteId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WithdrawInviteMutationResult = NonNullable<Awaited<ReturnType<typeof withdrawInvite>>>
+
+    export type WithdrawInviteMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+    export type WithdrawInviteMutationVariables = {inviteId: string}
+
+    /**
+ * Ends an open invitation, so its link stops working.
+ * @summary Withdraw an invitation
+ */
+export const useWithdrawInvite = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof withdrawInvite>>, TError,WithdrawInviteMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof withdrawInvite>>,
+        TError,
+        WithdrawInviteMutationVariables,
+        TContext
+      > => {
+      return useMutation(getWithdrawInviteMutationOptions(options), queryClient);
+    }
+
+export type findInviteResponse200 = {
+  data: Invite
+  status: 200
+}
+
+export type findInviteResponse404 = {
+  data: InviteEndedResponse
+  status: 404
+}
+
+export type findInviteResponseSuccess = (findInviteResponse200) & {
+  headers: Headers;
+};
+export type findInviteResponseError = (findInviteResponse404) & {
+  headers: Headers;
+};
+
+export type findInviteResponse = (findInviteResponseSuccess | findInviteResponseError)
+
+export const getFindInviteUrl = () => {
+
+
+
+
+  return `/api/v1/invites/find`
+}
+
+/**
+ * The open invitation with the token from its link, for the person joining to see who invited them, with which email and role. The token travels in the body, so it's in no URL the server or a proxy logs.
+ * @summary Find the invitation a link opens
+ */
+export const findInvite = async (inviteToken: InviteToken, options?: Parameters<typeof apiFetch>[1]): Promise<findInviteResponse> => {
+
+  return apiFetch<findInviteResponse>(getFindInviteUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(inviteToken)
+  }
+);}
+
+
+
+
+
+export const getFindInviteMutationKey = () => ['findInvite'] as const;
+
+export const getFindInviteMutationOptions = <TError = ErrorType<InviteEndedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof findInvite>>, TError,FindInviteMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof findInvite>>, TError,FindInviteMutationVariables, TContext> => {
+
+const mutationKey = getFindInviteMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof findInvite>>, FindInviteMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  findInvite(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type FindInviteMutationResult = NonNullable<Awaited<ReturnType<typeof findInvite>>>
+    export type FindInviteMutationBody = InviteToken
+    export type FindInviteMutationError = ErrorType<InviteEndedResponse>
+    export type FindInviteMutationVariables = {data: InviteToken}
+
+    /**
+ * The open invitation with the token from its link, for the person joining to see who invited them, with which email and role. The token travels in the body, so it's in no URL the server or a proxy logs.
+ * @summary Find the invitation a link opens
+ */
+export const useFindInvite = <TError = ErrorType<InviteEndedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof findInvite>>, TError,FindInviteMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof findInvite>>,
+        TError,
+        FindInviteMutationVariables,
+        TContext
+      > => {
+      return useMutation(getFindInviteMutationOptions(options), queryClient);
+    }
+
+export type acceptInviteResponse201 = {
+  data: Session
+  status: 201
+}
+
+export type acceptInviteResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type acceptInviteResponse404 = {
+  data: InviteEndedResponse
+  status: 404
+}
+
+export type acceptInviteResponseSuccess = (acceptInviteResponse201) & {
+  headers: Headers;
+};
+export type acceptInviteResponseError = (acceptInviteResponse400 | acceptInviteResponse404) & {
+  headers: Headers;
+};
+
+export type acceptInviteResponse = (acceptInviteResponseSuccess | acceptInviteResponseError)
+
+export const getAcceptInviteUrl = () => {
+
+
+
+
+  return `/api/v1/invites/accept`
+}
+
+/**
+ * Makes an account with the invitation's email and role, and the name and password the person joining sets, and signs them in. The invitation ends, so its link works once.
+ * @summary Accept an invitation
+ */
+export const acceptInvite = async (acceptedInvite: AcceptedInvite, options?: Parameters<typeof apiFetch>[1]): Promise<acceptInviteResponse> => {
+
+  return apiFetch<acceptInviteResponse>(getAcceptInviteUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(acceptedInvite)
+  }
+);}
+
+
+
+
+
+export const getAcceptInviteMutationKey = () => ['acceptInvite'] as const;
+
+export const getAcceptInviteMutationOptions = <TError = ErrorType<BadRequestResponse | InviteEndedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof acceptInvite>>, TError,AcceptInviteMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof acceptInvite>>, TError,AcceptInviteMutationVariables, TContext> => {
+
+const mutationKey = getAcceptInviteMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof acceptInvite>>, AcceptInviteMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  acceptInvite(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AcceptInviteMutationResult = NonNullable<Awaited<ReturnType<typeof acceptInvite>>>
+    export type AcceptInviteMutationBody = AcceptedInvite
+    export type AcceptInviteMutationError = ErrorType<BadRequestResponse | InviteEndedResponse>
+    export type AcceptInviteMutationVariables = {data: AcceptedInvite}
+
+    /**
+ * Makes an account with the invitation's email and role, and the name and password the person joining sets, and signs them in. The invitation ends, so its link works once.
+ * @summary Accept an invitation
+ */
+export const useAcceptInvite = <TError = ErrorType<BadRequestResponse | InviteEndedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof acceptInvite>>, TError,AcceptInviteMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof acceptInvite>>,
+        TError,
+        AcceptInviteMutationVariables,
+        TContext
+      > => {
+      return useMutation(getAcceptInviteMutationOptions(options), queryClient);
     }

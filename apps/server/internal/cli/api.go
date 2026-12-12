@@ -115,6 +115,7 @@ func newAPICmd() *cobra.Command {
 				FirstAdmin:  firstAdmin,
 				Sessions:    accounts,
 				Credentials: users.NewSignIn(accounts),
+				Users:       accounts,
 			}, web.Handler(dashboard), hostnames(hosts)), tlsConfig)
 		},
 	}

@@ -104,6 +104,9 @@ func testStores(s Stores) Stores {
 	if s.Sessions == nil {
 		s.Sessions = newFakeSessions()
 	}
+	if s.Users == nil {
+		s.Users = &fakeUsers{}
+	}
 	return s
 }
 

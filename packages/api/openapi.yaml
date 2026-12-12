@@ -1232,6 +1232,211 @@ paths:
             Set-Cookie:
               $ref: '#/components/headers/SessionCookie'
 
+  /api/v1/users:
+    get:
+      operationId: listUsers
+      security:
+        - session: [administer]
+      tags: [users]
+      summary: List everyone with an account
+      description: Everyone who can sign in, by name, with their roles.
+      responses:
+        '200':
+          description: Everyone with an account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/users/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/UserID'
+    patch:
+      operationId: updateUser
+      security:
+        - session: [administer]
+      tags: [users]
+      summary: Change someone's role
+      description: >-
+        Gives someone another role, from their next request on, without signing them out. An admin
+        who stops being one has their open invitations withdrawn, as those give a role they no
+        longer could. Velrod always keeps an admin, so the only one can't stop being one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserUpdate'
+      responses:
+        '200':
+          description: Their account, with the new role.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/LastAdmin'
+    delete:
+      operationId: deleteUser
+      security:
+        - session: [administer]
+      tags: [users]
+      summary: Remove someone's account
+      description: >-
+        Removes an account, which signs its owner out everywhere at once, with the invitations
+        they made. Velrod always keeps an admin, so the only one can't be removed.
+      responses:
+        '204':
+          description: The account is removed.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/LastAdmin'
+
+  /api/v1/invites:
+    get:
+      operationId: listInvites
+      security:
+        - session: [administer]
+      tags: [users]
+      summary: List the open invitations
+      description: The invitations no one has accepted yet, and that haven't ended, newest first.
+      responses:
+        '200':
+          description: The open invitations.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InviteList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createInvite
+      security:
+        - session: [administer]
+      tags: [users]
+      summary: Invite someone
+      description: >-
+        Makes an invitation for an email, with the role its account gets, and returns the token for
+        its link, which works once, for seven days. Velrod keeps only the token's hash, so this is
+        the only time it's shown. Inviting the same email again replaces the invitation, and its
+        link stops working.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewInvite'
+      responses:
+        '201':
+          description: The invitation, with its link's token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedInvite'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/EmailTaken'
+
+  /api/v1/invites/{inviteId}:
+    parameters:
+      - $ref: '#/components/parameters/InviteID'
+    delete:
+      operationId: withdrawInvite
+      security:
+        - session: [administer]
+      tags: [users]
+      summary: Withdraw an invitation
+      description: Ends an open invitation, so its link stops working.
+      responses:
+        '204':
+          description: The invitation is withdrawn.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/invites/find:
+    post:
+      operationId: findInvite
+      security: []
+      tags: [users]
+      summary: Find the invitation a link opens
+      description: >-
+        The open invitation with the token from its link, for the person joining to see who invited
+        them, with which email and role. The token travels in the body, so it's in no URL the
+        server or a proxy logs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteToken'
+      responses:
+        '200':
+          description: The invitation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invite'
+        '404':
+          $ref: '#/components/responses/InviteEnded'
+
+  /api/v1/invites/accept:
+    post:
+      operationId: acceptInvite
+      security: []
+      tags: [users]
+      summary: Accept an invitation
+      description: >-
+        Makes an account with the invitation's email and role, and the name and password the person
+        joining sets, and signs them in. The invitation ends, so its link works once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcceptedInvite'
+      responses:
+        '201':
+          description: The account was made and signed in.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/InviteEnded'
+
 components:
   securitySchemes:
     session:
@@ -2217,8 +2422,8 @@ components:
       description: >-
         Something a role lets a person do. operate creates, changes and removes clusters and nodes,
         and runs their checks, fixes, setups, upgrades and rollbacks; operators and admins have it.
-        administer invites people and changes their roles; only admins have it. Everyone signed in
-        sees everything.
+        administer invites people, and sees and changes who has an account, with which role; only
+        admins have it. Everyone signed in sees every cluster and node.
       enum: [operate, administer]
 
     SignIn:
@@ -2269,6 +2474,111 @@ components:
             15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so
             a passphrase of a few words works well.
 
+    UserList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+
+    UserUpdate:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role:
+          $ref: '#/components/schemas/Role'
+
+    Invite:
+      type: object
+      required: [id, email, role, invitedBy, createdAt, expiresAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          description: What the person invited signs in with, once they join.
+          examples: [bo@example.com]
+        role:
+          $ref: '#/components/schemas/Role'
+        invitedBy:
+          type: string
+          description: The name of the admin who made it.
+          examples: [Ada Lovelace]
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+          description: When its link stops working, seven days after it was made.
+
+    InviteList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Invite'
+
+    NewInvite:
+      type: object
+      additionalProperties: false
+      required: [email, role]
+      properties:
+        email:
+          type: string
+          description: >-
+            What the person invited will sign in with. Velrod sends no mail, so it's only checked
+            for its shape; no two accounts share one, whatever its case.
+          examples: [bo@example.com]
+        role:
+          $ref: '#/components/schemas/Role'
+
+    CreatedInvite:
+      type: object
+      required: [invite, token]
+      properties:
+        invite:
+          $ref: '#/components/schemas/Invite'
+        token:
+          type: string
+          description: >-
+            The secret for the invitation's link, which the dashboard opens at /join#token. Whoever
+            has it can join, so hand it only to the person invited.
+
+    InviteToken:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+          description: The secret from the invitation's link.
+
+    AcceptedInvite:
+      type: object
+      additionalProperties: false
+      required: [token, name, password]
+      properties:
+        token:
+          type: string
+          description: The secret from the invitation's link.
+        name:
+          type: string
+          description: How Velrod shows them to others, up to 100 characters.
+          examples: [Bo Peep]
+        password:
+          type: string
+          format: password
+          description: >-
+            15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so
+            a passphrase of a few words works well.
+
     Problem:
       type: object
       description: An error, as RFC 9457 problem details.
@@ -2287,7 +2597,8 @@ components:
           type: array
           description: >-
             The fields that failed validation, when the problem is invalid input, the nodes whose
-            logins failed, for a cluster Velrod didn't connect, or the setup code, when it's wrong.
+            logins failed, for a cluster Velrod didn't connect, the setup code, when it's wrong, or the
+            email, when someone has an account with it.
           items:
             $ref: '#/components/schemas/FieldError'
 
@@ -2315,6 +2626,20 @@ components:
         format: uuid
     NodeID:
       name: nodeId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    UserID:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    InviteID:
+      name: inviteId
       in: path
       required: true
       schema:
@@ -2393,6 +2718,28 @@ components:
       description: >-
         The setup code isn't the one the API printed in its log when it last started. errors marks
         setupCode.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    LastAdmin:
+      description: >-
+        The change would leave Velrod with no admin, and so no one to invite people or change roles.
+        Make someone else an admin first.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    EmailTaken:
+      description: Someone already has an account with this email, whatever its case. errors marks email.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InviteEnded:
+      description: >-
+        No open invitation has the token: it was used, replaced, withdrawn, or seven days have
+        passed since it was made. An admin can invite the person again.
       content:
         application/problem+json:
           schema:

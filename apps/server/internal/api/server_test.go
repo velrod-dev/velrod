@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -549,6 +550,17 @@ func TestGetSSHKeyFailureIsAGenericError(t *testing.T) {
 	}
 }
 
+// testTLS returns TLS settings to serve at 127.0.0.1 with, and a client that trusts them and speaks HTTP/2 as browsers
+// do, from httptest's own certificate.
+func testTLS(t *testing.T) (*tls.Config, *http.Client) {
+	t.Helper()
+	ts := httptest.NewUnstartedServer(nil)
+	ts.EnableHTTP2 = true
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+	return &tls.Config{Certificates: ts.TLS.Certificates}, ts.Client()
+}
+
 func TestServeShutsDownWhenContextIsCancelled(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -556,9 +568,10 @@ func TestServeShutsDownWhenContextIsCancelled(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, ln, handler(Stores{})) }()
+	tlsConfig, client := testTLS(t)
+	go func() { done <- serve(ctx, ln, handler(Stores{}), tlsConfig) }()
 
-	resp, err := http.Get("http://" + ln.Addr().String() + "/healthz")
+	resp, err := client.Get("https://" + ln.Addr().String() + "/healthz")
 	if err != nil {
 		t.Fatal(err)
 	}

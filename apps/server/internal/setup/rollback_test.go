@@ -393,6 +393,19 @@ func TestRollbackWorker(t *testing.T) {
 	if latest, err := store.Latest(ctx, c.ID); err != nil || latest.Status != RunDone {
 		t.Fatalf("setup = %+v, %v", latest, err)
 	}
+	// Upgraded twice since, to 1.39
+	upgraded(t, pool, c.ID, "1.37.3", "1.38.2")
+	upgraded(t, pool, c.ID, "1.38.2", "1.39.0")
+	if _, err := pool.Exec(ctx, `UPDATE clusters SET kubernetes_version = '1.39' WHERE id = $1`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	version := func() string {
+		got, err := clusters.NewStore(pool).Get(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.KubernetesVersion
+	}
 
 	// The worker's packages can't be purged the first time, so the rollback stops there
 	worker := machines[w1.Address]
@@ -409,6 +422,9 @@ func TestRollbackWorker(t *testing.T) {
 	latest, err := rollbacks.Latest(ctx, c.ID)
 	if err != nil || latest.ID != rb.ID || latest.Status != rollback.Failed || latest.Error != "Rollback failed on worker-1." {
 		t.Fatalf("LatestRollback = %+v, %v", latest, err)
+	}
+	if v := version(); v != "1.39" {
+		t.Errorf("after the failed rollback, the cluster is at %s", v)
 	}
 	// The control plane is back as it was, and the worker's holds are released; what's left is recorded for the next try
 	if after := snap(machines[cp.Address]); !reflect.DeepEqual(after, before[cp.Address]) {
@@ -462,6 +478,13 @@ func TestRollbackWorker(t *testing.T) {
 	}
 	if _, err := store.Latest(ctx, c.ID); err != ErrNoRun {
 		t.Errorf("the setup is left after the rollback: %v", err)
+	}
+	// The upgrades went with it, back to the release the cluster was set up at
+	if _, err := (&Upgrades{store: store}).Latest(ctx, c.ID); err != ErrNoRun {
+		t.Errorf("an upgrade is left after the rollback: %v", err)
+	}
+	if v := version(); v != "1.37" {
+		t.Errorf("after the rollback, the cluster is at %s, want 1.37", v)
 	}
 	// As if setup never ran: the clean check allows a setup again
 	if _, err := store.Start(ctx, c.ID); err != nil {

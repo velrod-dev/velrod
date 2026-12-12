@@ -46,8 +46,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --link --from=server /out/velrod /velrod
 USER nonroot:nonroot
-ENV VELROD_ADDR=:8080
-EXPOSE 8080
+ENV VELROD_ADDR=:8443
+EXPOSE 8443
 ENTRYPOINT ["/velrod"]
 CMD ["api"]
 LABEL org.opencontainers.image.title="Velrod" \

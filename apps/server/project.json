@@ -21,8 +21,8 @@
         "args": ["api"]
       },
       "dependsOn": ["generate", "migrate"],
-      "readyWhen": { "url": "http://127.0.0.1:8080/readyz" },
-      "metadata": { "description": "Run the API on 127.0.0.1:8080" }
+      "readyWhen": { "url": "https://127.0.0.1:8443/readyz" },
+      "metadata": { "description": "Run the API on https://127.0.0.1:8443" }
     },
     "worker": {
       "executor": "@naxodev/gonx:serve",

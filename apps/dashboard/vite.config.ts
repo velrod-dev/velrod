@@ -4,9 +4,10 @@ import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
-// In production the Go binary serves the dashboard and the API from one origin; in dev, Vite forwards to `velrod api`
+// In production the Go binary serves the dashboard and the API from one origin; in dev, Vite forwards to `velrod api`,
+// whose certificate is its own, so nothing vouches for it
 const apiProxy = Object.fromEntries(
-  ['/api', '/healthz', '/readyz'].map((prefix) => [prefix, 'http://127.0.0.1:8080']),
+  ['/api', '/healthz', '/readyz'].map((prefix) => [prefix, { target: 'https://127.0.0.1:8443', secure: false }]),
 )
 
 // https://vite.dev/config/

@@ -158,13 +158,18 @@ export function NodeMenu({ node, onRemoved, onRemoving }: { node: Node } & Remov
     <>
       <RowMenu
         name={node.name}
-        dialogRef={dialogRef}
-        item={
-          <>
-            <Trash2Icon aria-hidden="true" />
-            Remove…
-          </>
-        }
+        items={[
+          {
+            label: (
+              <>
+                <Trash2Icon aria-hidden="true" />
+                Remove…
+              </>
+            ),
+            dialogRef,
+            destructive: true,
+          },
+        ]}
       />
       <RemoveNode
         ref={dialogRef}

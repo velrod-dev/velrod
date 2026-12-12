@@ -50,13 +50,18 @@ export function ClusterMenu({ cluster, ...handlers }: { cluster: Cluster } & Del
     <>
       <RowMenu
         name={cluster.name}
-        dialogRef={dialogRef}
-        item={
-          <>
-            <Trash2Icon aria-hidden="true" />
-            Delete…
-          </>
-        }
+        items={[
+          {
+            label: (
+              <>
+                <Trash2Icon aria-hidden="true" />
+                Delete…
+              </>
+            ),
+            dialogRef,
+            destructive: true,
+          },
+        ]}
       />
       <DeleteCluster ref={dialogRef} cluster={cluster} {...handlers} />
     </>

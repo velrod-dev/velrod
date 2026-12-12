@@ -12,6 +12,7 @@ import {
   DataTableRowHeader,
 } from '@/components/data-table'
 import { LoadError } from '@/components/load-error'
+import { Notice } from '@/components/notice'
 import { NodeLink } from '@/components/node-links'
 import { NodeStatusLabel } from '@/components/node-status'
 import { NodeMenu, type RemovalHandlers } from '@/components/remove-node'
@@ -100,16 +101,6 @@ function NodesPage() {
       {clusters.length === 0 ? <EmptyNodes /> : <NodeGroups clusters={clusters} handlers={handlers} />}
     </div>
   )
-}
-
-// A live region that appears with text already in it isn't announced reliably, so it fills in after mounting
-function Notice({ message }: { message: string }) {
-  const ref = useRef<HTMLParagraphElement>(null)
-  useEffect(() => {
-    if (ref.current) ref.current.textContent = message
-  }, [message])
-  // Visually hidden while empty so it takes no space
-  return <p ref={ref} role="status" className="text-sm empty:sr-only" />
 }
 
 function EmptyNodes() {

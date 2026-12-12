@@ -13,6 +13,7 @@ import {
 } from '@/components/data-table'
 import { ClusterMenu, type DeletionHandlers } from '@/components/cluster-menu'
 import { LoadError } from '@/components/load-error'
+import { Notice } from '@/components/notice'
 import { buttonVariants } from '@/components/ui/button'
 import {
   Empty,
@@ -88,16 +89,6 @@ function ClustersPage() {
       {clusters.length === 0 ? <EmptyClusters /> : <ClusterList clusters={clusters} handlers={handlers} />}
     </div>
   )
-}
-
-// A live region that appears with text already in it isn't announced reliably, so it fills in after mounting
-function Notice({ message }: { message: string }) {
-  const ref = useRef<HTMLParagraphElement>(null)
-  useEffect(() => {
-    if (ref.current) ref.current.textContent = message
-  }, [message])
-  // Visually hidden while empty so it takes no space
-  return <p ref={ref} role="status" className="text-sm empty:sr-only" />
 }
 
 // Secondary first, so the primary action sits at the end of the row, as in dialogs

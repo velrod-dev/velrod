@@ -4,6 +4,7 @@ package users
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -26,6 +27,34 @@ const (
 	// RoleViewer sees clusters and nodes, with their logs
 	RoleViewer Role = "viewer"
 )
+
+// Permission is something a role lets a person do, as the contract's operation scopes name it. Everyone signed in
+// sees everything.
+type Permission string
+
+const (
+	// PermissionOperate creates, changes and removes clusters and nodes, and runs their checks, fixes, setups, upgrades
+	// and rollbacks
+	PermissionOperate Permission = "operate"
+	// PermissionAdminister invites people and changes their roles
+	PermissionAdminister Permission = "administer"
+)
+
+// Permissions is what the role lets a person do, beyond seeing everything.
+func (r Role) Permissions() []Permission {
+	switch r {
+	case RoleAdmin:
+		return []Permission{PermissionOperate, PermissionAdminister}
+	case RoleOperator:
+		return []Permission{PermissionOperate}
+	}
+	return []Permission{}
+}
+
+// Can reports whether the role gives p.
+func (r Role) Can(p Permission) bool {
+	return slices.Contains(r.Permissions(), p)
+}
 
 // User is a person with an account.
 type User struct {

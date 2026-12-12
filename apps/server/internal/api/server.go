@@ -512,7 +512,7 @@ func NewHandler(stores Stores, dashboard http.Handler, hosts []string) http.Hand
 }
 
 func newHandler(impl StrictServerInterface, sessions SessionStore, dashboard http.Handler, hosts []string) http.Handler {
-	strict := NewStrictHandlerWithOptions(impl, []StrictMiddlewareFunc{requireSession(sessions)}, StrictHTTPServerOptions{
+	strict := NewStrictHandlerWithOptions(impl, []StrictMiddlewareFunc{authorize(sessions)}, StrictHTTPServerOptions{
 		// Malformed requests, such as a body that isn't JSON; the message describes the client's input
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
 			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
@@ -529,9 +529,13 @@ func newHandler(impl StrictServerInterface, sessions SessionStore, dashboard htt
 				writeProblem(w, problem(http.StatusConflict, "Upgrading", "The cluster is being upgraded. Try again once that's over."))
 				return
 			}
-			// Every operation that needs a session refuses a request without one alike
+			// Every operation that needs a session, or a permission, refuses a request without it alike
 			if errors.Is(err, errNotSignedIn) {
 				writeProblem(w, problem(http.StatusUnauthorized, "Sign in first", "No one is signed in, or the session ended. Sign in again."))
+				return
+			}
+			if forbidden, ok := errors.AsType[*forbiddenError](err); ok {
+				writeProblem(w, forbiddenProblem(forbidden))
 				return
 			}
 			slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)

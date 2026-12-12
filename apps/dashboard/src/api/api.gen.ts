@@ -639,8 +639,21 @@ export interface User {
   createdAt: string;
 }
 
+/**
+ * Something a role lets a person do. operate creates, changes and removes clusters and nodes, and runs their checks, fixes, setups, upgrades and rollbacks; operators and admins have it. administer invites people and changes their roles; only admins have it. Everyone signed in sees everything.
+ */
+export type Permission = typeof Permission[keyof typeof Permission];
+
+
+export const Permission = {
+  operate: 'operate',
+  administer: 'administer',
+} as const;
+
 export interface Session {
   user: User;
+  /** What the signed-in person's role lets them do, as operations' scopes name it. */
+  permissions: Permission[];
 }
 
 export interface SignIn {
@@ -709,6 +722,11 @@ export type NotConnectedResponse = Problem;
  * No one is signed in, as the request has no session cookie, or its session ended after an hour unused, or twelve hours after signing in. Sign in again.
  */
 export type UnauthorizedResponse = Problem;
+
+/**
+ * The signed-in person's role doesn't give the permission this needs. The detail says which role does.
+ */
+export type ForbiddenResponse = Problem;
 
 /**
  * No account has this email and password. It doesn't say which is wrong, so no one learns whether an account exists.
@@ -1387,6 +1405,11 @@ export type createClusterResponse401 = {
   status: 401
 }
 
+export type createClusterResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type createClusterResponse409 = {
   data: ConflictResponse
   status: 409
@@ -1395,7 +1418,7 @@ export type createClusterResponse409 = {
 export type createClusterResponseSuccess = (createClusterResponse201) & {
   headers: Headers;
 };
-export type createClusterResponseError = (createClusterResponse400 | createClusterResponse401 | createClusterResponse409) & {
+export type createClusterResponseError = (createClusterResponse400 | createClusterResponse401 | createClusterResponse403 | createClusterResponse409) & {
   headers: Headers;
 };
 
@@ -1430,7 +1453,7 @@ export const createCluster = async (newCluster: NewCluster, options?: Parameters
 
 export const getCreateClusterMutationKey = () => ['createCluster'] as const;
 
-export const getCreateClusterMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse>,
+export const getCreateClusterMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCluster>>, TError,CreateClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof createCluster>>, TError,CreateClusterMutationVariables, TContext> => {
 
@@ -1459,14 +1482,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type CreateClusterMutationResult = NonNullable<Awaited<ReturnType<typeof createCluster>>>
     export type CreateClusterMutationBody = NewCluster
-    export type CreateClusterMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse>
+    export type CreateClusterMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse>
     export type CreateClusterMutationVariables = {data: NewCluster}
 
     /**
  * Records a cluster and all its nodes in one step, or none of it. A cluster has exactly one control plane node for now, and any number of workers. Velrod then starts checking the nodes over SSH, without changing anything on them.
  * @summary Create a cluster
  */
-export const useCreateCluster = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse>,
+export const useCreateCluster = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCluster>>, TError,CreateClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof createCluster>>,
@@ -1492,6 +1515,11 @@ export type discoverClusterResponse401 = {
   status: 401
 }
 
+export type discoverClusterResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type discoverClusterResponse422 = {
   data: UnreadableResponse
   status: 422
@@ -1500,7 +1528,7 @@ export type discoverClusterResponse422 = {
 export type discoverClusterResponseSuccess = (discoverClusterResponse200) & {
   headers: Headers;
 };
-export type discoverClusterResponseError = (discoverClusterResponse400 | discoverClusterResponse401 | discoverClusterResponse422) & {
+export type discoverClusterResponseError = (discoverClusterResponse400 | discoverClusterResponse401 | discoverClusterResponse403 | discoverClusterResponse422) & {
   headers: Headers;
 };
 
@@ -1535,7 +1563,7 @@ export const discoverCluster = async (controlPlaneLogin: ControlPlaneLogin, opti
 
 export const getDiscoverClusterMutationKey = () => ['discoverCluster'] as const;
 
-export const getDiscoverClusterMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | UnreadableResponse>,
+export const getDiscoverClusterMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnreadableResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof discoverCluster>>, TError,DiscoverClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof discoverCluster>>, TError,DiscoverClusterMutationVariables, TContext> => {
 
@@ -1564,14 +1592,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DiscoverClusterMutationResult = NonNullable<Awaited<ReturnType<typeof discoverCluster>>>
     export type DiscoverClusterMutationBody = ControlPlaneLogin
-    export type DiscoverClusterMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | UnreadableResponse>
+    export type DiscoverClusterMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnreadableResponse>
     export type DiscoverClusterMutationVariables = {data: ControlPlaneLogin}
 
     /**
  * Logs in to the control plane of a cluster kubeadm made, over SSH with Velrod's own key, and reads the cluster's settings and nodes, changing nothing. Velrod needs root there, or passwordless sudo, to read kubeadm's admin.conf. Problems lists what keeps Velrod from connecting the cluster; it can be connected once there are none. Reading takes a minute at most.
  * @summary Read a cluster Velrod didn't create
  */
-export const useDiscoverCluster = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | UnreadableResponse>,
+export const useDiscoverCluster = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnreadableResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof discoverCluster>>, TError,DiscoverClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof discoverCluster>>,
@@ -1597,6 +1625,11 @@ export type connectClusterResponse401 = {
   status: 401
 }
 
+export type connectClusterResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type connectClusterResponse409 = {
   data: ConflictResponse
   status: 409
@@ -1610,7 +1643,7 @@ export type connectClusterResponse422 = {
 export type connectClusterResponseSuccess = (connectClusterResponse201) & {
   headers: Headers;
 };
-export type connectClusterResponseError = (connectClusterResponse400 | connectClusterResponse401 | connectClusterResponse409 | connectClusterResponse422) & {
+export type connectClusterResponseError = (connectClusterResponse400 | connectClusterResponse401 | connectClusterResponse403 | connectClusterResponse409 | connectClusterResponse422) & {
   headers: Headers;
 };
 
@@ -1645,7 +1678,7 @@ export const connectCluster = async (connectClusterBody: ConnectCluster, options
 
 export const getConnectClusterMutationKey = () => ['connectCluster'] as const;
 
-export const getConnectClusterMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse | NotConnectedResponse>,
+export const getConnectClusterMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | NotConnectedResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof connectCluster>>, TError,ConnectClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof connectCluster>>, TError,ConnectClusterMutationVariables, TContext> => {
 
@@ -1674,14 +1707,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ConnectClusterMutationResult = NonNullable<Awaited<ReturnType<typeof connectCluster>>>
     export type ConnectClusterMutationBody = ConnectCluster
-    export type ConnectClusterMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse | NotConnectedResponse>
+    export type ConnectClusterMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | NotConnectedResponse>
     export type ConnectClusterMutationVariables = {data: ConnectCluster}
 
     /**
  * Reads the cluster again from its control plane, as discovering it does, then logs in to each of its other nodes, where Velrod needs root too, or passwordless sudo, and checks that each login reaches the server that runs its Node, going by the machine ID and system UUID the Node reports. It then records the cluster and its nodes in one step, or none of it, keeping the SSH host key each node presented. The cluster is set up already, so Velrod changes nothing on its nodes and starts no checks: it checks and sets up only the workers added to it later. Connecting takes a minute and a half at most.
  * @summary Connect a cluster Velrod didn't create
  */
-export const useConnectCluster = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse | NotConnectedResponse>,
+export const useConnectCluster = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | NotConnectedResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof connectCluster>>, TError,ConnectClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof connectCluster>>,
@@ -1907,6 +1940,11 @@ export type createNodeResponse401 = {
   status: 401
 }
 
+export type createNodeResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type createNodeResponse409 = {
   data: ConflictResponse
   status: 409
@@ -1915,7 +1953,7 @@ export type createNodeResponse409 = {
 export type createNodeResponseSuccess = (createNodeResponse201) & {
   headers: Headers;
 };
-export type createNodeResponseError = (createNodeResponse400 | createNodeResponse401 | createNodeResponse409) & {
+export type createNodeResponseError = (createNodeResponse400 | createNodeResponse401 | createNodeResponse403 | createNodeResponse409) & {
   headers: Headers;
 };
 
@@ -1950,7 +1988,7 @@ export const createNode = async (newNode: NewNode, options?: Parameters<typeof a
 
 export const getCreateNodeMutationKey = () => ['createNode'] as const;
 
-export const getCreateNodeMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse>,
+export const getCreateNodeMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createNode>>, TError,CreateNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof createNode>>, TError,CreateNodeMutationVariables, TContext> => {
 
@@ -1979,14 +2017,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type CreateNodeMutationResult = NonNullable<Awaited<ReturnType<typeof createNode>>>
     export type CreateNodeMutationBody = NewNode
-    export type CreateNodeMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse>
+    export type CreateNodeMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse>
     export type CreateNodeMutationVariables = {data: NewNode}
 
     /**
  * Records a worker node in an existing cluster. Host names are stored in lowercase and IP addresses in their standard form, so the same node can't be added twice under different spellings. A worker added before the cluster is set up is checked and set up with the rest of the cluster. One added to a cluster that's set up joins it on its own: Velrod starts checking it right away, as startNodePrecheck does. A cluster whose setup is under way, failed or was rolled back part way refuses workers, as does one being rolled back.
  * @summary Add a worker to a cluster
  */
-export const useCreateNode = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ConflictResponse>,
+export const useCreateNode = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createNode>>, TError,CreateNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof createNode>>,
@@ -2217,6 +2255,11 @@ export type deleteNodeResponse401 = {
   status: 401
 }
 
+export type deleteNodeResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type deleteNodeResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -2230,7 +2273,7 @@ export type deleteNodeResponse409 = {
 export type deleteNodeResponseSuccess = (deleteNodeResponse202 | deleteNodeResponse204) & {
   headers: Headers;
 };
-export type deleteNodeResponseError = (deleteNodeResponse401 | deleteNodeResponse404 | deleteNodeResponse409) & {
+export type deleteNodeResponseError = (deleteNodeResponse401 | deleteNodeResponse403 | deleteNodeResponse404 | deleteNodeResponse409) & {
   headers: Headers;
 };
 
@@ -2274,7 +2317,7 @@ export const deleteNode = async (nodeId: string,
 
 export const getDeleteNodeMutationKey = () => ['deleteNode'] as const;
 
-export const getDeleteNodeMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getDeleteNodeMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteNode>>, TError,DeleteNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof deleteNode>>, TError,DeleteNodeMutationVariables, TContext> => {
 
@@ -2303,14 +2346,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DeleteNodeMutationResult = NonNullable<Awaited<ReturnType<typeof deleteNode>>>
 
-    export type DeleteNodeMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type DeleteNodeMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type DeleteNodeMutationVariables = {nodeId: string;params?: DeleteNodeParams}
 
     /**
  * Removes a worker from its cluster in Velrod, with its checks and setups, and changes nothing on the server. With rollBack, it first takes the node out of the cluster and undoes what Velrod changed on it: it queues a rollback of the node's setup, its own or its share of the cluster's, which drains it from the control plane, undoes every change setup made on it and deletes its Node, then queues one of its checks, undoing the fixes they ran on it, and that one removes the node as it finishes. A worker that came with a cluster Velrod connected leaves it as kubeadm removes a node: drained, reset with kubeadm reset, and its Node deleted, keeping the packages, runtime and settings it came with. Follow them with getLatestNodeRollback; the node shows as rolling back meanwhile. If a rollback fails, the node stays, and removing it again carries on from where it stopped. The control plane goes only with its cluster. Other nodes go on beside it; it needs nothing waiting or running on the node or its whole cluster.
  * @summary Remove a worker from its cluster
  */
-export const useDeleteNode = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useDeleteNode = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteNode>>, TError,DeleteNodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof deleteNode>>,
@@ -2331,6 +2374,11 @@ export type startNodePrecheckResponse401 = {
   status: 401
 }
 
+export type startNodePrecheckResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type startNodePrecheckResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -2344,7 +2392,7 @@ export type startNodePrecheckResponse409 = {
 export type startNodePrecheckResponseSuccess = (startNodePrecheckResponse202) & {
   headers: Headers;
 };
-export type startNodePrecheckResponseError = (startNodePrecheckResponse401 | startNodePrecheckResponse404 | startNodePrecheckResponse409) & {
+export type startNodePrecheckResponseError = (startNodePrecheckResponse401 | startNodePrecheckResponse403 | startNodePrecheckResponse404 | startNodePrecheckResponse409) & {
   headers: Headers;
 };
 
@@ -2379,7 +2427,7 @@ export const startNodePrecheck = async (nodeId: string, options?: Parameters<typ
 
 export const getStartNodePrecheckMutationKey = () => ['startNodePrecheck'] as const;
 
-export const getStartNodePrecheckMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getStartNodePrecheckMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodePrecheck>>, TError,StartNodePrecheckMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startNodePrecheck>>, TError,StartNodePrecheckMutationVariables, TContext> => {
 
@@ -2408,14 +2456,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartNodePrecheckMutationResult = NonNullable<Awaited<ReturnType<typeof startNodePrecheck>>>
 
-    export type StartNodePrecheckMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type StartNodePrecheckMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type StartNodePrecheckMutationVariables = {nodeId: string}
 
     /**
  * Queues a run of the checks on one worker added to a cluster that's set up already, which joins it on its own. The worker logs in to the node over SSH and checks it as it would before a cluster's setup; it also reads the cluster's other nodes, without changing anything, to tell whether the new one is a clone of any of them, and checks that the node reaches the API server and that no node in the cluster has its name already, as the control plane reports them. Follow the run's log with streamPrecheckLogs. Nodes of the same cluster are checked side by side. It needs the cluster to be set up, the node to have no setup of its own yet, nothing running on the whole cluster, and the node not being set up or rolled back.
  * @summary Check a node joining a cluster that's set up
  */
-export const useStartNodePrecheck = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useStartNodePrecheck = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodePrecheck>>, TError,StartNodePrecheckMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startNodePrecheck>>,
@@ -2641,6 +2689,11 @@ export type startNodeSetupResponse401 = {
   status: 401
 }
 
+export type startNodeSetupResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type startNodeSetupResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -2654,7 +2707,7 @@ export type startNodeSetupResponse409 = {
 export type startNodeSetupResponseSuccess = (startNodeSetupResponse202) & {
   headers: Headers;
 };
-export type startNodeSetupResponseError = (startNodeSetupResponse401 | startNodeSetupResponse404 | startNodeSetupResponse409) & {
+export type startNodeSetupResponseError = (startNodeSetupResponse401 | startNodeSetupResponse403 | startNodeSetupResponse404 | startNodeSetupResponse409) & {
   headers: Headers;
 };
 
@@ -2689,7 +2742,7 @@ export const startNodeSetup = async (nodeId: string, options?: Parameters<typeof
 
 export const getStartNodeSetupMutationKey = () => ['startNodeSetup'] as const;
 
-export const getStartNodeSetupMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getStartNodeSetupMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeSetup>>, TError,StartNodeSetupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startNodeSetup>>, TError,StartNodeSetupMutationVariables, TContext> => {
 
@@ -2718,14 +2771,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartNodeSetupMutationResult = NonNullable<Awaited<ReturnType<typeof startNodeSetup>>>
 
-    export type StartNodeSetupMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type StartNodeSetupMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type StartNodeSetupMutationVariables = {nodeId: string}
 
     /**
  * Queues a setup of one worker added to a cluster that's set up already: its container runtime and its Kubernetes packages, at exactly the release the API server runs, since the kubelet must not be newer than it, then kubeadm join through the control plane. It needs a clean check of the node's own first: the latest must be finished, cover the node, have found no failures, and not have been rolled back since. After a setup of the node that failed, the new one carries on from where it stopped. Workers of the same cluster are set up side by side; nothing of the whole cluster's, or of the node's, may wait or run. Follow the log with streamSetupLogs.
  * @summary Set up a node joining a cluster that's set up
  */
-export const useStartNodeSetup = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useStartNodeSetup = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeSetup>>, TError,StartNodeSetupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startNodeSetup>>,
@@ -2951,6 +3004,11 @@ export type startNodeSetupRollbackResponse401 = {
   status: 401
 }
 
+export type startNodeSetupRollbackResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type startNodeSetupRollbackResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -2964,7 +3022,7 @@ export type startNodeSetupRollbackResponse409 = {
 export type startNodeSetupRollbackResponseSuccess = (startNodeSetupRollbackResponse202) & {
   headers: Headers;
 };
-export type startNodeSetupRollbackResponseError = (startNodeSetupRollbackResponse401 | startNodeSetupRollbackResponse404 | startNodeSetupRollbackResponse409) & {
+export type startNodeSetupRollbackResponseError = (startNodeSetupRollbackResponse401 | startNodeSetupRollbackResponse403 | startNodeSetupRollbackResponse404 | startNodeSetupRollbackResponse409) & {
   headers: Headers;
 };
 
@@ -2999,7 +3057,7 @@ export const startNodeSetupRollback = async (nodeId: string, options?: Parameter
 
 export const getStartNodeSetupRollbackMutationKey = () => ['startNodeSetupRollback'] as const;
 
-export const getStartNodeSetupRollbackMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getStartNodeSetupRollbackMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeSetupRollback>>, TError,StartNodeSetupRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startNodeSetupRollback>>, TError,StartNodeSetupRollbackMutationVariables, TContext> => {
 
@@ -3028,14 +3086,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartNodeSetupRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startNodeSetupRollback>>>
 
-    export type StartNodeSetupRollbackMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type StartNodeSetupRollbackMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type StartNodeSetupRollbackMutationVariables = {nodeId: string}
 
     /**
  * Queues a rollback of the node's own setup, as it joined a cluster that's set up, the way kubeadm's docs remove a node: the worker drains it from the control plane, logs in to it over SSH and undoes every change its setup made, kubeadm join first, newest first, then deletes its Node from the cluster. Once it's done, the node's setups are removed, as if they never ran, and its checks stand, so it can be set up again. Follow the log with streamRollbackLogs. Other nodes' rollbacks go side by side. It needs a setup of the node's own, and nothing waiting or running on the node or its whole cluster.
  * @summary Roll a joining node's setup back
  */
-export const useStartNodeSetupRollback = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useStartNodeSetupRollback = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeSetupRollback>>, TError,StartNodeSetupRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startNodeSetupRollback>>,
@@ -3061,6 +3119,11 @@ export type startNodeChecksRollbackResponse401 = {
   status: 401
 }
 
+export type startNodeChecksRollbackResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type startNodeChecksRollbackResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -3074,7 +3137,7 @@ export type startNodeChecksRollbackResponse409 = {
 export type startNodeChecksRollbackResponseSuccess = (startNodeChecksRollbackResponse202) & {
   headers: Headers;
 };
-export type startNodeChecksRollbackResponseError = (startNodeChecksRollbackResponse400 | startNodeChecksRollbackResponse401 | startNodeChecksRollbackResponse404 | startNodeChecksRollbackResponse409) & {
+export type startNodeChecksRollbackResponseError = (startNodeChecksRollbackResponse400 | startNodeChecksRollbackResponse401 | startNodeChecksRollbackResponse403 | startNodeChecksRollbackResponse404 | startNodeChecksRollbackResponse409) & {
   headers: Headers;
 };
 
@@ -3110,7 +3173,7 @@ export const startNodeChecksRollback = async (nodeId: string,
 
 export const getStartNodeChecksRollbackMutationKey = () => ['startNodeChecksRollback'] as const;
 
-export const getStartNodeChecksRollbackMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getStartNodeChecksRollbackMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeChecksRollback>>, TError,StartNodeChecksRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startNodeChecksRollback>>, TError,StartNodeChecksRollbackMutationVariables, TContext> => {
 
@@ -3139,14 +3202,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartNodeChecksRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startNodeChecksRollback>>>
     export type StartNodeChecksRollbackMutationBody = ChecksRollbackRequest
-    export type StartNodeChecksRollbackMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type StartNodeChecksRollbackMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type StartNodeChecksRollbackMutationVariables = {nodeId: string;data: ChecksRollbackRequest}
 
     /**
  * Queues a rollback of the node's own checks, those of a worker joining a cluster that's set up, which removes them, as if none ran, so the node shows as not checked. With undoFixes, the worker first logs in to the node over SSH and undoes the fixes its checks ran, newest first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. Other nodes' rollbacks go side by side. It needs a check of the node's own to roll back, no setup of its own, which rests on it, and nothing waiting or running on the node or its whole cluster.
  * @summary Roll a joining node's checks back
  */
-export const useStartNodeChecksRollback = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useStartNodeChecksRollback = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startNodeChecksRollback>>, TError,StartNodeChecksRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startNodeChecksRollback>>,
@@ -3787,6 +3850,11 @@ export type deleteClusterResponse401 = {
   status: 401
 }
 
+export type deleteClusterResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type deleteClusterResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -3800,7 +3868,7 @@ export type deleteClusterResponse409 = {
 export type deleteClusterResponseSuccess = (deleteClusterResponse202 | deleteClusterResponse204) & {
   headers: Headers;
 };
-export type deleteClusterResponseError = (deleteClusterResponse401 | deleteClusterResponse404 | deleteClusterResponse409) & {
+export type deleteClusterResponseError = (deleteClusterResponse401 | deleteClusterResponse403 | deleteClusterResponse404 | deleteClusterResponse409) & {
   headers: Headers;
 };
 
@@ -3844,7 +3912,7 @@ export const deleteCluster = async (clusterId: string,
 
 export const getDeleteClusterMutationKey = () => ['deleteCluster'] as const;
 
-export const getDeleteClusterMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getDeleteClusterMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteCluster>>, TError,DeleteClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof deleteCluster>>, TError,DeleteClusterMutationVariables, TContext> => {
 
@@ -3873,14 +3941,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DeleteClusterMutationResult = NonNullable<Awaited<ReturnType<typeof deleteCluster>>>
 
-    export type DeleteClusterMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type DeleteClusterMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type DeleteClusterMutationVariables = {clusterId: string;params?: DeleteClusterParams}
 
     /**
  * Deletes the cluster from Velrod, with its nodes, checks and setups, and changes nothing on the nodes. With rollBack, it first undoes what Velrod changed on them: it queues a rollback of the cluster's setup, which queues one of its checks when it's done, undoing the fixes they ran, and that one deletes the cluster as it finishes. Follow them with getLatestRollback; the cluster shows as deleting meanwhile. If a rollback fails, the cluster stays, and deleting it again carries on from where it stopped. It needs nothing waiting or running on the cluster's nodes.
  * @summary Delete a cluster
  */
-export const useDeleteCluster = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useDeleteCluster = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteCluster>>, TError,DeleteClusterMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof deleteCluster>>,
@@ -3901,6 +3969,11 @@ export type startPrecheckResponse401 = {
   status: 401
 }
 
+export type startPrecheckResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type startPrecheckResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -3914,7 +3987,7 @@ export type startPrecheckResponse409 = {
 export type startPrecheckResponseSuccess = (startPrecheckResponse202) & {
   headers: Headers;
 };
-export type startPrecheckResponseError = (startPrecheckResponse401 | startPrecheckResponse404 | startPrecheckResponse409) & {
+export type startPrecheckResponseError = (startPrecheckResponse401 | startPrecheckResponse403 | startPrecheckResponse404 | startPrecheckResponse409) & {
   headers: Headers;
 };
 
@@ -3949,7 +4022,7 @@ export const startPrecheck = async (clusterId: string, options?: Parameters<type
 
 export const getStartPrecheckMutationKey = () => ['startPrecheck'] as const;
 
-export const getStartPrecheckMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getStartPrecheckMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startPrecheck>>, TError,StartPrecheckMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startPrecheck>>, TError,StartPrecheckMutationVariables, TContext> => {
 
@@ -3978,14 +4051,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartPrecheckMutationResult = NonNullable<Awaited<ReturnType<typeof startPrecheck>>>
 
-    export type StartPrecheckMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type StartPrecheckMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type StartPrecheckMutationVariables = {clusterId: string}
 
     /**
  * Queues a run of the checks on every node of the cluster. The worker logs in to each node over SSH and checks it; follow its log with streamPrecheckLogs. The checks come before setup, so a cluster with a setup has it rolled back before its nodes are checked again.
  * @summary Check the cluster's nodes
  */
-export const useStartPrecheck = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useStartPrecheck = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startPrecheck>>, TError,StartPrecheckMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startPrecheck>>,
@@ -4216,6 +4289,11 @@ export type startChecksRollbackResponse401 = {
   status: 401
 }
 
+export type startChecksRollbackResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type startChecksRollbackResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -4229,7 +4307,7 @@ export type startChecksRollbackResponse409 = {
 export type startChecksRollbackResponseSuccess = (startChecksRollbackResponse202) & {
   headers: Headers;
 };
-export type startChecksRollbackResponseError = (startChecksRollbackResponse400 | startChecksRollbackResponse401 | startChecksRollbackResponse404 | startChecksRollbackResponse409) & {
+export type startChecksRollbackResponseError = (startChecksRollbackResponse400 | startChecksRollbackResponse401 | startChecksRollbackResponse403 | startChecksRollbackResponse404 | startChecksRollbackResponse409) & {
   headers: Headers;
 };
 
@@ -4265,7 +4343,7 @@ export const startChecksRollback = async (clusterId: string,
 
 export const getStartChecksRollbackMutationKey = () => ['startChecksRollback'] as const;
 
-export const getStartChecksRollbackMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getStartChecksRollbackMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startChecksRollback>>, TError,StartChecksRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startChecksRollback>>, TError,StartChecksRollbackMutationVariables, TContext> => {
 
@@ -4294,14 +4372,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartChecksRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startChecksRollback>>>
     export type StartChecksRollbackMutationBody = ChecksRollbackRequest
-    export type StartChecksRollbackMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type StartChecksRollbackMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type StartChecksRollbackMutationVariables = {clusterId: string;data: ChecksRollbackRequest}
 
     /**
  * Queues a rollback of the cluster's checks, which removes every check, its nodes' own included, as if none ran, so the cluster shows as never checked. With undoFixes, the worker first logs in to each node over SSH and undoes the fixes the checks ran, newest first; fixes that can't be undone stay. Follow its log with streamRollbackLogs. It needs a check to roll back, none waiting or running, and no setup, which is rolled back first.
  * @summary Roll the cluster's node checks back
  */
-export const useStartChecksRollback = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useStartChecksRollback = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startChecksRollback>>, TError,StartChecksRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startChecksRollback>>,
@@ -4532,6 +4610,11 @@ export type fixPrecheckIssuesResponse401 = {
   status: 401
 }
 
+export type fixPrecheckIssuesResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type fixPrecheckIssuesResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -4545,7 +4628,7 @@ export type fixPrecheckIssuesResponse409 = {
 export type fixPrecheckIssuesResponseSuccess = (fixPrecheckIssuesResponse202) & {
   headers: Headers;
 };
-export type fixPrecheckIssuesResponseError = (fixPrecheckIssuesResponse400 | fixPrecheckIssuesResponse401 | fixPrecheckIssuesResponse404 | fixPrecheckIssuesResponse409) & {
+export type fixPrecheckIssuesResponseError = (fixPrecheckIssuesResponse400 | fixPrecheckIssuesResponse401 | fixPrecheckIssuesResponse403 | fixPrecheckIssuesResponse404 | fixPrecheckIssuesResponse409) & {
   headers: Headers;
 };
 
@@ -4581,7 +4664,7 @@ export const fixPrecheckIssues = async (runId: string,
 
 export const getFixPrecheckIssuesMutationKey = () => ['fixPrecheckIssues'] as const;
 
-export const getFixPrecheckIssuesMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getFixPrecheckIssuesMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof fixPrecheckIssues>>, TError,FixPrecheckIssuesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof fixPrecheckIssues>>, TError,FixPrecheckIssuesMutationVariables, TContext> => {
 
@@ -4610,14 +4693,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type FixPrecheckIssuesMutationResult = NonNullable<Awaited<ReturnType<typeof fixPrecheckIssues>>>
     export type FixPrecheckIssuesMutationBody = FixPrecheckIssuesRequest
-    export type FixPrecheckIssuesMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type FixPrecheckIssuesMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type FixPrecheckIssuesMutationVariables = {runId: string;data: FixPrecheckIssuesRequest}
 
     /**
  * Queues a run that applies the picked fixes, then checks every node again. Each fix is the one stored with its result, so what runs is what was shown: its commands run as root over SSH on the result's node, and a fix that restarts its node waits for it to come back. Follow the run's log with streamPrecheckLogs. Like the checks, fixes come before setup.
  * @summary Fix what the checks found, then check again
  */
-export const useFixPrecheckIssues = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useFixPrecheckIssues = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof fixPrecheckIssues>>, TError,FixPrecheckIssuesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof fixPrecheckIssues>>,
@@ -4906,6 +4989,11 @@ export type startSetupResponse401 = {
   status: 401
 }
 
+export type startSetupResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type startSetupResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -4919,7 +5007,7 @@ export type startSetupResponse409 = {
 export type startSetupResponseSuccess = (startSetupResponse202) & {
   headers: Headers;
 };
-export type startSetupResponseError = (startSetupResponse401 | startSetupResponse404 | startSetupResponse409) & {
+export type startSetupResponseError = (startSetupResponse401 | startSetupResponse403 | startSetupResponse404 | startSetupResponse409) & {
   headers: Headers;
 };
 
@@ -4954,7 +5042,7 @@ export const startSetup = async (clusterId: string, options?: Parameters<typeof 
 
 export const getStartSetupMutationKey = () => ['startSetup'] as const;
 
-export const getStartSetupMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getStartSetupMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSetup>>, TError,StartSetupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startSetup>>, TError,StartSetupMutationVariables, TContext> => {
 
@@ -4983,14 +5071,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartSetupMutationResult = NonNullable<Awaited<ReturnType<typeof startSetup>>>
 
-    export type StartSetupMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type StartSetupMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type StartSetupMutationVariables = {clusterId: string}
 
     /**
  * Queues a setup of every node of the cluster. It needs a clean check first: the latest check must be finished, cover every node, and have found no failures; warnings are fine. A cluster whose setup is done is rolled back before it's set up again. After a setup that failed, the new one takes its place and carries on from where it stopped: the stages that are done stay done. The worker logs in to each node over SSH and takes it through each stage; follow its log with streamSetupLogs.
  * @summary Set the cluster's nodes up
  */
-export const useStartSetup = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useStartSetup = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSetup>>, TError,StartSetupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startSetup>>,
@@ -5421,6 +5509,11 @@ export type startSetupRollbackResponse401 = {
   status: 401
 }
 
+export type startSetupRollbackResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type startSetupRollbackResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -5434,7 +5527,7 @@ export type startSetupRollbackResponse409 = {
 export type startSetupRollbackResponseSuccess = (startSetupRollbackResponse202) & {
   headers: Headers;
 };
-export type startSetupRollbackResponseError = (startSetupRollbackResponse401 | startSetupRollbackResponse404 | startSetupRollbackResponse409) & {
+export type startSetupRollbackResponseError = (startSetupRollbackResponse401 | startSetupRollbackResponse403 | startSetupRollbackResponse404 | startSetupRollbackResponse409) & {
   headers: Headers;
 };
 
@@ -5469,7 +5562,7 @@ export const startSetupRollback = async (clusterId: string, options?: Parameters
 
 export const getStartSetupRollbackMutationKey = () => ['startSetupRollback'] as const;
 
-export const getStartSetupRollbackMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getStartSetupRollbackMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSetupRollback>>, TError,StartSetupRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startSetupRollback>>, TError,StartSetupRollbackMutationVariables, TContext> => {
 
@@ -5498,14 +5591,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartSetupRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startSetupRollback>>>
 
-    export type StartSetupRollbackMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type StartSetupRollbackMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type StartSetupRollbackMutationVariables = {clusterId: string}
 
     /**
  * Queues a rollback of the cluster's setup. The worker logs in to each node over SSH and undoes every change any setup made there, newest first. Once every node is back as it was, the setups are removed, as if they never ran; follow its log with streamRollbackLogs. It needs a setup to roll back, and none waiting or running, nor a check.
  * @summary Roll the cluster's setup back
  */
-export const useStartSetupRollback = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useStartSetupRollback = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSetupRollback>>, TError,StartSetupRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startSetupRollback>>,
@@ -6146,6 +6239,11 @@ export type startUpgradeResponse401 = {
   status: 401
 }
 
+export type startUpgradeResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type startUpgradeResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -6159,7 +6257,7 @@ export type startUpgradeResponse409 = {
 export type startUpgradeResponseSuccess = (startUpgradeResponse202) & {
   headers: Headers;
 };
-export type startUpgradeResponseError = (startUpgradeResponse400 | startUpgradeResponse401 | startUpgradeResponse404 | startUpgradeResponse409) & {
+export type startUpgradeResponseError = (startUpgradeResponse400 | startUpgradeResponse401 | startUpgradeResponse403 | startUpgradeResponse404 | startUpgradeResponse409) & {
   headers: Headers;
 };
 
@@ -6195,7 +6293,7 @@ export const startUpgrade = async (clusterId: string,
 
 export const getStartUpgradeMutationKey = () => ['startUpgrade'] as const;
 
-export const getStartUpgradeMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getStartUpgradeMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startUpgrade>>, TError,StartUpgradeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startUpgrade>>, TError,StartUpgradeMutationVariables, TContext> => {
 
@@ -6224,14 +6322,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartUpgradeMutationResult = NonNullable<Awaited<ReturnType<typeof startUpgrade>>>
     export type StartUpgradeMutationBody = StartUpgradeRequest
-    export type StartUpgradeMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type StartUpgradeMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type StartUpgradeMutationVariables = {clusterId: string;data: StartUpgradeRequest}
 
     /**
  * Queues an upgrade to the plan's target, as getUpgradePlan reads it again: every node is backed up first, with a snapshot of etcd on the control plane that rolling the upgrade back restores, then the control plane is upgraded with kubeadm upgrade apply, then the workers with kubeadm upgrade node, in the mode given, each drained while its kubelet is upgraded. After an upgrade that failed, it carries on from where that stopped, to the same release. Follow it with streamSetupLogs.
  * @summary Upgrade the cluster's Kubernetes
  */
-export const useStartUpgrade = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useStartUpgrade = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startUpgrade>>, TError,StartUpgradeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startUpgrade>>,
@@ -6252,6 +6350,11 @@ export type startUpgradeRollbackResponse401 = {
   status: 401
 }
 
+export type startUpgradeRollbackResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
 export type startUpgradeRollbackResponse404 = {
   data: NotFoundResponse
   status: 404
@@ -6265,7 +6368,7 @@ export type startUpgradeRollbackResponse409 = {
 export type startUpgradeRollbackResponseSuccess = (startUpgradeRollbackResponse202) & {
   headers: Headers;
 };
-export type startUpgradeRollbackResponseError = (startUpgradeRollbackResponse401 | startUpgradeRollbackResponse404 | startUpgradeRollbackResponse409) & {
+export type startUpgradeRollbackResponseError = (startUpgradeRollbackResponse401 | startUpgradeRollbackResponse403 | startUpgradeRollbackResponse404 | startUpgradeRollbackResponse409) & {
   headers: Headers;
 };
 
@@ -6300,7 +6403,7 @@ export const startUpgradeRollback = async (clusterId: string, options?: Paramete
 
 export const getStartUpgradeRollbackMutationKey = () => ['startUpgradeRollback'] as const;
 
-export const getStartUpgradeRollbackMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const getStartUpgradeRollbackMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startUpgradeRollback>>, TError,StartUpgradeRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startUpgradeRollback>>, TError,StartUpgradeRollbackMutationVariables, TContext> => {
 
@@ -6329,14 +6432,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartUpgradeRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startUpgradeRollback>>>
 
-    export type StartUpgradeRollbackMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>
+    export type StartUpgradeRollbackMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
     export type StartUpgradeRollbackMutationVariables = {clusterId: string}
 
     /**
  * Queues a rollback of the cluster's latest upgrade, done or failed, which restores every node from the backup taken right before it: with the API server stopped, etcd from its snapshot, then each node's /etc/kubernetes, kubelet config, apt sources and packages, and every kubelet restarted. Whatever changed in the cluster after the backup is lost. Once every node is Ready at the release from before, the upgrade is removed, as if it never ran; follow it with streamRollbackLogs. Only the latest upgrade can be rolled back, and not once a node has joined since.
  * @summary Roll the cluster's latest upgrade back
  */
-export const useStartUpgradeRollback = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse | ConflictResponse>,
+export const useStartUpgradeRollback = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startUpgradeRollback>>, TError,StartUpgradeRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startUpgradeRollback>>,

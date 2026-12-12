@@ -8,7 +8,7 @@
 
 </div>
 
-**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, and rolls any of it back.
+**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, upgrades them, and rolls any of it back.
 
 ## Features
 
@@ -17,7 +17,8 @@
 - **Node checks over SSH**: Read-only checks for everything that would make kubeadm fail, in a live log.
 - **Fixes you approve**: Velrod shows the exact commands for what it can fix, and runs only the ones you pick.
 - **Setup in recorded stages**: Runtime and Kubernetes packages, kubeadm init, the Pod network and kubeadm join, with every change recorded.
-- **Full rollback**: Undo setup, or the checks and their fixes, until every node is as it was.
+- **Upgrades**: To the next release the version skew policy allows, one node at a time with drains or every worker at once, after a backup that rolls the whole upgrade back.
+- **Full rollback**: Undo setup and any upgrades since, or the checks and their fixes, until every node is as it was.
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
 - **Nodes by cluster**: Every node under its cluster with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release; any worker can be removed, rolled back first or left as it is.
 - **Its own SSH key**: An Ed25519 key, stored encrypted and authorized on a server with one command.
@@ -77,8 +78,8 @@ To build the image yourself, run `docker buildx build -t velrod .` in this repos
 </div>
 
 <div align="center">
-  <h3> Joining a Node </h3>
-  <img src="./.github/images/join-node.png" alt="A worker joining a cluster that's set up, on its own: its checks passed, its setup running stage by stage, above the setup log" width="100%"/>
+  <h3> Upgrade </h3>
+  <img src="./.github/images/upgrade.png" alt="Upgrading a cluster from Kubernetes 1.36.8 to 1.37.4: one node at a time or every worker at once, each with its warnings, above what the upgrade does" width="100%"/>
 </div>
 
 ## License

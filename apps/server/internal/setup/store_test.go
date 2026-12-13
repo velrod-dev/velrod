@@ -17,6 +17,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
@@ -679,5 +680,29 @@ func TestWorkersWaitForTheControlPlane(t *testing.T) {
 	}
 	if machines[w1.Address].joinConfig != "" || len(machines[cp.Address].tokens) != 0 {
 		t.Errorf("worker joined with %q; tokens %q", machines[w1.Address].joinConfig, machines[cp.Address].tokens)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestSetupsRecordWhoAskedForThem(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	ada := databasetest.Requester(t, pool, "Ada Lovelace")
+	c := createCluster(t, pool, "prod", 1)
+	checked(t, pool, c, "done", "passed", c.Nodes[0].ID, c.Nodes[1].ID)
+
+	run, err := store.Start(actor.With(t.Context(), ada), c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.RequestedBy != ada {
+		t.Fatalf("Start recorded %+v, want Ada", run.RequestedBy)
+	}
+	if latest, err := store.Latest(t.Context(), c.ID); err != nil || latest.RequestedBy.Name != "Ada Lovelace" {
+		t.Fatalf("Latest = %+v, %v", latest.RequestedBy, err)
 	}
 }

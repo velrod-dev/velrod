@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
@@ -55,6 +56,9 @@ type Rollback struct {
 	Error string
 	// StartedAt and FinishedAt are zero until the rollback gets that far
 	CreatedAt, StartedAt, FinishedAt time.Time
+	// RequestedBy is who asked for it, or for the rollback it goes on from, or no one for one from before Velrod
+	// recorded it
+	RequestedBy actor.Actor
 }
 
 var (
@@ -71,12 +75,14 @@ var (
 // LogTable holds rollbacks' logs.
 const LogTable runlog.Table = "rollback_logs"
 
-const columns = `id, cluster_id, node_id, step, undo_fixes, then_delete, status, coalesce(error, ''), created_at, started_at, finished_at`
+const columns = `id, cluster_id, node_id, step, undo_fixes, then_delete, status, coalesce(error, ''), created_at, started_at, finished_at,
+	requested_by, coalesce(requested_by_name, '')`
 
 func scan(row pgx.CollectableRow) (Rollback, error) {
 	var r Rollback
 	var started, finished *time.Time
-	err := row.Scan(&r.ID, &r.ClusterID, &r.NodeID, &r.Step, &r.UndoFixes, &r.ThenDelete, &r.Status, &r.Error, &r.CreatedAt, &started, &finished)
+	err := row.Scan(&r.ID, &r.ClusterID, &r.NodeID, &r.Step, &r.UndoFixes, &r.ThenDelete, &r.Status, &r.Error, &r.CreatedAt, &started, &finished,
+		&r.RequestedBy.ID, &r.RequestedBy.Name)
 	if started != nil {
 		r.StartedAt = *started
 	}
@@ -89,8 +95,9 @@ func scan(row pgx.CollectableRow) (Rollback, error) {
 // Scope is what the rollback covers: its cluster, or one node of it.
 func (r Rollback) Scope() scope.Scope { return scope.Scope{Cluster: r.ClusterID, Node: r.NodeID} }
 
-// Insert queues a rollback of the step of what s covers, in tx, which the caller has locked the cluster in. It returns
-// scope.ErrRollingBack while a rollback s sees waits or runs, which the indexes alone don't catch across scopes.
+// Insert queues a rollback of the step of what s covers, in tx, which the caller has locked the cluster in, for whoever
+// ctx acts for. It returns scope.ErrRollingBack while a rollback s sees waits or runs, which the indexes alone don't
+// catch across scopes.
 func Insert(ctx context.Context, tx pgx.Tx, s scope.Scope, step Step, undoFixes, thenDelete bool) (Rollback, error) {
 	var active bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM rollbacks WHERE `+scope.Sees+` AND status IN ('queued', 'running'))`, s.Args()...).
@@ -100,8 +107,9 @@ func Insert(ctx context.Context, tx pgx.Tx, s scope.Scope, step Step, undoFixes,
 	if active {
 		return Rollback{}, scope.ErrRollingBack
 	}
-	rows, _ := tx.Query(ctx, `INSERT INTO rollbacks (cluster_id, node_id, step, undo_fixes, then_delete) VALUES ($1, $2, $3, $4, $5) RETURNING `+columns,
-		s.Cluster, s.Node, step, undoFixes, thenDelete)
+	by := actor.From(ctx)
+	rows, _ := tx.Query(ctx, `INSERT INTO rollbacks (cluster_id, node_id, step, undo_fixes, then_delete, requested_by, requested_by_name)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, '')) RETURNING `+columns, s.Cluster, s.Node, step, undoFixes, thenDelete, by.ID, by.Name)
 	r, err := pgx.CollectExactlyOneRow(rows, scan)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && (pgErr.ConstraintName == "rollbacks_one_active" || pgErr.ConstraintName == "rollbacks_one_active_per_node") {
 		return Rollback{}, scope.ErrRollingBack

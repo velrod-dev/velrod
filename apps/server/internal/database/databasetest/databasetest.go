@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/database"
 )
 
@@ -71,4 +73,16 @@ func NewMigrated(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("migrate up: %v", err)
 	}
 	return pool
+}
+
+// Requester adds an account named name, with a placeholder hash no password matches, and returns who a request made
+// as it acts for, for the runs it starts to record.
+func Requester(t *testing.T, pool *pgxpool.Pool, name string) actor.Actor {
+	t.Helper()
+	var id uuid.UUID
+	if err := pool.QueryRow(t.Context(), `INSERT INTO users (email, name, password_hash, role)
+		VALUES ($1, $2, '$argon2id$placeholder', 'operator') RETURNING id`, uuid.NewString()+"@example.com", name).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return actor.Actor{ID: uuid.NullUUID{UUID: id, Valid: true}, Name: name}
 }

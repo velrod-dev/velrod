@@ -5,6 +5,7 @@ import { useFixPrecheckIssues, type PrecheckFix, type PrecheckResult, type Prech
 import { ApiError, successData } from '@/api/fetch'
 import { CommandBlock } from '@/components/command-block'
 import { FormErrors } from '@/components/form-field'
+import { Operate } from '@/components/operate'
 import { Button } from '@/components/ui/button'
 import { plural } from '@/lib/clusters'
 import type { NodeIssues } from '@/lib/prechecks'
@@ -107,93 +108,95 @@ export function ResolveIssues({
     intro += ` Velrod can fix ${fixable.length} of them: pick the fixes to run, and it runs them as root on ${own ?? 'their nodes'}, then checks again. For the rest, each says what to do.`
 
   return (
-    <>
-      <Button type="button" size="sm" onClick={open}>
-        Resolve issues
-      </Button>
-      <dialog
-        ref={dialogRef}
-        aria-labelledby={titleId}
-        // Clicking outside closes it too, where browsers support closedby; Esc does everywhere
-        {...({ closedby: 'any' } as object)}
-        className="m-auto max-h-[min(48rem,calc(100dvh-2rem))] w-[min(44rem,calc(100%-2rem))] flex-col rounded-xl bg-popover text-sm text-popover-foreground ring-1 ring-foreground/10 backdrop:bg-black/50 open:flex"
-      >
-        <header className="flex shrink-0 flex-col gap-1 border-b px-5 py-4">
-          <h1 id={titleId} className="text-base font-medium">
-            {step === 'pick' ? 'Resolve issues' : `Run ${plural(count, 'fix', 'fixes')} as root?`}
-          </h1>
-          <p className="text-muted-foreground">
+    <Operate>
+      <>
+        <Button type="button" size="sm" onClick={open}>
+          Resolve issues
+        </Button>
+        <dialog
+          ref={dialogRef}
+          aria-labelledby={titleId}
+          // Clicking outside closes it too, where browsers support closedby; Esc does everywhere
+          {...({ closedby: 'any' } as object)}
+          className="m-auto max-h-[min(48rem,calc(100dvh-2rem))] w-[min(44rem,calc(100%-2rem))] flex-col rounded-xl bg-popover text-sm text-popover-foreground ring-1 ring-foreground/10 backdrop:bg-black/50 open:flex"
+        >
+          <header className="flex shrink-0 flex-col gap-1 border-b px-5 py-4">
+            <h1 id={titleId} className="text-base font-medium">
+              {step === 'pick' ? 'Resolve issues' : `Run ${plural(count, 'fix', 'fixes')} as root?`}
+            </h1>
+            <p className="text-muted-foreground">
+              {step === 'pick'
+                ? intro
+                : own
+                  ? `Velrod logs in to ${own} over SSH and runs these commands as root, in this order. Then it checks ${own} again, and the log shows each command and what it printed.`
+                  : 'Velrod logs in to each node over SSH and runs these commands as root, in this order. Then it checks every node again, and the log shows each command and what it printed.'}
+            </p>
+          </header>
+          {/* Positioned, so the screen reader text in it is placed in it, rather than stretching the dialog */}
+          <div ref={bodyRef} className="relative flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
             {step === 'pick'
-              ? intro
-              : own
-                ? `Velrod logs in to ${own} over SSH and runs these commands as root, in this order. Then it checks ${own} again, and the log shows each command and what it printed.`
-                : 'Velrod logs in to each node over SSH and runs these commands as root, in this order. Then it checks every node again, and the log shows each command and what it printed.'}
-          </p>
-        </header>
-        {/* Positioned, so the screen reader text in it is placed in it, rather than stretching the dialog */}
-        <div ref={bodyRef} className="relative flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
-          {step === 'pick'
-            ? nodes.map((node) => (
-                <section key={node.nodeId} aria-labelledby={`${titleId}-${node.nodeId}`} className="flex flex-col gap-1">
-                  <h2 id={`${titleId}-${node.nodeId}`} className="font-medium">
-                    {node.name}
-                  </h2>
-                  <ul className="flex flex-col divide-y">
-                    {node.issues.map((result) => {
-                      const key = fixKey(node.nodeId, result.check)
-                      return (
-                        <Issue
-                          key={result.check}
-                          result={result}
-                          node={node.name}
-                          picked={picked.has(key)}
-                          onPick={(on) => toggle(key, on)}
-                        />
-                      )
-                    })}
-                  </ul>
-                </section>
-              ))
-            : chosen.map((node) => (
-                <ConfirmNode key={node.nodeId} id={`${titleId}-confirm-${node.nodeId}`} name={node.name} fixes={node.issues} />
-              ))}
-        </div>
-        <footer className="flex shrink-0 flex-col gap-3 border-t px-5 py-3">
-          <FormErrors title="The fixes didn't start." errors={error ? [error] : []} />
-          {step === 'pick' ? (
-            <form method="dialog" className="flex flex-wrap justify-end gap-2">
-              {/* Nothing in this step changes a server, so focus starts on the way out */}
-              <Button ref={closeRef} type="submit" variant="outline">
-                Close
-              </Button>
-              {fixable.length > 0 ? (
-                <Button ref={reviewRef} type="button" disabled={count === 0} onClick={() => setStep('confirm')}>
-                  Run {plural(count, 'fix', 'fixes')}…
+              ? nodes.map((node) => (
+                  <section key={node.nodeId} aria-labelledby={`${titleId}-${node.nodeId}`} className="flex flex-col gap-1">
+                    <h2 id={`${titleId}-${node.nodeId}`} className="font-medium">
+                      {node.name}
+                    </h2>
+                    <ul className="flex flex-col divide-y">
+                      {node.issues.map((result) => {
+                        const key = fixKey(node.nodeId, result.check)
+                        return (
+                          <Issue
+                            key={result.check}
+                            result={result}
+                            node={node.name}
+                            picked={picked.has(key)}
+                            onPick={(on) => toggle(key, on)}
+                          />
+                        )
+                      })}
+                    </ul>
+                  </section>
+                ))
+              : chosen.map((node) => (
+                  <ConfirmNode key={node.nodeId} id={`${titleId}-confirm-${node.nodeId}`} name={node.name} fixes={node.issues} />
+                ))}
+          </div>
+          <footer className="flex shrink-0 flex-col gap-3 border-t px-5 py-3">
+            <FormErrors title="The fixes didn't start." errors={error ? [error] : []} />
+            {step === 'pick' ? (
+              <form method="dialog" className="flex flex-wrap justify-end gap-2">
+                {/* Nothing in this step changes a server, so focus starts on the way out */}
+                <Button ref={closeRef} type="submit" variant="outline">
+                  Close
                 </Button>
-              ) : null}
-            </form>
-          ) : (
-            <div className="flex flex-wrap justify-end gap-2">
-              <Button
-                ref={backRef}
-                type="button"
-                variant="outline"
-                disabled={fix.isPending}
-                onClick={() => {
-                  setStep('pick')
-                  setError(undefined)
-                }}
-              >
-                Back
-              </Button>
-              <Button type="button" onClick={runFixes} disabled={fix.isPending}>
-                {fix.isPending ? 'Starting…' : 'Run as root'}
-              </Button>
-            </div>
-          )}
-        </footer>
-      </dialog>
-    </>
+                {fixable.length > 0 ? (
+                  <Button ref={reviewRef} type="button" disabled={count === 0} onClick={() => setStep('confirm')}>
+                    Run {plural(count, 'fix', 'fixes')}…
+                  </Button>
+                ) : null}
+              </form>
+            ) : (
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  ref={backRef}
+                  type="button"
+                  variant="outline"
+                  disabled={fix.isPending}
+                  onClick={() => {
+                    setStep('pick')
+                    setError(undefined)
+                  }}
+                >
+                  Back
+                </Button>
+                <Button type="button" onClick={runFixes} disabled={fix.isPending}>
+                  {fix.isPending ? 'Starting…' : 'Run as root'}
+                </Button>
+              </div>
+            )}
+          </footer>
+        </dialog>
+      </>
+    </Operate>
   )
 }
 

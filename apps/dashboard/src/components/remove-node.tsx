@@ -1,11 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Trash2Icon } from 'lucide-react'
-import { useId, useRef, useState, type Ref } from 'react'
+import { useId, useRef, type Ref } from 'react'
 import { getListClustersQueryKey, useDeleteNode, type Node, type Rollback } from '@/api/api.gen'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
+import { Operate } from '@/components/operate'
 import { RowMenu } from '@/components/row-menu'
 import { useFieldValidity } from '@/hooks/use-field-validity'
+import { validForm } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 import { checkedOnly } from '@/lib/nodes'
 
@@ -69,80 +71,62 @@ export function RemoveNode({
 }) {
   const queryClient = useQueryClient()
   const remove = useDeleteNode()
-  const [error, setError] = useState<string>()
   const formRef = useRef<HTMLFormElement>(null)
   const announcerRef = useRef<HTMLDivElement>(null)
   // Marks the choice invalid only once the person tries to confirm without one, and clears it as they choose
   useFieldValidity(formRef, announcerRef)
-  const closeRef = useRef<() => void>(undefined)
   const id = useId()
 
-  const submit = (how: How) => {
-    setError(undefined)
-    remove.mutate(
-      { nodeId: node.id, params: { rollBack: how === 'roll-back' } },
-      {
-        onSuccess: (res) => {
-          void queryClient.invalidateQueries({ queryKey: getListClustersQueryKey() })
-          closeRef.current?.()
-          if (res.status === 204) onRemoved()
-          else if (res.status === 202) onRemoving(res.data)
-        },
-        onError: (err) => {
-          // What runs on the node may have changed since it loaded
-          void queryClient.invalidateQueries({ queryKey: getListClustersQueryKey() })
-          setError(err.problem?.detail ?? err.message)
-        },
-      },
+  const confirm = () => {
+    const values = validForm(formRef.current)
+    return (
+      values &&
+      remove.mutateAsync({ nodeId: node.id, params: { rollBack: (values.get('how') as How) === 'roll-back' } }, {
+        // What runs on the node may have changed since it loaded
+        onError: () => void queryClient.invalidateQueries({ queryKey: getListClustersQueryKey() }),
+      })
     )
   }
 
   return (
-    <ConfirmDialog
-      ref={ref}
-      label={label}
-      title={`Remove ${node.name}?`}
-      intro={
-        node.connected
-          ? `Choose whether Velrod takes ${node.name} out of ${node.clusterName} before removing it.`
-          : `Choose whether Velrod puts ${node.name} back as it was before removing it.`
-      }
-      confirm={`Remove ${node.name}`}
-      destructive
-      pending={remove.isPending}
-      error={error}
-      errorTitle={`Velrod didn't remove ${node.name}.`}
-      onOpen={() => {
-        setError(undefined)
-        formRef.current?.reset()
-      }}
-      onConfirm={(close) => {
-        closeRef.current = close
-        // Submitting checks the choice is made, marking the group and focusing it if not
-        formRef.current?.requestSubmit()
-      }}
-    >
-      <form
-        ref={formRef}
-        onSubmit={(e) => {
-          e.preventDefault()
-          submit(new FormData(e.currentTarget).get('how') as How)
+    <Operate>
+      <ConfirmDialog
+        ref={ref}
+        label={label}
+        title={`Remove ${node.name}?`}
+        intro={
+          node.connected
+            ? `Choose whether Velrod takes ${node.name} out of ${node.clusterName} before removing it.`
+            : `Choose whether Velrod puts ${node.name} back as it was before removing it.`
+        }
+        confirm={`Remove ${node.name}`}
+        destructive
+        errorTitle={`Velrod didn't remove ${node.name}.`}
+        onOpen={() => formRef.current?.reset()}
+        onConfirm={confirm}
+        onDone={(res) => {
+          void queryClient.invalidateQueries({ queryKey: getListClustersQueryKey() })
+          if (res.status === 204) onRemoved()
+          else if (res.status === 202) onRemoving(res.data)
         }}
       >
-        <ChoiceGroup
-          id={id}
-          name="how"
-          legend="How to remove it"
-          choices={choices(node)}
-          required
-          constraintMessage={
-            node.connected ? 'Choose whether to take the node out of the cluster first.' : 'Choose whether to roll the node back first.'
-          }
-        />
-        {/* Announces errors that appear when the person leaves the choice */}
-        <div ref={announcerRef} aria-live="polite" className="sr-only" />
-      </form>
-    </ConfirmDialog>
+        {/* Read when confirmed, so it never submits itself */}
+        <form ref={formRef} onSubmit={(e) => e.preventDefault()}>
+          <ChoiceGroup
+            id={id}
+            name="how"
+            legend="How to remove it"
+            choices={choices(node)}
+            required
+            constraintMessage={
+              node.connected ? 'Choose whether to take the node out of the cluster first.' : 'Choose whether to roll the node back first.'
+            }
+          />
+          {/* Announces errors that appear when the person leaves the choice */}
+          <div ref={announcerRef} aria-live="polite" className="sr-only" />
+        </form>
+      </ConfirmDialog>
+    </Operate>
   )
 }
 

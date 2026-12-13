@@ -56,12 +56,14 @@ export function StatusRow({
         open={open}
         onOpenChange={onOpenChange}
         summaryRef={summaryRef}
-        summaryClassName={actions ? 'sm:pr-[calc(var(--actions-width)+1.5rem)]' : undefined}
+        // Room beside the summary for the buttons, while there are some to show
+        summaryClassName={actionsWidth > 0 ? 'sm:pr-[calc(var(--actions-width)+1.5rem)]' : undefined}
       >
         {children}
       </Fold>
       {actions ? (
-        <div ref={measure} className="flex gap-2 px-4 pb-3 sm:absolute sm:top-1 sm:right-4 sm:p-0">
+        // Hidden when every action is one the person's role doesn't allow, which renders nothing
+        <div ref={measure} className="flex gap-2 px-4 pb-3 empty:hidden sm:absolute sm:top-1 sm:right-4 sm:p-0">
           {actions}
         </div>
       ) : null}

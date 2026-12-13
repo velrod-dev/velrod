@@ -1,16 +1,22 @@
 import type { Role } from '@/api/api.gen'
 import type { Choice } from '@/components/choice-group'
 
+// An account's role by name; a node's is lib/nodes' roleLabels
+export const accountRoleLabels: Record<Role, string> = { admin: 'Admin', operator: 'Operator', viewer: 'Viewer' }
+
+// What each role lets someone do, as choosing one says it
+const roleDescriptions: Record<Role, string> = {
+  viewer: 'Sees every cluster and node, with their logs, and changes nothing.',
+  operator: 'Also creates, connects, changes and removes clusters and nodes, and runs their checks, setups and upgrades.',
+  admin: 'Also invites people, and changes their roles.',
+}
+
 // From the least a role lets someone do to the most, each one adding to the last
-export const roleChoices: Choice<Role>[] = [
-  { value: 'viewer', label: 'Viewer', description: 'Sees every cluster and node, with their logs, and changes nothing.' },
-  {
-    value: 'operator',
-    label: 'Operator',
-    description: 'Also creates, connects, changes and removes clusters and nodes, and runs their checks, setups and upgrades.',
-  },
-  { value: 'admin', label: 'Admin', description: 'Also invites people, and changes their roles.' },
-]
+export const roleChoices: Choice<Role>[] = (['viewer', 'operator', 'admin'] as const).map((role) => ({
+  value: role,
+  label: accountRoleLabels[role],
+  description: roleDescriptions[role],
+}))
 
 // A role as it reads inside a sentence, as in "invited you as an operator"
 export const roleInSentence: Record<Role, string> = { admin: 'an admin', operator: 'an operator', viewer: 'a viewer' }

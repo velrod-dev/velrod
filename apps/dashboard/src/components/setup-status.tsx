@@ -1,13 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { CircleCheckIcon, CircleDashedIcon, CircleXIcon, ClockIcon, LoaderCircleIcon } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { useStartSetup, useStartSetupRollback, type Cluster, type Rollback, type SetupRun, type SetupStage } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { NodeLink } from '@/components/node-links'
+import { Operate } from '@/components/operate'
 import { RequestedBy } from '@/components/requested-by'
 import { StatusRow } from '@/components/status-row'
-import { useAllowed } from '@/hooks/use-allowed'
 import type { RunStatus } from '@/hooks/use-run-log'
 import { plural } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
@@ -131,7 +131,6 @@ export function SetupStatus({
   const names = new Map(cluster.nodes.map((n) => [n.id, n.name]))
   // Takes focus when a setup starts from the dialog, whose button then goes away
   const summaryRef = useRef<HTMLElement>(null)
-  const operate = useAllowed('operate')
   useEffect(() => {
     if (focus) summaryRef.current?.focus()
   }, [focus])
@@ -198,24 +197,22 @@ export function SetupStatus({
       onOpenChange={onOpenChange}
       summaryRef={summaryRef}
       actions={
-        operate && (action || rollBack) ? (
-          <>
-            {rollBack ? (
-              <RollBackSetup
-                cluster={cluster}
-                // The Upgrade row has a Roll back too, so the name says which
-                label={
-                  <>
-                    {rollBack}
-                    <span className="sr-only"> setup</span>
-                  </>
-                }
-                onStarted={onStarted}
-              />
-            ) : null}
-            {action ? <StartSetup cluster={cluster} label={action} primary={!run} onStarted={onStarted} /> : null}
-          </>
-        ) : undefined
+        <>
+          {rollBack ? (
+            <RollBackSetup
+              cluster={cluster}
+              // The Upgrade row has a Roll back too, so the name says which
+              label={
+                <>
+                  {rollBack}
+                  <span className="sr-only"> setup</span>
+                </>
+              }
+              onStarted={onStarted}
+            />
+          ) : null}
+          {action ? <StartSetup cluster={cluster} label={action} primary={!run} onStarted={onStarted} /> : null}
+        </>
       }
     >
       <div className="flex flex-col gap-3 text-sm">
@@ -376,60 +373,51 @@ function StartSetup({
 }) {
   const queryClient = useQueryClient()
   const start = useStartSetup()
-  const [error, setError] = useState<string>()
   const nodes = plural(cluster.nodes.length, 'node', 'nodes')
 
-  const confirm = (close: () => void) => {
-    setError(undefined)
-    start.mutate(
-      { clusterId: cluster.id },
-      {
-        onSuccess: (res) => {
-          onStarted()
-          queryClient.setQueryData(latestSetupQuery(cluster.id).queryKey, successData(res))
-          close()
-        },
-        onError: (err) => {
-          // The checks or a setup moved on since the page loaded: it catches up, and the dialog says why
-          if (err instanceof ApiError && err.status === 409) {
-            void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
-            void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
-            void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
-          }
-          setError(err.problem?.detail ?? err.message)
-        },
+  const confirm = () =>
+    start.mutateAsync({ clusterId: cluster.id }, {
+      onError: (err) => {
+        // The checks or a setup moved on since the page loaded: it catches up, and the dialog says why
+        if (err instanceof ApiError && err.status === 409) {
+          void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
+          void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
+          void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
+        }
       },
-    )
-  }
+    })
 
   return (
-    <ConfirmDialog
-      label={label}
-      variant={primary ? 'default' : 'outline'}
-      title={`Set up ${cluster.name}?`}
-      intro={`Velrod logs in to ${nodes} over SSH and does this, as root:`}
-      confirm={`Set up ${nodes}`}
-      pending={start.isPending}
-      error={error}
-      errorTitle="Setup didn't start."
-      onOpen={() => setError(undefined)}
-      onConfirm={confirm}
-    >
-      {setupStages(cluster).map((stage) => (
-        <section key={stage.title} className="flex flex-col gap-1">
-          <h2 className="font-medium">{stage.title}</h2>
-          <ul className="flex list-disc flex-col gap-1 pl-5">
-            {stage.steps.map((step) => (
-              <li key={step}>{step}</li>
-            ))}
-          </ul>
-        </section>
-      ))}
-      <p className="text-muted-foreground">
-        It keeps a copy of any file it changes, and records every package it installs, upgrades, removes or holds, every
-        directory it makes, and what kubeadm init, kubeadm join and the Pod network change, so setup can be undone.
-      </p>
-    </ConfirmDialog>
+    <Operate>
+      <ConfirmDialog
+        label={label}
+        variant={primary ? 'default' : 'outline'}
+        title={`Set up ${cluster.name}?`}
+        intro={`Velrod logs in to ${nodes} over SSH and does this, as root:`}
+        confirm={`Set up ${nodes}`}
+        errorTitle="Setup didn't start."
+        onConfirm={confirm}
+        onDone={(res) => {
+          onStarted()
+          queryClient.setQueryData(latestSetupQuery(cluster.id).queryKey, successData(res))
+        }}
+      >
+        {setupStages(cluster).map((stage) => (
+          <section key={stage.title} className="flex flex-col gap-1">
+            <h2 className="font-medium">{stage.title}</h2>
+            <ul className="flex list-disc flex-col gap-1 pl-5">
+              {stage.steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ul>
+          </section>
+        ))}
+        <p className="text-muted-foreground">
+          It keeps a copy of any file it changes, and records every package it installs, upgrades, removes or holds, every
+          directory it makes, and what kubeadm init, kubeadm join and the Pod network change, so setup can be undone.
+        </p>
+      </ConfirmDialog>
+    </Operate>
   )
 }
 
@@ -437,71 +425,62 @@ function StartSetup({
 function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label: ReactNode; onStarted: () => void }) {
   const queryClient = useQueryClient()
   const start = useStartSetupRollback()
-  const [error, setError] = useState<string>()
   // Workers only checked so far, which no setup reached, have nothing to undo
   const nodes = plural(cluster.nodes.filter((n) => !checkedOnly.has(n.status)).length, 'node', 'nodes')
 
-  const confirm = (close: () => void) => {
-    setError(undefined)
-    start.mutate(
-      { clusterId: cluster.id },
-      {
-        onSuccess: (res) => {
-          onStarted()
-          queryClient.setQueryData(latestRollbackQuery(cluster.id).queryKey, successData(res))
-          close()
-        },
-        onError: (err) => {
-          if (err instanceof ApiError && err.status === 409) {
-            void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
-            void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
-            void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
-          }
-          setError(err.problem?.detail ?? err.message)
-        },
+  const confirm = () =>
+    start.mutateAsync({ clusterId: cluster.id }, {
+      onError: (err) => {
+        if (err instanceof ApiError && err.status === 409) {
+          void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
+          void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
+          void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
+        }
       },
-    )
-  }
+    })
 
   return (
-    <ConfirmDialog
-      label={label}
-      title={`Roll back setup on ${cluster.name}?`}
-      intro={`Velrod logs in to ${nodes} over SSH and, as root, undoes every change setup made on each one, newest first:`}
-      confirm={`Roll back ${nodes}`}
-      destructive
-      pending={start.isPending}
-      error={error}
-      errorTitle="The rollback didn't start."
-      onOpen={() => setError(undefined)}
-      onConfirm={confirm}
-    >
-      <ul className="flex list-disc flex-col gap-1 pl-5">
-        <li>
-          Deletes the Pod network from the cluster, if setup installed one, then resets the control plane and the
-          workers with kubeadm reset, where setup created or joined them, and removes what that leaves: the iptables rules
-          of kube-proxy, the kubelet and the Pod network, its network links, routing rules, CNI files and mounts, and the
-          cluster's images and directories. It puts back the kernel settings they changed, but for any the kernel keeps
-          until the node restarts.
-        </li>
-        <li>
-          Purges the packages setup installed, once apt confirms nothing else on the node needs them, and reinstalls the
-          ones it removed, at the versions they were.
-        </li>
-        <li>Releases the holds setup placed, and turns off the services it turned on.</li>
-        <li>
-          Puts back the files setup replaced, from the copies it kept, and removes the files it created, containerd's
-          and runc's among them, then the directories it made, once they're empty again.
-        </li>
-        <li>
-          Stops {cluster.containerRuntime === 'cri-o' ? 'CRI-O' : 'containerd'} and removes the data it keeps, unless it
-          was there before setup. Directories that were there before stay, even those its packages used.
-        </li>
-      </ul>
-      <p className="text-muted-foreground">
-        Once every node is as it was, the setup is removed, as if it never ran, and the cluster is ready to set up again.
-        If a node can't be rolled back, what's left stays recorded, and rolling back again picks up from there.
-      </p>
-    </ConfirmDialog>
+    <Operate>
+      <ConfirmDialog
+        label={label}
+        title={`Roll back setup on ${cluster.name}?`}
+        intro={`Velrod logs in to ${nodes} over SSH and, as root, undoes every change setup made on each one, newest first:`}
+        confirm={`Roll back ${nodes}`}
+        destructive
+        errorTitle="The rollback didn't start."
+        onConfirm={confirm}
+        onDone={(res) => {
+          onStarted()
+          queryClient.setQueryData(latestRollbackQuery(cluster.id).queryKey, successData(res))
+        }}
+      >
+        <ul className="flex list-disc flex-col gap-1 pl-5">
+          <li>
+            Deletes the Pod network from the cluster, if setup installed one, then resets the control plane and the
+            workers with kubeadm reset, where setup created or joined them, and removes what that leaves: the iptables rules
+            of kube-proxy, the kubelet and the Pod network, its network links, routing rules, CNI files and mounts, and the
+            cluster's images and directories. It puts back the kernel settings they changed, but for any the kernel keeps
+            until the node restarts.
+          </li>
+          <li>
+            Purges the packages setup installed, once apt confirms nothing else on the node needs them, and reinstalls the
+            ones it removed, at the versions they were.
+          </li>
+          <li>Releases the holds setup placed, and turns off the services it turned on.</li>
+          <li>
+            Puts back the files setup replaced, from the copies it kept, and removes the files it created, containerd's
+            and runc's among them, then the directories it made, once they're empty again.
+          </li>
+          <li>
+            Stops {cluster.containerRuntime === 'cri-o' ? 'CRI-O' : 'containerd'} and removes the data it keeps, unless it
+            was there before setup. Directories that were there before stay, even those its packages used.
+          </li>
+        </ul>
+        <p className="text-muted-foreground">
+          Once every node is as it was, the setup is removed, as if it never ran, and the cluster is ready to set up again.
+          If a node can't be rolled back, what's left stays recorded, and rolling back again picks up from there.
+        </p>
+      </ConfirmDialog>
+    </Operate>
   )
 }

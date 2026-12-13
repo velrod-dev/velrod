@@ -1,4 +1,4 @@
-import { useId, useImperativeHandle, useRef, type ReactNode, type Ref } from 'react'
+import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
 import { FormErrors } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -13,10 +13,12 @@ export const modalClass =
 
 /**
  * A button that opens a modal asking to confirm what it starts. Cancel, the safe choice, takes focus; Esc, and clicking
- * outside where browsers support closedby, cancel too. onConfirm gets a function that closes the dialog, for once what
- * it starts has started. Without a label there's no button, and ref opens it.
+ * outside where browsers support closedby, cancel too. onConfirm starts the work and returns its promise: the dialog
+ * shows it's under way, then closes once it's done and hands onDone the result, or says why it failed and stays open.
+ * Returning nothing, as when its form isn't filled in, leaves it as it is. Without a label there's no button, and ref
+ * opens it.
  */
-export function ConfirmDialog({
+export function ConfirmDialog<T>({
   ref,
   label,
   variant = 'outline',
@@ -26,11 +28,10 @@ export function ConfirmDialog({
   confirm,
   pendingLabel = 'Starting…',
   destructive = false,
-  pending,
-  error,
   errorTitle,
   onOpen,
   onConfirm,
+  onDone,
 }: {
   ref?: Ref<ConfirmDialogHandle>
   // The button's content, which names what it starts
@@ -43,23 +44,46 @@ export function ConfirmDialog({
   // The confirm button's text while what it starts is under way
   pendingLabel?: string
   destructive?: boolean
-  pending: boolean
-  error: string | undefined
   errorTitle: string
+  // As it opens, to start its contents afresh
   onOpen?: () => void
-  onConfirm: (close: () => void) => void
+  onConfirm: () => Promise<T> | undefined
+  // Once it's closed after what it started is done, as for moving focus to what's changed
+  onDone?: (result: T) => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
   const titleId = useId()
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string>()
 
   const open = () => {
+    setError(undefined)
     onOpen?.()
     dialogRef.current?.showModal()
     // React's autoFocus doesn't write the attribute showModal() looks for; Cancel is the safe choice
     cancelRef.current?.focus()
   }
   useImperativeHandle(ref, () => ({ open }))
+
+  const start = () => {
+    const work = onConfirm()
+    if (!work) return
+    setError(undefined)
+    setPending(true)
+    work.then(
+      (result) => {
+        setPending(false)
+        dialogRef.current?.close()
+        onDone?.(result)
+      },
+      (err: unknown) => {
+        setPending(false)
+        // An API error's message is the problem's detail
+        setError(err instanceof Error ? err.message : String(err))
+      },
+    )
+  }
 
   return (
     <>
@@ -89,12 +113,7 @@ export function ConfirmDialog({
             <Button ref={cancelRef} type="submit" variant="outline" disabled={pending}>
               Cancel
             </Button>
-            <Button
-              type="button"
-              variant={destructive ? 'destructive' : 'default'}
-              onClick={() => onConfirm(() => dialogRef.current?.close())}
-              disabled={pending}
-            >
+            <Button type="button" variant={destructive ? 'destructive' : 'default'} onClick={start} disabled={pending}>
               {pending ? pendingLabel : confirm}
             </Button>
           </form>

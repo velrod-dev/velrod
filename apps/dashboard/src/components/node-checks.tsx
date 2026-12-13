@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { getGetNodeQueryKey, useStartNodePrecheck, type Cluster, type Node, type PrecheckRun, type Rollback } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { FormErrors } from '@/components/form-field'
+import { Operate } from '@/components/operate'
 import { RequestedBy } from '@/components/requested-by'
 import { ResolveIssues } from '@/components/resolve-issues'
 import { RollBackChecks } from '@/components/rollback-checks'
@@ -52,7 +53,6 @@ function useCheckNode(node: Node, onStarted: () => void) {
 
 export function NotChecked({ node, cluster, onStarted }: { node: Node; cluster: Cluster; onStarted: () => void }) {
   const { checkNode, pending, error } = useCheckNode(node, onStarted)
-  const operate = useAllowed('operate')
   return (
     <div className="flex flex-col items-start gap-3 border-b px-4 py-3">
       <h2 className="flex items-center gap-1.5 text-sm font-medium">
@@ -63,11 +63,11 @@ export function NotChecked({ node, cluster, onStarted }: { node: Node; cluster: 
         Velrod logs in to {node.name} over SSH and checks everything joining {cluster.name} needs, then compares it with{' '}
         {cluster.name}'s other nodes, so it isn't a clone of one. The checks only read: they change nothing.
       </p>
-      {operate ? (
+      <Operate>
         <Button type="button" onClick={checkNode} disabled={pending}>
           {pending ? 'Starting…' : 'Check node'}
         </Button>
-      ) : null}
+      </Operate>
       <FormErrors title="Couldn't start the checks." errors={error ? [error] : []} />
     </div>
   )
@@ -172,15 +172,17 @@ export function NodeChecksStatus({
       onOpenChange={setOpen}
       summaryRef={summaryRef}
       actions={
-        actions && operate ? (
+        actions ? (
           <>
             <RollBackChecks cluster={cluster} scope={scope} label={rollBack} onStarted={onStarted} />
             {issues.length > 0 ? (
               <ResolveIssues scope={scope} run={run} nodes={issues} onStarted={onStarted} />
             ) : null}
-            <Button type="button" size="sm" variant="outline" onClick={checkNode} disabled={pending}>
-              {pending ? 'Starting…' : 'Check again'}
-            </Button>
+            <Operate>
+              <Button type="button" size="sm" variant="outline" onClick={checkNode} disabled={pending}>
+                {pending ? 'Starting…' : 'Check again'}
+              </Button>
+            </Operate>
           </>
         ) : undefined
       }

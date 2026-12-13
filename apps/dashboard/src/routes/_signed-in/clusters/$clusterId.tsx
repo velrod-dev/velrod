@@ -18,6 +18,7 @@ import { FormErrors } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
 import { LogPanel } from '@/components/log-panel'
 import { NodeLinks } from '@/components/node-links'
+import { Operate } from '@/components/operate'
 import { PageBody } from '@/components/page-body'
 import { RequestedBy } from '@/components/requested-by'
 import { ResolveIssues } from '@/components/resolve-issues'
@@ -198,18 +199,17 @@ function useCheckNodes(clusterId: string, onStarted: () => void) {
 
 function NotChecked({ cluster, onStarted }: { cluster: Cluster; onStarted: () => void }) {
   const { checkNodes, pending, error } = useCheckNodes(cluster.id, onStarted)
-  const operate = useAllowed('operate')
   return (
     <div className="flex flex-col items-start gap-3 border-b px-4 pt-1 pb-4">
       <p className="text-sm text-muted-foreground">
         These nodes haven't been checked yet. Velrod logs in to each node over SSH and checks everything setup needs.
         The checks only read: they change nothing on the nodes.
       </p>
-      {operate ? (
+      <Operate>
         <Button type="button" onClick={checkNodes} disabled={pending}>
           {pending ? 'Starting…' : 'Check nodes'}
         </Button>
-      ) : null}
+      </Operate>
       <FormErrors title="Couldn't start the checks." errors={error ? [error] : []} />
     </div>
   )
@@ -361,7 +361,6 @@ function removalState(cluster: Cluster, rollback: Rollback, status: RunStatus) {
 const connectedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 
 function ConnectedNotice({ cluster }: { cluster: Cluster }) {
-  const operate = useAllowed('operate')
   return (
     <section aria-labelledby="connected-heading" className="flex flex-col items-start gap-3 border-b px-4 pt-3 pb-4">
       <h2 id="connected-heading" className="text-sm font-medium">
@@ -373,11 +372,11 @@ function ConnectedNotice({ cluster }: { cluster: Cluster }) {
         check or set up the nodes it came with, and changes nothing on them. Workers you add are checked and set up,
         then join the cluster.
       </p>
-      {operate ? (
+      <Operate>
         <Link to="/nodes/new" search={{ clusterId: cluster.id }} className={buttonVariants()}>
           Add worker
         </Link>
-      ) : null}
+      </Operate>
     </section>
   )
 }
@@ -619,13 +618,15 @@ function RunStatus({
       onOpenChange={onOpenChange}
       summaryRef={summaryRef}
       actions={
-        actions && operate ? (
+        actions ? (
           <>
             {rollBack ? <RollBackChecks cluster={cluster} scope={scope} label={rollBack} onStarted={onStarted} /> : null}
             {issues.length > 0 ? <ResolveIssues scope={scope} run={run} nodes={issues} onStarted={onStarted} /> : null}
-            <Button type="button" size="sm" variant="outline" onClick={checkNodes} disabled={pending}>
-              {pending ? 'Starting…' : 'Check again'}
-            </Button>
+            <Operate>
+              <Button type="button" size="sm" variant="outline" onClick={checkNodes} disabled={pending}>
+                {pending ? 'Starting…' : 'Check again'}
+              </Button>
+            </Operate>
           </>
         ) : undefined
       }

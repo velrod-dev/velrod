@@ -1,9 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { redirect } from '@tanstack/react-router'
-import { getGetFirstAdminQueryOptions, getGetSessionQueryOptions, type Permission, type Role, type Session } from '@/api/api.gen'
+import { getGetFirstAdminQueryOptions, getGetSessionQueryOptions, type Permission, type Session } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
-
-export const roleLabels: Record<Role, string> = { admin: 'Admin', operator: 'Operator', viewer: 'Viewer' }
 
 // The pages anyone can open, signed in or not; going back to one after signing in makes no sense
 const signedOutPaths = ['/sign-in', '/setup', '/join', '/reset']

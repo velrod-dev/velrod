@@ -14,6 +14,7 @@ import {
 import { ClusterMenu, type DeletionHandlers } from '@/components/cluster-menu'
 import { LoadError } from '@/components/load-error'
 import { Notice } from '@/components/notice'
+import { Operate } from '@/components/operate'
 import { buttonVariants } from '@/components/ui/button'
 import {
   Empty,
@@ -94,16 +95,18 @@ function ClustersPage() {
 // Secondary first, so the primary action sits at the end of the row, as in dialogs
 function ClusterActions({ className }: { className?: string }) {
   return (
-    <div className={cn('flex flex-wrap gap-2', className)}>
-      <Link to="/clusters/connect" className={buttonVariants({ variant: 'outline' })}>
-        <PlugIcon aria-hidden="true" />
-        Connect existing cluster
-      </Link>
-      <Link to="/clusters/new" className={buttonVariants()}>
-        <PlusIcon aria-hidden="true" />
-        Create cluster
-      </Link>
-    </div>
+    <Operate>
+      <div className={cn('flex flex-wrap gap-2', className)}>
+        <Link to="/clusters/connect" className={buttonVariants({ variant: 'outline' })}>
+          <PlugIcon aria-hidden="true" />
+          Connect existing cluster
+        </Link>
+        <Link to="/clusters/new" className={buttonVariants()}>
+          <PlusIcon aria-hidden="true" />
+          Create cluster
+        </Link>
+      </div>
+    </Operate>
   )
 }
 
@@ -123,11 +126,11 @@ function EmptyClusters() {
           {operate ? 'You can also connect a cluster you already run.' : 'An operator or admin can create one, or connect one already running.'}
         </EmptyDescription>
       </EmptyHeader>
-      {operate ? (
+      <Operate>
         <EmptyContent>
           <ClusterActions className="justify-center" />
         </EmptyContent>
-      ) : null}
+      </Operate>
     </Empty>
   )
 }
@@ -137,7 +140,7 @@ function ClusterList({ clusters, handlers }: { clusters: Cluster[]; handlers: De
   const operate = useAllowed('operate')
   return (
     <div className="flex flex-col gap-4">
-      {operate ? <ClusterActions className="justify-end" /> : null}
+      <ClusterActions className="justify-end" />
 
       <DataTable caption="Clusters">
         <DataTableHeader>

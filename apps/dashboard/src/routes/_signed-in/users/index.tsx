@@ -28,7 +28,8 @@ import { PersonMenu } from '@/components/person-menu'
 import { buttonVariants } from '@/components/ui/button'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
-import { requirePermission, roleLabels } from '@/lib/session'
+import { requirePermission } from '@/lib/session'
+import { accountRoleLabels } from '@/lib/users'
 
 export const Route = createFileRoute('/_signed-in/users/')({
   staticData: { title: 'Users' },
@@ -108,7 +109,7 @@ function People({ people, onChanged }: { people: User[]; onChanged: (message: st
               <DataTableCell label="Email" className={wraps}>
                 {user.email}
               </DataTableCell>
-              <DataTableCell label="Role">{roleLabels[user.role]}</DataTableCell>
+              <DataTableCell label="Role">{accountRoleLabels[user.role]}</DataTableCell>
               <DataTableCell label="Joined">
                 <time dateTime={user.createdAt}>{joinedFormat.format(new Date(user.createdAt))}</time>
               </DataTableCell>
@@ -153,7 +154,7 @@ function Invites({ invites, onChanged }: { invites: Invite[]; onChanged: (messag
                 <DataTableCell label="Invited by" className={wraps}>
                   {invite.invitedBy}
                 </DataTableCell>
-                <DataTableCell label="Role">{roleLabels[invite.role]}</DataTableCell>
+                <DataTableCell label="Role">{accountRoleLabels[invite.role]}</DataTableCell>
                 <DataTableCell label="Link works until">
                   <time dateTime={invite.expiresAt}>{endsFormat.format(new Date(invite.expiresAt))}</time>
                 </DataTableCell>
@@ -172,7 +173,6 @@ function Invites({ invites, onChanged }: { invites: Invite[]; onChanged: (messag
 function WithdrawInvite({ invite, onChanged }: { invite: Invite; onChanged: (message: string) => void }) {
   const queryClient = useQueryClient()
   const withdraw = useWithdrawInvite()
-  const [error, setError] = useState<string>()
   return (
     <ConfirmDialog
       label={
@@ -185,25 +185,13 @@ function WithdrawInvite({ invite, onChanged }: { invite: Invite; onChanged: (mes
       confirm="Withdraw invitation"
       pendingLabel="Withdrawing…"
       destructive
-      pending={withdraw.isPending}
-      error={error}
       errorTitle="Velrod didn't withdraw the invitation."
-      onOpen={() => setError(undefined)}
-      onConfirm={(close) => {
-        setError(undefined)
-        withdraw.mutate(
-          { inviteId: invite.id },
-          {
-            onSuccess: () => {
-              close()
-              void queryClient.invalidateQueries({ queryKey: getListInvitesQueryKey() })
-              onChanged(`Withdrew the invitation for ${invite.email}.`)
-              // Its row goes, with the button that had focus
-              document.getElementById(MAIN_CONTENT_ID)?.focus()
-            },
-            onError: (err) => setError(err.problem?.detail ?? err.message),
-          },
-        )
+      onConfirm={() => withdraw.mutateAsync({ inviteId: invite.id })}
+      onDone={() => {
+        void queryClient.invalidateQueries({ queryKey: getListInvitesQueryKey() })
+        onChanged(`Withdrew the invitation for ${invite.email}.`)
+        // Its row goes, with the button that had focus
+        document.getElementById(MAIN_CONTENT_ID)?.focus()
       }}
     />
   )

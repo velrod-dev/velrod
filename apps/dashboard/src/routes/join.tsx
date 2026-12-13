@@ -1,17 +1,15 @@
-import { useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, useRouter } from '@tanstack/react-router'
-import { useRef, useState, type FormEvent } from 'react'
+import { createFileRoute } from '@tanstack/react-router'
+import type { FormEvent } from 'react'
 import { findInvite, useAcceptInvite, type Invite } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { AuthLayout } from '@/components/auth-layout'
-import { FormErrors, TextField } from '@/components/form-field'
+import { FormErrors, TextField, UsernameField } from '@/components/form-field'
 import { LinkEnded } from '@/components/link-ended'
 import { LoadError } from '@/components/load-error'
 import { Button } from '@/components/ui/button'
-import { useFieldValidity } from '@/hooks/use-field-validity'
+import { useApiForm } from '@/hooks/use-api-form'
 import { useOpenedLink } from '@/hooks/use-opened-link'
-import { useServerErrors } from '@/hooks/use-server-errors'
-import { MAIN_CONTENT_ID } from '@/lib/landmarks'
+import { useSessionChanged } from '@/hooks/use-session-changed'
 import { roleInSentence } from '@/lib/users'
 
 // What each field's server message continues, as in "Password must have at least 15 characters"
@@ -57,54 +55,28 @@ function JoinPage() {
 }
 
 function JoinForm({ token, invite }: { token: string; invite: Invite }) {
-  const router = useRouter()
-  const queryClient = useQueryClient()
   const accept = useAcceptInvite()
-  const formRef = useRef<HTMLFormElement>(null)
-  const announcerRef = useRef<HTMLDivElement>(null)
-  useFieldValidity(formRef, announcerRef)
-  const serverErrors = useServerErrors(labels)
-  const [formErrors, setFormErrors] = useState<string[]>([])
+  const form = useApiForm(labels)
+  const sessionChanged = useSessionChanged()
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (accept.isPending) return
-    setFormErrors([])
-    const form = new FormData(e.currentTarget)
+    form.start()
+    const values = new FormData(e.currentTarget)
     accept.mutate(
-      { data: { token, name: String(form.get('name')), password: String(form.get('password')) } },
-      {
-        // Joining signs them in, in place of anyone the browser was signed in as
-        onSuccess: async () => {
-          queryClient.clear()
-          // Replacing this entry takes the link out of the browser's back button
-          await router.navigate({ to: '/', replace: true })
-          document.getElementById(MAIN_CONTENT_ID)?.focus()
-        },
-        onError: (err) => {
-          if (formRef.current) setFormErrors(serverErrors.show(formRef.current, err))
-        },
-      },
+      { data: { token, name: String(values.get('name')), password: String(values.get('password')) } },
+      // Signing in, in place of anyone the browser was signed in as; replacing this entry takes the link out of the
+      // browser's back button
+      { onSuccess: () => sessionChanged('/', { replace: true }), onError: form.fail },
     )
   }
 
   return (
     <AuthLayout title="Join Velrod" intro={`${invite.invitedBy} invited you as ${roleInSentence[invite.role]}.`}>
-      <form ref={formRef} onSubmit={submit} className="flex flex-col gap-5">
-        <FormErrors title="Couldn't create your account" errors={formErrors} />
-        {/* Read-only, but there, so password managers save the password under it */}
-        <TextField
-          id="join-email"
-          name="email"
-          label="Email"
-          hint="What you'll sign in with, as the admin who invited you set it."
-          type="email"
-          autoComplete="username"
-          readOnly
-          defaultValue={invite.email}
-          className="bg-muted/50 dark:bg-muted/50"
-          constraintMessage=""
-        />
+      <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-5">
+        <FormErrors title="Couldn't create your account" errors={form.errors} />
+        <UsernameField id="join-email" email={invite.email} hint="What you'll sign in with, as the admin who invited you set it." />
         <TextField
           id="join-name"
           name="name"
@@ -113,8 +85,7 @@ function JoinForm({ token, invite }: { token: string; invite: Invite }) {
           maxLength={100}
           enterKeyHint="next"
           constraintMessage="Enter your name, as Velrod shows it to others."
-          serverError={serverErrors.errors.name}
-          onEdit={serverErrors.clear}
+          {...form.field('name')}
         />
         <TextField
           id="join-password"
@@ -126,8 +97,7 @@ function JoinForm({ token, invite }: { token: string; invite: Invite }) {
           minLength={15}
           enterKeyHint="done"
           constraintMessage="Enter a password of at least 15 characters."
-          serverError={serverErrors.errors.password}
-          onEdit={serverErrors.clear}
+          {...form.field('password')}
         />
         {/* Not disabled while it's made, which would drop focus: a second submit waits instead */}
         <Button
@@ -139,7 +109,7 @@ function JoinForm({ token, invite }: { token: string; invite: Invite }) {
           {accept.isPending ? 'Joining…' : 'Join Velrod'}
         </Button>
       </form>
-      <div ref={announcerRef} aria-live="polite" className="sr-only" />
+      <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
     </AuthLayout>
   )
 }

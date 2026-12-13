@@ -80,3 +80,11 @@ func TestRolesGivePermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeRefusesACommonPassword(t *testing.T) {
+	_, err := New{Email: "ada@example.com", Name: "Ada", Password: "Password Password"}.normalize()
+	if invalid, ok := errors.AsType[*validation.Error](err); !ok || len(invalid.Fields) != 1 || invalid.Fields[0].Field != "password" ||
+		!strings.HasPrefix(invalid.Fields[0].Message, "is one of the most common") {
+		t.Fatalf("normalize = %v, want the password marked as common", err)
+	}
+}

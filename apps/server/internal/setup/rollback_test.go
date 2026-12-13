@@ -19,6 +19,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
@@ -241,13 +242,18 @@ func TestUndone(t *testing.T) {
 // workBoth starts a River client running a setup worker and a rollback worker.
 // startDeleting queues a rollback of the cluster's setup that deletes it once it's done, as deleting a cluster does.
 func startDeleting(t *testing.T, pool *pgxpool.Pool, inserter *river.Client[pgx.Tx], clusterID uuid.UUID) rollback.Rollback {
+	return startDeletingFor(t, t.Context(), pool, inserter, clusterID)
+}
+
+// startDeletingFor is startDeleting for whoever ctx acts for.
+func startDeletingFor(t *testing.T, ctx context.Context, pool *pgxpool.Pool, inserter *river.Client[pgx.Tx], clusterID uuid.UUID) rollback.Rollback {
 	t.Helper()
 	tx, err := pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	r, err := rollback.Insert(t.Context(), tx, scope.Scope{Cluster: clusterID}, rollback.StepSetup, false, true)
+	r, err := rollback.Insert(ctx, tx, scope.Scope{Cluster: clusterID}, rollback.StepSetup, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -692,3 +698,54 @@ func TestCoverPackages(t *testing.T) {
 		t.Errorf("batch = %+v", batch)
 	}
 }
+
+// Deleting a cluster rolls its setup back, then its checks: the worker queues the second, for whoever asked for the first.
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestTheNextRollbackIsForTheSameRequester(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := createCluster(t, pool, "doomed", 1)
+	checked(t, pool, c, "done", "passed", c.Nodes[0].ID, c.Nodes[1].ID)
+	key := newSigner(t).PublicKey()
+	for _, n := range c.Nodes {
+		if err := nodes.RecordHostKey(ctx, pool, n.ID, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signer := newSigner(t)
+	rw := NewRollbackWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
+	rw.dial = func(context.Context, remote.Target, ssh.Signer, ssh.PublicKey) (session, error) {
+		return newFakeNode(), nil
+	}
+	next := work(t, pool, func(workers *river.Workers) {
+		river.AddWorker(workers, rw)
+		river.AddWorker(workers, leaveChecksRollback{})
+	})
+
+	ada := databasetest.Requester(t, pool, "Ada Lovelace")
+	first := startDeletingFor(t, actor.With(ctx, ada), pool, inserter, c.ID)
+	if first.RequestedBy != ada {
+		t.Fatalf("the setup's rollback recorded %+v, want Ada", first.RequestedBy)
+	}
+	if kind := next(); kind != river.EventKindJobCompleted {
+		t.Fatalf("the setup's rollback ended as %s", kind)
+	}
+	then, err := rollback.NewStore(pool).Latest(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if then.ID == first.ID || then.Step != rollback.StepChecks || then.Status != rollback.Queued || then.RequestedBy != ada {
+		t.Fatalf("the next rollback = %+v, want the checks', queued, for Ada", then)
+	}
+}
+
+// leaveChecksRollback takes the job of a rollback of the checks and does nothing, so that rollback stays queued to be read.
+type leaveChecksRollback struct {
+	river.WorkerDefaults[precheck.RollbackArgs]
+}
+
+func (leaveChecksRollback) Work(context.Context, *river.Job[precheck.RollbackArgs]) error { return nil }

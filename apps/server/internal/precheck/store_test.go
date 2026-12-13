@@ -19,6 +19,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
@@ -661,5 +662,37 @@ func TestStartSeesASetupStartedWhileItWaits(t *testing.T) {
 	}
 	if err := <-started; !errors.Is(err, scope.ErrSettingUp) {
 		t.Errorf("err = %v, want scope.ErrSettingUp", err)
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestRunsRecordWhoAskedForThem(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(pool, inserter)
+	ada := databasetest.Requester(t, pool, "Ada Lovelace")
+	c := createCluster(t, pool, "prod")
+
+	run, err := store.Start(actor.With(t.Context(), ada), c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.RequestedBy != ada {
+		t.Fatalf("Start recorded %+v, want Ada", run.RequestedBy)
+	}
+	// Removing the account keeps the name it had
+	if _, err := pool.Exec(t.Context(), `DELETE FROM users WHERE id = $1`, ada.ID.UUID); err != nil {
+		t.Fatal(err)
+	}
+	if latest, err := store.Latest(t.Context(), c.ID); err != nil || latest.RequestedBy != (actor.Actor{Name: "Ada Lovelace"}) {
+		t.Fatalf("Latest = %+v, %v, want Ada's name alone", latest.RequestedBy, err)
+	}
+	// A context that acts for no one records no one
+	other, err := store.Start(t.Context(), createCluster(t, pool, "staging").ID)
+	if err != nil || other.RequestedBy != (actor.Actor{}) {
+		t.Fatalf("Start for no one recorded %+v, %v", other.RequestedBy, err)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
@@ -56,12 +57,13 @@ func NewStore(pool *pgxpool.Pool, jobs *river.Client[pgx.Tx]) *Store {
 	return &Store{pool: pool, jobs: jobs}
 }
 
-const runColumns = `id, cluster_id, node_id, status, coalesce(error, ''), created_at, started_at, finished_at`
+const runColumns = `id, cluster_id, node_id, status, coalesce(error, ''), created_at, started_at, finished_at, requested_by,
+	coalesce(requested_by_name, '')`
 
 func scanRun(row pgx.CollectableRow) (Run, error) {
 	var r Run
 	var started, finished *time.Time
-	err := row.Scan(&r.ID, &r.ClusterID, &r.NodeID, &r.Status, &r.Error, &r.CreatedAt, &started, &finished)
+	err := row.Scan(&r.ID, &r.ClusterID, &r.NodeID, &r.Status, &r.Error, &r.CreatedAt, &started, &finished, &r.RequestedBy.ID, &r.RequestedBy.Name)
 	r.StartedAt, r.FinishedAt = deref(started), deref(finished)
 	return r, err
 }
@@ -127,7 +129,9 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 		return Run{}, err
 	}
 
-	rows, _ := tx.Query(ctx, `INSERT INTO setup_runs (cluster_id) VALUES ($1) RETURNING `+runColumns, clusterID)
+	by := actor.From(ctx)
+	rows, _ := tx.Query(ctx, `INSERT INTO setup_runs (cluster_id, requested_by, requested_by_name) VALUES ($1, $2, NULLIF($3, ''))
+		RETURNING `+runColumns, clusterID, by.ID, by.Name)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "setup_runs_one_active" {
 		return Run{}, scope.ErrSettingUp
@@ -210,7 +214,9 @@ func (s *Store) StartNode(ctx context.Context, nodeID uuid.UUID) (Run, error) {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, err
 	}
-	rows, _ := tx.Query(ctx, `INSERT INTO setup_runs (cluster_id, node_id) VALUES ($1, $2) RETURNING `+runColumns, clusterID, nodeID)
+	by := actor.From(ctx)
+	rows, _ := tx.Query(ctx, `INSERT INTO setup_runs (cluster_id, node_id, requested_by, requested_by_name) VALUES ($1, $2, $3, NULLIF($4, ''))
+		RETURNING `+runColumns, clusterID, nodeID, by.ID, by.Name)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.ConstraintName {

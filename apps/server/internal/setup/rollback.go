@@ -19,6 +19,7 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
@@ -186,7 +187,8 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 		return err
 	}
 	if failure == "" && r.ThenDelete {
-		return deleteNext(ctx, tx, sc)
+		// The next rollback goes on with what this one's requester asked for
+		return deleteNext(actor.With(ctx, r.RequestedBy), tx, sc)
 	}
 	return tx.Commit(ctx)
 }

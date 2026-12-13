@@ -15,6 +15,7 @@ import (
 	"github.com/riverqueue/river"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
@@ -231,9 +232,13 @@ func TestUpgradeStopsAtAFailedWorkerThenCarriesOn(t *testing.T) {
 	l.mu.Lock()
 	l.ran, l.stage = nil, func(nodes.Node, string) error { return nil }
 	l.mu.Unlock()
-	again, err := u.Start(t.Context(), l.cluster.ID, UpgradeAllAtOnce)
+	bo := databasetest.Requester(t, l.pool, "Bo Peep")
+	again, err := u.Start(actor.With(t.Context(), bo), l.cluster.ID, UpgradeAllAtOnce)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if again.RequestedBy != bo {
+		t.Errorf("the upgrade recorded %+v, want Bo", again.RequestedBy)
 	}
 	if kind := l.next(); kind != river.EventKindJobCompleted {
 		t.Fatalf("job ended as %s", kind)

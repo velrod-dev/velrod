@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/riverqueue/river"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
@@ -125,8 +126,9 @@ func (u *Upgrades) Start(ctx context.Context, clusterID uuid.UUID, mode UpgradeM
 	}
 
 	var runID uuid.UUID
-	err = tx.QueryRow(ctx, `INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode) VALUES ($1, 'upgrade', $2, $3, $4)
-		RETURNING id`, clusterID, from, to, mode).Scan(&runID)
+	by := actor.From(ctx)
+	err = tx.QueryRow(ctx, `INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode, requested_by, requested_by_name)
+		VALUES ($1, 'upgrade', $2, $3, $4, $5, NULLIF($6, '')) RETURNING id`, clusterID, from, to, mode, by.ID, by.Name).Scan(&runID)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "setup_runs_one_active" {
 		return UpgradeRun{}, scope.ErrUpgrading
 	}
@@ -179,7 +181,8 @@ func (s *Store) upgrade(ctx context.Context, where string, arg any) (UpgradeRun,
 	var r UpgradeRun
 	var started, finished *time.Time
 	err := s.pool.QueryRow(ctx, `SELECT `+upgradeColumns+` FROM setup_runs r WHERE kind = 'upgrade' AND `+where, arg).
-		Scan(&r.ID, &r.ClusterID, &r.NodeID, &r.Status, &r.Error, &r.CreatedAt, &started, &finished, &r.From, &r.To, &r.Mode, &r.BackupKept)
+		Scan(&r.ID, &r.ClusterID, &r.NodeID, &r.Status, &r.Error, &r.CreatedAt, &started, &finished, &r.RequestedBy.ID, &r.RequestedBy.Name,
+			&r.From, &r.To, &r.Mode, &r.BackupKept)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return UpgradeRun{}, ErrNoRun
 	}

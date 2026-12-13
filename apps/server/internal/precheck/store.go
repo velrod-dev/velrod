@@ -15,6 +15,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
@@ -46,6 +47,8 @@ type Run struct {
 	Nodes []NodeResults
 	// Fixes are what the run applies before it checks, in the order it applies them; none for a plain check
 	Fixes []RunFix
+	// RequestedBy is who asked for it, or no one for a run from before Velrod recorded it
+	RequestedBy actor.Actor
 }
 
 // RunFix is a fix a run applies: the result it's for, on which node, and what it runs.
@@ -105,12 +108,14 @@ func NewStore(pool *pgxpool.Pool, jobs *river.Client[pgx.Tx]) *Store {
 	return &Store{pool: pool, jobs: jobs}
 }
 
-const runColumns = `id, cluster_id, node_id, status, coalesce(error, ''), created_at, started_at, finished_at, fixes`
+const runColumns = `id, cluster_id, node_id, status, coalesce(error, ''), created_at, started_at, finished_at, fixes, requested_by,
+	coalesce(requested_by_name, '')`
 
 func scanRun(row pgx.CollectableRow) (Run, error) {
 	var r Run
 	var started, finished *time.Time
-	err := row.Scan(&r.ID, &r.ClusterID, &r.NodeID, &r.Status, &r.Error, &r.CreatedAt, &started, &finished, &r.Fixes)
+	err := row.Scan(&r.ID, &r.ClusterID, &r.NodeID, &r.Status, &r.Error, &r.CreatedAt, &started, &finished, &r.Fixes, &r.RequestedBy.ID,
+		&r.RequestedBy.Name)
 	if started != nil {
 		r.StartedAt = *started
 	}
@@ -189,8 +194,9 @@ func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, sc scope.Scope, busy s
 
 // insertLocked adds the run, with the job that works it, and commits tx, which holds the cluster.
 func (s *Store) insertLocked(ctx context.Context, tx pgx.Tx, sc scope.Scope, fixes []RunFix) (Run, error) {
-	rows, _ := tx.Query(ctx, `INSERT INTO precheck_runs (cluster_id, node_id, fixes) VALUES ($1, $2, $3) RETURNING `+runColumns,
-		sc.Cluster, sc.Node, fixes)
+	by := actor.From(ctx)
+	rows, _ := tx.Query(ctx, `INSERT INTO precheck_runs (cluster_id, node_id, fixes, requested_by, requested_by_name)
+		VALUES ($1, $2, $3, $4, NULLIF($5, '')) RETURNING `+runColumns, sc.Cluster, sc.Node, fixes, by.ID, by.Name)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.ConstraintName {

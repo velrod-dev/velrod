@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 )
@@ -71,6 +72,8 @@ type Run struct {
 	CreatedAt, StartedAt, FinishedAt time.Time
 	// Nodes holds each node's stages, control planes first
 	Nodes []NodeStages
+	// RequestedBy is who asked for it, or no one for a run from before Velrod recorded it
+	RequestedBy actor.Actor
 }
 
 // NodeStages are one node's stages, in the order it goes through them.

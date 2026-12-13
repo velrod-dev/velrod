@@ -139,37 +139,42 @@ func (s *Store) OpenInvite(ctx context.Context, token string) (Invite, error) {
 }
 
 // Join accepts the invitation whose link has token: it makes an account with the invitation's email and role and j's
-// name and password, and ends the invitation, so its link works once. It returns ErrNoInvite before anything else is
-// looked at, then a *validation.Error. No one else can have the email: Invite checked, under the lock this takes too.
-func (s *Store) Join(ctx context.Context, token string, j Joining) (User, error) {
+// name and password, ends the invitation, so its link works once, and signs the account in. It returns ErrNoInvite
+// before anything else is looked at, then a *validation.Error. No one else can have the email: Invite checked, under
+// the lock this takes too.
+func (s *Store) Join(ctx context.Context, token string, j Joining) (Session, error) {
 	invite, err := s.OpenInvite(ctx, token)
 	if err != nil {
-		return User{}, err
+		return Session{}, err
 	}
 	// Hashed before the transaction, so it holds the lock no longer than the writes take
 	v, err := New{Email: invite.Email, Name: j.Name, Password: j.Password}.normalize()
 	if err != nil {
-		return User{}, err
+		return Session{}, err
 	}
 	return s.join(ctx, token, v)
 }
 
-// join ends the invitation with token, if it's still open, and makes v's account with its email and role.
-func (s *Store) join(ctx context.Context, token string, v valid) (User, error) {
+// join ends the invitation with token, if it's still open, makes v's account with its email and role, and signs it in.
+func (s *Store) join(ctx context.Context, token string, v valid) (Session, error) {
 	// Under the lock every change to accounts takes, as a demotion ending this invitation would otherwise deadlock with it
-	return changeAccounts(ctx, s, func(tx pgx.Tx) (User, error) {
+	return changeAccounts(ctx, s, func(tx pgx.Tx) (Session, error) {
 		var email string
 		var role Role
 		err := tx.QueryRow(ctx, `DELETE FROM invites WHERE token_hash = $1 AND created_at > now() - $2::interval
 			RETURNING email, role`, hashToken(token), InviteLifetime).Scan(&email, &role)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return User{}, ErrNoInvite
+			return Session{}, ErrNoInvite
 		}
 		if err != nil {
-			return User{}, err
+			return Session{}, err
 		}
 		rows, _ := tx.Query(ctx, `INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4)
 			RETURNING `+userColumns, email, v.name, v.passwordHash, role)
-		return pgx.CollectExactlyOneRow(rows, scanUser)
+		u, err := pgx.CollectExactlyOneRow(rows, scanUser)
+		if err != nil {
+			return Session{}, err
+		}
+		return startSession(ctx, tx, u)
 	})
 }

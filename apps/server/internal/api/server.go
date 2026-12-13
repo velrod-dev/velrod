@@ -120,12 +120,12 @@ type UpgradeStore interface {
 // FirstAdminStore creates the first account, an admin, for whoever has the setup code from the API's log.
 type FirstAdminStore interface {
 	Needed(ctx context.Context) (bool, error)
-	Create(ctx context.Context, code string, n users.New) (users.User, error)
+	Create(ctx context.Context, code string, n users.New) (users.Session, error)
 }
 
 // SessionStore starts, reads and ends the sessions people are signed in with.
 type SessionStore interface {
-	StartSession(ctx context.Context, userID uuid.UUID) (string, error)
+	StartSession(ctx context.Context, c users.Credential) (users.Session, error)
 	SessionUser(ctx context.Context, token string) (users.User, error)
 	EndSession(ctx context.Context, token string) error
 }
@@ -139,16 +139,16 @@ type UserStore interface {
 	Invites(ctx context.Context) ([]users.Invite, error)
 	Withdraw(ctx context.Context, id uuid.UUID) error
 	OpenInvite(ctx context.Context, token string) (users.Invite, error)
-	Join(ctx context.Context, token string, j users.Joining) (users.User, error)
-	SetPassword(ctx context.Context, id uuid.UUID, password, keep string) error
+	Join(ctx context.Context, token string, j users.Joining) (users.Session, error)
+	ChangePassword(ctx context.Context, c users.Credential, password, keep string) error
 	MakeResetLink(ctx context.Context, id uuid.UUID) (users.Reset, string, error)
 	OpenReset(ctx context.Context, token string) (users.Reset, error)
-	ResetPassword(ctx context.Context, token, password string) (users.User, error)
+	ResetPassword(ctx context.Context, token, password string) (users.Session, error)
 }
 
 // Credentials checks people's email and password, throttling each email's attempts.
 type Credentials interface {
-	Check(ctx context.Context, email, password string) (users.User, error)
+	Check(ctx context.Context, email, password string) (users.Credential, error)
 }
 
 // Stores are what the API reads and writes.

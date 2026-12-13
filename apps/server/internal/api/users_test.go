@@ -23,13 +23,14 @@ type fakeFirstAdmin struct {
 
 func (f *fakeFirstAdmin) Needed(context.Context) (bool, error) { return f.needed, nil }
 
-func (f *fakeFirstAdmin) Create(_ context.Context, code string, n users.New) (users.User, error) {
+func (f *fakeFirstAdmin) Create(_ context.Context, code string, n users.New) (users.Session, error) {
 	f.code, f.created = code, n
 	if f.err != nil {
-		return users.User{}, f.err
+		return users.Session{}, f.err
 	}
 	created := time.Date(2026, 12, 12, 21, 0, 0, 0, time.FixedZone("EET", 2*60*60))
-	return users.User{ID: uuid.New(), Email: n.Email, Name: n.Name, Role: users.RoleAdmin, CreatedAt: created}, nil
+	u := users.User{ID: uuid.New(), Email: n.Email, Name: n.Name, Role: users.RoleAdmin, CreatedAt: created}
+	return users.Session{User: u, Token: "new-session-1"}, nil
 }
 
 func TestGetFirstAdmin(t *testing.T) {

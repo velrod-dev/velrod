@@ -8,6 +8,26 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 )
 
+// credentialOf is u's credential for their password as it is now, as a sign-in that just checked it holds.
+func credentialOf(t *testing.T, store *Store, u User) Credential {
+	t.Helper()
+	var hash string
+	if err := store.pool.QueryRow(t.Context(), `SELECT password_hash FROM users WHERE id = $1`, u.ID).Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	return Credential{User: u, hash: hash}
+}
+
+// sessionOf signs u in, returning the session's token.
+func sessionOf(t *testing.T, store *Store, u User) string {
+	t.Helper()
+	s, err := store.StartSession(t.Context(), credentialOf(t, store, u))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.Token
+}
+
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestSessions(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
@@ -15,10 +35,7 @@ func TestSessions(t *testing.T) {
 	ada := newUser(t, pool, "ada@example.com")
 	ctx := t.Context()
 
-	token, err := store.StartSession(ctx, ada.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := sessionOf(t, store, ada)
 	if len(token) != tokenLength {
 		t.Fatalf("token %q has %d characters, want %d", token, len(token), tokenLength)
 	}
@@ -30,9 +47,9 @@ func TestSessions(t *testing.T) {
 		t.Fatalf("stored %q (err %v), want the token's hash", stored, err)
 	}
 
-	other, err := store.StartSession(ctx, ada.ID)
-	if err != nil || other == token {
-		t.Fatalf("a second session has token %q (err %v), want a new one", other, err)
+	other := sessionOf(t, store, ada)
+	if other == token {
+		t.Fatalf("a second session has token %q, want a new one", other)
 	}
 	last := "A"
 	if token[tokenLength-1] == 'A' {
@@ -89,10 +106,7 @@ func TestSessionsEnd(t *testing.T) {
 		{"in use at the end of its lifetime", SessionLifetime + time.Second, time.Second, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			token, err := store.StartSession(ctx, ada.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			token := sessionOf(t, store, ada)
 			age(token, c.started, c.used)
 			if _, err := store.SessionUser(ctx, token); errors.Is(err, ErrNoSession) != c.ended {
 				t.Fatalf("SessionUser = %v, want ended %v", err, c.ended)
@@ -101,10 +115,7 @@ func TestSessionsEnd(t *testing.T) {
 	}
 
 	t.Run("its use is recorded at most once a minute", func(t *testing.T) {
-		token, err := store.StartSession(ctx, ada.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		token := sessionOf(t, store, ada)
 		age(token, time.Hour, 30*time.Second)
 		if _, err := store.SessionUser(ctx, token); err != nil {
 			t.Fatal(err)
@@ -122,14 +133,9 @@ func TestSessionsEnd(t *testing.T) {
 	})
 
 	t.Run("starting one removes those that ended", func(t *testing.T) {
-		ended, err := store.StartSession(ctx, ada.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ended := sessionOf(t, store, ada)
 		age(ended, 2*time.Hour, IdleTimeout+time.Second)
-		if _, err := store.StartSession(ctx, ada.ID); err != nil {
-			t.Fatal(err)
-		}
+		sessionOf(t, store, ada)
 		var left int
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE token_hash = $1`, hashToken(ended)).Scan(&left); err != nil || left != 0 {
 			t.Fatalf("%d ended sessions left (err %v), want 0", left, err)
@@ -137,10 +143,7 @@ func TestSessionsEnd(t *testing.T) {
 	})
 
 	t.Run("removing the account ends its sessions", func(t *testing.T) {
-		token, err := store.StartSession(ctx, ada.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		token := sessionOf(t, store, ada)
 		if _, err := pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, ada.ID); err != nil {
 			t.Fatal(err)
 		}

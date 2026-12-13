@@ -8,7 +8,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -26,18 +25,41 @@ const (
 // ErrNoSession means no session has the token, or it has ended.
 var ErrNoSession = errors.New("no session has this token, or it has ended")
 
-// StartSession signs userID in, returning the token for the browser's cookie. The database keeps only its SHA-256.
-// Sessions that have ended go at the same time.
-func (s *Store) StartSession(ctx context.Context, userID uuid.UUID) (string, error) {
-	token := newToken()
-	if _, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE created_at <= now() - $1::interval OR last_used_at <= now() - $2::interval`,
+// Session is a session just started: whose it is, and the token for the browser's cookie. The database keeps only the
+// token's SHA-256.
+type Session struct {
+	User  User
+	Token string
+}
+
+// StartSession signs in the account whose password c holds, if that's still its password: otherwise a reset or a change
+// between the check and now would leave the old password signing people in. A changed password, or an account gone,
+// returns ErrWrongCredentials.
+func (s *Store) StartSession(ctx context.Context, c Credential) (Session, error) {
+	return changeAccounts(ctx, s, func(tx pgx.Tx) (Session, error) {
+		u, err := c.still(ctx, tx)
+		if errors.Is(err, ErrNoUser) {
+			return Session{}, ErrWrongCredentials
+		}
+		if err != nil {
+			return Session{}, err
+		}
+		return startSession(ctx, tx, u)
+	})
+}
+
+// startSession signs u in, inside changeAccounts, so no change to their password can come between: StartSession's
+// check, or the change that set it. Sessions that have ended go at the same time.
+func startSession(ctx context.Context, tx pgx.Tx, u User) (Session, error) {
+	if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE created_at <= now() - $1::interval OR last_used_at <= now() - $2::interval`,
 		SessionLifetime, IdleTimeout); err != nil {
-		return "", err
+		return Session{}, err
 	}
-	if _, err := s.pool.Exec(ctx, `INSERT INTO sessions (token_hash, user_id) VALUES ($1, $2)`, hashToken(token), userID); err != nil {
-		return "", err
+	token := newToken()
+	if _, err := tx.Exec(ctx, `INSERT INTO sessions (token_hash, user_id) VALUES ($1, $2)`, hashToken(token), u.ID); err != nil {
+		return Session{}, err
 	}
-	return token, nil
+	return Session{User: u, Token: token}, nil
 }
 
 // SessionUser returns who the session with token is for, and records that it was used, which keeps it from going idle.

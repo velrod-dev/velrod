@@ -79,7 +79,10 @@ function SignInPage() {
         <Button type="submit" size="lg" aria-disabled={signIn.isPending} className="aria-disabled:opacity-50 pointer-coarse:h-12">
           {signIn.isPending ? 'Signing in…' : 'Sign in'}
         </Button>
-        <p className="text-center text-sm text-muted-foreground">Forgot your password? Ask an admin to reset it.</p>
+        <p className="text-center text-sm text-balance text-muted-foreground">
+          Forgot your password? Ask an admin for a reset link. As the only admin, run{' '}
+          <code className="font-mono whitespace-nowrap text-foreground">/velrod users reset-password</code> in the API's container.
+        </p>
       </form>
       <div ref={announcerRef} aria-live="polite" className="sr-only" />
     </AuthLayout>

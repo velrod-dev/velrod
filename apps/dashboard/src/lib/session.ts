@@ -6,7 +6,7 @@ import { ApiError, successData } from '@/api/fetch'
 export const roleLabels: Record<Role, string> = { admin: 'Admin', operator: 'Operator', viewer: 'Viewer' }
 
 // The pages anyone can open, signed in or not; going back to one after signing in makes no sense
-const signedOutPaths = ['/sign-in', '/setup', '/join']
+const signedOutPaths = ['/sign-in', '/setup', '/join', '/reset']
 
 // Who the browser's session cookie signs in, with what their role lets them do, or undefined when no one is signed in
 // or the session ended

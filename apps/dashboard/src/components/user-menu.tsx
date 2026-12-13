@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useRouteContext, useRouter } from '@tanstack/react-router'
-import { ChevronsUpDownIcon, LogOutIcon } from 'lucide-react'
+import { Link, useRouteContext, useRouter } from '@tanstack/react-router'
+import { ChevronsUpDownIcon, KeyRoundIcon, LogOutIcon } from 'lucide-react'
 import { useSignOut } from '@/api/api.gen'
 import {
   DropdownMenu,
@@ -66,6 +66,10 @@ export function UserMenu() {
             <DropdownMenuGroup>
               <DropdownMenuLabel className="truncate">{user.email}</DropdownMenuLabel>
               {operate ? null : <p className="max-w-56 px-1.5 pb-1.5 text-xs text-pretty text-muted-foreground">{operateTakes}</p>}
+              <DropdownMenuItem render={<Link to="/change-password" />}>
+                <KeyRoundIcon aria-hidden="true" />
+                Change password
+              </DropdownMenuItem>
               <DropdownMenuItem onClick={leave}>
                 <LogOutIcon aria-hidden="true" />
                 Sign out

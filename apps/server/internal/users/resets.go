@@ -9,8 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
 // ResetLifetime is how long a password reset link works, from when it was made: long enough to hand over by hand, as
@@ -47,32 +45,16 @@ func (s *Store) ByEmail(ctx context.Context, email string) (User, error) {
 // keep, the one they changed it from, if any, and any open reset link. It returns ErrNoUser, or a *validation.Error
 // naming password.
 func (s *Store) SetPassword(ctx context.Context, id uuid.UUID, password, keep string) error {
-	var errs validation.Errors
-	hash, err := hashPassword(password, &errs)
+	hash, err := newPasswordHash(password)
 	if err != nil {
 		return err
 	}
-	if err := errs.Err(); err != nil {
-		return err
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	// A no-op once committed
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := lockUsers(ctx, tx); err != nil {
-		return err
-	}
-	if _, err := setPassword(ctx, tx, id, hash, keep); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	_, err = changeAccounts(ctx, s, func(tx pgx.Tx) (User, error) { return setPassword(ctx, tx, id, hash, keep) })
+	return err
 }
 
 // setPassword stores hash as the password of the account with id, ending its sessions but keep's and its reset link,
-// and returns the account, or ErrNoUser. Call it holding lockUsers.
+// and returns the account, or ErrNoUser. Call it inside changeAccounts.
 func setPassword(ctx context.Context, tx pgx.Tx, id uuid.UUID, hash, keep string) (User, error) {
 	rows, _ := tx.Query(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1 RETURNING `+userColumns, id, hash)
 	u, err := pgx.CollectExactlyOneRow(rows, scanUser)
@@ -99,33 +81,26 @@ func setPassword(ctx context.Context, tx pgx.Tx, id uuid.UUID, hash, keep string
 // with the token for its link. The database keeps only the token's SHA-256, so the link can't be shown again. It
 // returns ErrNoUser.
 func (s *Store) MakeResetLink(ctx context.Context, id uuid.UUID) (Reset, string, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Reset{}, "", err
-	}
-	// A no-op once committed
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := lockUsers(ctx, tx); err != nil {
-		return Reset{}, "", err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM password_resets WHERE created_at <= now() - $1::interval`, ResetLifetime); err != nil {
-		return Reset{}, "", err
-	}
 	token := newToken()
-	rows, _ := tx.Query(ctx, `WITH r AS (
-			INSERT INTO password_resets (token_hash, user_id) VALUES ($2, $3)
-			ON CONFLICT (user_id) DO UPDATE SET token_hash = excluded.token_hash, created_at = now()
-			RETURNING *)
-		SELECT `+resetColumns+` FROM r JOIN users u ON u.id = r.user_id`, ResetLifetime, hashToken(token), id)
-	r, err := pgx.CollectExactlyOneRow(rows, scanReset)
-	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "password_resets_user_id_fkey" {
-		return Reset{}, "", ErrNoUser
-	}
+	r, err := changeAccounts(ctx, s, func(tx pgx.Tx) (Reset, error) {
+		if _, err := tx.Exec(ctx, `DELETE FROM password_resets WHERE created_at <= now() - $1::interval`, ResetLifetime); err != nil {
+			return Reset{}, err
+		}
+		rows, _ := tx.Query(ctx, `WITH r AS (
+				INSERT INTO password_resets (token_hash, user_id) VALUES ($2, $3)
+				ON CONFLICT (user_id) DO UPDATE SET token_hash = excluded.token_hash, created_at = now()
+				RETURNING *)
+			SELECT `+resetColumns+` FROM r JOIN users u ON u.id = r.user_id`, ResetLifetime, hashToken(token), id)
+		r, err := pgx.CollectExactlyOneRow(rows, scanReset)
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "password_resets_user_id_fkey" {
+			return Reset{}, ErrNoUser
+		}
+		return r, err
+	})
 	if err != nil {
 		return Reset{}, "", err
 	}
-	return r, token, tx.Commit(ctx)
+	return r, token, nil
 }
 
 // OpenReset returns the open reset link with token, or ErrNoReset.
@@ -150,12 +125,8 @@ func (s *Store) ResetPassword(ctx context.Context, token, password string) (User
 		return User{}, err
 	}
 	// Hashed before the transaction, so it holds the lock no longer than the writes take
-	var errs validation.Errors
-	hash, err := hashPassword(password, &errs)
+	hash, err := newPasswordHash(password)
 	if err != nil {
-		return User{}, err
-	}
-	if err := errs.Err(); err != nil {
 		return User{}, err
 	}
 	return s.resetPassword(ctx, token, hash)
@@ -163,29 +134,17 @@ func (s *Store) ResetPassword(ctx context.Context, token, password string) (User
 
 // resetPassword ends the reset link with token, if it's still open, and stores hash as its account's password.
 func (s *Store) resetPassword(ctx context.Context, token, hash string) (User, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return User{}, err
-	}
-	// A no-op once committed
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// First, as every change to accounts takes it: removing the account would otherwise deadlock with this
-	if err := lockUsers(ctx, tx); err != nil {
-		return User{}, err
-	}
-	var id uuid.UUID
-	err = tx.QueryRow(ctx, `DELETE FROM password_resets WHERE token_hash = $1 AND created_at > now() - $2::interval
-		RETURNING user_id`, hashToken(token), ResetLifetime).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return User{}, ErrNoReset
-	}
-	if err != nil {
-		return User{}, err
-	}
-	u, err := setPassword(ctx, tx, id, hash, "")
-	if err != nil {
-		return User{}, err
-	}
-	return u, tx.Commit(ctx)
+	// Under the lock every change to accounts takes, as removing the account would otherwise deadlock with this
+	return changeAccounts(ctx, s, func(tx pgx.Tx) (User, error) {
+		var id uuid.UUID
+		err := tx.QueryRow(ctx, `DELETE FROM password_resets WHERE token_hash = $1 AND created_at > now() - $2::interval
+			RETURNING user_id`, hashToken(token), ResetLifetime).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return User{}, ErrNoReset
+		}
+		if err != nil {
+			return User{}, err
+		}
+		return setPassword(ctx, tx, id, hash, "")
+	})
 }

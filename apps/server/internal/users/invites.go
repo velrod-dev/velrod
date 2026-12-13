@@ -72,44 +72,36 @@ func (s *Store) Invite(ctx context.Context, by uuid.UUID, n NewInvite) (Invite, 
 		return Invite{}, "", err
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Invite{}, "", err
-	}
-	// A no-op once committed
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// So by stays an admin, and the email free, until the invitation is in
-	if err := lockUsers(ctx, tx); err != nil {
-		return Invite{}, "", err
-	}
-	var admin, taken bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND role = 'admin'),
-		EXISTS (SELECT 1 FROM users WHERE lower(email) = lower($2))`, by, email).Scan(&admin, &taken); err != nil {
-		return Invite{}, "", err
-	}
-	if !admin {
-		return Invite{}, "", ErrNotAdmin
-	}
-	if taken {
-		return Invite{}, "", ErrEmailTaken
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM invites WHERE created_at <= now() - $1::interval`, InviteLifetime); err != nil {
-		return Invite{}, "", err
-	}
 	token := newToken()
-	rows, _ := tx.Query(ctx, `WITH i AS (
-			INSERT INTO invites (token_hash, email, role, created_by) VALUES ($2, $3, $4, $5)
-			ON CONFLICT ((lower(email))) DO UPDATE SET token_hash = excluded.token_hash, email = excluded.email,
-				role = excluded.role, created_by = excluded.created_by, created_at = now()
-			RETURNING *)
-		SELECT `+inviteColumns+` FROM i JOIN users u ON u.id = i.created_by`,
-		InviteLifetime, hashToken(token), email, n.Role, by)
-	invite, err := pgx.CollectExactlyOneRow(rows, scanInvite)
+	// The lock keeps by an admin, and the email free, until the invitation is in
+	invite, err := changeAccounts(ctx, s, func(tx pgx.Tx) (Invite, error) {
+		var admin, taken bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND role = 'admin'),
+			EXISTS (SELECT 1 FROM users WHERE lower(email) = lower($2))`, by, email).Scan(&admin, &taken); err != nil {
+			return Invite{}, err
+		}
+		if !admin {
+			return Invite{}, ErrNotAdmin
+		}
+		if taken {
+			return Invite{}, ErrEmailTaken
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM invites WHERE created_at <= now() - $1::interval`, InviteLifetime); err != nil {
+			return Invite{}, err
+		}
+		rows, _ := tx.Query(ctx, `WITH i AS (
+				INSERT INTO invites (token_hash, email, role, created_by) VALUES ($2, $3, $4, $5)
+				ON CONFLICT ((lower(email))) DO UPDATE SET token_hash = excluded.token_hash, email = excluded.email,
+					role = excluded.role, created_by = excluded.created_by, created_at = now()
+				RETURNING *)
+			SELECT `+inviteColumns+` FROM i JOIN users u ON u.id = i.created_by`,
+			InviteLifetime, hashToken(token), email, n.Role, by)
+		return pgx.CollectExactlyOneRow(rows, scanInvite)
+	})
 	if err != nil {
 		return Invite{}, "", err
 	}
-	return invite, token, tx.Commit(ctx)
+	return invite, token, nil
 }
 
 // Invites returns the open invitations, newest first.
@@ -148,8 +140,7 @@ func (s *Store) OpenInvite(ctx context.Context, token string) (Invite, error) {
 
 // Join accepts the invitation whose link has token: it makes an account with the invitation's email and role and j's
 // name and password, and ends the invitation, so its link works once. It returns ErrNoInvite before anything else is
-// looked at, then a *validation.Error. No one else can have the email: Invite checked, and holds lockUsers as this
-// does.
+// looked at, then a *validation.Error. No one else can have the email: Invite checked, under the lock this takes too.
 func (s *Store) Join(ctx context.Context, token string, j Joining) (User, error) {
 	invite, err := s.OpenInvite(ctx, token)
 	if err != nil {
@@ -165,32 +156,20 @@ func (s *Store) Join(ctx context.Context, token string, j Joining) (User, error)
 
 // join ends the invitation with token, if it's still open, and makes v's account with its email and role.
 func (s *Store) join(ctx context.Context, token string, v valid) (User, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return User{}, err
-	}
-	// A no-op once committed
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// First, as every change to accounts takes it: a demotion ending this invitation would otherwise deadlock with it
-	if err := lockUsers(ctx, tx); err != nil {
-		return User{}, err
-	}
-	var email string
-	var role Role
-	err = tx.QueryRow(ctx, `DELETE FROM invites WHERE token_hash = $1 AND created_at > now() - $2::interval
-		RETURNING email, role`, hashToken(token), InviteLifetime).Scan(&email, &role)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return User{}, ErrNoInvite
-	}
-	if err != nil {
-		return User{}, err
-	}
-	rows, _ := tx.Query(ctx, `INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4)
-		RETURNING `+userColumns, email, v.name, v.passwordHash, role)
-	u, err := pgx.CollectExactlyOneRow(rows, scanUser)
-	if err != nil {
-		return User{}, err
-	}
-	return u, tx.Commit(ctx)
+	// Under the lock every change to accounts takes, as a demotion ending this invitation would otherwise deadlock with it
+	return changeAccounts(ctx, s, func(tx pgx.Tx) (User, error) {
+		var email string
+		var role Role
+		err := tx.QueryRow(ctx, `DELETE FROM invites WHERE token_hash = $1 AND created_at > now() - $2::interval
+			RETURNING email, role`, hashToken(token), InviteLifetime).Scan(&email, &role)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return User{}, ErrNoInvite
+		}
+		if err != nil {
+			return User{}, err
+		}
+		rows, _ := tx.Query(ctx, `INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4)
+			RETURNING `+userColumns, email, v.name, v.passwordHash, role)
+		return pgx.CollectExactlyOneRow(rows, scanUser)
+	})
 }

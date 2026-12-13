@@ -107,7 +107,18 @@ func (n New) normalize() (valid, error) {
 	return v, errs.Err()
 }
 
-// hashPassword hashes password, or adds to errs, naming the password field, if it's too short or too long.
+// newPasswordHash hashes password, or returns a *validation.Error naming the password field that says why it can't be
+// one.
+func newPasswordHash(password string) (string, error) {
+	var errs validation.Errors
+	hash, err := hashPassword(password, &errs)
+	if err != nil {
+		return "", err
+	}
+	return hash, errs.Err()
+}
+
+// hashPassword hashes password, or adds to errs, naming the password field, if it can't be one.
 func hashPassword(password string, errs *validation.Errors) (string, error) {
 	hash, err := passwords.Hash(password)
 	switch {

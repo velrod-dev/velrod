@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"reflect"
@@ -700,46 +701,63 @@ func TestCoverPackages(t *testing.T) {
 }
 
 // Deleting a cluster rolls its setup back, then its checks: the worker queues the second, for whoever asked for the first.
+// An account removed while the first runs leaves its name on the second, which is queued as soon as the first is done.
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestTheNextRollbackIsForTheSameRequester(t *testing.T) {
-	pool := databasetest.NewMigrated(t)
-	ctx := t.Context()
-	inserter, err := jobs.NewClient(pool, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := createCluster(t, pool, "doomed", 1)
-	checked(t, pool, c, "done", "passed", c.Nodes[0].ID, c.Nodes[1].ID)
-	key := newSigner(t).PublicKey()
-	for _, n := range c.Nodes {
-		if err := nodes.RecordHostKey(ctx, pool, n.ID, key); err != nil {
-			t.Fatal(err)
-		}
-	}
-	signer := newSigner(t)
-	rw := NewRollbackWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) { return signer, nil }))
-	rw.dial = func(context.Context, remote.Target, ssh.Signer, ssh.PublicKey) (session, error) {
-		return newFakeNode(), nil
-	}
-	next := work(t, pool, func(workers *river.Workers) {
-		river.AddWorker(workers, rw)
-		river.AddWorker(workers, leaveChecksRollback{})
-	})
+	for _, removed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("removed while it runs %v", removed), func(t *testing.T) {
+			pool := databasetest.NewMigrated(t)
+			ctx := t.Context()
+			inserter, err := jobs.NewClient(pool, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := createCluster(t, pool, "doomed", 1)
+			checked(t, pool, c, "done", "passed", c.Nodes[0].ID, c.Nodes[1].ID)
+			key := newSigner(t).PublicKey()
+			for _, n := range c.Nodes {
+				if err := nodes.RecordHostKey(ctx, pool, n.ID, key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ada := databasetest.Requester(t, pool, "Ada Lovelace")
+			signer := newSigner(t)
+			// The worker has read the rollback, Ada's ID with it, by the time it reads its key
+			rw := NewRollbackWorker(NewStore(pool, nil), clusters.NewStore(pool), signerFunc(func() (ssh.Signer, error) {
+				if removed {
+					if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, ada.ID); err != nil {
+						return nil, err
+					}
+				}
+				return signer, nil
+			}))
+			rw.dial = func(context.Context, remote.Target, ssh.Signer, ssh.PublicKey) (session, error) {
+				return newFakeNode(), nil
+			}
+			next := work(t, pool, func(workers *river.Workers) {
+				river.AddWorker(workers, rw)
+				river.AddWorker(workers, leaveChecksRollback{})
+			})
 
-	ada := databasetest.Requester(t, pool, "Ada Lovelace")
-	first := startDeletingFor(t, actor.With(ctx, ada), pool, inserter, c.ID)
-	if first.RequestedBy != ada {
-		t.Fatalf("the setup's rollback recorded %+v, want Ada", first.RequestedBy)
-	}
-	if kind := next(); kind != river.EventKindJobCompleted {
-		t.Fatalf("the setup's rollback ended as %s", kind)
-	}
-	then, err := rollback.NewStore(pool).Latest(ctx, c.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if then.ID == first.ID || then.Step != rollback.StepChecks || then.Status != rollback.Queued || then.RequestedBy != ada {
-		t.Fatalf("the next rollback = %+v, want the checks', queued, for Ada", then)
+			first := startDeletingFor(t, actor.With(ctx, ada), pool, inserter, c.ID)
+			if first.RequestedBy != ada {
+				t.Fatalf("the setup's rollback recorded %+v, want Ada", first.RequestedBy)
+			}
+			if kind := next(); kind != river.EventKindJobCompleted {
+				t.Fatalf("the setup's rollback ended as %s, want it completed at once", kind)
+			}
+			then, err := rollback.NewStore(pool).Latest(ctx, c.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ada
+			if removed {
+				want = actor.Actor{Name: ada.Name}
+			}
+			if then.ID == first.ID || then.Step != rollback.StepChecks || then.Status != rollback.Queued || then.RequestedBy != want {
+				t.Fatalf("the next rollback = %+v, want the checks', queued, for %+v", then, want)
+			}
+		})
 	}
 }
 

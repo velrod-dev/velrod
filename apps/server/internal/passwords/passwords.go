@@ -27,6 +27,8 @@ const (
 var (
 	ErrTooShort = fmt.Errorf("a password needs at least %d characters", MinLength)
 	ErrTooLong  = fmt.Errorf("a password can't have more than %d characters", MaxLength)
+	// ErrCommon means the password is among those breaches show people use most, which attackers guess first.
+	ErrCommon = errors.New("the password is among the most common")
 	// ErrMalformed means a stored hash isn't one Hash writes, so no password matches it.
 	ErrMalformed = errors.New("the stored password hash is malformed")
 )
@@ -53,7 +55,7 @@ var b64 = base64.RawStdEncoding.Strict()
 // run the server out of memory. Hashes with one lane each use one CPU, so more at once wouldn't finish sooner.
 var hashing = make(chan struct{}, runtime.GOMAXPROCS(0))
 
-// Hash checks password against the rules, then returns its Argon2id hash with a new random salt, in the PHC string
+// Hash checks password against the rules, its length and that it isn't one of the most common, then returns its Argon2id hash with a new random salt, in the PHC string
 // format: $argon2id$v=19$m=<memory in KiB>,t=<passes>,p=<lanes>$<salt>$<key>.
 func Hash(password string) (string, error) {
 	password = norm.NFC.String(password)
@@ -62,6 +64,8 @@ func Hash(password string) (string, error) {
 		return "", ErrTooShort
 	case n > MaxLength:
 		return "", ErrTooLong
+	case isCommon(password):
+		return "", ErrCommon
 	}
 	salt := make([]byte, saltSize)
 	rand.Read(salt)

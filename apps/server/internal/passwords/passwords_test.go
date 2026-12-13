@@ -61,7 +61,8 @@ func TestHashHoldsPasswordsToTheRules(t *testing.T) {
 	}{
 		{"empty", "", passwords.ErrTooShort},
 		{"one short", strings.Repeat("a", passwords.MinLength-1), passwords.ErrTooShort},
-		{"shortest", strings.Repeat("a", passwords.MinLength), nil},
+		// Fifteen a's are on the common list, so this alternates letters no list holds
+		{"shortest", strings.Repeat("qz", passwords.MinLength/2) + "q", nil},
 		// Each é typed as e and a combining accent is one character once composed
 		{"one short once composed", strings.Repeat("é", passwords.MinLength-1), passwords.ErrTooShort},
 		{"code points outside the BMP", strings.Repeat("🔑", passwords.MinLength), nil},

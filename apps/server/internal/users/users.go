@@ -115,6 +115,8 @@ func hashPassword(password string, errs *validation.Errors) (string, error) {
 		errs.Add("password", fmt.Sprintf("must have at least %d characters", passwords.MinLength))
 	case errors.Is(err, passwords.ErrTooLong):
 		errs.Add("password", fmt.Sprintf("can't have more than %d characters", passwords.MaxLength))
+	case errors.Is(err, passwords.ErrCommon):
+		errs.Add("password", "is one of the most common, which attackers try first. Choose another")
 	default:
 		return hash, err
 	}

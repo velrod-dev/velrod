@@ -10,7 +10,6 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 	"github.com/velrod-dev/velrod/apps/server/internal/passwords"
-	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
 const newPassword = "a different horse battery staple"
@@ -236,8 +235,7 @@ func TestResettingWhileTheAccountIsRemoved(t *testing.T) {
 	ada := newUser(t, pool, "ada@example.com")
 	ctx := t.Context()
 	// Hashed beforehand, so the writes race
-	var errs validation.Errors
-	hash, err := hashPassword(newPassword, &errs)
+	hash, err := newPasswordHash(newPassword)
 	if err != nil {
 		t.Fatal(err)
 	}

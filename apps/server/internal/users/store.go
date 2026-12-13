@@ -49,43 +49,40 @@ func (s *Store) createFirstAdmin(ctx context.Context, n New) (User, error) {
 	if err != nil {
 		return User{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return User{}, err
-	}
-	// A no-op once committed
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// So two can't both be first
-	if err := lockUsers(ctx, tx); err != nil {
-		return User{}, err
-	}
-	var has bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users)`).Scan(&has); err != nil {
-		return User{}, err
-	}
-	if has {
-		return User{}, ErrHasUsers
-	}
-	rows, _ := tx.Query(ctx, `INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4)
-		RETURNING `+userColumns, v.email, v.name, v.passwordHash, RoleAdmin)
-	u, err := pgx.CollectExactlyOneRow(rows, scanUser)
-	if err != nil {
-		return User{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return User{}, err
-	}
-	return u, nil
+	// The lock keeps two from both being first
+	return changeAccounts(ctx, s, func(tx pgx.Tx) (User, error) {
+		var has bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users)`).Scan(&has); err != nil {
+			return User{}, err
+		}
+		if has {
+			return User{}, ErrHasUsers
+		}
+		rows, _ := tx.Query(ctx, `INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4)
+			RETURNING `+userColumns, v.email, v.name, v.passwordHash, RoleAdmin)
+		return pgx.CollectExactlyOneRow(rows, scanUser)
+	})
 }
 
-// lockUsers holds back every other change to accounts, to who has one, their roles and their passwords, until tx
-// ends, so what tx checks stays true until it commits: that no one has an account, or that another admin remains.
-// Every such change takes it first, so none waits on another in a cycle. Sign-ins and sessions only read accounts,
-// and carry on.
-func lockUsers(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`)
-	return err
+// changeAccounts runs change in a transaction that first locks the users table, and commits what it did unless it
+// failed. Every change to accounts, to who has one, their roles and their passwords, goes through here, so what change
+// checks stays true until it commits, such as that no one has an account or that another admin remains, and no two
+// changes wait on each other in a cycle. Sign-ins and sessions only read accounts, and carry on.
+func changeAccounts[T any](ctx context.Context, s *Store, change func(tx pgx.Tx) (T, error)) (T, error) {
+	var out T
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return err
+		}
+		var err error
+		out, err = change(tx)
+		return err
+	})
+	if err != nil {
+		var none T
+		return none, err
+	}
+	return out, nil
 }
 
 // FirstAdmin lets whoever has the setup code create the first account, an admin, while no one has one. The code is

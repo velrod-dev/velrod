@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"log/slog"
 	"os"
@@ -136,10 +135,7 @@ func newAPICmd() *cobra.Command {
 // serverTLS serves the certificate in certFile and keyFile when they're given, read again whenever they change, or
 // else Velrod's own, for localhost and hosts.
 func serverTLS(ctx context.Context, store *tlscerts.Store, hosts []string, certFile, keyFile string) (*tls.Config, error) {
-	var certs interface {
-		Certificate() *x509.Certificate
-		GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error)
-	}
+	var certs tlscerts.Source
 	var err error
 	switch {
 	case certFile != "" && keyFile != "":

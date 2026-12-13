@@ -33,6 +33,18 @@ const (
 // Names Velrod's own certificate always has, for an SSH tunnel and requests from the server itself
 var localNames = []string{"localhost", "127.0.0.1", "::1"}
 
+// Source is a certificate the API serves, Velrod's own or one in files, as a tls.Config's GetCertificate.
+type Source interface {
+	// Certificate is the certificate served now.
+	Certificate() *x509.Certificate
+	GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error)
+}
+
+var (
+	_ Source = (*Own)(nil)
+	_ Source = (*Files)(nil)
+)
+
 // Own is the certificate Velrod makes for itself, for localhost and the hosts it's reached at. It's safe for concurrent
 // use, as a tls.Config's GetCertificate.
 type Own struct {

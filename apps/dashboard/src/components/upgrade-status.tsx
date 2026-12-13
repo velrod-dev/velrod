@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleCheckIcon, CircleFadingArrowUpIcon, CircleXIcon, ClockIcon, LoaderCircleIcon, TriangleAlertIcon } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, type ReactNode } from 'react'
 import {
   useStartUpgrade,
   useStartUpgradeRollback,
@@ -15,6 +15,7 @@ import { ApiError, successData } from '@/api/fetch'
 import { Announcement } from '@/components/announcement'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { Operate } from '@/components/operate'
 import { RequestedBy } from '@/components/requested-by'
 import { StageTable } from '@/components/setup-status'
 import { StatusRow } from '@/components/status-row'
@@ -23,6 +24,7 @@ import { useAllowed } from '@/hooks/use-allowed'
 import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
 import { plural } from '@/lib/clusters'
 import { duration, finishedFormat, nameList } from '@/lib/format'
+import { validForm } from '@/lib/forms'
 import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestUpgradeQuery, release, upgradePlanQuery } from '@/lib/upgrades'
 
@@ -103,32 +105,30 @@ export function UpgradeStatus({
         onOpenChange={onOpenChange}
         summaryRef={summaryRef}
         actions={
-          // Reading the plan again changes nothing, so anyone may
-          (operate && (rollBack || retry || target)) || plan.error ? (
-            <>
-              {operate && rollBack && run ? (
-                <RollBackUpgrade
-                  cluster={cluster}
-                  run={run}
-                  // Setup's row has a Roll back too, so the name says which
-                  label={
-                    <>
-                      {rollBack}
-                      <span className="sr-only"> the upgrade</span>
-                    </>
-                  }
-                  onStarted={onStarted}
-                />
-              ) : null}
-              {operate && retry && run ? <StartUpgrade cluster={cluster} retry={run} onStarted={onStarted} /> : null}
-              {operate && target ? <StartUpgrade cluster={cluster} plan={target} onStarted={onStarted} /> : null}
-              {plan.error && planned ? (
-                <Button type="button" size="sm" variant="outline" onClick={() => void plan.refetch()} disabled={plan.isFetching}>
-                  {plan.isFetching ? 'Reading…' : 'Read again'}
-                </Button>
-              ) : null}
-            </>
-          ) : undefined
+          <>
+            {rollBack && run ? (
+              <RollBackUpgrade
+                cluster={cluster}
+                run={run}
+                // Setup's row has a Roll back too, so the name says which
+                label={
+                  <>
+                    {rollBack}
+                    <span className="sr-only"> the upgrade</span>
+                  </>
+                }
+                onStarted={onStarted}
+              />
+            ) : null}
+            {retry && run ? <StartUpgrade cluster={cluster} retry={run} onStarted={onStarted} /> : null}
+            {target ? <StartUpgrade cluster={cluster} plan={target} onStarted={onStarted} /> : null}
+            {/* Reading the plan again changes nothing, so anyone may */}
+            {plan.error && planned ? (
+              <Button type="button" size="sm" variant="outline" onClick={() => void plan.refetch()} disabled={plan.isFetching}>
+                {plan.isFetching ? 'Reading…' : 'Read again'}
+              </Button>
+            ) : null}
+          </>
         }
       >
         <div className="flex flex-col gap-3 text-sm">
@@ -333,86 +333,70 @@ function StartUpgrade({
 } & ({ plan: UpgradePlan; retry?: never } | { retry: UpgradeRun; plan?: never })) {
   const queryClient = useQueryClient()
   const start = useStartUpgrade()
-  const [error, setError] = useState<string>()
   const formRef = useRef<HTMLFormElement>(null)
-  const closeRef = useRef<() => void>(undefined)
   const id = useId()
   const from = release(plan?.release ?? retry?.fromRelease ?? '')
   const to = release(plan?.target ?? retry?.toRelease ?? '')
   const warnings = plan?.warnings ?? []
 
-  const submit = (mode: UpgradeMode) => {
-    setError(undefined)
-    start.mutate(
-      { clusterId: cluster.id, data: { mode } },
-      {
-        onSuccess: (res) => {
-          onStarted()
-          queryClient.setQueryData(latestUpgradeQuery(cluster.id).queryKey, successData(res))
-          void queryClient.invalidateQueries({ queryKey: upgradePlanQuery(cluster.id).queryKey })
-          closeRef.current?.()
-        },
+  const confirm = () => {
+    const values = validForm(formRef.current)
+    return (
+      values &&
+      start.mutateAsync({ clusterId: cluster.id, data: { mode: values.get('mode') as UpgradeMode } }, {
         onError: (err) => {
           // What the nodes run, or what runs on them, moved on since the page read it
           if (err instanceof ApiError && err.status === 409) {
             void queryClient.invalidateQueries({ queryKey: upgradePlanQuery(cluster.id).queryKey })
             void queryClient.invalidateQueries({ queryKey: latestUpgradeQuery(cluster.id).queryKey })
           }
-          setError(err.problem?.detail ?? err.message)
         },
-      },
+      })
     )
   }
 
   return (
-    <ConfirmDialog
-      label={retry ? 'Try again' : 'Upgrade'}
-      variant={retry ? 'outline' : 'default'}
-      title={retry ? `Carry on upgrading ${cluster.name} to Kubernetes ${to}?` : `Upgrade ${cluster.name} to Kubernetes ${to}?`}
-      intro={
-        retry
-          ? 'Velrod picks up from where the upgrade stopped: stages that are done stay done, and the rest run again.'
-          : `${cluster.name} runs Kubernetes ${from}. Velrod logs in to ${plural(cluster.nodes.length, 'node', 'nodes')} over SSH and upgrades them as kubeadm's docs do, as root.`
-      }
-      confirm={retry ? 'Carry on' : `Upgrade to ${to}`}
-      pending={start.isPending}
-      error={error}
-      errorTitle="The upgrade didn't start."
-      onOpen={() => {
-        setError(undefined)
-        formRef.current?.reset()
-      }}
-      onConfirm={(close) => {
-        closeRef.current = close
-        formRef.current?.requestSubmit()
-      }}
-    >
-      <form
-        ref={formRef}
-        onSubmit={(e) => {
-          e.preventDefault()
-          submit(new FormData(e.currentTarget).get('mode') as UpgradeMode)
+    <Operate>
+      <ConfirmDialog
+        label={retry ? 'Try again' : 'Upgrade'}
+        variant={retry ? 'outline' : 'default'}
+        title={retry ? `Carry on upgrading ${cluster.name} to Kubernetes ${to}?` : `Upgrade ${cluster.name} to Kubernetes ${to}?`}
+        intro={
+          retry
+            ? 'Velrod picks up from where the upgrade stopped: stages that are done stay done, and the rest run again.'
+            : `${cluster.name} runs Kubernetes ${from}. Velrod logs in to ${plural(cluster.nodes.length, 'node', 'nodes')} over SSH and upgrades them as kubeadm's docs do, as root.`
+        }
+        confirm={retry ? 'Carry on' : `Upgrade to ${to}`}
+        errorTitle="The upgrade didn't start."
+        onOpen={() => formRef.current?.reset()}
+        onConfirm={confirm}
+        onDone={(res) => {
+          onStarted()
+          queryClient.setQueryData(latestUpgradeQuery(cluster.id).queryKey, successData(res))
+          void queryClient.invalidateQueries({ queryKey: upgradePlanQuery(cluster.id).queryKey })
         }}
-        className="flex flex-col gap-4"
       >
-        <ChoiceGroup id={id} name="mode" legend="How to upgrade the nodes" choices={modeChoices(warnings)} defaultValue={retry?.mode ?? 'one-at-a-time'} />
-        <Warnings warnings={warnings.filter((w) => !w.mode)} />
-        {retry ? null : (
-          <section className="flex flex-col gap-1">
-            <h2 className="font-medium">What it does</h2>
-            <ul className="flex list-disc flex-col gap-1 pl-5">
-              {upgradeSteps(cluster, from, to).map((step) => (
-                <li key={step}>{step}</li>
-              ))}
-            </ul>
-          </section>
-        )}
-        <p className="text-muted-foreground">
-          Rolling the upgrade back restores the backup, as the cluster was right before the upgrade: whatever changes in it
-          after that is lost.
-        </p>
-      </form>
-    </ConfirmDialog>
+        {/* Read when confirmed, so it never submits itself */}
+        <form ref={formRef} onSubmit={(e) => e.preventDefault()} className="flex flex-col gap-4">
+          <ChoiceGroup id={id} name="mode" legend="How to upgrade the nodes" choices={modeChoices(warnings)} defaultValue={retry?.mode ?? 'one-at-a-time'} />
+          <Warnings warnings={warnings.filter((w) => !w.mode)} />
+          {retry ? null : (
+            <section className="flex flex-col gap-1">
+              <h2 className="font-medium">What it does</h2>
+              <ul className="flex list-disc flex-col gap-1 pl-5">
+                {upgradeSteps(cluster, from, to).map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ul>
+            </section>
+          )}
+          <p className="text-muted-foreground">
+            Rolling the upgrade back restores the backup, as the cluster was right before the upgrade: whatever changes in it
+            after that is lost.
+          </p>
+        </form>
+      </ConfirmDialog>
+    </Operate>
   )
 }
 
@@ -420,57 +404,48 @@ function StartUpgrade({
 function RollBackUpgrade({ cluster, run, label, onStarted }: { cluster: Cluster; run: UpgradeRun; label: ReactNode; onStarted: () => void }) {
   const queryClient = useQueryClient()
   const start = useStartUpgradeRollback()
-  const [error, setError] = useState<string>()
   const from = release(run.fromRelease)
 
-  const confirm = (close: () => void) => {
-    setError(undefined)
-    start.mutate(
-      { clusterId: cluster.id },
-      {
-        onSuccess: (res) => {
-          onStarted()
-          queryClient.setQueryData(latestRollbackQuery(cluster.id).queryKey, successData(res))
-          close()
-        },
-        onError: (err) => {
-          if (err instanceof ApiError && err.status === 409) {
-            void queryClient.invalidateQueries({ queryKey: latestUpgradeQuery(cluster.id).queryKey })
-            void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
-          }
-          setError(err.problem?.detail ?? err.message)
-        },
+  const confirm = () =>
+    start.mutateAsync({ clusterId: cluster.id }, {
+      onError: (err) => {
+        if (err instanceof ApiError && err.status === 409) {
+          void queryClient.invalidateQueries({ queryKey: latestUpgradeQuery(cluster.id).queryKey })
+          void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
+        }
       },
-    )
-  }
+    })
 
   return (
-    <ConfirmDialog
-      label={label}
-      title={`Roll ${cluster.name} back to Kubernetes ${from}?`}
-      intro={`Velrod restores every node from the backup it took right before the upgrade to ${release(run.toRelease)}.`}
-      confirm={`Roll back to ${from}`}
-      destructive
-      pending={start.isPending}
-      error={error}
-      errorTitle="The rollback didn't start."
-      onOpen={() => setError(undefined)}
-      onConfirm={confirm}
-    >
-      <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3">
-        <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
-        <p>
-          <span className="font-medium">Everything changed in the cluster since the backup is lost.</span> Deployments,
-          ConfigMaps, Secrets and anything else created, changed or deleted after it go back as they were. The workloads
-          stop while the cluster is restored.
-        </p>
-      </div>
-      <ul className="flex list-disc flex-col gap-1 pl-5">
-        <li>Checks every node's backup first, and changes nothing if one is gone.</li>
-        <li>Stops the API server, and restores etcd from its snapshot, with the etcd that took it.</li>
-        <li>Puts back each node's /etc/kubernetes, kubelet config, apt sources and packages at Kubernetes {from}, and restarts its kubelet.</li>
-        <li>Waits for every node to be Ready at {from}, then removes the backups and the upgrade, as if it never ran.</li>
-      </ul>
-    </ConfirmDialog>
+    <Operate>
+      <ConfirmDialog
+        label={label}
+        title={`Roll ${cluster.name} back to Kubernetes ${from}?`}
+        intro={`Velrod restores every node from the backup it took right before the upgrade to ${release(run.toRelease)}.`}
+        confirm={`Roll back to ${from}`}
+        destructive
+        errorTitle="The rollback didn't start."
+        onConfirm={confirm}
+        onDone={(res) => {
+          onStarted()
+          queryClient.setQueryData(latestRollbackQuery(cluster.id).queryKey, successData(res))
+        }}
+      >
+        <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3">
+          <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
+          <p>
+            <span className="font-medium">Everything changed in the cluster since the backup is lost.</span> Deployments,
+            ConfigMaps, Secrets and anything else created, changed or deleted after it go back as they were. The workloads
+            stop while the cluster is restored.
+          </p>
+        </div>
+        <ul className="flex list-disc flex-col gap-1 pl-5">
+          <li>Checks every node's backup first, and changes nothing if one is gone.</li>
+          <li>Stops the API server, and restores etcd from its snapshot, with the etcd that took it.</li>
+          <li>Puts back each node's /etc/kubernetes, kubelet config, apt sources and packages at Kubernetes {from}, and restarts its kubelet.</li>
+          <li>Waits for every node to be Ready at {from}, then removes the backups and the upgrade, as if it never ran.</li>
+        </ul>
+      </ConfirmDialog>
+    </Operate>
   )
 }

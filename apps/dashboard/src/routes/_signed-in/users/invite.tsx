@@ -7,8 +7,7 @@ import { ChoiceGroup } from '@/components/choice-group'
 import { FormErrors, TextField } from '@/components/form-field'
 import { OneTimeLink } from '@/components/one-time-link'
 import { Button, buttonVariants } from '@/components/ui/button'
-import { useFieldValidity } from '@/hooks/use-field-validity'
-import { useServerErrors } from '@/hooks/use-server-errors'
+import { useApiForm } from '@/hooks/use-api-form'
 import { requirePermission } from '@/lib/session'
 import { oneTimeLink, roleChoices, roleInSentence } from '@/lib/users'
 
@@ -45,39 +44,33 @@ function InvitePage() {
 function InviteForm({ onCreated }: { onCreated: (created: CreatedInvite) => void }) {
   const queryClient = useQueryClient()
   const create = useCreateInvite()
-  const formRef = useRef<HTMLFormElement>(null)
-  const announcerRef = useRef<HTMLDivElement>(null)
-  useFieldValidity(formRef, announcerRef)
-  const serverErrors = useServerErrors(labels)
-  const [formErrors, setFormErrors] = useState<string[]>([])
+  const form = useApiForm(labels)
   const id = useId()
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (create.isPending) return
-    setFormErrors([])
-    const form = new FormData(e.currentTarget)
+    form.start()
+    const values = new FormData(e.currentTarget)
     create.mutate(
-      { data: { email: String(form.get('email')), role: form.get('role') as Role } },
+      { data: { email: String(values.get('email')), role: values.get('role') as Role } },
       {
         onSuccess: (res) => {
           void queryClient.invalidateQueries({ queryKey: getListInvitesQueryKey() })
           onCreated(successData(res))
         },
-        onError: (err) => {
-          if (formRef.current) setFormErrors(serverErrors.show(formRef.current, err))
-        },
+        onError: form.fail,
       },
     )
   }
 
   return (
-    <form ref={formRef} onSubmit={submit} className="flex max-w-lg flex-col gap-6">
+    <form ref={form.formRef} onSubmit={submit} className="flex max-w-lg flex-col gap-6">
       <p className="text-sm text-muted-foreground">
         Velrod sends no mail: it makes a link for you to send them. They choose their name and password when they
         open it.
       </p>
-      <FormErrors title="Couldn't invite them" errors={formErrors} />
+      <FormErrors title="Couldn't invite them" errors={form.errors} />
       <TextField
         id="invite-email"
         name="email"
@@ -88,8 +81,7 @@ function InviteForm({ onCreated }: { onCreated: (created: CreatedInvite) => void
         autoComplete="off"
         spellCheck={false}
         constraintMessage="Enter their email, like bo@example.com."
-        serverError={serverErrors.errors.email}
-        onEdit={serverErrors.clear}
+        {...form.field('email')}
       />
       <ChoiceGroup
         id={id}
@@ -110,7 +102,7 @@ function InviteForm({ onCreated }: { onCreated: (created: CreatedInvite) => void
           {create.isPending ? 'Making the link…' : 'Make invitation link'}
         </Button>
       </div>
-      <div ref={announcerRef} aria-live="polite" className="sr-only" />
+      <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
     </form>
   )
 }

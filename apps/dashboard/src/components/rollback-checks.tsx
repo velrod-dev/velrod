@@ -5,6 +5,7 @@ import type { AppliedFix, Cluster, Rollback } from '@/api/api.gen'
 import type { ApiError } from '@/api/fetch'
 import { CommandBlock } from '@/components/command-block'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { Operate } from '@/components/operate'
 import { plural } from '@/lib/clusters'
 import type { RunScope } from '@/lib/run-scope'
 
@@ -26,7 +27,6 @@ export function RollBackChecks({
 }) {
   const queryClient = useQueryClient()
   const start = useMutation<Rollback, ApiError, boolean>({ mutationFn: scope.startChecksRollback })
-  const [error, setError] = useState<string>()
   const [opened, setOpened] = useState(false)
   const [undo, setUndo] = useState(false)
   const checkboxId = useId()
@@ -38,21 +38,13 @@ export function RollBackChecks({
   const { node } = scope
   const where = node ? node.name : 'these nodes'
 
-  const confirm = (close: () => void) => {
-    setError(undefined)
-    start.mutate(undoing, {
-      onSuccess: (rollback) => {
-        onStarted()
-        queryClient.setQueryData(scope.latestRollback, rollback)
-        close()
-      },
+  const confirm = () =>
+    start.mutateAsync(undoing, {
       onError: (err) => {
         // Something started or finished since the page last looked, which it catches up with
         if (err.status === 409) for (const queryKey of scope.stale) void queryClient.invalidateQueries({ queryKey })
-        setError(err.problem?.detail ?? err.message)
       },
     })
-  }
 
   let body
   if (fixes.isPending) body = <p className="text-muted-foreground">Finding the fixes Velrod ran…</p>
@@ -88,29 +80,32 @@ export function RollBackChecks({
   }
 
   return (
-    <ConfirmDialog
-      label={label}
-      title={node ? `Roll back ${node.name}'s checks?` : `Roll back the node checks on ${cluster.name}?`}
-      intro={
-        node
-          ? `Velrod removes ${node.name}'s own checks, as if none ran, so it shows as not checked, ready to check again.`
-          : 'Velrod removes every check of these nodes, as if none ran, so the cluster shows as never checked, ready to check again.'
-      }
-      confirm={undoing ? `Roll back and undo ${plural(undoable.length, 'fix', 'fixes')}` : 'Roll back'}
-      destructive
-      pending={start.isPending}
-      error={error}
-      errorTitle="The rollback didn't start."
-      onOpen={() => {
-        setError(undefined)
-        setUndo(false)
-        setOpened(true)
-        void fixes.refetch()
-      }}
-      onConfirm={confirm}
-    >
-      {body}
-    </ConfirmDialog>
+    <Operate>
+      <ConfirmDialog
+        label={label}
+        title={node ? `Roll back ${node.name}'s checks?` : `Roll back the node checks on ${cluster.name}?`}
+        intro={
+          node
+            ? `Velrod removes ${node.name}'s own checks, as if none ran, so it shows as not checked, ready to check again.`
+            : 'Velrod removes every check of these nodes, as if none ran, so the cluster shows as never checked, ready to check again.'
+        }
+        confirm={undoing ? `Roll back and undo ${plural(undoable.length, 'fix', 'fixes')}` : 'Roll back'}
+        destructive
+        errorTitle="The rollback didn't start."
+        onOpen={() => {
+          setUndo(false)
+          setOpened(true)
+          void fixes.refetch()
+        }}
+        onConfirm={confirm}
+        onDone={(rollback) => {
+          onStarted()
+          queryClient.setQueryData(scope.latestRollback, rollback)
+        }}
+      >
+        {body}
+      </ConfirmDialog>
+    </Operate>
   )
 }
 

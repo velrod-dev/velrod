@@ -15,6 +15,7 @@ import { LoadError } from '@/components/load-error'
 import { Notice } from '@/components/notice'
 import { NodeLink } from '@/components/node-links'
 import { NodeStatusLabel } from '@/components/node-status'
+import { Operate } from '@/components/operate'
 import { NodeMenu, type RemovalHandlers } from '@/components/remove-node'
 import { buttonVariants } from '@/components/ui/button'
 import {
@@ -165,15 +166,17 @@ function ClusterNodes({ cluster, handlers }: { cluster: Cluster; handlers: Remov
           <p className="text-sm text-muted-foreground">{clusterSummary(cluster)}</p>
         </div>
         {/* The cluster is chosen already, so the form opens on the node's own step */}
-        {cluster.deleting || !operate ? null : (
-          <Link
-            to="/nodes/new"
-            search={{ clusterId: cluster.id, step: 'node' }}
-            className={buttonVariants({ variant: 'outline', size: 'sm', className: 'ms-auto' })}
-          >
-            <PlusIcon aria-hidden="true" />
-            Add node<span className="sr-only"> to {cluster.name}</span>
-          </Link>
+        {cluster.deleting ? null : (
+          <Operate>
+            <Link
+              to="/nodes/new"
+              search={{ clusterId: cluster.id, step: 'node' }}
+              className={buttonVariants({ variant: 'outline', size: 'sm', className: 'ms-auto' })}
+            >
+              <PlusIcon aria-hidden="true" />
+              Add node<span className="sr-only"> to {cluster.name}</span>
+            </Link>
+          </Operate>
         )}
       </div>
 

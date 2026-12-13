@@ -1,11 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Trash2Icon } from 'lucide-react'
-import { useId, useRef, useState, type Ref } from 'react'
+import { useId, useRef, type Ref } from 'react'
 import { getListClustersQueryKey, useDeleteCluster, type Cluster } from '@/api/api.gen'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { RowMenu } from '@/components/row-menu'
 import { useFieldValidity } from '@/hooks/use-field-validity'
+import { validForm } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 
 type How = 'roll-back' | 'forget'
@@ -83,33 +84,20 @@ function DeleteCluster({
 } & DeletionHandlers) {
   const queryClient = useQueryClient()
   const remove = useDeleteCluster()
-  const [error, setError] = useState<string>()
   const formRef = useRef<HTMLFormElement>(null)
   const announcerRef = useRef<HTMLDivElement>(null)
   // Marks the choice invalid only once the person tries to confirm without one, and clears it as they choose
   useFieldValidity(formRef, announcerRef)
-  const closeRef = useRef<() => void>(undefined)
   const id = useId()
 
-  const submit = (how: How) => {
-    setError(undefined)
-    remove.mutate(
-      { clusterId: cluster.id, params: { rollBack: how === 'roll-back' } },
-      {
-        onSuccess: (res) => {
-          if (res.status === 204) onDeleted(cluster)
-          else onDeleting(cluster)
-          void queryClient.invalidateQueries({ queryKey: getListClustersQueryKey() })
-          closeRef.current?.()
-          // The row's menu button goes, deleted or deleting, so focus goes to the page's heading, above the notice
-          document.getElementById(MAIN_CONTENT_ID)?.focus()
-        },
-        onError: (err) => {
-          // What runs on the nodes may have changed since the list loaded
-          void queryClient.invalidateQueries({ queryKey: getListClustersQueryKey() })
-          setError(err.problem?.detail ?? err.message)
-        },
-      },
+  const confirm = () => {
+    const values = validForm(formRef.current)
+    return (
+      values &&
+      remove.mutateAsync({ clusterId: cluster.id, params: { rollBack: (values.get('how') as How) === 'roll-back' } }, {
+        // What runs on the nodes may have changed since the list loaded
+        onError: () => void queryClient.invalidateQueries({ queryKey: getListClustersQueryKey() }),
+      })
     )
   }
 
@@ -124,26 +112,19 @@ function DeleteCluster({
       }
       confirm={`Delete ${cluster.name}`}
       destructive
-      pending={remove.isPending}
-      error={error}
       errorTitle={`Velrod didn't delete ${cluster.name}.`}
-      onOpen={() => {
-        setError(undefined)
-        formRef.current?.reset()
-      }}
-      onConfirm={(close) => {
-        closeRef.current = close
-        // Submitting checks the choice is made, marking the group and focusing it if not
-        formRef.current?.requestSubmit()
+      onOpen={() => formRef.current?.reset()}
+      onConfirm={confirm}
+      onDone={(res) => {
+        if (res.status === 204) onDeleted(cluster)
+        else onDeleting(cluster)
+        void queryClient.invalidateQueries({ queryKey: getListClustersQueryKey() })
+        // The row's menu button goes, deleted or deleting, so focus goes to the page's heading, above the notice
+        document.getElementById(MAIN_CONTENT_ID)?.focus()
       }}
     >
-      <form
-        ref={formRef}
-        onSubmit={(e) => {
-          e.preventDefault()
-          submit(new FormData(e.currentTarget).get('how') as How)
-        }}
-      >
+      {/* Read when confirmed, so it never submits itself */}
+      <form ref={formRef} onSubmit={(e) => e.preventDefault()}>
         <ChoiceGroup
           id={id}
           name="how"

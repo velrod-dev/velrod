@@ -110,3 +110,22 @@ export function FormErrors({ title, errors }: { title: string; errors: string[] 
     </div>
   )
 }
+
+/** The account's email, shown read-only, so password managers save a password set beside it under it. */
+export function UsernameField({ id, email, hint }: { id: string; email: string; hint?: ReactNode }) {
+  return (
+    <TextField
+      id={id}
+      name="email"
+      label="Email"
+      hint={hint}
+      type="email"
+      autoComplete="username"
+      readOnly
+      defaultValue={email}
+      className="bg-muted/50 dark:bg-muted/50"
+      // A read-only field is never checked
+      constraintMessage=""
+    />
+  )
+}

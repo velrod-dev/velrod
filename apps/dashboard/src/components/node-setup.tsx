@@ -12,10 +12,10 @@ import {
 } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { Operate } from '@/components/operate'
 import { RequestedBy } from '@/components/requested-by'
 import { StageTable } from '@/components/setup-status'
 import { StatusRow } from '@/components/status-row'
-import { useAllowed } from '@/hooks/use-allowed'
 import type { RunStatus } from '@/hooks/use-run-log'
 import { duration, finishedFormat } from '@/lib/format'
 import { latestNodePrecheckQuery } from '@/lib/prechecks'
@@ -57,7 +57,6 @@ export function NodeSetupStatus({
   const [open, setOpen] = useState(true)
   // Takes focus when a setup starts from the dialog, whose button then goes away
   const summaryRef = useRef<HTMLElement>(null)
-  const operate = useAllowed('operate')
   useEffect(() => {
     if (focus) summaryRef.current?.focus()
   }, [focus])
@@ -116,12 +115,10 @@ export function NodeSetupStatus({
       onOpenChange={setOpen}
       summaryRef={summaryRef}
       actions={
-        operate && (action || rollBack) ? (
-          <>
-            {rollBack ? <RollBackNodeSetup node={node} cluster={cluster} label={rollBack} onStarted={onStarted} /> : null}
-            {action ? <StartNodeSetup node={node} cluster={cluster} label={action} primary={!run} onStarted={onStarted} /> : null}
-          </>
-        ) : undefined
+        <>
+          {rollBack ? <RollBackNodeSetup node={node} cluster={cluster} label={rollBack} onStarted={onStarted} /> : null}
+          {action ? <StartNodeSetup node={node} cluster={cluster} label={action} primary={!run} onStarted={onStarted} /> : null}
+        </>
       }
     >
       <div className="flex flex-col gap-3 text-sm">
@@ -158,37 +155,24 @@ function StartNodeSetup({
 }) {
   const queryClient = useQueryClient()
   const start = useStartNodeSetup()
-  const [error, setError] = useState<string>()
   const controlPlane = cluster.nodes.find((n) => n.role === 'control-plane')?.name ?? 'the control plane'
 
-  const confirm = (close: () => void) => {
-    setError(undefined)
-    start.mutate(
-      { nodeId: node.id },
-      {
-        onSuccess: (res) => {
-          onStarted()
-          queryClient.setQueryData(latestNodeSetupQuery(node.id).queryKey, successData(res))
-          void queryClient.invalidateQueries({ queryKey: getGetNodeQueryKey(node.id) })
-          close()
-        },
-        onError: (err) => {
-          // The checks or a setup moved on since the page loaded: it catches up, and the dialog says why
-          if (err instanceof ApiError && err.status === 409) {
-            for (const queryKey of [
-              latestNodePrecheckQuery(node.id).queryKey,
-              latestNodeSetupQuery(node.id).queryKey,
-              latestNodeRollbackQuery(node.id).queryKey,
-              getGetNodeQueryKey(node.id),
-            ]) {
-              void queryClient.invalidateQueries({ queryKey })
-            }
+  const confirm = () =>
+    start.mutateAsync({ nodeId: node.id }, {
+      onError: (err) => {
+        // The checks or a setup moved on since the page loaded: it catches up, and the dialog says why
+        if (err instanceof ApiError && err.status === 409) {
+          for (const queryKey of [
+            latestNodePrecheckQuery(node.id).queryKey,
+            latestNodeSetupQuery(node.id).queryKey,
+            latestNodeRollbackQuery(node.id).queryKey,
+            getGetNodeQueryKey(node.id),
+          ]) {
+            void queryClient.invalidateQueries({ queryKey })
           }
-          setError(err.problem?.detail ?? err.message)
-        },
+        }
       },
-    )
-  }
+    })
 
   const stages = [
     {
@@ -212,33 +196,37 @@ function StartNodeSetup({
   ]
 
   return (
-    <ConfirmDialog
-      label={label}
-      variant={primary ? 'default' : 'outline'}
-      title={`Set up ${node.name}?`}
-      intro={`Velrod logs in to ${node.name} over SSH and does this, as root, to join it to ${cluster.name}:`}
-      confirm={`Set up ${node.name}`}
-      pending={start.isPending}
-      error={error}
-      errorTitle="Setup didn't start."
-      onOpen={() => setError(undefined)}
-      onConfirm={confirm}
-    >
-      {stages.map((stage) => (
-        <section key={stage.title} className="flex flex-col gap-1">
-          <h2 className="font-medium">{stage.title}</h2>
-          <ul className="flex list-disc flex-col gap-1 pl-5">
-            {stage.steps.map((step) => (
-              <li key={step}>{step}</li>
-            ))}
-          </ul>
-        </section>
-      ))}
-      <p className="text-muted-foreground">
-        It keeps a copy of any file it changes, and records every package it installs, upgrades, removes or holds, every
-        directory it makes, and what kubeadm join changes, so setup can be undone.
-      </p>
-    </ConfirmDialog>
+    <Operate>
+      <ConfirmDialog
+        label={label}
+        variant={primary ? 'default' : 'outline'}
+        title={`Set up ${node.name}?`}
+        intro={`Velrod logs in to ${node.name} over SSH and does this, as root, to join it to ${cluster.name}:`}
+        confirm={`Set up ${node.name}`}
+        errorTitle="Setup didn't start."
+        onConfirm={confirm}
+        onDone={(res) => {
+          onStarted()
+          queryClient.setQueryData(latestNodeSetupQuery(node.id).queryKey, successData(res))
+          void queryClient.invalidateQueries({ queryKey: getGetNodeQueryKey(node.id) })
+        }}
+      >
+        {stages.map((stage) => (
+          <section key={stage.title} className="flex flex-col gap-1">
+            <h2 className="font-medium">{stage.title}</h2>
+            <ul className="flex list-disc flex-col gap-1 pl-5">
+              {stage.steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ul>
+          </section>
+        ))}
+        <p className="text-muted-foreground">
+          It keeps a copy of any file it changes, and records every package it installs, upgrades, removes or holds, every
+          directory it makes, and what kubeadm join changes, so setup can be undone.
+        </p>
+      </ConfirmDialog>
+    </Operate>
   )
 }
 
@@ -246,76 +234,67 @@ function StartNodeSetup({
 function RollBackNodeSetup({ node, cluster, label, onStarted }: { node: Node; cluster: Cluster; label: string; onStarted: () => void }) {
   const queryClient = useQueryClient()
   const start = useStartNodeSetupRollback()
-  const [error, setError] = useState<string>()
   const controlPlane = cluster.nodes.find((n) => n.role === 'control-plane')?.name ?? 'the control plane'
 
-  const confirm = (close: () => void) => {
-    setError(undefined)
-    start.mutate(
-      { nodeId: node.id },
-      {
-        onSuccess: (res) => {
+  const confirm = () =>
+    start.mutateAsync({ nodeId: node.id }, {
+      onError: (err) => {
+        if (err instanceof ApiError && err.status === 409) {
+          for (const queryKey of [
+            latestNodePrecheckQuery(node.id).queryKey,
+            latestNodeSetupQuery(node.id).queryKey,
+            latestNodeRollbackQuery(node.id).queryKey,
+            getGetNodeQueryKey(node.id),
+          ]) {
+            void queryClient.invalidateQueries({ queryKey })
+          }
+        }
+      },
+    })
+
+  return (
+    <Operate>
+      <ConfirmDialog
+        label={label}
+        title={`Roll back ${node.name}'s setup?`}
+        intro={`Velrod takes ${node.name} out of ${cluster.name} the way kubeadm's docs remove a node, undoing every change setup made on it, newest first:`}
+        confirm={`Roll back ${node.name}`}
+        destructive
+        errorTitle="The rollback didn't start."
+        onConfirm={confirm}
+        onDone={(res) => {
           onStarted()
           queryClient.setQueryData(latestNodeRollbackQuery(node.id).queryKey, successData(res))
           void queryClient.invalidateQueries({ queryKey: getGetNodeQueryKey(node.id) })
-          close()
-        },
-        onError: (err) => {
-          if (err instanceof ApiError && err.status === 409) {
-            for (const queryKey of [
-              latestNodePrecheckQuery(node.id).queryKey,
-              latestNodeSetupQuery(node.id).queryKey,
-              latestNodeRollbackQuery(node.id).queryKey,
-              getGetNodeQueryKey(node.id),
-            ]) {
-              void queryClient.invalidateQueries({ queryKey })
-            }
-          }
-          setError(err.problem?.detail ?? err.message)
-        },
-      },
-    )
-  }
-
-  return (
-    <ConfirmDialog
-      label={label}
-      title={`Roll back ${node.name}'s setup?`}
-      intro={`Velrod takes ${node.name} out of ${cluster.name} the way kubeadm's docs remove a node, undoing every change setup made on it, newest first:`}
-      confirm={`Roll back ${node.name}`}
-      destructive
-      pending={start.isPending}
-      error={error}
-      errorTitle="The rollback didn't start."
-      onOpen={() => setError(undefined)}
-      onConfirm={confirm}
-    >
-      <ul className="flex list-disc flex-col gap-1 pl-5">
-        <li>
-          Drains it, from {controlPlane}: its Pods move to other nodes, but for DaemonSets', and no new ones go to it.
-          Pods that can't leave within 5 minutes, as a PodDisruptionBudget can keep them, stop the rollback before
-          anything changes on the node.
-        </li>
-        <li>
-          Resets it with kubeadm reset, and removes what that leaves: the iptables rules of kube-proxy, the kubelet and the
-          Pod network, its network links, routing rules, CNI files and mounts, and the cluster's images and directories.
-          It puts back the kernel settings they changed, but for any the kernel keeps until the node restarts.
-        </li>
-        <li>
-          Purges the packages setup installed, once apt confirms nothing else on the node needs them, and reinstalls the
-          ones it removed, at the versions they were.
-        </li>
-        <li>
-          Releases the holds setup placed, turns off the services it turned on, puts back the files it replaced and
-          removes the ones it created, containerd's and runc's among them, then the directories it made, once they're
-          empty again.
-        </li>
-        <li>Deletes {node.name}'s Node from the cluster.</li>
-      </ul>
-      <p className="text-muted-foreground">
-        The checks stay, and so do the fixes they ran, so {node.name} can be set up again. If the node can't be rolled
-        back, what's left stays recorded, and rolling back again picks up from there.
-      </p>
-    </ConfirmDialog>
+        }}
+      >
+        <ul className="flex list-disc flex-col gap-1 pl-5">
+          <li>
+            Drains it, from {controlPlane}: its Pods move to other nodes, but for DaemonSets', and no new ones go to it.
+            Pods that can't leave within 5 minutes, as a PodDisruptionBudget can keep them, stop the rollback before
+            anything changes on the node.
+          </li>
+          <li>
+            Resets it with kubeadm reset, and removes what that leaves: the iptables rules of kube-proxy, the kubelet and the
+            Pod network, its network links, routing rules, CNI files and mounts, and the cluster's images and directories.
+            It puts back the kernel settings they changed, but for any the kernel keeps until the node restarts.
+          </li>
+          <li>
+            Purges the packages setup installed, once apt confirms nothing else on the node needs them, and reinstalls the
+            ones it removed, at the versions they were.
+          </li>
+          <li>
+            Releases the holds setup placed, turns off the services it turned on, puts back the files it replaced and
+            removes the ones it created, containerd's and runc's among them, then the directories it made, once they're
+            empty again.
+          </li>
+          <li>Deletes {node.name}'s Node from the cluster.</li>
+        </ul>
+        <p className="text-muted-foreground">
+          The checks stay, and so do the fixes they ran, so {node.name} can be set up again. If the node can't be rolled
+          back, what's left stays recorded, and rolling back again picks up from there.
+        </p>
+      </ConfirmDialog>
+    </Operate>
   )
 }

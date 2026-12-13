@@ -1,12 +1,11 @@
-import { useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, redirect, useRouter } from '@tanstack/react-router'
-import { useRef, useState, type FormEvent } from 'react'
+import { createFileRoute, redirect } from '@tanstack/react-router'
+import type { FormEvent } from 'react'
 import { useSignIn } from '@/api/api.gen'
 import { AuthLayout } from '@/components/auth-layout'
 import { FormErrors, TextField } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
-import { useFieldValidity } from '@/hooks/use-field-validity'
-import { MAIN_CONTENT_ID } from '@/lib/landmarks'
+import { useApiForm } from '@/hooks/use-api-form'
+import { useSessionChanged } from '@/hooks/use-session-changed'
 import { firstAdminNeeded, safeRedirect, signedInSession } from '@/lib/session'
 
 export const Route = createFileRoute('/sign-in')({
@@ -23,39 +22,29 @@ export const Route = createFileRoute('/sign-in')({
 
 function SignInPage() {
   const { redirect: back } = Route.useSearch()
-  const router = useRouter()
-  const queryClient = useQueryClient()
   const signIn = useSignIn()
-  const formRef = useRef<HTMLFormElement>(null)
-  const announcerRef = useRef<HTMLDivElement>(null)
-  useFieldValidity(formRef, announcerRef)
-  const [errors, setErrors] = useState<string[]>([])
+  const form = useApiForm({ email: 'Email', password: 'Password' })
+  const sessionChanged = useSessionChanged()
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (signIn.isPending) return
-    setErrors([])
-    const form = new FormData(e.currentTarget)
+    form.start()
+    const values = new FormData(e.currentTarget)
     signIn.mutate(
-      { data: { email: String(form.get('email')), password: String(form.get('password')) } },
+      { data: { email: String(values.get('email')), password: String(values.get('password')) } },
       {
-        onSuccess: async () => {
-          // Nothing cached before belongs to whoever is signed in now
-          queryClient.clear()
-          await router.navigate({ href: back ?? '/', replace: true })
-          // The form is gone, so start the page signing in led to from its heading
-          document.getElementById(MAIN_CONTENT_ID)?.focus()
-        },
+        onSuccess: () => sessionChanged(back ?? '/', { replace: true }),
         // A wrong email or password, or too many attempts: the server says which, and when to try again
-        onError: (err) => setErrors([err.message]),
+        onError: form.fail,
       },
     )
   }
 
   return (
     <AuthLayout title="Sign in to Velrod">
-      <form ref={formRef} onSubmit={submit} className="flex flex-col gap-5">
-        <FormErrors title="Couldn't sign in" errors={errors} />
+      <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-5">
+        <FormErrors title="Couldn't sign in" errors={form.errors} />
         <TextField
           id="sign-in-email"
           name="email"
@@ -84,7 +73,7 @@ function SignInPage() {
           <code className="font-mono whitespace-nowrap text-foreground">/velrod users reset-password</code> in the API's container.
         </p>
       </form>
-      <div ref={announcerRef} aria-live="polite" className="sr-only" />
+      <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
     </AuthLayout>
   )
 }

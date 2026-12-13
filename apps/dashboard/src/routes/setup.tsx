@@ -1,13 +1,11 @@
-import { useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, redirect, useRouter } from '@tanstack/react-router'
-import { useRef, useState, type FormEvent } from 'react'
+import { createFileRoute, redirect } from '@tanstack/react-router'
+import type { FormEvent } from 'react'
 import { useCreateFirstAdmin } from '@/api/api.gen'
 import { AuthLayout } from '@/components/auth-layout'
 import { FormErrors, TextField } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
-import { useFieldValidity } from '@/hooks/use-field-validity'
-import { useServerErrors } from '@/hooks/use-server-errors'
-import { MAIN_CONTENT_ID } from '@/lib/landmarks'
+import { useApiForm } from '@/hooks/use-api-form'
+import { useSessionChanged } from '@/hooks/use-session-changed'
 import { firstAdminNeeded, signedInSession } from '@/lib/session'
 
 // What each field's server message continues, as in "Setup code isn't the one in Velrod's log"
@@ -24,35 +22,20 @@ export const Route = createFileRoute('/setup')({
 })
 
 function SetupPage() {
-  const router = useRouter()
-  const queryClient = useQueryClient()
   const createAdmin = useCreateFirstAdmin()
-  const formRef = useRef<HTMLFormElement>(null)
-  const announcerRef = useRef<HTMLDivElement>(null)
-  useFieldValidity(formRef, announcerRef)
-  const serverErrors = useServerErrors(labels)
-  const [formErrors, setFormErrors] = useState<string[]>([])
+  const form = useApiForm(labels)
+  const sessionChanged = useSessionChanged()
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (createAdmin.isPending) return
-    setFormErrors([])
-    const form = new FormData(e.currentTarget)
-    const field = (name: keyof typeof labels) => String(form.get(name))
+    form.start()
+    const values = new FormData(e.currentTarget)
+    const field = (name: keyof typeof labels) => String(values.get(name))
     createAdmin.mutate(
       { data: { setupCode: field('setupCode'), name: field('name'), email: field('email'), password: field('password') } },
-      {
-        // Creating the admin signs them in
-        onSuccess: async () => {
-          queryClient.clear()
-          await router.navigate({ to: '/', replace: true })
-          // The form is gone, so start the first page from its heading
-          document.getElementById(MAIN_CONTENT_ID)?.focus()
-        },
-        onError: (err) => {
-          if (formRef.current) setFormErrors(serverErrors.show(formRef.current, err))
-        },
-      },
+      // Creating the admin signs them in
+      { onSuccess: () => sessionChanged('/', { replace: true }), onError: form.fail },
     )
   }
 
@@ -61,8 +44,8 @@ function SetupPage() {
       title="Set up Velrod"
       intro="No one has an account yet. Create the first, an admin, who can then invite everyone else."
     >
-      <form ref={formRef} onSubmit={submit} className="flex flex-col gap-5">
-        <FormErrors title="Couldn't create the admin" errors={formErrors} />
+      <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-5">
+        <FormErrors title="Couldn't create the admin" errors={form.errors} />
         <TextField
           id="setup-code"
           name="setupCode"
@@ -79,8 +62,7 @@ function SetupPage() {
           enterKeyHint="next"
           className="font-mono"
           constraintMessage="Enter the setup code from Velrod's log."
-          serverError={serverErrors.errors.setupCode}
-          onEdit={serverErrors.clear}
+          {...form.field('setupCode')}
         />
         <TextField
           id="setup-name"
@@ -90,8 +72,7 @@ function SetupPage() {
           maxLength={100}
           enterKeyHint="next"
           constraintMessage="Enter your name, as Velrod shows it to others."
-          serverError={serverErrors.errors.name}
-          onEdit={serverErrors.clear}
+          {...form.field('name')}
         />
         <TextField
           id="setup-email"
@@ -102,8 +83,7 @@ function SetupPage() {
           spellCheck={false}
           enterKeyHint="next"
           constraintMessage="Enter the email you'll sign in with, like ada@example.com."
-          serverError={serverErrors.errors.email}
-          onEdit={serverErrors.clear}
+          {...form.field('email')}
         />
         <TextField
           id="setup-password"
@@ -115,8 +95,7 @@ function SetupPage() {
           minLength={15}
           enterKeyHint="done"
           constraintMessage="Enter a password of at least 15 characters."
-          serverError={serverErrors.errors.password}
-          onEdit={serverErrors.clear}
+          {...form.field('password')}
         />
         {/* Not disabled while it's created, which would drop focus: a second submit waits instead */}
         <Button
@@ -128,7 +107,7 @@ function SetupPage() {
           {createAdmin.isPending ? 'Creating admin…' : 'Create admin'}
         </Button>
       </form>
-      <div ref={announcerRef} aria-live="polite" className="sr-only" />
+      <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
     </AuthLayout>
   )
 }

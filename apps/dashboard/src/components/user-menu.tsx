@@ -1,5 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
-import { Link, useRouteContext, useRouter } from '@tanstack/react-router'
+import { Link, useRouteContext } from '@tanstack/react-router'
 import { ChevronsUpDownIcon, KeyRoundIcon, LogOutIcon } from 'lucide-react'
 import { useSignOut } from '@/api/api.gen'
 import {
@@ -12,8 +11,9 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
 import { useAllowed } from '@/hooks/use-allowed'
-import { MAIN_CONTENT_ID } from '@/lib/landmarks'
-import { operateTakes, roleLabels } from '@/lib/session'
+import { useSessionChanged } from '@/hooks/use-session-changed'
+import { operateTakes } from '@/lib/session'
+import { accountRoleLabels } from '@/lib/users'
 
 // Up to two letters for a name, as the collapsed sidebar shows it: the first and last words' first letters
 function initials(name: string) {
@@ -28,19 +28,10 @@ export function UserMenu() {
   const { user } = useRouteContext({ from: '/_signed-in' })
   const operate = useAllowed('operate')
   const signOut = useSignOut()
-  const router = useRouter()
-  const queryClient = useQueryClient()
+  const sessionChanged = useSessionChanged()
 
   // Whatever the answer, nothing cached may outlive the session, and sign-in sends anyone still signed in back
-  const leave = () =>
-    signOut.mutate(undefined, {
-      onSettled: async () => {
-        queryClient.clear()
-        await router.navigate({ to: '/sign-in' })
-        // The menu is gone with the page, so start the sign-in page from its heading
-        document.getElementById(MAIN_CONTENT_ID)?.focus()
-      },
-    })
+  const leave = () => signOut.mutate(undefined, { onSettled: () => sessionChanged('/sign-in') })
 
   return (
     <SidebarMenu>
@@ -57,7 +48,7 @@ export function UserMenu() {
               <span className="truncate font-medium">{user.name}</span>
               {/* Darkens with the button's hover and open background, which muted text is too light for */}
               <span className="truncate text-xs text-muted-foreground group-hover/menu-button:text-sidebar-accent-foreground group-data-popup-open/menu-button:text-sidebar-accent-foreground">
-                {roleLabels[user.role]}
+                {accountRoleLabels[user.role]}
               </span>
             </span>
             <ChevronsUpDownIcon aria-hidden="true" className="ms-auto text-muted-foreground" />

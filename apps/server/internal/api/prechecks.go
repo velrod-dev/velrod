@@ -196,13 +196,14 @@ func (s *server) StreamPrecheckLogs(ctx context.Context, req StreamPrecheckLogsR
 
 func toAPIRun(r precheck.Run) PrecheckRun {
 	out := PrecheckRun{
-		ID:        r.ID,
-		ClusterID: r.ClusterID,
-		NodeID:    r.NodeID,
-		Status:    PrecheckRunStatus(r.Status),
-		CreatedAt: r.CreatedAt.UTC(),
-		Nodes:     make([]PrecheckNodeResults, len(r.Nodes)),
-		Fixes:     make([]PrecheckRunFix, len(r.Fixes)),
+		ID:          r.ID,
+		ClusterID:   r.ClusterID,
+		NodeID:      r.NodeID,
+		Status:      PrecheckRunStatus(r.Status),
+		CreatedAt:   r.CreatedAt.UTC(),
+		Nodes:       make([]PrecheckNodeResults, len(r.Nodes)),
+		Fixes:       make([]PrecheckRunFix, len(r.Fixes)),
+		RequestedBy: requestedBy(r.RequestedBy),
 	}
 	for i, f := range r.Fixes {
 		out.Fixes[i] = PrecheckRunFix{NodeID: f.NodeID, Check: f.Check, Title: f.Title,

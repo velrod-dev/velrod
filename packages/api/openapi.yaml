@@ -2200,6 +2200,11 @@ components:
         createdAt:
           type: string
           format: date-time
+        requestedBy:
+          type: string
+          description: >-
+            The name of whoever asked for it, as it was then, which stays once their account is
+            removed; missing for one from before Velrod recorded it.
         startedAt:
           type: string
           format: date-time
@@ -2316,6 +2321,11 @@ components:
         createdAt:
           type: string
           format: date-time
+        requestedBy:
+          type: string
+          description: >-
+            The name of whoever asked for it, as it was then, which stays once their account is
+            removed; missing for one from before Velrod recorded it.
         startedAt:
           type: string
           format: date-time
@@ -2417,6 +2427,11 @@ components:
         createdAt:
           type: string
           format: date-time
+        requestedBy:
+          type: string
+          description: >-
+            The name of whoever asked for it, as it was then, which stays once their account is
+            removed; missing for one from before Velrod recorded it.
         startedAt:
           type: string
           format: date-time

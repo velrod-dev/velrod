@@ -9,6 +9,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/google/uuid"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/users"
 )
 
@@ -83,6 +86,8 @@ func authorize(sessions SessionStore) StrictMiddlewareFunc {
 				switch {
 				case err == nil:
 					ctx = context.WithValue(ctx, sessionKey{}, session{user: u, token: c.Value})
+					// What the request starts records who asked for it
+					ctx = actor.With(ctx, actor.Actor{ID: uuid.NullUUID{UUID: u.ID, Valid: true}, Name: u.Name})
 				case !errors.Is(err, users.ErrNoSession):
 					return nil, err
 				}

@@ -351,6 +351,8 @@ export interface SetupRun {
   /** Why a failed setup failed. */
   error?: string;
   createdAt: string;
+  /** The name of whoever asked for it, as it was then, which stays once their account is removed; missing for one from before Velrod recorded it. */
+  requestedBy?: string;
   startedAt?: string;
   finishedAt?: string;
   /** Each node's stages, control planes first. */
@@ -514,6 +516,8 @@ export interface PrecheckRun {
   /** Why a failed run couldn't check the nodes. */
   error?: string;
   createdAt: string;
+  /** The name of whoever asked for it, as it was then, which stays once their account is removed; missing for one from before Velrod recorded it. */
+  requestedBy?: string;
   startedAt?: string;
   finishedAt?: string;
   /** Each node's results once the run is done, control planes first. */
@@ -615,6 +619,8 @@ export interface Rollback {
   /** Why a failed rollback failed. */
   error?: string;
   createdAt: string;
+  /** The name of whoever asked for it, as it was then, which stays once their account is removed; missing for one from before Velrod recorded it. */
+  requestedBy?: string;
   startedAt?: string;
   finishedAt?: string;
 }

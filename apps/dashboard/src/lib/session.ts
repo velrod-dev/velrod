@@ -6,11 +6,15 @@ import { ApiError, successData } from '@/api/fetch'
 // The pages anyone can open, signed in or not; going back to one after signing in makes no sense
 const signedOutPaths = ['/sign-in', '/setup', '/join', '/reset']
 
+// How long a page change trusts the session it read last: past this, it reads it again, so a role another admin
+// changed shows within this long, rather than once the cache happens to empty
+const sessionFreshFor = 30_000
+
 // Who the browser's session cookie signs in, with what their role lets them do, or undefined when no one is signed in
 // or the session ended
 export async function signedInSession(queryClient: QueryClient): Promise<Session | undefined> {
   try {
-    return successData(await queryClient.ensureQueryData(getGetSessionQueryOptions()))
+    return successData(await queryClient.query({ ...getGetSessionQueryOptions(), staleTime: sessionFreshFor }))
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) return undefined
     throw err

@@ -1,8 +1,5 @@
 # Runs Velrod on one server: Postgres, the migrations, then the API with the dashboard, and the worker. Put this file in
 # a directory of its own with a .env beside it (see the README), then run `docker compose up -d`.
-#
-# Velrod has no sign-in yet, and anyone who reaches it can run commands as root on your servers. The dashboard listens on
-# 127.0.0.1 only: reach it through an SSH tunnel or a VPN, never by publishing the port.
 
 x-velrod: &velrod
   image: ghcr.io/velrod-dev/velrod:${VELROD_VERSION:?Set VELROD_VERSION in .env, like 0.1.0}
@@ -12,6 +9,10 @@ x-velrod: &velrod
     VELROD_ENCRYPTION_KEY: ${VELROD_ENCRYPTION_KEY:?Set VELROD_ENCRYPTION_KEY in .env}
     # Names you reach the dashboard at, other than localhost and IP addresses, like your VPN's name for the server
     VELROD_ALLOWED_HOSTS: ${VELROD_ALLOWED_HOSTS:-}
+    # A certificate and its key for the API to serve in place of its own, as paths inside the container (see the api
+    # service). Only the API reads them.
+    VELROD_TLS_CERT_FILE: ${VELROD_TLS_CERT_FILE:-}
+    VELROD_TLS_KEY_FILE: ${VELROD_TLS_KEY_FILE:-}
   # Velrod writes nothing to its filesystem and needs no privileges of its own
   read_only: true
   cap_drop: [ALL]
@@ -54,8 +55,15 @@ services:
     command: ["api"]
     # Requests get 10 seconds to finish on shutdown, past Docker's default
     stop_grace_period: 15s
+    # On every address the server has. To listen on one alone, set VELROD_PORT to it with the port, like 127.0.0.1:8443
     ports:
-      - 127.0.0.1:${VELROD_PORT:-8443}:8443
+      - ${VELROD_PORT:-8443}:8443
+    # To serve your own certificate, mount the directory holding it and its key, read-only, and set
+    # VELROD_TLS_CERT_FILE=/etc/velrod/tls/fullchain.pem and VELROD_TLS_KEY_FILE=/etc/velrod/tls/privkey.pem in .env.
+    # Mount the directory, not the files: a renewal replaces them, and Docker keeps showing a file mounted alone as it
+    # was. The API reads them again whenever they change, as UID 65532, which must be able to read the key.
+    # volumes:
+    #   - ./tls:/etc/velrod/tls:ro
     depends_on:
       migrate:
         condition: service_completed_successfully

@@ -4,13 +4,13 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { getListInvitesQueryKey, useCreateInvite, type CreatedInvite, type Role } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { ChoiceGroup } from '@/components/choice-group'
-import { CopyButton } from '@/components/copy-button'
 import { FormErrors, TextField } from '@/components/form-field'
+import { OneTimeLink } from '@/components/one-time-link'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { useServerErrors } from '@/hooks/use-server-errors'
 import { requirePermission } from '@/lib/session'
-import { inviteLink, roleChoices, roleInSentence } from '@/lib/users'
+import { oneTimeLink, roleChoices, roleInSentence } from '@/lib/users'
 
 export const Route = createFileRoute('/_signed-in/users/invite')({
   staticData: { title: 'Invite someone' },
@@ -118,7 +118,7 @@ function InviteForm({ onCreated }: { onCreated: (created: CreatedInvite) => void
 // The link, shown this once: Velrod keeps only its hash
 function InviteLink({ created, onAnother }: { created: CreatedInvite; onAnother: () => void }) {
   const { invite, token } = created
-  const link = inviteLink(token)
+  const link = oneTimeLink('/join', token)
   const id = useId()
   const headingRef = useRef<HTMLHeadingElement>(null)
   // The form is gone, so focus moves to what replaced it
@@ -136,19 +136,7 @@ function InviteLink({ created, onAnother }: { created: CreatedInvite; onAnother:
           them, over a channel you trust.
         </p>
       </div>
-      {/* All of it shown, wrapped, so it can be checked; a click selects it whole, for copying by hand */}
-      <figure className="flex flex-col gap-2">
-        <figcaption className="text-sm font-medium">Invitation link</figcaption>
-        <div className="flex items-start gap-2">
-          <code className="min-w-0 flex-1 rounded-lg border bg-muted/50 px-3 py-2 font-mono text-xs leading-5 break-all select-all">
-            {link}
-          </code>
-          <CopyButton text={link}>Copy link</CopyButton>
-        </div>
-        <p className="text-sm text-muted-foreground">
-          Velrod keeps no copy, so it can't show this link again. If it's lost, invite them again, which replaces it.
-        </p>
-      </figure>
+      <OneTimeLink label="Invitation link" link={link} again="If it's lost, invite them again, which replaces it." />
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={onAnother}>
           Invite someone else

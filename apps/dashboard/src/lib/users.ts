@@ -15,5 +15,5 @@ export const roleChoices: Choice<Role>[] = [
 // A role as it reads inside a sentence, as in "invited you as an operator"
 export const roleInSentence: Record<Role, string> = { admin: 'an admin', operator: 'an operator', viewer: 'a viewer' }
 
-// How a link opens an invitation: the token after the #, which browsers never send to the server
-export const inviteLink = (token: string) => `${window.location.origin}/join#${token}`
+// A link that works once, to a page that reads its token after the #, which browsers never send to the server
+export const oneTimeLink = (path: '/join' | '/reset', token: string) => `${window.location.origin}${path}#${token}`

@@ -8,7 +8,7 @@
 
 </div>
 
-**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, upgrades them, and rolls any of it back.
+**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, upgrades them, and rolls any of it back, for the people you invite, each with a role.
 
 ## Features
 
@@ -22,14 +22,13 @@
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
 - **Nodes by cluster**: Every node under its cluster with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release; any worker can be removed, rolled back first or left as it is.
 - **Its own SSH key**: An Ed25519 key, stored encrypted and authorized on a server with one command.
+- **Sign-in and roles**: Accounts by invitation link, each an admin, operator or viewer, with reset links for forgotten passwords and a record of who asked for each run.
+- **HTTPS built in**: A certificate Velrod makes and keeps for itself, or yours, read again whenever it's renewed.
 - **API**: Everything goes through a REST API described by an OpenAPI contract.
 
 ## Running Velrod
 
 Velrod is one image, `ghcr.io/velrod-dev/velrod`, for linux/amd64 and linux/arm64. It runs the API with the dashboard built in, the worker that sets your nodes up, and the database migrations. [`deploy/compose.yaml`](./deploy/compose.yaml) runs all three on one server, with Postgres.
-
-> [!WARNING]
-> Velrod has no sign-in yet, and anyone who can reach it can run commands as root on the servers you add. The compose file makes the dashboard listen on 127.0.0.1 only: reach it through an SSH tunnel or a VPN, and never publish the port.
 
 1. On the server, put [`compose.yaml`](./deploy/compose.yaml) in a directory of its own, with a `.env` beside it that only you can read (`chmod 600 .env`):
 
@@ -43,7 +42,14 @@ Velrod is one image, `ghcr.io/velrod-dev/velrod`, for linux/amd64 and linux/arm6
    ```
 
 2. Start it with `docker compose up -d`. The migrations run first, then the API and the worker.
-3. From your own machine, open a tunnel with `ssh -L 8443:127.0.0.1:8443 your-server`, then go to https://localhost:8443. Velrod serves HTTPS with a certificate it makes for itself, which your browser warns about once: the API's log shows its fingerprint, to check against the one your browser shows before you go on. To reach it by a name instead, such as your VPN's name for the server, add the name to `VELROD_ALLOWED_HOSTS` in `.env` (separate several with commas). Velrod's API only answers at localhost, IP addresses and those names, so a page elsewhere can't reach it by pointing a name of its own at your server.
+3. Go to `https://your-server:8443`. Velrod serves HTTPS with a certificate it makes for itself, which your browser warns about once: `docker compose logs api` shows its fingerprint, to check against the one your browser shows before you go on. To reach it by a name, such as your VPN's name for the server, add the name to `VELROD_ALLOWED_HOSTS` in `.env` (separate several with commas). Velrod only answers at localhost, IP addresses and those names, so a page elsewhere can't reach it by pointing a name of its own at your server.
+4. Create the first account, an admin, with the setup code from `docker compose logs api`, then invite everyone else from Users. Each invitation is a link you send yourself, as Velrod sends no mail.
+
+Velrod listens on every address the server has. An account can run commands as root on the servers you add, so keep it where only your people reach it, behind a firewall or a VPN. To listen on one address alone, set `VELROD_PORT` to it with the port, like `127.0.0.1:8443`, and reach it through an SSH tunnel.
+
+To serve your own certificate, such as one from Let's Encrypt or your own CA, mount the directory that holds it and its key into the `api` service, as [`compose.yaml`](./deploy/compose.yaml) shows, and set `VELROD_TLS_CERT_FILE` and `VELROD_TLS_KEY_FILE` to their paths inside the container. Velrod reads them again whenever they change, so a renewal needs no restart. Mount the directory rather than the files, which a renewal replaces, and make the key readable by the container's user, UID 65532.
+
+Anyone who forgets their password gets a reset link from an admin, on the Users page. If you're the only admin, make one on the server with `docker compose exec api /velrod users reset-password you@example.com --url https://your-server:8443`.
 
 Keep a copy of `VELROD_ENCRYPTION_KEY` somewhere safe, and back up the database: the key encrypts the SSH key Velrod logs in to your nodes with, and without it Velrod can't read that key. To upgrade, change `VELROD_VERSION`, then run `docker compose pull && docker compose up -d`. An edge build is deleted a week after a newer one replaces it, so pin a release, not an edge digest, to keep running the same image.
 

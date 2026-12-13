@@ -22,7 +22,7 @@ func (s *server) ChangePassword(ctx context.Context, req ChangePasswordRequestOb
 	if errors.Is(err, users.ErrWrongCredentials) {
 		// Not a 401, which would say the session had ended
 		p := problem(http.StatusBadRequest, "Wrong password", "The current password isn't right. Check it, and try again.")
-		p.Errors = &[]FieldError{{Field: "currentPassword", Message: "isn't your current password"}}
+		p.Errors = &[]FieldError{{Field: "currentPassword", Message: "isn't right"}}
 		return ChangePassword400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
 	}
 	if err != nil {

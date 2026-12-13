@@ -19,6 +19,7 @@ import { LoadError } from '@/components/load-error'
 import { LogPanel } from '@/components/log-panel'
 import { NodeLinks } from '@/components/node-links'
 import { PageBody } from '@/components/page-body'
+import { RequestedBy } from '@/components/requested-by'
 import { ResolveIssues } from '@/components/resolve-issues'
 import { RollBackChecks } from '@/components/rollback-checks'
 import { SetupStatus } from '@/components/setup-status'
@@ -639,6 +640,7 @@ function RunStatus({
           {duration(run.startedAt, run.finishedAt)}.
         </p>
       ) : null}
+      <RequestedBy run={run} rollback={rollback} />
       {locked ? <p>{locked}</p> : null}
       </div>
     </StatusRow>

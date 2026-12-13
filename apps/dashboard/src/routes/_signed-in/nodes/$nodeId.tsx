@@ -23,6 +23,7 @@ import { NodeSetupStatus } from '@/components/node-setup'
 import { NodeStatusLabel } from '@/components/node-status'
 import { PageBody } from '@/components/page-body'
 import { RemoveNode } from '@/components/remove-node'
+import { RequestedBy } from '@/components/requested-by'
 import { StatusRow } from '@/components/status-row'
 import { useAllowed } from '@/hooks/use-allowed'
 import { displayStatus, useRunLog, type RunStatus } from '@/hooks/use-run-log'
@@ -247,7 +248,11 @@ function Removal({ node, cluster, rollback, focus }: { node: Node; cluster: Clus
   return (
     <>
       <StatusRow label="Removal" icon={icon} title={title} open={open} onOpenChange={setOpen} summaryRef={summaryRef}>
-        <p className="text-sm text-muted-foreground">{text}</p>
+        <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
+          <p>{text}</p>
+          {/* The removal is the rollback, so it's this row's run */}
+          <RequestedBy run={rollback} />
+        </div>
       </StatusRow>
       <Announcement message={removalMessage(node, cluster, rollback, status)} />
       <LogPanel

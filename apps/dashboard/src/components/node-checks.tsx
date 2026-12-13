@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { getGetNodeQueryKey, useStartNodePrecheck, type Cluster, type Node, type PrecheckRun, type Rollback } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { FormErrors } from '@/components/form-field'
+import { RequestedBy } from '@/components/requested-by'
 import { ResolveIssues } from '@/components/resolve-issues'
 import { RollBackChecks } from '@/components/rollback-checks'
 import { StatusRow } from '@/components/status-row'
@@ -194,6 +195,7 @@ export function NodeChecksStatus({
             {duration(run.startedAt, run.finishedAt)}.
           </p>
         ) : null}
+        <RequestedBy run={run} rollback={rollback} />
         {locked ? <p>{locked}</p> : null}
       </div>
     </StatusRow>

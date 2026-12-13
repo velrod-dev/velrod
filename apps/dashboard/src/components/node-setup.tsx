@@ -12,6 +12,7 @@ import {
 } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { RequestedBy } from '@/components/requested-by'
 import { StageTable } from '@/components/setup-status'
 import { StatusRow } from '@/components/status-row'
 import { useAllowed } from '@/hooks/use-allowed'
@@ -133,6 +134,7 @@ export function NodeSetupStatus({
               {duration(run.startedAt!, run.finishedAt!)}.
             </p>
           ) : null}
+          <RequestedBy run={run} rollback={rollback} />
         </div>
         {run ? <StageTable run={run} nodes={cluster.nodes} undoing={!!rollback} /> : null}
       </div>

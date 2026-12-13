@@ -83,11 +83,11 @@ func (s *server) ResetPassword(ctx context.Context, req ResetPasswordRequestObje
 		return nil, err
 	}
 	slog.Info("reset their password with a link", "user", u.ID)
-	token, err := s.startSession(ctx, u)
+	in, err := s.signedIn(ctx, u)
 	if err != nil {
 		return nil, err
 	}
-	return ResetPassword201JSONResponse{Body: toAPISession(u), Headers: ResetPassword201ResponseHeaders{SetCookie: sessionCookieFor(token)}}, nil
+	return ResetPassword201JSONResponse{in}, nil
 }
 
 func resetEnded() ResetEndedApplicationProblemPlusJSONResponse {

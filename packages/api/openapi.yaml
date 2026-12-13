@@ -1158,14 +1158,7 @@ paths:
               $ref: '#/components/schemas/NewFirstAdmin'
       responses:
         '201':
-          description: The first admin was created and signed in.
-          headers:
-            Set-Cookie:
-              $ref: '#/components/headers/SessionCookie'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Session'
+          $ref: '#/components/responses/SignedIn'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
@@ -1205,14 +1198,7 @@ paths:
               $ref: '#/components/schemas/SignIn'
       responses:
         '201':
-          description: Signed in.
-          headers:
-            Set-Cookie:
-              $ref: '#/components/headers/SessionCookie'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Session'
+          $ref: '#/components/responses/SignedIn'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1449,14 +1435,7 @@ paths:
               $ref: '#/components/schemas/AcceptedInvite'
       responses:
         '201':
-          description: The account was made and signed in.
-          headers:
-            Set-Cookie:
-              $ref: '#/components/headers/SessionCookie'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Session'
+          $ref: '#/components/responses/SignedIn'
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -1533,14 +1512,7 @@ paths:
               $ref: '#/components/schemas/PasswordResetUse'
       responses:
         '201':
-          description: The password is set, and its owner signed in.
-          headers:
-            Set-Cookie:
-              $ref: '#/components/headers/SessionCookie'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Session'
+          $ref: '#/components/responses/SignedIn'
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -2855,6 +2827,17 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    SignedIn:
+      description: >-
+        Signed in, as the account it made, or whose email, password or link it was given. A session
+        the browser held already ends.
+      headers:
+        Set-Cookie:
+          $ref: '#/components/headers/SessionCookie'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Session'
     Unauthorized:
       description: >-
         No one is signed in, as the request has no session cookie, or its session ended after an

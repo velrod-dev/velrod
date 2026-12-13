@@ -41,11 +41,11 @@ func (s *server) CreateFirstAdmin(ctx context.Context, req CreateFirstAdminReque
 		return nil, err
 	}
 	slog.Info("created the first admin", "user", u.ID)
-	token, err := s.startSession(ctx, u)
+	in, err := s.signedIn(ctx, u)
 	if err != nil {
 		return nil, err
 	}
-	return CreateFirstAdmin201JSONResponse{Body: toAPISession(u), Headers: CreateFirstAdmin201ResponseHeaders{SetCookie: sessionCookieFor(token)}}, nil
+	return CreateFirstAdmin201JSONResponse{in}, nil
 }
 
 func toAPIUser(u users.User) User {
@@ -187,11 +187,11 @@ func (s *server) AcceptInvite(ctx context.Context, req AcceptInviteRequestObject
 		return nil, err
 	}
 	slog.Info("joined by invitation", "user", u.ID, "role", u.Role)
-	token, err := s.startSession(ctx, u)
+	in, err := s.signedIn(ctx, u)
 	if err != nil {
 		return nil, err
 	}
-	return AcceptInvite201JSONResponse{Body: toAPISession(u), Headers: AcceptInvite201ResponseHeaders{SetCookie: sessionCookieFor(token)}}, nil
+	return AcceptInvite201JSONResponse{in}, nil
 }
 
 func userNotFound() NotFoundApplicationProblemPlusJSONResponse {

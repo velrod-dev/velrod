@@ -1,22 +1,27 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useRouter } from '@tanstack/react-router'
-import { Trash2Icon, UserCogIcon } from 'lucide-react'
-import { useId, useRef, useState, type Ref } from 'react'
+import { KeyRoundIcon, Trash2Icon, UserCogIcon } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type Ref } from 'react'
 import {
   getGetSessionQueryKey,
   getListInvitesQueryKey,
   getListUsersQueryKey,
+  useCreatePasswordReset,
   useDeleteUser,
   useUpdateUser,
+  type CreatedPasswordReset,
   type Role,
   type User,
 } from '@/api/api.gen'
+import { successData } from '@/api/fetch'
 import { ChoiceGroup } from '@/components/choice-group'
-import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
+import { ConfirmDialog, modalClass, type ConfirmDialogHandle } from '@/components/confirm-dialog'
+import { OneTimeLink } from '@/components/one-time-link'
 import { RowMenu } from '@/components/row-menu'
+import { Button } from '@/components/ui/button'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
-import { roleChoices, roleInSentence } from '@/lib/users'
+import { oneTimeLink, roleChoices, roleInSentence } from '@/lib/users'
 
 // What the page says once a change is made
 export type PersonHandlers = { onChanged: (message: string) => void }
@@ -27,6 +32,7 @@ const focusHeading = () => document.getElementById(MAIN_CONTENT_ID)?.focus()
 /** A person's actions on the users page: change their role, or remove them. self is whether it's whoever is signed in. */
 export function PersonMenu({ user, self, onChanged }: { user: User; self: boolean } & PersonHandlers) {
   const roleRef = useRef<ConfirmDialogHandle>(null)
+  const resetRef = useRef<ConfirmDialogHandle>(null)
   const removeRef = useRef<ConfirmDialogHandle>(null)
   return (
     <>
@@ -42,6 +48,20 @@ export function PersonMenu({ user, self, onChanged }: { user: User; self: boolea
             ),
             dialogRef: roleRef,
           },
+          // Their own password they change from the user menu, with the current one
+          ...(self
+            ? []
+            : [
+                {
+                  label: (
+                    <>
+                      <KeyRoundIcon aria-hidden="true" />
+                      Make reset link…
+                    </>
+                  ),
+                  dialogRef: resetRef,
+                },
+              ]),
           {
             label: (
               <>
@@ -55,6 +75,7 @@ export function PersonMenu({ user, self, onChanged }: { user: User; self: boolea
         ]}
       />
       <ChangeRole ref={roleRef} user={user} self={self} onChanged={onChanged} />
+      {self ? null : <MakeResetLink ref={resetRef} user={user} />}
       <RemovePerson ref={removeRef} user={user} self={self} onChanged={onChanged} />
     </>
   )
@@ -207,5 +228,82 @@ function RemovePerson({
     >
       <p>Invitations {self ? 'you' : 'they'} made are withdrawn. Clusters and nodes stay as they are.</p>
     </ConfirmDialog>
+  )
+}
+
+const endsFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+
+// Asks first, then shows the link once, in a dialog of its own: Velrod keeps only its hash
+function MakeResetLink({ ref, user }: { ref: Ref<ConfirmDialogHandle>; user: User }) {
+  const make = useCreatePasswordReset()
+  const [error, setError] = useState<string>()
+  const [created, setCreated] = useState<CreatedPasswordReset>()
+  const linkRef = useRef<HTMLDialogElement>(null)
+  const copyRef = useRef<HTMLButtonElement>(null)
+  const titleId = useId()
+  // Opens once the link is in it, on copying it, the one thing left to do
+  useEffect(() => {
+    if (!created) return
+    linkRef.current?.showModal()
+    copyRef.current?.focus()
+  }, [created])
+
+  return (
+    <>
+      <ConfirmDialog
+        ref={ref}
+        title={`Make a password reset link for ${user.name}?`}
+        intro={`Whoever opens it can set a new password on ${user.name}'s account, once, within 24 hours, which signs them out everywhere. Making another replaces it.`}
+        confirm="Make reset link"
+        pendingLabel="Making…"
+        pending={make.isPending}
+        error={error}
+        errorTitle={`Velrod didn't make a reset link for ${user.name}.`}
+        onOpen={() => setError(undefined)}
+        onConfirm={(close) => {
+          setError(undefined)
+          make.mutate(
+            { userId: user.id },
+            {
+              onSuccess: (res) => {
+                close()
+                setCreated(successData(res))
+              },
+              onError: (err) => setError(err.problem?.detail ?? err.message),
+            },
+          )
+        }}
+      />
+      {/* Esc closes it, but not a click beside it, which would lose a link that can't be shown again by accident */}
+      <dialog ref={linkRef} aria-labelledby={titleId} className={modalClass} onClose={() => setCreated(undefined)}>
+        {created ? (
+          <>
+            <header className="flex shrink-0 flex-col gap-1 border-b px-5 py-4">
+              <h1 id={titleId} className="text-base font-medium">
+                Send this link to {user.name}
+              </h1>
+              <p className="text-muted-foreground">
+                It sets a new password on their account, once, until{' '}
+                <time dateTime={created.reset.expiresAt}>{endsFormat.format(new Date(created.reset.expiresAt))}</time>.
+                Send it only to them, over a channel you trust.
+              </p>
+            </header>
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">
+              <OneTimeLink
+                label="Reset link"
+                link={oneTimeLink('/reset', created.token)}
+                again="If it's lost, make another, which replaces it."
+                copyRef={copyRef}
+              />
+            </div>
+            <footer className="flex shrink-0 justify-end border-t px-5 py-3">
+              <form method="dialog">
+                <Button type="submit">Done</Button>
+              </form>
+            </footer>
+          </>
+        ) : null}
+      </dialog>
+    </>
   )
 }

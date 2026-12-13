@@ -6,6 +6,11 @@ import { cn } from '@/lib/utils'
 // Opens the dialog from elsewhere, such as an item in a menu
 export type ConfirmDialogHandle = { open: () => void }
 
+// A modal's box, for every dialog that asks or tells something over the page. In the top layer it still inherits from
+// where it sits, like a table cell's alignment and no wrapping.
+export const modalClass =
+  'm-auto max-h-[min(40rem,calc(100dvh-2rem))] w-[min(34rem,calc(100%-2rem))] flex-col rounded-xl bg-popover text-start text-sm whitespace-normal text-popover-foreground ring-1 ring-foreground/10 backdrop:bg-black/50 open:flex'
+
 /**
  * A button that opens a modal asking to confirm what it starts. Cancel, the safe choice, takes focus; Esc, and clicking
  * outside where browsers support closedby, cancel too. onConfirm gets a function that closes the dialog, for once what
@@ -68,8 +73,7 @@ export function ConfirmDialog({
         aria-labelledby={titleId}
         // Clicking outside closes it too, where browsers support closedby; Esc does everywhere
         {...({ closedby: 'any' } as object)}
-        // In the top layer it still inherits from where it sits, like a table cell's alignment and no wrapping
-        className="m-auto max-h-[min(40rem,calc(100dvh-2rem))] w-[min(34rem,calc(100%-2rem))] flex-col rounded-xl bg-popover text-start text-sm whitespace-normal text-popover-foreground ring-1 ring-foreground/10 backdrop:bg-black/50 open:flex"
+        className={modalClass}
       >
         {/* With no body, the footer's border alone divides it */}
         <header className={cn('flex shrink-0 flex-col gap-1 px-5 py-4', children && 'border-b')}>

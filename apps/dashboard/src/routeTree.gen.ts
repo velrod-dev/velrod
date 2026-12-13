@@ -11,10 +11,12 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as SignedInRouteImport } from './routes/_signed-in'
 import { Route as JoinRouteImport } from './routes/join'
+import { Route as ResetRouteImport } from './routes/reset'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as SignInRouteImport } from './routes/sign-in'
 import { Route as SignedInIndexRouteImport } from './routes/_signed-in/index'
 import { Route as SignedInSplatRouteImport } from './routes/_signed-in/$'
+import { Route as SignedInChangePasswordRouteImport } from './routes/_signed-in/change-password'
 import { Route as SignedInClustersIndexRouteImport } from './routes/_signed-in/clusters/index'
 import { Route as SignedInClustersClusterIdRouteImport } from './routes/_signed-in/clusters/$clusterId'
 import { Route as SignedInClustersConnectRouteImport } from './routes/_signed-in/clusters/connect'
@@ -32,6 +34,11 @@ const SignedInRoute = SignedInRouteImport.update({
 const JoinRoute = JoinRouteImport.update({
   id: '/join',
   path: '/join',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ResetRoute = ResetRouteImport.update({
+  id: '/reset',
+  path: '/reset',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SetupRoute = SetupRouteImport.update({
@@ -52,6 +59,11 @@ const SignedInIndexRoute = SignedInIndexRouteImport.update({
 const SignedInSplatRoute = SignedInSplatRouteImport.update({
   id: '/$',
   path: '/$',
+  getParentRoute: () => SignedInRoute,
+} as any)
+const SignedInChangePasswordRoute = SignedInChangePasswordRouteImport.update({
+  id: '/change-password',
+  path: '/change-password',
   getParentRoute: () => SignedInRoute,
 } as any)
 const SignedInClustersIndexRoute = SignedInClustersIndexRouteImport.update({
@@ -104,9 +116,11 @@ const SignedInUsersInviteRoute = SignedInUsersInviteRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof SignedInIndexRoute
   '/join': typeof JoinRoute
+  '/reset': typeof ResetRoute
   '/setup': typeof SetupRoute
   '/sign-in': typeof SignInRoute
   '/$': typeof SignedInSplatRoute
+  '/change-password': typeof SignedInChangePasswordRoute
   '/clusters/$clusterId': typeof SignedInClustersClusterIdRoute
   '/clusters/connect': typeof SignedInClustersConnectRoute
   '/clusters/new': typeof SignedInClustersNewRoute
@@ -119,9 +133,11 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/join': typeof JoinRoute
+  '/reset': typeof ResetRoute
   '/setup': typeof SetupRoute
   '/sign-in': typeof SignInRoute
   '/$': typeof SignedInSplatRoute
+  '/change-password': typeof SignedInChangePasswordRoute
   '/': typeof SignedInIndexRoute
   '/clusters/$clusterId': typeof SignedInClustersClusterIdRoute
   '/clusters/connect': typeof SignedInClustersConnectRoute
@@ -137,9 +153,11 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_signed-in': typeof SignedInRouteWithChildren
   '/join': typeof JoinRoute
+  '/reset': typeof ResetRoute
   '/setup': typeof SetupRoute
   '/sign-in': typeof SignInRoute
   '/_signed-in/$': typeof SignedInSplatRoute
+  '/_signed-in/change-password': typeof SignedInChangePasswordRoute
   '/_signed-in/': typeof SignedInIndexRoute
   '/_signed-in/clusters/$clusterId': typeof SignedInClustersClusterIdRoute
   '/_signed-in/clusters/connect': typeof SignedInClustersConnectRoute
@@ -156,9 +174,11 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/join'
+    | '/reset'
     | '/setup'
     | '/sign-in'
     | '/$'
+    | '/change-password'
     | '/clusters/$clusterId'
     | '/clusters/connect'
     | '/clusters/new'
@@ -171,9 +191,11 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/join'
+    | '/reset'
     | '/setup'
     | '/sign-in'
     | '/$'
+    | '/change-password'
     | '/'
     | '/clusters/$clusterId'
     | '/clusters/connect'
@@ -188,9 +210,11 @@ export interface FileRouteTypes {
     | '__root__'
     | '/_signed-in'
     | '/join'
+    | '/reset'
     | '/setup'
     | '/sign-in'
     | '/_signed-in/$'
+    | '/_signed-in/change-password'
     | '/_signed-in/'
     | '/_signed-in/clusters/$clusterId'
     | '/_signed-in/clusters/connect'
@@ -206,6 +230,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   SignedInRoute: typeof SignedInRouteWithChildren
   JoinRoute: typeof JoinRoute
+  ResetRoute: typeof ResetRoute
   SetupRoute: typeof SetupRoute
   SignInRoute: typeof SignInRoute
 }
@@ -224,6 +249,13 @@ declare module '@tanstack/react-router' {
       path: '/join'
       fullPath: '/join'
       preLoaderRoute: typeof JoinRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reset': {
+      id: '/reset'
+      path: '/reset'
+      fullPath: '/reset'
+      preLoaderRoute: typeof ResetRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/setup': {
@@ -252,6 +284,13 @@ declare module '@tanstack/react-router' {
       path: '/$'
       fullPath: '/$'
       preLoaderRoute: typeof SignedInSplatRouteImport
+      parentRoute: typeof SignedInRoute
+    }
+    '/_signed-in/change-password': {
+      id: '/_signed-in/change-password'
+      path: '/change-password'
+      fullPath: '/change-password'
+      preLoaderRoute: typeof SignedInChangePasswordRouteImport
       parentRoute: typeof SignedInRoute
     }
     '/_signed-in/clusters/': {
@@ -322,6 +361,7 @@ declare module '@tanstack/react-router' {
 
 interface SignedInRouteChildren {
   SignedInSplatRoute: typeof SignedInSplatRoute
+  SignedInChangePasswordRoute: typeof SignedInChangePasswordRoute
   SignedInIndexRoute: typeof SignedInIndexRoute
   SignedInClustersClusterIdRoute: typeof SignedInClustersClusterIdRoute
   SignedInClustersConnectRoute: typeof SignedInClustersConnectRoute
@@ -336,6 +376,7 @@ interface SignedInRouteChildren {
 
 const SignedInRouteChildren: SignedInRouteChildren = {
   SignedInSplatRoute: SignedInSplatRoute,
+  SignedInChangePasswordRoute: SignedInChangePasswordRoute,
   SignedInIndexRoute: SignedInIndexRoute,
   SignedInClustersClusterIdRoute: SignedInClustersClusterIdRoute,
   SignedInClustersConnectRoute: SignedInClustersConnectRoute,
@@ -355,6 +396,7 @@ const SignedInRouteWithChildren = SignedInRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   SignedInRoute: SignedInRouteWithChildren,
   JoinRoute: JoinRoute,
+  ResetRoute: ResetRoute,
   SetupRoute: SetupRoute,
   SignInRoute: SignInRoute,
 }

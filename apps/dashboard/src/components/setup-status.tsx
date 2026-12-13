@@ -5,6 +5,7 @@ import { useStartSetup, useStartSetupRollback, type Cluster, type Rollback, type
 import { ApiError, successData } from '@/api/fetch'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { NodeLink } from '@/components/node-links'
+import { RequestedBy } from '@/components/requested-by'
 import { StatusRow } from '@/components/status-row'
 import { useAllowed } from '@/hooks/use-allowed'
 import type { RunStatus } from '@/hooks/use-run-log'
@@ -227,6 +228,7 @@ export function SetupStatus({
               {duration(run.startedAt!, run.finishedAt!)}.
             </p>
           ) : null}
+          <RequestedBy run={run} rollback={rollback} />
         </div>
         {run ? <StageTable run={run} nodes={cluster.nodes} undoing={!!rollback} linkNodes /> : null}
       </div>

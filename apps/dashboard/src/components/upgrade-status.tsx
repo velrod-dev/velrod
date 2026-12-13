@@ -15,6 +15,7 @@ import { ApiError, successData } from '@/api/fetch'
 import { Announcement } from '@/components/announcement'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { RequestedBy } from '@/components/requested-by'
 import { StageTable } from '@/components/setup-status'
 import { StatusRow } from '@/components/status-row'
 import { Button } from '@/components/ui/button'
@@ -140,6 +141,7 @@ export function UpgradeStatus({
               </p>
             ) : null}
             {run && !run.backupKept ? <p>A later upgrade replaced its backup, so it can't be rolled back.</p> : null}
+            <RequestedBy run={run} rollback={rollback} />
           </div>
           {run ? <StageTable run={run} nodes={cluster.nodes} undoing={false} linkNodes /> : null}
         </div>

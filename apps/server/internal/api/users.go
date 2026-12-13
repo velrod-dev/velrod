@@ -150,7 +150,8 @@ func (s *server) CreateInvite(ctx context.Context, req CreateInviteRequestObject
 func (s *server) WithdrawInvite(ctx context.Context, req WithdrawInviteRequestObject) (WithdrawInviteResponseObject, error) {
 	err := s.Users.Withdraw(ctx, req.InviteID)
 	if errors.Is(err, users.ErrNoInvite) {
-		p := problem(http.StatusNotFound, "Invitation not found", "No open invitation has this ID.")
+		p := problem(http.StatusNotFound, "Invitation not found",
+			"This invitation isn't open any more: it was used, withdrawn or replaced. Reload the page to see the open ones.")
 		return WithdrawInvite404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(p)}, nil
 	}
 	if err != nil {
@@ -195,7 +196,8 @@ func (s *server) AcceptInvite(ctx context.Context, req AcceptInviteRequestObject
 }
 
 func userNotFound() NotFoundApplicationProblemPlusJSONResponse {
-	return NotFoundApplicationProblemPlusJSONResponse(problem(http.StatusNotFound, "Account not found", "No one has an account with this ID."))
+	return NotFoundApplicationProblemPlusJSONResponse(problem(http.StatusNotFound, "Account not found",
+		"This account no longer exists; another admin may have removed it. Reload the page to see who has one."))
 }
 
 func lastAdmin() LastAdminApplicationProblemPlusJSONResponse {

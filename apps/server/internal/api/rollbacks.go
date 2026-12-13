@@ -216,15 +216,16 @@ func (s *server) StreamRollbackLogs(ctx context.Context, req StreamRollbackLogsR
 
 func toAPIRollback(r rollback.Rollback) Rollback {
 	out := Rollback{
-		ID:         r.ID,
-		ClusterID:  r.ClusterID,
-		NodeID:     r.NodeID,
-		Step:       RollbackStep(r.Step),
-		ThenDelete: r.ThenDelete,
-		Status:     SetupRunStatus(r.Status),
-		CreatedAt:  r.CreatedAt.UTC(),
-		StartedAt:  optionalTime(r.StartedAt),
-		FinishedAt: optionalTime(r.FinishedAt),
+		ID:          r.ID,
+		ClusterID:   r.ClusterID,
+		NodeID:      r.NodeID,
+		Step:        RollbackStep(r.Step),
+		ThenDelete:  r.ThenDelete,
+		Status:      SetupRunStatus(r.Status),
+		CreatedAt:   r.CreatedAt.UTC(),
+		StartedAt:   optionalTime(r.StartedAt),
+		FinishedAt:  optionalTime(r.FinishedAt),
+		RequestedBy: requestedBy(r.RequestedBy),
 	}
 	if r.Step == rollback.StepChecks {
 		out.UndoFixes = &r.UndoFixes

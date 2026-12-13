@@ -106,7 +106,7 @@ func (s *server) GetLatestUpgrade(ctx context.Context, req GetLatestUpgradeReque
 func toAPIUpgrade(r setup.UpgradeRun) UpgradeRun {
 	run := toAPISetup(r.Run)
 	return UpgradeRun{ID: run.ID, ClusterID: run.ClusterID, Status: run.Status, Error: run.Error, CreatedAt: run.CreatedAt,
-		StartedAt: run.StartedAt, FinishedAt: run.FinishedAt, Nodes: run.Nodes,
+		StartedAt: run.StartedAt, FinishedAt: run.FinishedAt, Nodes: run.Nodes, RequestedBy: run.RequestedBy,
 		FromRelease: "v" + r.From, ToRelease: "v" + r.To, Mode: UpgradeMode(r.Mode), BackupKept: r.BackupKept}
 }
 

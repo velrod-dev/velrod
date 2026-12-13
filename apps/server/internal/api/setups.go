@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
@@ -133,16 +134,25 @@ func optionalTime(t time.Time) *time.Time {
 	return &t
 }
 
+// requestedBy is the name of whoever asked for a run, or nil for one from before Velrod recorded it.
+func requestedBy(a actor.Actor) *string {
+	if a.Name == "" {
+		return nil
+	}
+	return &a.Name
+}
+
 func toAPISetup(r setup.Run) SetupRun {
 	out := SetupRun{
-		ID:         r.ID,
-		ClusterID:  r.ClusterID,
-		NodeID:     r.NodeID,
-		Status:     SetupRunStatus(r.Status),
-		CreatedAt:  r.CreatedAt.UTC(),
-		StartedAt:  optionalTime(r.StartedAt),
-		FinishedAt: optionalTime(r.FinishedAt),
-		Nodes:      make([]SetupNode, len(r.Nodes)),
+		ID:          r.ID,
+		ClusterID:   r.ClusterID,
+		NodeID:      r.NodeID,
+		Status:      SetupRunStatus(r.Status),
+		CreatedAt:   r.CreatedAt.UTC(),
+		StartedAt:   optionalTime(r.StartedAt),
+		FinishedAt:  optionalTime(r.FinishedAt),
+		Nodes:       make([]SetupNode, len(r.Nodes)),
+		RequestedBy: requestedBy(r.RequestedBy),
 	}
 	if r.Error != "" {
 		out.Error = &r.Error

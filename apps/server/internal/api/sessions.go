@@ -53,11 +53,7 @@ func (s *server) SignIn(ctx context.Context, req SignInRequestObject) (SignInRes
 	u, err := s.Credentials.Check(ctx, req.Body.Email, req.Body.Password)
 	if throttled, ok := errors.AsType[*users.ThrottledError](err); ok {
 		slog.Warn("too many sign-in attempts", "email", strings.ToLower(strings.TrimSpace(req.Body.Email)))
-		retryAfter := int(math.Ceil(throttled.RetryAfter.Seconds()))
-		p := problem(http.StatusTooManyRequests, "Too many attempts",
-			"This email had too many sign-in attempts lately. Try again in "+prose.Plural((retryAfter+59)/60, "minute", "minutes")+".")
-		return SignIn429ApplicationProblemPlusJSONResponse{TooManyAttemptsApplicationProblemPlusJSONResponse{Body: p,
-			Headers: TooManyAttemptsResponseHeaders{RetryAfter: &retryAfter}}}, nil
+		return SignIn429ApplicationProblemPlusJSONResponse{tooManyAttempts(throttled)}, nil
 	}
 	if errors.Is(err, users.ErrWrongCredentials) {
 		slog.Info("sign-in refused", "email", strings.ToLower(strings.TrimSpace(req.Body.Email)))
@@ -83,6 +79,14 @@ func (s *server) SignOut(ctx context.Context, _ SignOutRequestObject) (SignOutRe
 		slog.Info("signed out", "user", signedIn.user.ID)
 	}
 	return SignOut204Response{Headers: SignOut204ResponseHeaders{SetCookie: sessionCookieFor("")}}, nil
+}
+
+// tooManyAttempts says how long until the email may try again.
+func tooManyAttempts(throttled *users.ThrottledError) TooManyAttemptsApplicationProblemPlusJSONResponse {
+	retryAfter := int(math.Ceil(throttled.RetryAfter.Seconds()))
+	p := problem(http.StatusTooManyRequests, "Too many attempts",
+		"This email had too many sign-in attempts lately. Try again in "+prose.Plural((retryAfter+59)/60, "minute", "minutes")+".")
+	return TooManyAttemptsApplicationProblemPlusJSONResponse{Body: p, Headers: TooManyAttemptsResponseHeaders{RetryAfter: &retryAfter}}
 }
 
 // startSession signs u in, ending the session the browser holds already, if any, so each sign-in starts afresh.

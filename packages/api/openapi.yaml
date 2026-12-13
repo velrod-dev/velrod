@@ -1232,6 +1232,31 @@ paths:
             Set-Cookie:
               $ref: '#/components/headers/SessionCookie'
 
+  /api/v1/session/password:
+    post:
+      operationId: changePassword
+      tags: [users]
+      summary: Change your password
+      description: >-
+        Sets a new password on the signed-in person's account, given the one they have now, which
+        counts against their email's sign-in attempts. Every other session of theirs ends, and any
+        open reset link; this one stays signed in.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordChange'
+      responses:
+        '204':
+          description: The password is changed.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyAttempts'
+
   /api/v1/users:
     get:
       operationId: listUsers
@@ -1396,7 +1421,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/InviteToken'
+              $ref: '#/components/schemas/LinkToken'
       responses:
         '200':
           description: The invitation.
@@ -1436,6 +1461,90 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/InviteEnded'
+
+  /api/v1/users/{userId}/password-reset:
+    parameters:
+      - $ref: '#/components/parameters/UserID'
+    post:
+      operationId: createPasswordReset
+      security:
+        - session: [administer]
+      tags: [users]
+      summary: Make a password reset link
+      description: >-
+        Makes a link that sets a new password on someone's account without the old one, replacing
+        any open one, and returns its token, which works once, for 24 hours. Velrod keeps only the
+        token's hash, so this is the only time it's shown. Using it signs out every session of
+        theirs.
+      responses:
+        '201':
+          description: The link, with its token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedPasswordReset'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/password-resets/find:
+    post:
+      operationId: findPasswordReset
+      security: []
+      tags: [users]
+      summary: Find the account a reset link is for
+      description: >-
+        The open reset link with the token from its link, for the person using it to see which
+        account it sets a password on. The token travels in the body, so it's in no URL the server
+        or a proxy logs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LinkToken'
+      responses:
+        '200':
+          description: The reset link.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasswordReset'
+        '404':
+          $ref: '#/components/responses/ResetEnded'
+
+  /api/v1/password-resets/accept:
+    post:
+      operationId: resetPassword
+      security: []
+      tags: [users]
+      summary: Set a new password with a reset link
+      description: >-
+        Sets a new password on the account a reset link is for, signs out every session of theirs,
+        and signs them in. The link ends, so it works once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetUse'
+      responses:
+        '201':
+          description: The password is set, and its owner signed in.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/ResetEnded'
 
 components:
   securitySchemes:
@@ -2551,14 +2660,14 @@ components:
             The secret for the invitation's link, which the dashboard opens at /join#token. Whoever
             has it can join, so hand it only to the person invited.
 
-    InviteToken:
+    LinkToken:
       type: object
       additionalProperties: false
       required: [token]
       properties:
         token:
           type: string
-          description: The secret from the invitation's link.
+          description: The secret from a link Velrod made, an invitation's or a password reset's.
 
     AcceptedInvite:
       type: object
@@ -2579,6 +2688,60 @@ components:
             15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so
             a passphrase of a few words works well.
 
+    PasswordChange:
+      type: object
+      additionalProperties: false
+      required: [currentPassword, password]
+      properties:
+        currentPassword:
+          type: string
+          format: password
+          description: The password the account has now.
+        password:
+          type: string
+          format: password
+          description: >-
+            The new one: 15 to 256 characters of any kind. No mix of letters, digits or symbols is
+            required, so a passphrase of a few words works well.
+
+    PasswordReset:
+      type: object
+      required: [user, expiresAt]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        expiresAt:
+          type: string
+          format: date-time
+          description: When the link stops working, 24 hours after it was made.
+
+    CreatedPasswordReset:
+      type: object
+      required: [reset, token]
+      properties:
+        reset:
+          $ref: '#/components/schemas/PasswordReset'
+        token:
+          type: string
+          description: >-
+            The secret for the link, which the dashboard opens at /reset#token. Whoever has it can
+            set the account's password, so hand it only to its owner.
+
+    PasswordResetUse:
+      type: object
+      additionalProperties: false
+      required: [token, password]
+      properties:
+        token:
+          type: string
+          description: The secret from the reset link.
+        password:
+          type: string
+          format: password
+          description: >-
+            The new password: 15 to 256 characters of any kind. No mix of letters, digits or symbols
+            is required, so a passphrase of a few words works well.
+
     Problem:
       type: object
       description: An error, as RFC 9457 problem details.
@@ -2597,8 +2760,8 @@ components:
           type: array
           description: >-
             The fields that failed validation, when the problem is invalid input, the nodes whose
-            logins failed, for a cluster Velrod didn't connect, the setup code, when it's wrong, or the
-            email, when someone has an account with it.
+            logins failed, for a cluster Velrod didn't connect, the setup code, when it's wrong, the
+            email, when someone has an account with it, or the current password, when it's wrong.
           items:
             $ref: '#/components/schemas/FieldError'
 
@@ -2740,6 +2903,14 @@ components:
       description: >-
         No open invitation has the token: it was used, replaced, withdrawn, or seven days have
         passed since it was made. An admin can invite the person again.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ResetEnded:
+      description: >-
+        No open reset link has the token: it was used or replaced, the password was changed since,
+        or 24 hours have passed since it was made. An admin can make a new one.
       content:
         application/problem+json:
           schema:

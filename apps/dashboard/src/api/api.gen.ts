@@ -714,8 +714,8 @@ export interface CreatedInvite {
   token: string;
 }
 
-export interface InviteToken {
-  /** The secret from the invitation's link. */
+export interface LinkToken {
+  /** The secret from a link Velrod made, an invitation's or a password reset's. */
   token: string;
 }
 
@@ -725,6 +725,32 @@ export interface AcceptedInvite {
   /** How Velrod shows them to others, up to 100 characters. */
   name: string;
   /** 15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so a passphrase of a few words works well. */
+  password: string;
+}
+
+export interface PasswordChange {
+  /** The password the account has now. */
+  currentPassword: string;
+  /** The new one: 15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so a passphrase of a few words works well. */
+  password: string;
+}
+
+export interface PasswordReset {
+  user: User;
+  /** When the link stops working, 24 hours after it was made. */
+  expiresAt: string;
+}
+
+export interface CreatedPasswordReset {
+  reset: PasswordReset;
+  /** The secret for the link, which the dashboard opens at /reset#token. Whoever has it can set the account's password, so hand it only to its owner. */
+  token: string;
+}
+
+export interface PasswordResetUse {
+  /** The secret from the reset link. */
+  token: string;
+  /** The new password: 15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so a passphrase of a few words works well. */
   password: string;
 }
 
@@ -744,7 +770,7 @@ export interface Problem {
   status: number;
   /** What went wrong in this particular request. */
   detail?: string;
-  /** The fields that failed validation, when the problem is invalid input, the nodes whose logins failed, for a cluster Velrod didn't connect, the setup code, when it's wrong, or the email, when someone has an account with it. */
+  /** The fields that failed validation, when the problem is invalid input, the nodes whose logins failed, for a cluster Velrod didn't connect, the setup code, when it's wrong, the email, when someone has an account with it, or the current password, when it's wrong. */
   errors?: FieldError[];
 }
 
@@ -807,6 +833,11 @@ export type EmailTakenResponse = Problem;
  * No open invitation has the token: it was used, replaced, withdrawn, or seven days have passed since it was made. An admin can invite the person again.
  */
 export type InviteEndedResponse = Problem;
+
+/**
+ * No open reset link has the token: it was used or replaced, the password was changed since, or 24 hours have passed since it was made. An admin can make a new one.
+ */
+export type ResetEndedResponse = Problem;
 
 /**
  * Velrod couldn't read a cluster from the server it was given: it couldn't log in, or run commands as root, the server isn't a kubeadm control plane, or the API server didn't answer. The detail says which, and what to do.
@@ -7611,6 +7642,111 @@ export const useSignOut = <TError = ErrorType<unknown>,
       return useMutation(getSignOutMutationOptions(options), queryClient);
     }
 
+export type changePasswordResponse204 = {
+  data: void
+  status: 204
+}
+
+export type changePasswordResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type changePasswordResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type changePasswordResponse429 = {
+  data: TooManyAttemptsResponse
+  status: 429
+}
+
+export type changePasswordResponseSuccess = (changePasswordResponse204) & {
+  headers: Headers;
+};
+export type changePasswordResponseError = (changePasswordResponse400 | changePasswordResponse401 | changePasswordResponse429) & {
+  headers: Headers;
+};
+
+export type changePasswordResponse = (changePasswordResponseSuccess | changePasswordResponseError)
+
+export const getChangePasswordUrl = () => {
+
+
+
+
+  return `/api/v1/session/password`
+}
+
+/**
+ * Sets a new password on the signed-in person's account, given the one they have now, which counts against their email's sign-in attempts. Every other session of theirs ends, and any open reset link; this one stays signed in.
+ * @summary Change your password
+ */
+export const changePassword = async (passwordChange: PasswordChange, options?: Parameters<typeof apiFetch>[1]): Promise<changePasswordResponse> => {
+
+  return apiFetch<changePasswordResponse>(getChangePasswordUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(passwordChange)
+  }
+);}
+
+
+
+
+
+export const getChangePasswordMutationKey = () => ['changePassword'] as const;
+
+export const getChangePasswordMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | TooManyAttemptsResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof changePassword>>, TError,ChangePasswordMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof changePassword>>, TError,ChangePasswordMutationVariables, TContext> => {
+
+const mutationKey = getChangePasswordMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof changePassword>>, ChangePasswordMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  changePassword(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ChangePasswordMutationResult = NonNullable<Awaited<ReturnType<typeof changePassword>>>
+    export type ChangePasswordMutationBody = PasswordChange
+    export type ChangePasswordMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | TooManyAttemptsResponse>
+    export type ChangePasswordMutationVariables = {data: PasswordChange}
+
+    /**
+ * Sets a new password on the signed-in person's account, given the one they have now, which counts against their email's sign-in attempts. Every other session of theirs ends, and any open reset link; this one stays signed in.
+ * @summary Change your password
+ */
+export const useChangePassword = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | TooManyAttemptsResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof changePassword>>, TError,ChangePasswordMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof changePassword>>,
+        TError,
+        ChangePasswordMutationVariables,
+        TContext
+      > => {
+      return useMutation(getChangePasswordMutationOptions(options), queryClient);
+    }
+
 export type listUsersResponse200 = {
   data: UserList
   status: 200
@@ -8493,14 +8629,14 @@ export const getFindInviteUrl = () => {
  * The open invitation with the token from its link, for the person joining to see who invited them, with which email and role. The token travels in the body, so it's in no URL the server or a proxy logs.
  * @summary Find the invitation a link opens
  */
-export const findInvite = async (inviteToken: InviteToken, options?: Parameters<typeof apiFetch>[1]): Promise<findInviteResponse> => {
+export const findInvite = async (linkToken: LinkToken, options?: Parameters<typeof apiFetch>[1]): Promise<findInviteResponse> => {
 
   return apiFetch<findInviteResponse>(getFindInviteUrl(),
   {
     ...options,
     method: 'POST',
     headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
-    body: JSON.stringify(inviteToken)
+    body: JSON.stringify(linkToken)
   }
 );}
 
@@ -8538,9 +8674,9 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
   return  { mutationFn, ...mutationOptions }}
 
     export type FindInviteMutationResult = NonNullable<Awaited<ReturnType<typeof findInvite>>>
-    export type FindInviteMutationBody = InviteToken
+    export type FindInviteMutationBody = LinkToken
     export type FindInviteMutationError = ErrorType<InviteEndedResponse>
-    export type FindInviteMutationVariables = {data: InviteToken}
+    export type FindInviteMutationVariables = {data: LinkToken}
 
     /**
  * The open invitation with the token from its link, for the person joining to see who invited them, with which email and role. The token travels in the body, so it's in no URL the server or a proxy logs.
@@ -8655,4 +8791,304 @@ export const useAcceptInvite = <TError = ErrorType<BadRequestResponse | InviteEn
         TContext
       > => {
       return useMutation(getAcceptInviteMutationOptions(options), queryClient);
+    }
+
+export type createPasswordResetResponse201 = {
+  data: CreatedPasswordReset
+  status: 201
+}
+
+export type createPasswordResetResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type createPasswordResetResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type createPasswordResetResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type createPasswordResetResponseSuccess = (createPasswordResetResponse201) & {
+  headers: Headers;
+};
+export type createPasswordResetResponseError = (createPasswordResetResponse401 | createPasswordResetResponse403 | createPasswordResetResponse404) & {
+  headers: Headers;
+};
+
+export type createPasswordResetResponse = (createPasswordResetResponseSuccess | createPasswordResetResponseError)
+
+export const getCreatePasswordResetUrl = (userId: string,) => {
+
+
+
+
+  return `/api/v1/users/${userId}/password-reset`
+}
+
+/**
+ * Makes a link that sets a new password on someone's account without the old one, replacing any open one, and returns its token, which works once, for 24 hours. Velrod keeps only the token's hash, so this is the only time it's shown. Using it signs out every session of theirs.
+ * @summary Make a password reset link
+ */
+export const createPasswordReset = async (userId: string, options?: Parameters<typeof apiFetch>[1]): Promise<createPasswordResetResponse> => {
+
+  return apiFetch<createPasswordResetResponse>(getCreatePasswordResetUrl(userId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getCreatePasswordResetMutationKey = () => ['createPasswordReset'] as const;
+
+export const getCreatePasswordResetMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createPasswordReset>>, TError,CreatePasswordResetMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createPasswordReset>>, TError,CreatePasswordResetMutationVariables, TContext> => {
+
+const mutationKey = getCreatePasswordResetMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createPasswordReset>>, CreatePasswordResetMutationVariables> = (props) => {
+          const {userId} = props ?? {};
+
+          return  createPasswordReset(userId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreatePasswordResetMutationResult = NonNullable<Awaited<ReturnType<typeof createPasswordReset>>>
+
+    export type CreatePasswordResetMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+    export type CreatePasswordResetMutationVariables = {userId: string}
+
+    /**
+ * Makes a link that sets a new password on someone's account without the old one, replacing any open one, and returns its token, which works once, for 24 hours. Velrod keeps only the token's hash, so this is the only time it's shown. Using it signs out every session of theirs.
+ * @summary Make a password reset link
+ */
+export const useCreatePasswordReset = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createPasswordReset>>, TError,CreatePasswordResetMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createPasswordReset>>,
+        TError,
+        CreatePasswordResetMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreatePasswordResetMutationOptions(options), queryClient);
+    }
+
+export type findPasswordResetResponse200 = {
+  data: PasswordReset
+  status: 200
+}
+
+export type findPasswordResetResponse404 = {
+  data: ResetEndedResponse
+  status: 404
+}
+
+export type findPasswordResetResponseSuccess = (findPasswordResetResponse200) & {
+  headers: Headers;
+};
+export type findPasswordResetResponseError = (findPasswordResetResponse404) & {
+  headers: Headers;
+};
+
+export type findPasswordResetResponse = (findPasswordResetResponseSuccess | findPasswordResetResponseError)
+
+export const getFindPasswordResetUrl = () => {
+
+
+
+
+  return `/api/v1/password-resets/find`
+}
+
+/**
+ * The open reset link with the token from its link, for the person using it to see which account it sets a password on. The token travels in the body, so it's in no URL the server or a proxy logs.
+ * @summary Find the account a reset link is for
+ */
+export const findPasswordReset = async (linkToken: LinkToken, options?: Parameters<typeof apiFetch>[1]): Promise<findPasswordResetResponse> => {
+
+  return apiFetch<findPasswordResetResponse>(getFindPasswordResetUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(linkToken)
+  }
+);}
+
+
+
+
+
+export const getFindPasswordResetMutationKey = () => ['findPasswordReset'] as const;
+
+export const getFindPasswordResetMutationOptions = <TError = ErrorType<ResetEndedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof findPasswordReset>>, TError,FindPasswordResetMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof findPasswordReset>>, TError,FindPasswordResetMutationVariables, TContext> => {
+
+const mutationKey = getFindPasswordResetMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof findPasswordReset>>, FindPasswordResetMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  findPasswordReset(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type FindPasswordResetMutationResult = NonNullable<Awaited<ReturnType<typeof findPasswordReset>>>
+    export type FindPasswordResetMutationBody = LinkToken
+    export type FindPasswordResetMutationError = ErrorType<ResetEndedResponse>
+    export type FindPasswordResetMutationVariables = {data: LinkToken}
+
+    /**
+ * The open reset link with the token from its link, for the person using it to see which account it sets a password on. The token travels in the body, so it's in no URL the server or a proxy logs.
+ * @summary Find the account a reset link is for
+ */
+export const useFindPasswordReset = <TError = ErrorType<ResetEndedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof findPasswordReset>>, TError,FindPasswordResetMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof findPasswordReset>>,
+        TError,
+        FindPasswordResetMutationVariables,
+        TContext
+      > => {
+      return useMutation(getFindPasswordResetMutationOptions(options), queryClient);
+    }
+
+export type resetPasswordResponse201 = {
+  data: Session
+  status: 201
+}
+
+export type resetPasswordResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type resetPasswordResponse404 = {
+  data: ResetEndedResponse
+  status: 404
+}
+
+export type resetPasswordResponseSuccess = (resetPasswordResponse201) & {
+  headers: Headers;
+};
+export type resetPasswordResponseError = (resetPasswordResponse400 | resetPasswordResponse404) & {
+  headers: Headers;
+};
+
+export type resetPasswordResponse = (resetPasswordResponseSuccess | resetPasswordResponseError)
+
+export const getResetPasswordUrl = () => {
+
+
+
+
+  return `/api/v1/password-resets/accept`
+}
+
+/**
+ * Sets a new password on the account a reset link is for, signs out every session of theirs, and signs them in. The link ends, so it works once.
+ * @summary Set a new password with a reset link
+ */
+export const resetPassword = async (passwordResetUse: PasswordResetUse, options?: Parameters<typeof apiFetch>[1]): Promise<resetPasswordResponse> => {
+
+  return apiFetch<resetPasswordResponse>(getResetPasswordUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(passwordResetUse)
+  }
+);}
+
+
+
+
+
+export const getResetPasswordMutationKey = () => ['resetPassword'] as const;
+
+export const getResetPasswordMutationOptions = <TError = ErrorType<BadRequestResponse | ResetEndedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof resetPassword>>, TError,ResetPasswordMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof resetPassword>>, TError,ResetPasswordMutationVariables, TContext> => {
+
+const mutationKey = getResetPasswordMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof resetPassword>>, ResetPasswordMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  resetPassword(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ResetPasswordMutationResult = NonNullable<Awaited<ReturnType<typeof resetPassword>>>
+    export type ResetPasswordMutationBody = PasswordResetUse
+    export type ResetPasswordMutationError = ErrorType<BadRequestResponse | ResetEndedResponse>
+    export type ResetPasswordMutationVariables = {data: PasswordResetUse}
+
+    /**
+ * Sets a new password on the account a reset link is for, signs out every session of theirs, and signs them in. The link ends, so it works once.
+ * @summary Set a new password with a reset link
+ */
+export const useResetPassword = <TError = ErrorType<BadRequestResponse | ResetEndedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof resetPassword>>, TError,ResetPasswordMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof resetPassword>>,
+        TError,
+        ResetPasswordMutationVariables,
+        TContext
+      > => {
+      return useMutation(getResetPasswordMutationOptions(options), queryClient);
     }

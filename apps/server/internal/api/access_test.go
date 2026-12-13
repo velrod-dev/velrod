@@ -13,8 +13,11 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/users"
 )
 
+// What anyone signed in may change about their own account, with no permission beyond the session
+var ownAccount = []string{"changepassword"}
+
 // Every operation that changes anything needs a permission, and says it can answer 403, so a new action can't be left
-// open to viewers by mistake. Reading clusters and nodes is everyone's.
+// open to viewers by mistake. Reading clusters and nodes is everyone's, as is changing your own account.
 func TestEveryChangeNeedsAPermission(t *testing.T) {
 	spec, err := GetSwagger()
 	if err != nil {
@@ -35,7 +38,7 @@ func TestEveryChangeNeedsAPermission(t *testing.T) {
 			if len(rule.needs) > 0 && op.Responses.Status(http.StatusForbidden) == nil {
 				t.Errorf("%s needs a permission, but the contract doesn't say it can answer 403", op.OperationID)
 			}
-			if method != http.MethodGet && !rule.public && len(rule.needs) != 1 {
+			if method != http.MethodGet && !rule.public && !slices.Contains(ownAccount, strings.ToLower(op.OperationID)) && len(rule.needs) != 1 {
 				t.Errorf("%s %s changes something, so it needs operate or administer; it needs %v", method, path, rule.needs)
 			}
 			if method == http.MethodGet && slices.Contains(op.Tags, "clusters") && len(rule.needs) > 0 {
@@ -45,14 +48,15 @@ func TestEveryChangeNeedsAPermission(t *testing.T) {
 	}
 }
 
-// People and invitations are the admins' alone, reading them included, but for the session's own and what an
-// invitation's holder needs to join.
+// People and invitations are the admins' alone, reading them included, but for the session's own, what an invitation's
+// holder needs to join and a reset link's to use it.
 func TestOnlyAdminsManagePeople(t *testing.T) {
 	spec, err := GetSwagger()
 	if err != nil {
 		t.Fatal(err)
 	}
-	signedInOrPublic := []string{"getfirstadmin", "createfirstadmin", "getsession", "signin", "signout", "findinvite", "acceptinvite"}
+	signedInOrPublic := append([]string{"getfirstadmin", "createfirstadmin", "getsession", "signin", "signout", "findinvite", "acceptinvite",
+		"findpasswordreset", "resetpassword"}, ownAccount...)
 	for _, item := range spec.Paths.Map() {
 		for _, op := range item.Operations() {
 			if !slices.Contains(op.Tags, "users") || slices.Contains(signedInOrPublic, strings.ToLower(op.OperationID)) {

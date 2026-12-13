@@ -140,6 +140,10 @@ type UserStore interface {
 	Withdraw(ctx context.Context, id uuid.UUID) error
 	OpenInvite(ctx context.Context, token string) (users.Invite, error)
 	Join(ctx context.Context, token string, j users.Joining) (users.User, error)
+	SetPassword(ctx context.Context, id uuid.UUID, password, keep string) error
+	MakeResetLink(ctx context.Context, id uuid.UUID) (users.Reset, string, error)
+	OpenReset(ctx context.Context, token string) (users.Reset, error)
+	ResetPassword(ctx context.Context, token, password string) (users.User, error)
 }
 
 // Credentials checks people's email and password, throttling each email's attempts.

@@ -74,7 +74,7 @@ function ResetForm({ token, reset }: { token: string; reset: PasswordReset }) {
   return (
     <AuthLayout
       title="Set a new password"
-      intro={`For ${reset.user.name}. Setting it signs you out everywhere else, and in here.`}
+      intro={`For ${reset.user.name}. Setting it signs you out everywhere else, and signs you in here.`}
     >
       <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-5">
         <FormErrors title="Couldn't set the password" errors={form.errors} />

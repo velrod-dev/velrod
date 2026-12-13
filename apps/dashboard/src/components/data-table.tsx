@@ -61,7 +61,7 @@ export function DataTableCell({ label, className, ...props }: ComponentProps<typ
     <TableCell
       data-label={label}
       className={cn(
-        '@max-xl:flex @max-xl:justify-between @max-xl:gap-4 @max-xl:px-0 @max-xl:py-1 @max-xl:before:font-medium @max-xl:before:text-muted-foreground @max-xl:before:content-[attr(data-label)]',
+        '@max-xl:flex @max-xl:justify-between @max-xl:gap-4 @max-xl:px-0 @max-xl:py-1 @max-xl:before:shrink-0 @max-xl:before:font-medium @max-xl:before:text-muted-foreground @max-xl:before:content-[attr(data-label)]',
         className,
       )}
       {...props}

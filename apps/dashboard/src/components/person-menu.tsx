@@ -237,7 +237,7 @@ function MakeResetLink({ ref, user }: { ref: Ref<ConfirmDialogHandle>; user: Use
                 Send it only to them, over a channel you trust.
               </p>
             </header>
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-5 py-4">
               <OneTimeLink
                 label="Reset link"
                 link={oneTimeLink('/reset', created.token)}

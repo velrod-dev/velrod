@@ -55,7 +55,11 @@ export function UserMenu() {
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" className="min-w-56">
             <DropdownMenuGroup>
-              <DropdownMenuLabel className="truncate">{user.email}</DropdownMenuLabel>
+              {/* In full, as the sidebar cuts long ones short */}
+              <DropdownMenuLabel className="flex flex-col wrap-anywhere">
+                <span className="text-foreground">{user.name}</span>
+                {user.email}
+              </DropdownMenuLabel>
               {operate ? null : <p className="max-w-56 px-1.5 pb-1.5 text-xs text-pretty text-muted-foreground">{operateTakes}</p>}
               <DropdownMenuItem render={<Link to="/change-password" />}>
                 <KeyRoundIcon aria-hidden="true" />

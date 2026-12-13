@@ -130,7 +130,9 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	}
 
 	by := actor.From(ctx)
-	rows, _ := tx.Query(ctx, `INSERT INTO setup_runs (cluster_id, requested_by, requested_by_name) VALUES ($1, $2, NULLIF($3, ''))
+	// An account removed by now records no ID, and keeps its name
+	rows, _ := tx.Query(ctx, `INSERT INTO setup_runs (cluster_id, requested_by, requested_by_name)
+		VALUES ($1, (SELECT id FROM users WHERE id = $2), NULLIF($3, ''))
 		RETURNING `+runColumns, clusterID, by.ID, by.Name)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "setup_runs_one_active" {
@@ -215,7 +217,9 @@ func (s *Store) StartNode(ctx context.Context, nodeID uuid.UUID) (Run, error) {
 		return Run{}, err
 	}
 	by := actor.From(ctx)
-	rows, _ := tx.Query(ctx, `INSERT INTO setup_runs (cluster_id, node_id, requested_by, requested_by_name) VALUES ($1, $2, $3, NULLIF($4, ''))
+	// An account removed by now records no ID, and keeps its name
+	rows, _ := tx.Query(ctx, `INSERT INTO setup_runs (cluster_id, node_id, requested_by, requested_by_name)
+		VALUES ($1, $2, (SELECT id FROM users WHERE id = $3), NULLIF($4, ''))
 		RETURNING `+runColumns, clusterID, nodeID, by.ID, by.Name)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {

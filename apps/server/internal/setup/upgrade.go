@@ -127,8 +127,9 @@ func (u *Upgrades) Start(ctx context.Context, clusterID uuid.UUID, mode UpgradeM
 
 	var runID uuid.UUID
 	by := actor.From(ctx)
+	// An account removed by now records no ID, and keeps its name
 	err = tx.QueryRow(ctx, `INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode, requested_by, requested_by_name)
-		VALUES ($1, 'upgrade', $2, $3, $4, $5, NULLIF($6, '')) RETURNING id`, clusterID, from, to, mode, by.ID, by.Name).Scan(&runID)
+		VALUES ($1, 'upgrade', $2, $3, $4, (SELECT id FROM users WHERE id = $5), NULLIF($6, '')) RETURNING id`, clusterID, from, to, mode, by.ID, by.Name).Scan(&runID)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "setup_runs_one_active" {
 		return UpgradeRun{}, scope.ErrUpgrading
 	}

@@ -195,8 +195,9 @@ func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, sc scope.Scope, busy s
 // insertLocked adds the run, with the job that works it, and commits tx, which holds the cluster.
 func (s *Store) insertLocked(ctx context.Context, tx pgx.Tx, sc scope.Scope, fixes []RunFix) (Run, error) {
 	by := actor.From(ctx)
+	// An account removed by now records no ID, and keeps its name
 	rows, _ := tx.Query(ctx, `INSERT INTO precheck_runs (cluster_id, node_id, fixes, requested_by, requested_by_name)
-		VALUES ($1, $2, $3, $4, NULLIF($5, '')) RETURNING `+runColumns, sc.Cluster, sc.Node, fixes, by.ID, by.Name)
+		VALUES ($1, $2, $3, (SELECT id FROM users WHERE id = $4), NULLIF($5, '')) RETURNING `+runColumns, sc.Cluster, sc.Node, fixes, by.ID, by.Name)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.ConstraintName {

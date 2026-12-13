@@ -108,8 +108,9 @@ func Insert(ctx context.Context, tx pgx.Tx, s scope.Scope, step Step, undoFixes,
 		return Rollback{}, scope.ErrRollingBack
 	}
 	by := actor.From(ctx)
+	// An account removed by now, as while the rollback before this one ran, records no ID, and keeps its name
 	rows, _ := tx.Query(ctx, `INSERT INTO rollbacks (cluster_id, node_id, step, undo_fixes, then_delete, requested_by, requested_by_name)
-		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, '')) RETURNING `+columns, s.Cluster, s.Node, step, undoFixes, thenDelete, by.ID, by.Name)
+		VALUES ($1, $2, $3, $4, $5, (SELECT id FROM users WHERE id = $6), NULLIF($7, '')) RETURNING `+columns, s.Cluster, s.Node, step, undoFixes, thenDelete, by.ID, by.Name)
 	r, err := pgx.CollectExactlyOneRow(rows, scan)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && (pgErr.ConstraintName == "rollbacks_one_active" || pgErr.ConstraintName == "rollbacks_one_active_per_node") {
 		return Rollback{}, scope.ErrRollingBack

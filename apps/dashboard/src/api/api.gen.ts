@@ -801,6 +801,11 @@ export type ConflictResponse = Problem;
 export type NotConnectedResponse = Problem;
 
 /**
+ * Signed in, as the account it made, or whose email, password or link it was given. A session the browser held already ends.
+ */
+export type SignedInResponse = Session;
+
+/**
  * No one is signed in, as the request has no session cookie, or its session ended after an hour unused, or twelve hours after signing in. Sign in again.
  */
 export type UnauthorizedResponse = Problem;
@@ -7151,7 +7156,7 @@ export function useGetFirstAdminSuspense<TData = Awaited<ReturnType<typeof getFi
 
 
 export type createFirstAdminResponse201 = {
-  data: Session
+  data: SignedInResponse
   status: 201
 }
 
@@ -7456,7 +7461,7 @@ export function useGetSessionSuspense<TData = Awaited<ReturnType<typeof getSessi
 
 
 export type signInResponse201 = {
-  data: Session
+  data: SignedInResponse
   status: 201
 }
 
@@ -8700,7 +8705,7 @@ export const useFindInvite = <TError = ErrorType<InviteEndedResponse>,
     }
 
 export type acceptInviteResponse201 = {
-  data: Session
+  data: SignedInResponse
   status: 201
 }
 
@@ -9000,7 +9005,7 @@ export const useFindPasswordReset = <TError = ErrorType<ResetEndedResponse>,
     }
 
 export type resetPasswordResponse201 = {
-  data: Session
+  data: SignedInResponse
   status: 201
 }
 

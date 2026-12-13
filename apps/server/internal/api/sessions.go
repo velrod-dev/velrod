@@ -63,11 +63,11 @@ func (s *server) SignIn(ctx context.Context, req SignInRequestObject) (SignInRes
 	if err != nil {
 		return nil, err
 	}
-	token, err := s.startSession(ctx, u)
+	in, err := s.signedIn(ctx, u)
 	if err != nil {
 		return nil, err
 	}
-	return SignIn201JSONResponse{Body: toAPISession(u), Headers: SignIn201ResponseHeaders{SetCookie: sessionCookieFor(token)}}, nil
+	return SignIn201JSONResponse{in}, nil
 }
 
 // SignOut ends the session the browser holds, if any, and removes its cookie.
@@ -89,19 +89,20 @@ func tooManyAttempts(throttled *users.ThrottledError) TooManyAttemptsApplication
 	return TooManyAttemptsApplicationProblemPlusJSONResponse{Body: p, Headers: TooManyAttemptsResponseHeaders{RetryAfter: &retryAfter}}
 }
 
-// startSession signs u in, ending the session the browser holds already, if any, so each sign-in starts afresh.
-func (s *server) startSession(ctx context.Context, u users.User) (string, error) {
+// signedIn signs u in, ending the session the browser holds already, if any, so each way in starts afresh, and is the
+// answer every way in gives: who is signed in, with the session's cookie.
+func (s *server) signedIn(ctx context.Context, u users.User) (SignedInJSONResponse, error) {
 	if prior, ok := sessionFrom(ctx); ok {
 		if err := s.Sessions.EndSession(ctx, prior.token); err != nil {
-			return "", err
+			return SignedInJSONResponse{}, err
 		}
 	}
 	token, err := s.Sessions.StartSession(ctx, u.ID)
 	if err != nil {
-		return "", err
+		return SignedInJSONResponse{}, err
 	}
 	slog.Info("signed in", "user", u.ID)
-	return token, nil
+	return SignedInJSONResponse{Body: toAPISession(u), Headers: SignedInResponseHeaders{SetCookie: sessionCookieFor(token)}}, nil
 }
 
 // toAPISession is who is signed in, with what their role lets them do.

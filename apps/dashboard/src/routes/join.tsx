@@ -1,13 +1,15 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, createFileRoute, useLocation, useRouter } from '@tanstack/react-router'
+import { useQueryClient } from '@tanstack/react-query'
+import { createFileRoute, useRouter } from '@tanstack/react-router'
 import { useRef, useState, type FormEvent } from 'react'
 import { findInvite, useAcceptInvite, type Invite } from '@/api/api.gen'
-import { ApiError, successData } from '@/api/fetch'
+import { successData } from '@/api/fetch'
 import { AuthLayout } from '@/components/auth-layout'
 import { FormErrors, TextField } from '@/components/form-field'
+import { LinkEnded } from '@/components/link-ended'
 import { LoadError } from '@/components/load-error'
 import { Button } from '@/components/ui/button'
 import { useFieldValidity } from '@/hooks/use-field-validity'
+import { useOpenedLink } from '@/hooks/use-opened-link'
 import { useServerErrors } from '@/hooks/use-server-errors'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 import { roleInSentence } from '@/lib/users'
@@ -28,54 +30,30 @@ export const Route = createFileRoute('/join')({
   component: JoinPage,
 })
 
-// The invitation a token opens, or null once it has ended (a query can't resolve to undefined)
-async function openInvite(token: string): Promise<Invite | null> {
-  try {
-    return successData(await findInvite({ token }))
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 404) return null
-    throw err
-  }
-}
+const openInvite = async (token: string) => successData(await findInvite({ token }))
 
-// Read here rather than in a loader: pasting another link over this one changes only what's after the #, which
-// reruns no loader, but does change the location
 function JoinPage() {
-  const token = useLocation({ select: (location) => location.hash })
-  const opened = useQuery({
-    queryKey: ['invite', token],
-    queryFn: () => openInvite(token),
-    enabled: !!token,
-    retry: false,
-    throwOnError: true,
-  })
-
-  if (!token) return <NoInvite problem="incomplete" />
+  const { token, opened } = useOpenedLink('invite', openInvite)
+  if (!token) {
+    return (
+      <LinkEnded
+        title="This link is incomplete"
+        intro="Part of it is missing. Copy the whole link from your invitation, or ask an admin for a new one."
+        signIn="Joined already?"
+      />
+    )
+  }
   if (opened.isPending) return <AuthLayout title="Join Velrod" intro="Opening your invitation…" />
-  return opened.data ? <JoinForm token={token} invite={opened.data} /> : <NoInvite problem="ended" />
-}
-
-function NoInvite({ problem }: { problem: 'incomplete' | 'ended' }) {
-  return (
-    <AuthLayout
-      title={problem === 'incomplete' ? 'This link is incomplete' : 'This invitation has ended'}
-      intro={
-        problem === 'incomplete'
-          ? 'Part of it is missing. Copy the whole link from your invitation, or ask an admin for a new one.'
-          : 'It was used, replaced or withdrawn, or seven days have passed since it was made. Ask an admin to invite you again.'
-      }
-    >
-      <p className="text-center text-sm text-muted-foreground">
-        Joined already?{' '}
-        <Link
-          to="/sign-in"
-          className="rounded-sm font-medium text-foreground underline underline-offset-4 outline-hidden focus-visible:ring-3 focus-visible:ring-ring"
-        >
-          Sign in
-        </Link>
-      </p>
-    </AuthLayout>
-  )
+  if (!opened.data) {
+    return (
+      <LinkEnded
+        title="This invitation has ended"
+        intro="It was used, replaced or withdrawn, or seven days have passed since it was made. Ask an admin to invite you again."
+        signIn="Joined already?"
+      />
+    )
+  }
+  return <JoinForm token={token} invite={opened.data} />
 }
 
 function JoinForm({ token, invite }: { token: string; invite: Invite }) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { CheckIcon, CopyIcon, XIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -10,12 +10,15 @@ let lastMessage = ''
 
 // Says what gets copied: in its visible text, or with label for an icon-only button. text can be built on click.
 export function CopyButton({
+  ref,
   text,
   children,
   label,
   disabled,
   className,
 }: {
+  // For moving focus to it, as a dialog that opens on it does
+  ref?: Ref<HTMLButtonElement>
   text: string | (() => string)
   children?: ReactNode
   label?: string
@@ -67,6 +70,7 @@ export function CopyButton({
   return (
     <span className={cn('relative inline-flex', className)}>
       <Button
+        ref={ref}
         type="button"
         variant="outline"
         size={children ? 'sm' : 'icon'}

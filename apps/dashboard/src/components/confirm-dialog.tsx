@@ -9,7 +9,10 @@ export type ConfirmDialogHandle = { open: () => void }
 // A modal's box, for every dialog that asks or tells something over the page. In the top layer it still inherits from
 // where it sits, like a table cell's alignment and no wrapping.
 export const modalClass =
-  'm-auto max-h-[min(40rem,calc(100dvh-2rem))] w-[min(34rem,calc(100%-2rem))] flex-col rounded-xl bg-popover text-start text-sm whitespace-normal text-popover-foreground ring-1 ring-foreground/10 backdrop:bg-black/50 open:flex'
+  'm-auto max-h-[min(40rem,calc(100dvh-2rem))] w-[min(34rem,calc(100%-2rem))] flex-col rounded-xl bg-popover text-start text-sm whitespace-normal text-popover-foreground ring-1 ring-foreground/10 border border-transparent backdrop:bg-black/50 open:flex'
+
+// A footer button, whose label can name something long, so it wraps inside the dialog rather than running past it
+const footerButton = 'h-auto min-h-8 max-w-full py-1.5 whitespace-normal aria-disabled:opacity-50'
 
 /**
  * A button that opens a modal asking to confirm what it starts. Cancel, the safe choice, takes focus; Esc, and clicking
@@ -67,6 +70,7 @@ export function ConfirmDialog<T>({
   useImperativeHandle(ref, () => ({ open }))
 
   const start = () => {
+    if (pending) return
     const work = onConfirm()
     if (!work) return
     setError(undefined)
@@ -106,14 +110,21 @@ export function ConfirmDialog<T>({
           </h1>
           <p className="text-muted-foreground">{intro}</p>
         </header>
-        {children ? <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">{children}</div> : null}
+        {children ? <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-5 py-4">{children}</div> : null}
         <footer className="flex shrink-0 flex-col gap-3 border-t px-5 py-3">
           <FormErrors title={errorTitle} errors={error ? [error] : []} />
-          <form method="dialog" className="flex flex-wrap justify-end gap-2">
-            <Button ref={cancelRef} type="submit" variant="outline" disabled={pending}>
+          {/* Not disabled while it's under way, which would drop focus: Cancel waits, and a second confirm does nothing */}
+          <form method="dialog" className="flex flex-wrap justify-end gap-2" onSubmit={(e) => pending && e.preventDefault()}>
+            <Button ref={cancelRef} type="submit" variant="outline" aria-disabled={pending} className={footerButton}>
               Cancel
             </Button>
-            <Button type="button" variant={destructive ? 'destructive' : 'default'} onClick={start} disabled={pending}>
+            <Button
+              type="button"
+              variant={destructive ? 'destructive' : 'default'}
+              onClick={start}
+              aria-disabled={pending}
+              className={footerButton}
+            >
               {pending ? pendingLabel : confirm}
             </Button>
           </form>

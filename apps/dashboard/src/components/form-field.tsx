@@ -82,7 +82,7 @@ export function TextField({
             className="absolute inset-y-0 inset-e-1 my-auto text-muted-foreground pointer-coarse:size-10"
           >
             {revealed ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
-            <span className="sr-only">Show password</span>
+            <span className="sr-only">Show {label.toLowerCase()}</span>
           </Button>
         ) : null}
       </div>

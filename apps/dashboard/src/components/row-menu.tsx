@@ -34,7 +34,8 @@ export function RowMenu({
         <EllipsisIcon aria-hidden="true" />
         <span className="sr-only">Actions for {name}</span>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      {/* As wide as its items, rather than its small trigger */}
+      <DropdownMenuContent align="end" className="w-max">
         {items.map((item, i) => (
           <DropdownMenuItem
             key={i}

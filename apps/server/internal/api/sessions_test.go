@@ -127,7 +127,8 @@ func TestEveryOperationButThePublicOnesNeedsASession(t *testing.T) {
 		}
 	}
 	slices.Sort(public)
-	if want := []string{"acceptinvite", "createfirstadmin", "findinvite", "getfirstadmin", "getliveness", "getreadiness", "signin", "signout"}; !slices.Equal(public, want) {
+	if want := []string{"acceptinvite", "createfirstadmin", "findinvite", "findpasswordreset", "getfirstadmin", "getliveness", "getreadiness",
+		"resetpassword", "signin", "signout"}; !slices.Equal(public, want) {
 		t.Errorf("public operations = %v, want %v", public, want)
 	}
 	// Middleware matches IDs ignoring case, so no two may differ only in case

@@ -21,12 +21,14 @@ type fakeUsers struct {
 	invites []users.Invite
 	err     error
 
-	id      uuid.UUID
-	role    users.Role
-	by      uuid.UUID
-	invited users.NewInvite
-	token   string
-	joining users.Joining
+	id       uuid.UUID
+	role     users.Role
+	by       uuid.UUID
+	invited  users.NewInvite
+	token    string
+	joining  users.Joining
+	password string
+	keep     string
 }
 
 // Times in another zone, as pgx returns them, which the API turns to UTC
@@ -68,6 +70,29 @@ func (f *fakeUsers) OpenInvite(_ context.Context, token string) (users.Invite, e
 func (f *fakeUsers) Join(_ context.Context, token string, j users.Joining) (users.User, error) {
 	f.token, f.joining = token, j
 	return users.User{ID: uuid.New(), Email: "bo@example.com", Name: j.Name, Role: users.RoleOperator, CreatedAt: testCreated}, f.err
+}
+
+func (f *fakeUsers) SetPassword(_ context.Context, id uuid.UUID, password, keep string) error {
+	f.id, f.password, f.keep = id, password, keep
+	return f.err
+}
+
+var testReset = users.Reset{User: users.User{ID: uuid.New(), Email: "bo@example.com", Name: "Bo", Role: users.RoleViewer, CreatedAt: testCreated},
+	ExpiresAt: testCreated.Add(users.ResetLifetime)}
+
+func (f *fakeUsers) MakeResetLink(_ context.Context, id uuid.UUID) (users.Reset, string, error) {
+	f.id = id
+	return testReset, "the-reset-token", f.err
+}
+
+func (f *fakeUsers) OpenReset(_ context.Context, token string) (users.Reset, error) {
+	f.token = token
+	return testReset, f.err
+}
+
+func (f *fakeUsers) ResetPassword(_ context.Context, token, password string) (users.User, error) {
+	f.token, f.password = token, password
+	return testReset.User, f.err
 }
 
 func TestListUsersAndInvites(t *testing.T) {

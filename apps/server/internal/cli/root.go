@@ -19,7 +19,7 @@ func newRootCmd() *cobra.Command {
 		Version:      Version(),
 	}
 	root.SetVersionTemplate("velrod {{.Version}}\n")
-	root.AddCommand(newAPICmd(), newWorkerCmd(), newMigrateCmd(), newVersionCmd())
+	root.AddCommand(newAPICmd(), newWorkerCmd(), newMigrateCmd(), newUsersCmd(), newVersionCmd())
 	return root
 }
 

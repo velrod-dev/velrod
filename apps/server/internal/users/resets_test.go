@@ -266,7 +266,7 @@ func TestByEmail(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	store := NewStore(pool)
 	ada := newUser(t, pool, "Ada@Example.com")
-	if u, err := store.ByEmail(t.Context(), "ada@example.COM"); err != nil || u.ID != ada.ID {
+	if u, err := store.ByEmail(t.Context(), " ada@example.COM\n"); err != nil || u.ID != ada.ID {
 		t.Fatalf("ByEmail = %+v, %v", u, err)
 	}
 	if _, err := store.ByEmail(t.Context(), "bo@example.com"); !errors.Is(err, ErrNoUser) {

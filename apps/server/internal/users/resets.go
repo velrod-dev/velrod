@@ -3,6 +3,7 @@ package users
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,9 +34,9 @@ func scanReset(row pgx.CollectableRow) (Reset, error) {
 	return r, err
 }
 
-// ByEmail returns the account with email, whatever its case, or ErrNoUser.
+// ByEmail returns the account with email, whatever its case and the spaces around it, or ErrNoUser.
 func (s *Store) ByEmail(ctx context.Context, email string) (User, error) {
-	u, _, err := s.byEmail(ctx, email)
+	u, _, err := s.byEmail(ctx, strings.TrimSpace(email))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrNoUser
 	}

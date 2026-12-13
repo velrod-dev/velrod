@@ -54,10 +54,7 @@ func TestChangeRole(t *testing.T) {
 		t.Fatalf("ChangeRole of Bo to admin = %+v, %v", u, err)
 	}
 	// Bo's sessions see the role from their next request
-	token, err := store.StartSession(ctx, bo.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := sessionOf(t, store, bo)
 	_, bosLink, err := store.Invite(ctx, bo.ID, NewInvite{Email: "cy@example.com", Role: RoleAdmin})
 	if err != nil {
 		t.Fatal(err)
@@ -91,10 +88,7 @@ func TestRemove(t *testing.T) {
 	if err := store.Remove(ctx, uuid.New()); !errors.Is(err, ErrNoUser) {
 		t.Fatalf("Remove of no one = %v, want ErrNoUser", err)
 	}
-	token, err := store.StartSession(ctx, bo.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := sessionOf(t, store, bo)
 	if _, _, err := store.Invite(ctx, bo.ID, NewInvite{Email: "cy@example.com", Role: RoleViewer}); err != nil {
 		t.Fatal(err)
 	}

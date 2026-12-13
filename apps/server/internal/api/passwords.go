@@ -14,7 +14,11 @@ import (
 func (s *server) ChangePassword(ctx context.Context, req ChangePasswordRequestObject) (ChangePasswordResponseObject, error) {
 	signedIn, _ := sessionFrom(ctx)
 	// Counts against the email's sign-in attempts, so a session left open can't be used to guess the password
-	_, err := s.Credentials.Check(ctx, signedIn.user.Email, req.Body.CurrentPassword)
+	checked, err := s.Credentials.Check(ctx, signedIn.user.Email, req.Body.CurrentPassword)
+	if err == nil {
+		// Only while the current password is still the one checked, so a change can't undo a reset made since
+		err = s.Users.ChangePassword(ctx, checked, req.Body.Password, signedIn.token)
+	}
 	if throttled, ok := errors.AsType[*users.ThrottledError](err); ok {
 		slog.Warn("too many attempts at the current password", "user", signedIn.user.ID)
 		return ChangePassword429ApplicationProblemPlusJSONResponse{tooManyAttempts(throttled)}, nil
@@ -25,10 +29,6 @@ func (s *server) ChangePassword(ctx context.Context, req ChangePasswordRequestOb
 		p.Errors = &[]FieldError{{Field: "currentPassword", Message: "isn't right"}}
 		return ChangePassword400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	err = s.Users.SetPassword(ctx, signedIn.user.ID, req.Body.Password, signedIn.token)
 	if p, ok := invalidProblem("Invalid password", err); ok {
 		return ChangePassword400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
 	}
@@ -72,7 +72,7 @@ func (s *server) FindPasswordReset(ctx context.Context, req FindPasswordResetReq
 // ResetPassword sets a new password with a reset link, signing out every session of the account, then signs its
 // owner in.
 func (s *server) ResetPassword(ctx context.Context, req ResetPasswordRequestObject) (ResetPasswordResponseObject, error) {
-	u, err := s.Users.ResetPassword(ctx, req.Body.Token, req.Body.Password)
+	started, err := s.Users.ResetPassword(ctx, req.Body.Token, req.Body.Password)
 	if errors.Is(err, users.ErrNoReset) {
 		return ResetPassword404ApplicationProblemPlusJSONResponse{resetEnded()}, nil
 	}
@@ -82,8 +82,8 @@ func (s *server) ResetPassword(ctx context.Context, req ResetPasswordRequestObje
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("reset their password with a link", "user", u.ID)
-	in, err := s.signedIn(ctx, u)
+	slog.Info("reset their password with a link", "user", started.User.ID)
+	in, err := s.signedIn(ctx, started)
 	if err != nil {
 		return nil, err
 	}

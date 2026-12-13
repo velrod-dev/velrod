@@ -40,9 +40,13 @@ func TestFirstAdmin(t *testing.T) {
 	needed(true)
 
 	// The code as someone might paste it from the log
-	u, err := first.Create(ctx, "  "+strings.ToLower(first.Code())+"\n", admin)
+	in, err := first.Create(ctx, "  "+strings.ToLower(first.Code())+"\n", admin)
 	if err != nil {
 		t.Fatal(err)
+	}
+	u := in.User
+	if signedIn, err := first.store.SessionUser(ctx, in.Token); err != nil || signedIn.ID != u.ID {
+		t.Fatalf("the first admin's session = %+v, %v, want them signed in", signedIn, err)
 	}
 	if u.ID.Version() != 7 || u.Email != "Ada@Example.com" || u.Name != "Ada Lovelace" || u.Role != RoleAdmin || u.CreatedAt.IsZero() {
 		t.Fatalf("created %+v", u)

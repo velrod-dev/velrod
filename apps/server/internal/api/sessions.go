@@ -50,7 +50,12 @@ func (s *server) GetSession(ctx context.Context, _ GetSessionRequestObject) (Get
 
 // SignIn checks the email and password, and starts a session in place of any the browser holds.
 func (s *server) SignIn(ctx context.Context, req SignInRequestObject) (SignInResponseObject, error) {
-	u, err := s.Credentials.Check(ctx, req.Body.Email, req.Body.Password)
+	checked, err := s.Credentials.Check(ctx, req.Body.Email, req.Body.Password)
+	var started users.Session
+	if err == nil {
+		// Only while the password is still the one checked, as a reset since would otherwise leave the old one working
+		started, err = s.Sessions.StartSession(ctx, checked)
+	}
 	if throttled, ok := errors.AsType[*users.ThrottledError](err); ok {
 		slog.Warn("too many sign-in attempts", "email", strings.ToLower(strings.TrimSpace(req.Body.Email)))
 		return SignIn429ApplicationProblemPlusJSONResponse{tooManyAttempts(throttled)}, nil
@@ -63,7 +68,7 @@ func (s *server) SignIn(ctx context.Context, req SignInRequestObject) (SignInRes
 	if err != nil {
 		return nil, err
 	}
-	in, err := s.signedIn(ctx, u)
+	in, err := s.signedIn(ctx, started)
 	if err != nil {
 		return nil, err
 	}
@@ -89,20 +94,16 @@ func tooManyAttempts(throttled *users.ThrottledError) TooManyAttemptsApplication
 	return TooManyAttemptsApplicationProblemPlusJSONResponse{Body: p, Headers: TooManyAttemptsResponseHeaders{RetryAfter: &retryAfter}}
 }
 
-// signedIn signs u in, ending the session the browser holds already, if any, so each way in starts afresh, and is the
-// answer every way in gives: who is signed in, with the session's cookie.
-func (s *server) signedIn(ctx context.Context, u users.User) (SignedInJSONResponse, error) {
+// signedIn ends the session the browser held before started, if any, so each way in starts afresh, and is the answer
+// every way in gives: who is signed in, with the new session's cookie.
+func (s *server) signedIn(ctx context.Context, started users.Session) (SignedInJSONResponse, error) {
 	if prior, ok := sessionFrom(ctx); ok {
 		if err := s.Sessions.EndSession(ctx, prior.token); err != nil {
 			return SignedInJSONResponse{}, err
 		}
 	}
-	token, err := s.Sessions.StartSession(ctx, u.ID)
-	if err != nil {
-		return SignedInJSONResponse{}, err
-	}
-	slog.Info("signed in", "user", u.ID)
-	return SignedInJSONResponse{Body: toAPISession(u), Headers: SignedInResponseHeaders{SetCookie: sessionCookieFor(token)}}, nil
+	slog.Info("signed in", "user", started.User.ID)
+	return SignedInJSONResponse{Body: toAPISession(started.User), Headers: SignedInResponseHeaders{SetCookie: sessionCookieFor(started.Token)}}, nil
 }
 
 // toAPISession is who is signed in, with what their role lets them do.

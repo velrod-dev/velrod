@@ -2,6 +2,7 @@ package users
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -29,33 +30,28 @@ func passwordIs(t *testing.T, store *Store, id uuid.UUID, password string) bool 
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
-func TestSetPassword(t *testing.T) {
+func TestChangePassword(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	store := NewStore(pool)
 	ada := newUser(t, pool, "ada@example.com")
 	ctx := t.Context()
 
-	if err := store.SetPassword(ctx, ada.ID, "short", ""); !isInvalid(err, "password") {
-		t.Fatalf("SetPassword with a short password = %v, want it invalid", err)
+	if err := store.ChangePassword(ctx, credentialOf(t, store, ada), "short", ""); !isInvalid(err, "password") {
+		t.Fatalf("ChangePassword to a short password = %v, want it invalid", err)
 	}
-	if err := store.SetPassword(ctx, uuid.New(), newPassword, ""); !errors.Is(err, ErrNoUser) {
-		t.Fatalf("SetPassword of no one = %v, want ErrNoUser", err)
+	if err := store.ChangePassword(ctx, Credential{User: User{ID: uuid.New()}}, newPassword, ""); !errors.Is(err, ErrNoUser) {
+		t.Fatalf("ChangePassword of no one = %v, want ErrNoUser", err)
 	}
 
-	here, err := store.StartSession(ctx, ada.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	elsewhere, err := store.StartSession(ctx, ada.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	here := sessionOf(t, store, ada)
+	elsewhere := sessionOf(t, store, ada)
 	_, link, err := store.MakeResetLink(ctx, ada.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := store.SetPassword(ctx, ada.ID, newPassword, here); err != nil {
+	checked := credentialOf(t, store, ada)
+	if err := store.ChangePassword(ctx, checked, newPassword, here); err != nil {
 		t.Fatal(err)
 	}
 	if !passwordIs(t, store, ada.ID, newPassword) || passwordIs(t, store, ada.ID, password) {
@@ -70,6 +66,78 @@ func TestSetPassword(t *testing.T) {
 	}
 	if _, err := store.OpenReset(ctx, link); !errors.Is(err, ErrNoReset) {
 		t.Fatalf("the reset link = %v, want ErrNoReset", err)
+	}
+	// The password it was checked against is gone, so the same credential changes nothing more
+	if err := store.ChangePassword(ctx, checked, "a third password, long enough", here); !errors.Is(err, ErrWrongCredentials) {
+		t.Fatalf("ChangePassword with the old password = %v, want ErrWrongCredentials", err)
+	}
+	if !passwordIs(t, store, ada.ID, newPassword) {
+		t.Fatal("a change from the old password went through")
+	}
+}
+
+// A password checked just before a reset neither starts a session nor changes the password after it: the reset is
+// what shuts out whoever had the old one.
+func TestTheOldPasswordDoesNothingAfterAReset(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	ada := newUser(t, pool, "ada@example.com")
+	ctx := t.Context()
+
+	checked, err := NewSignIn(store).Check(ctx, "ada@example.com", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, link, err := store.MakeResetLink(ctx, ada.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ResetPassword(ctx, link, newPassword); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.StartSession(ctx, checked); !errors.Is(err, ErrWrongCredentials) {
+		t.Fatalf("StartSession with the password from before the reset = %v, want ErrWrongCredentials", err)
+	}
+	if err := store.ChangePassword(ctx, checked, "a password of the attacker's own", ""); !errors.Is(err, ErrWrongCredentials) {
+		t.Fatalf("ChangePassword from the password before the reset = %v, want ErrWrongCredentials", err)
+	}
+	var sessions int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE user_id = $1`, ada.ID).Scan(&sessions); err != nil || sessions != 1 {
+		t.Fatalf("%d sessions (err %v), want only the reset's own", sessions, err)
+	}
+	if !passwordIs(t, store, ada.ID, newPassword) {
+		t.Fatal("the reset's password didn't stay")
+	}
+
+	// Signing in and resetting at once, again and again: either the sign-in comes first and the reset ends it, or it
+	// comes second and starts nothing. No round leaves a session from the old password.
+	for round := range 20 {
+		next := fmt.Sprintf("the password for round %d of the race", round)
+		checked := credentialOf(t, store, ada)
+		_, link, err := store.MakeResetLink(ctx, ada.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var started Session
+		var startErr, resetErr error
+		var reset Session
+		var wg sync.WaitGroup
+		wg.Go(func() { started, startErr = store.StartSession(t.Context(), checked) })
+		wg.Go(func() { reset, resetErr = store.ResetPassword(t.Context(), link, next) })
+		wg.Wait()
+		if resetErr != nil {
+			t.Fatal(resetErr)
+		}
+		if startErr == nil {
+			if _, err := store.SessionUser(ctx, started.Token); !errors.Is(err, ErrNoSession) {
+				t.Fatalf("round %d: a session from the old password outlived the reset: %v", round, err)
+			}
+		} else if !errors.Is(startErr, ErrWrongCredentials) {
+			t.Fatalf("round %d: StartSession = %v", round, startErr)
+		}
+		if _, err := store.SessionUser(ctx, reset.Token); err != nil {
+			t.Fatalf("round %d: the reset's own session: %v", round, err)
+		}
 	}
 }
 
@@ -113,10 +181,7 @@ func TestResetLinks(t *testing.T) {
 		t.Fatalf("the replaced link = %v, want ErrNoReset", err)
 	}
 
-	session, err := store.StartSession(ctx, bo.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	session := sessionOf(t, store, bo)
 	// The link is checked before anything else, and a mistake leaves it open
 	if _, err := store.ResetPassword(ctx, newToken(), "short"); !errors.Is(err, ErrNoReset) {
 		t.Fatalf("ResetPassword with a wrong link = %v, want ErrNoReset", err)
@@ -128,9 +193,12 @@ func TestResetLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	u, err := store.ResetPassword(ctx, newer, newPassword)
-	if err != nil || u.ID != bo.ID {
-		t.Fatalf("ResetPassword = %+v, %v", u, err)
+	in, err := store.ResetPassword(ctx, newer, newPassword)
+	if err != nil || in.User.ID != bo.ID {
+		t.Fatalf("ResetPassword = %+v, %v", in, err)
+	}
+	if signedIn, err := store.SessionUser(ctx, in.Token); err != nil || signedIn.ID != bo.ID {
+		t.Fatalf("the reset's session = %+v, %v, want Bo signed in", signedIn, err)
 	}
 	if !passwordIs(t, store, bo.ID, newPassword) {
 		t.Fatal("the new password doesn't match")

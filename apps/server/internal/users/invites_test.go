@@ -21,11 +21,11 @@ func joined(t *testing.T, store *Store, by uuid.UUID, email string, role Role) U
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, err := store.Join(t.Context(), token, Joining{Name: email, Password: password})
+	in, err := store.Join(t.Context(), token, Joining{Name: email, Password: password})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return u
+	return in.User
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
@@ -122,9 +122,13 @@ func TestJoin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bo, err := store.Join(ctx, token, Joining{Name: " Bo Peep ", Password: password})
+	in, err := store.Join(ctx, token, Joining{Name: " Bo Peep ", Password: password})
 	if err != nil {
 		t.Fatal(err)
+	}
+	bo := in.User
+	if signedIn, err := store.SessionUser(ctx, in.Token); err != nil || signedIn.ID != bo.ID {
+		t.Fatalf("Bo's session = %+v, %v, want them signed in", signedIn, err)
 	}
 	if bo.Email != "Bo@Example.com" || bo.Name != "Bo Peep" || bo.Role != RoleOperator {
 		t.Fatalf("joined as %+v", bo)

@@ -36,6 +36,8 @@ type fakeSessions struct {
 	started []string
 	ended   []string
 	err     error
+	// startErr is what StartSession returns, as when the password changed since it was checked
+	startErr error
 }
 
 func newFakeSessions() *fakeSessions {
@@ -44,13 +46,16 @@ func newFakeSessions() *fakeSessions {
 	return &fakeSessions{users: map[string]users.User{testToken: testUser, viewerToken: viewer, operatorToken: operator}}
 }
 
-func (f *fakeSessions) StartSession(_ context.Context, userID uuid.UUID) (string, error) {
+func (f *fakeSessions) StartSession(_ context.Context, c users.Credential) (users.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.startErr != nil {
+		return users.Session{}, f.startErr
+	}
 	token := fmt.Sprintf("new-session-%d", len(f.started)+1)
 	f.started = append(f.started, token)
-	f.users[token] = users.User{ID: userID}
-	return token, nil
+	f.users[token] = c.User
+	return users.Session{User: c.User, Token: token}, nil
 }
 
 func (f *fakeSessions) SessionUser(_ context.Context, token string) (users.User, error) {
@@ -79,9 +84,9 @@ type fakeCredentials struct {
 	err             error
 }
 
-func (f *fakeCredentials) Check(_ context.Context, email, password string) (users.User, error) {
+func (f *fakeCredentials) Check(_ context.Context, email, password string) (users.Credential, error) {
 	f.email, f.password = email, password
-	return testUser, f.err
+	return users.Credential{User: testUser}, f.err
 }
 
 // samplePath fills a contract path's parameters, which are all UUIDs.
@@ -234,7 +239,16 @@ func TestSignInErrors(t *testing.T) {
 			}
 		})
 	}
-	rec := doSignedOut(t, handler(Stores{Credentials: &fakeCredentials{err: &users.ThrottledError{RetryAfter: 14*time.Minute + 1500*time.Millisecond}}}),
+	// A reset between the check and the session: the password is wrong by then, and nothing starts
+	changed := newFakeSessions()
+	changed.startErr = users.ErrWrongCredentials
+	rec := doSignedOut(t, handler(Stores{Credentials: &fakeCredentials{}, Sessions: changed}), http.MethodPost, "/api/v1/session",
+		`{"email":"ada@example.com","password":"the old one"}`)
+	if p := decodeProblem(t, rec); rec.Code != http.StatusUnauthorized || p.Title != "Wrong email or password" || len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("a password changed since its check: status %d, problem %+v, cookies %v", rec.Code, p, rec.Result().Cookies())
+	}
+
+	rec = doSignedOut(t, handler(Stores{Credentials: &fakeCredentials{err: &users.ThrottledError{RetryAfter: 14*time.Minute + 1500*time.Millisecond}}}),
 		http.MethodPost, "/api/v1/session", `{"email":"ada@example.com","password":"nope"}`)
 	if p := decodeProblem(t, rec); rec.Header().Get("Retry-After") != "842" || p.Detail == nil || !strings.HasSuffix(*p.Detail, "Try again in 15 minutes.") {
 		t.Fatalf("Retry-After %q, problem %+v", rec.Header().Get("Retry-After"), p)

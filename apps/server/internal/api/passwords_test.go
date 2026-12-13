@@ -37,6 +37,13 @@ func TestChangePasswordErrors(t *testing.T) {
 			t.Fatalf("status %d, problem %+v", rec.Code, p)
 		}
 	})
+	t.Run("current password changed since its check", func(t *testing.T) {
+		// As by a reset, which the change must not undo
+		rec := do(t, handler(Stores{Credentials: &fakeCredentials{}, Users: &fakeUsers{err: users.ErrWrongCredentials}}), http.MethodPost, "/api/v1/session/password", passwordChange)
+		if p := decodeProblem(t, rec); rec.Code != http.StatusBadRequest || !slices.Equal(fieldNames(p), []string{"currentPassword"}) {
+			t.Fatalf("status %d, problem %+v", rec.Code, p)
+		}
+	})
 	t.Run("too many attempts", func(t *testing.T) {
 		throttled := &fakeCredentials{err: &users.ThrottledError{RetryAfter: 90 * time.Second}}
 		rec := do(t, handler(Stores{Credentials: throttled}), http.MethodPost, "/api/v1/session/password", passwordChange)

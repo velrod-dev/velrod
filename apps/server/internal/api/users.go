@@ -22,7 +22,7 @@ func (s *server) GetFirstAdmin(ctx context.Context, _ GetFirstAdminRequestObject
 // them in.
 func (s *server) CreateFirstAdmin(ctx context.Context, req CreateFirstAdminRequestObject) (CreateFirstAdminResponseObject, error) {
 	b := req.Body
-	u, err := s.FirstAdmin.Create(ctx, b.SetupCode, users.New{Email: b.Email, Name: b.Name, Password: b.Password})
+	started, err := s.FirstAdmin.Create(ctx, b.SetupCode, users.New{Email: b.Email, Name: b.Name, Password: b.Password})
 	if errors.Is(err, users.ErrWrongSetupCode) {
 		slog.Warn("someone tried to create the first admin with a wrong setup code")
 		// It changes each time Velrod starts, so an older one from the log is the likely mistake
@@ -40,8 +40,8 @@ func (s *server) CreateFirstAdmin(ctx context.Context, req CreateFirstAdminReque
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("created the first admin", "user", u.ID)
-	in, err := s.signedIn(ctx, u)
+	slog.Info("created the first admin", "user", started.User.ID)
+	in, err := s.signedIn(ctx, started)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +177,7 @@ func (s *server) FindInvite(ctx context.Context, req FindInviteRequestObject) (F
 // AcceptInvite makes the account an invitation is for, with the name and password its holder sets, and signs them in.
 func (s *server) AcceptInvite(ctx context.Context, req AcceptInviteRequestObject) (AcceptInviteResponseObject, error) {
 	b := req.Body
-	u, err := s.Users.Join(ctx, b.Token, users.Joining{Name: b.Name, Password: b.Password})
+	started, err := s.Users.Join(ctx, b.Token, users.Joining{Name: b.Name, Password: b.Password})
 	if errors.Is(err, users.ErrNoInvite) {
 		return AcceptInvite404ApplicationProblemPlusJSONResponse{inviteEnded()}, nil
 	}
@@ -187,8 +187,8 @@ func (s *server) AcceptInvite(ctx context.Context, req AcceptInviteRequestObject
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("joined by invitation", "user", u.ID, "role", u.Role)
-	in, err := s.signedIn(ctx, u)
+	slog.Info("joined by invitation", "user", started.User.ID, "role", started.User.Role)
+	in, err := s.signedIn(ctx, started)
 	if err != nil {
 		return nil, err
 	}

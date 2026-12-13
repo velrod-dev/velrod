@@ -82,11 +82,11 @@ func TestTheThrottleHoldsAtMostMaxEmails(t *testing.T) {
 func newUser(t *testing.T, pool *pgxpool.Pool, email string) User {
 	t.Helper()
 	first := NewFirstAdmin(NewStore(pool))
-	u, err := first.Create(t.Context(), first.Code(), New{Email: email, Name: "Ada", Password: password})
+	in, err := first.Create(t.Context(), first.Code(), New{Email: email, Name: "Ada", Password: password})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return u
+	return in.User
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
@@ -105,9 +105,9 @@ func TestSignInChecksTheEmailAndPassword(t *testing.T) {
 		{"no such account", "bo@example.com", password, ErrWrongCredentials},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			u, err := NewSignIn(NewStore(pool)).Check(ctx, c.email, c.password)
-			if !errors.Is(err, c.want) || c.want == nil && u.ID != ada.ID {
-				t.Fatalf("Check = %+v, %v, want %v", u, err, c.want)
+			checked, err := NewSignIn(NewStore(pool)).Check(ctx, c.email, c.password)
+			if !errors.Is(err, c.want) || c.want == nil && (checked.User.ID != ada.ID || checked.hash == "") {
+				t.Fatalf("Check = %+v, %v, want %v", checked, err, c.want)
 			}
 		})
 	}

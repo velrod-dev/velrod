@@ -43,31 +43,36 @@ func (s *Store) hasUsers(ctx context.Context) (bool, error) {
 	return has, err
 }
 
-// createFirstAdmin checks n and stores it as an admin, if no one has an account yet.
-func (s *Store) createFirstAdmin(ctx context.Context, n New) (User, error) {
+// createFirstAdmin checks n and stores it as an admin, if no one has an account yet, and signs them in.
+func (s *Store) createFirstAdmin(ctx context.Context, n New) (Session, error) {
 	v, err := n.normalize()
 	if err != nil {
-		return User{}, err
+		return Session{}, err
 	}
 	// The lock keeps two from both being first
-	return changeAccounts(ctx, s, func(tx pgx.Tx) (User, error) {
+	return changeAccounts(ctx, s, func(tx pgx.Tx) (Session, error) {
 		var has bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users)`).Scan(&has); err != nil {
-			return User{}, err
+			return Session{}, err
 		}
 		if has {
-			return User{}, ErrHasUsers
+			return Session{}, ErrHasUsers
 		}
 		rows, _ := tx.Query(ctx, `INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4)
 			RETURNING `+userColumns, v.email, v.name, v.passwordHash, RoleAdmin)
-		return pgx.CollectExactlyOneRow(rows, scanUser)
+		u, err := pgx.CollectExactlyOneRow(rows, scanUser)
+		if err != nil {
+			return Session{}, err
+		}
+		return startSession(ctx, tx, u)
 	})
 }
 
 // changeAccounts runs change in a transaction that first locks the users table, and commits what it did unless it
-// failed. Every change to accounts, to who has one, their roles and their passwords, goes through here, so what change
-// checks stays true until it commits, such as that no one has an account or that another admin remains, and no two
-// changes wait on each other in a cycle. Sign-ins and sessions only read accounts, and carry on.
+// failed. Every change to accounts, to who has one, their roles and their passwords, goes through here, and so does
+// every session that starts, so what change checks stays true until it commits, such as that no one has an account,
+// that another admin remains or that a password is still the one shown, and no two changes wait on each other in a
+// cycle. Reading a session's account only reads, and carries on.
 func changeAccounts[T any](ctx context.Context, s *Store, change func(tx pgx.Tx) (T, error)) (T, error) {
 	var out T
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -109,13 +114,13 @@ func (f *FirstAdmin) Needed(ctx context.Context) (bool, error) {
 	return !has, err
 }
 
-// Create checks code, whatever its case and the spaces around it, then n, and stores n as the first admin. A wrong
-// code returns ErrWrongSetupCode before anything else is looked at; ErrHasUsers means someone has an account already.
-// Invalid input returns a *validation.Error.
-func (f *FirstAdmin) Create(ctx context.Context, code string, n New) (User, error) {
+// Create checks code, whatever its case and the spaces around it, then n, stores n as the first admin and signs them
+// in. A wrong code returns ErrWrongSetupCode before anything else is looked at; ErrHasUsers means someone has an
+// account already. Invalid input returns a *validation.Error.
+func (f *FirstAdmin) Create(ctx context.Context, code string, n New) (Session, error) {
 	code = strings.ToUpper(strings.TrimSpace(code))
 	if subtle.ConstantTimeCompare([]byte(code), []byte(f.code)) != 1 {
-		return User{}, ErrWrongSetupCode
+		return Session{}, ErrWrongSetupCode
 	}
 	return f.store.createFirstAdmin(ctx, n)
 }

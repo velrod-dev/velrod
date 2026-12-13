@@ -67,13 +67,14 @@ func (f *fakeUsers) OpenInvite(_ context.Context, token string) (users.Invite, e
 	return testInvite, f.err
 }
 
-func (f *fakeUsers) Join(_ context.Context, token string, j users.Joining) (users.User, error) {
+func (f *fakeUsers) Join(_ context.Context, token string, j users.Joining) (users.Session, error) {
 	f.token, f.joining = token, j
-	return users.User{ID: uuid.New(), Email: "bo@example.com", Name: j.Name, Role: users.RoleOperator, CreatedAt: testCreated}, f.err
+	u := users.User{ID: uuid.New(), Email: "bo@example.com", Name: j.Name, Role: users.RoleOperator, CreatedAt: testCreated}
+	return users.Session{User: u, Token: "new-session-1"}, f.err
 }
 
-func (f *fakeUsers) SetPassword(_ context.Context, id uuid.UUID, password, keep string) error {
-	f.id, f.password, f.keep = id, password, keep
+func (f *fakeUsers) ChangePassword(_ context.Context, c users.Credential, password, keep string) error {
+	f.id, f.password, f.keep = c.User.ID, password, keep
 	return f.err
 }
 
@@ -90,9 +91,9 @@ func (f *fakeUsers) OpenReset(_ context.Context, token string) (users.Reset, err
 	return testReset, f.err
 }
 
-func (f *fakeUsers) ResetPassword(_ context.Context, token, password string) (users.User, error) {
+func (f *fakeUsers) ResetPassword(_ context.Context, token, password string) (users.Session, error) {
 	f.token, f.password = token, password
-	return testReset.User, f.err
+	return users.Session{User: testReset.User, Token: "new-session-1"}, f.err
 }
 
 func TestListUsersAndInvites(t *testing.T) {

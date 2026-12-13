@@ -41,15 +41,21 @@ func (s *Store) ByEmail(ctx context.Context, email string) (User, error) {
 	return u, err
 }
 
-// SetPassword gives the account with id a new password, and ends every session of theirs but the one whose token is
-// keep, the one they changed it from, if any, and any open reset link. It returns ErrNoUser, or a *validation.Error
-// naming password.
-func (s *Store) SetPassword(ctx context.Context, id uuid.UUID, password, keep string) error {
+// ChangePassword gives the account whose current password c holds a new one, if c's is still its password, and ends
+// every session of theirs but the one whose token is keep, the one they changed it from, and any open reset link. It
+// returns ErrWrongCredentials if the password changed since c was checked, as by a reset, which a change must not undo;
+// ErrNoUser if the account went; or a *validation.Error naming password.
+func (s *Store) ChangePassword(ctx context.Context, c Credential, password, keep string) error {
 	hash, err := newPasswordHash(password)
 	if err != nil {
 		return err
 	}
-	_, err = changeAccounts(ctx, s, func(tx pgx.Tx) (User, error) { return setPassword(ctx, tx, id, hash, keep) })
+	_, err = changeAccounts(ctx, s, func(tx pgx.Tx) (User, error) {
+		if _, err := c.still(ctx, tx); err != nil {
+			return User{}, err
+		}
+		return setPassword(ctx, tx, c.User.ID, hash, keep)
+	})
 	return err
 }
 
@@ -118,33 +124,38 @@ func (s *Store) OpenReset(ctx context.Context, token string) (Reset, error) {
 }
 
 // ResetPassword uses the reset link with token: it sets password on its account, ends every session of theirs and
-// ends the link, so it works once. It returns ErrNoReset before anything else is looked at, then a *validation.Error
+// ends the link, so it works once, then signs the account in. It returns ErrNoReset before anything else is looked at, then a *validation.Error
 // naming password.
-func (s *Store) ResetPassword(ctx context.Context, token, password string) (User, error) {
+func (s *Store) ResetPassword(ctx context.Context, token, password string) (Session, error) {
 	if _, err := s.OpenReset(ctx, token); err != nil {
-		return User{}, err
+		return Session{}, err
 	}
 	// Hashed before the transaction, so it holds the lock no longer than the writes take
 	hash, err := newPasswordHash(password)
 	if err != nil {
-		return User{}, err
+		return Session{}, err
 	}
 	return s.resetPassword(ctx, token, hash)
 }
 
-// resetPassword ends the reset link with token, if it's still open, and stores hash as its account's password.
-func (s *Store) resetPassword(ctx context.Context, token, hash string) (User, error) {
+// resetPassword ends the reset link with token, if it's still open, stores hash as its account's password, and signs
+// the account in with it.
+func (s *Store) resetPassword(ctx context.Context, token, hash string) (Session, error) {
 	// Under the lock every change to accounts takes, as removing the account would otherwise deadlock with this
-	return changeAccounts(ctx, s, func(tx pgx.Tx) (User, error) {
+	return changeAccounts(ctx, s, func(tx pgx.Tx) (Session, error) {
 		var id uuid.UUID
 		err := tx.QueryRow(ctx, `DELETE FROM password_resets WHERE token_hash = $1 AND created_at > now() - $2::interval
 			RETURNING user_id`, hashToken(token), ResetLifetime).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return User{}, ErrNoReset
+			return Session{}, ErrNoReset
 		}
 		if err != nil {
-			return User{}, err
+			return Session{}, err
 		}
-		return setPassword(ctx, tx, id, hash, "")
+		u, err := setPassword(ctx, tx, id, hash, "")
+		if err != nil {
+			return Session{}, err
+		}
+		return startSession(ctx, tx, u)
 	})
 }

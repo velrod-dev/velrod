@@ -68,28 +68,51 @@ func NewSignIn(store *Store) *SignIn {
 	})}
 }
 
-// Check returns the account with email and password. A wrong email or password returns ErrWrongCredentials, and too
-// many attempts with the email a *ThrottledError, whether it has an account or not.
-func (s *SignIn) Check(ctx context.Context, email, password string) (User, error) {
+// Credential is an account whose password someone just showed, with the hash it matched. A session starts from one, and
+// a password changes with one, only while the account's password is still that hash.
+type Credential struct {
+	User User
+	hash string
+}
+
+// still returns c's account as it is now, inside changeAccounts, so it stays so until the change commits. It returns
+// ErrWrongCredentials if the account's password changed since c was checked, or ErrNoUser if the account went.
+func (c Credential) still(ctx context.Context, tx pgx.Tx) (User, error) {
+	var u User
+	var hash string
+	err := tx.QueryRow(ctx, `SELECT `+userColumns+`, password_hash FROM users WHERE id = $1`, c.User.ID).
+		Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.CreatedAt, &hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, ErrNoUser
+	}
+	if err == nil && hash != c.hash {
+		return User{}, ErrWrongCredentials
+	}
+	return u, err
+}
+
+// Check returns the credential of the account with email and password. A wrong email or password returns
+// ErrWrongCredentials, and too many attempts with the email a *ThrottledError, whether it has an account or not.
+func (s *SignIn) Check(ctx context.Context, email, password string) (Credential, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	key := sha256.Sum256([]byte(email))
 	if wait := s.attempt(key, time.Now()); wait > 0 {
-		return User{}, &ThrottledError{RetryAfter: wait}
+		return Credential{}, &ThrottledError{RetryAfter: wait}
 	}
 	u, hash, err := s.store.byEmail(ctx, email)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_, _ = passwords.Match(password, s.dummy())
-		return User{}, ErrWrongCredentials
+		return Credential{}, ErrWrongCredentials
 	}
 	if err != nil {
-		return User{}, err
+		return Credential{}, err
 	}
 	ok, err := passwords.Match(password, hash)
 	if err != nil {
-		return User{}, err
+		return Credential{}, err
 	}
 	if !ok {
-		return User{}, ErrWrongCredentials
+		return Credential{}, ErrWrongCredentials
 	}
 	// The right password starts the count again
 	s.mu.Lock()
@@ -97,7 +120,7 @@ func (s *SignIn) Check(ctx context.Context, email, password string) (User, error
 		w.count = 0
 	}
 	s.mu.Unlock()
-	return u, nil
+	return Credential{User: u, hash: hash}, nil
 }
 
 // attempt counts an attempt with the email key at now, before its password is checked, so attempts made at once can't

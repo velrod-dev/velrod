@@ -1,6 +1,7 @@
 package users
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"sync"
@@ -16,32 +17,64 @@ func TestAttemptsAreThrottledPerEmail(t *testing.T) {
 	s := NewSignIn(nil)
 	now := time.Now()
 	for i := range maxAttempts {
-		if wait := s.attempt("ada@example.com", now.Add(time.Duration(i)*time.Minute)); wait != 0 {
+		if wait := s.attempt(keyOf("ada@example.com"), now.Add(time.Duration(i)*time.Minute)); wait != 0 {
 			t.Fatalf("attempt %d waits %v", i+1, wait)
 		}
 	}
 	later := now.Add(10 * time.Minute)
-	if wait := s.attempt("ada@example.com", later); wait != attemptWindow-10*time.Minute {
+	if wait := s.attempt(keyOf("ada@example.com"), later); wait != attemptWindow-10*time.Minute {
 		t.Fatalf("attempt %d waits %v, want until the window closes", maxAttempts+1, wait)
 	}
-	if wait := s.attempt("bo@example.com", later); wait != 0 {
+	if wait := s.attempt(keyOf("bo@example.com"), later); wait != 0 {
 		t.Fatalf("another email waits %v", wait)
 	}
-	if wait := s.attempt("ada@example.com", now.Add(attemptWindow)); wait != 0 {
+	if wait := s.attempt(keyOf("ada@example.com"), now.Add(attemptWindow)); wait != 0 {
 		t.Fatalf("once the window closed, waits %v", wait)
 	}
 }
 
+// keyOf is how the throttle knows an email.
+func keyOf(email string) [sha256.Size]byte { return sha256.Sum256([]byte(email)) }
+
 func TestTheThrottleForgetsClosedWindows(t *testing.T) {
 	s := NewSignIn(nil)
 	now := time.Now()
-	for i := range pruneAt {
-		s.attempt(fmt.Sprintf("%d@example.com", i), now)
+	for i := range 1000 {
+		s.attempt(keyOf(fmt.Sprintf("%d@example.com", i)), now)
 	}
-	s.attempt("open@example.com", now.Add(attemptWindow-time.Second))
-	s.attempt("new@example.com", now.Add(attemptWindow))
-	if len(s.attempts) != 2 {
-		t.Fatalf("holds %d emails, want the 2 with open windows", len(s.attempts))
+	s.attempt(keyOf("open@example.com"), now.Add(attemptWindow-time.Second))
+	s.attempt(keyOf("new@example.com"), now.Add(attemptWindow))
+	if len(s.attempts) != 2 || len(s.opened) != 2 {
+		t.Fatalf("holds %d emails in %d windows, want the 2 with open windows", len(s.attempts), len(s.opened))
+	}
+}
+
+// However many emails are tried at once, the throttle keeps at most maxEmails, forgetting the window opened longest
+// ago, and each attempt costs the same.
+func TestTheThrottleHoldsAtMostMaxEmails(t *testing.T) {
+	s := NewSignIn(nil)
+	now := time.Now()
+	for range maxAttempts {
+		s.attempt(keyOf("first@example.com"), now)
+	}
+	if wait := s.attempt(keyOf("first@example.com"), now); wait == 0 {
+		t.Fatal("the first email isn't throttled")
+	}
+	start := time.Now()
+	for i := range 2 * maxEmails {
+		s.attempt(keyOf(fmt.Sprintf("%d@example.com", i)), now.Add(time.Second))
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("%d attempts took %v", 2*maxEmails, took)
+	}
+	if len(s.attempts) != maxEmails || len(s.opened) != maxEmails {
+		t.Fatalf("holds %d emails in %d windows, want %d", len(s.attempts), len(s.opened), maxEmails)
+	}
+	if _, ok := s.attempts[keyOf(fmt.Sprintf("%d@example.com", 2*maxEmails-1))]; !ok {
+		t.Fatal("the newest email was dropped")
+	}
+	if wait := s.attempt(keyOf("first@example.com"), now.Add(time.Second)); wait != 0 {
+		t.Fatalf("the oldest email still waits %v, want its window dropped", wait)
 	}
 }
 

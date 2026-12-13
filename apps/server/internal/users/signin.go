@@ -2,6 +2,7 @@ package users
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,15 +32,19 @@ func (e *ThrottledError) Error() string {
 const (
 	maxAttempts   = 5
 	attemptWindow = 15 * time.Minute
-	// The throttle forgets windows that have closed once it holds this many emails
-	pruneAt = 1024
+	// The throttle follows at most this many emails at once. Past it, the window opened longest ago goes: refusing new
+	// emails instead would let anyone shut everyone out by trying many addresses.
+	maxEmails = 50_000
 )
 
 // SignIn checks people's email and password, throttling each email's attempts. It's safe for concurrent use.
 type SignIn struct {
-	store    *Store
-	mu       sync.Mutex
-	attempts map[string]*window
+	store *Store
+	mu    sync.Mutex
+	// Each email's open window, by the email's SHA-256, so a long one costs no more to keep than a short one
+	attempts map[[sha256.Size]byte]*window
+	// The same windows, oldest first, so closed ones go from the front without a look at the rest
+	opened []*window
 	// dummy is the hash an email without an account is checked against, so it takes as long to refuse as a wrong
 	// password does
 	dummy func() string
@@ -47,13 +52,14 @@ type SignIn struct {
 
 // window is an email's attempts since its first in the window.
 type window struct {
+	key    [sha256.Size]byte
 	opened time.Time
 	count  int
 }
 
 // NewSignIn returns a SignIn for the accounts in store.
 func NewSignIn(store *Store) *SignIn {
-	return &SignIn{store: store, attempts: make(map[string]*window), dummy: sync.OnceValue(func() string {
+	return &SignIn{store: store, attempts: make(map[[sha256.Size]byte]*window), dummy: sync.OnceValue(func() string {
 		h, err := passwords.Hash(newToken())
 		if err != nil {
 			panic(err)
@@ -65,11 +71,12 @@ func NewSignIn(store *Store) *SignIn {
 // Check returns the account with email and password. A wrong email or password returns ErrWrongCredentials, and too
 // many attempts with the email a *ThrottledError, whether it has an account or not.
 func (s *SignIn) Check(ctx context.Context, email, password string) (User, error) {
-	key := strings.ToLower(strings.TrimSpace(email))
+	email = strings.ToLower(strings.TrimSpace(email))
+	key := sha256.Sum256([]byte(email))
 	if wait := s.attempt(key, time.Now()); wait > 0 {
 		return User{}, &ThrottledError{RetryAfter: wait}
 	}
-	u, hash, err := s.store.byEmail(ctx, key)
+	u, hash, err := s.store.byEmail(ctx, email)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_, _ = passwords.Match(password, s.dummy())
 		return User{}, ErrWrongCredentials
@@ -84,24 +91,32 @@ func (s *SignIn) Check(ctx context.Context, email, password string) (User, error
 	if !ok {
 		return User{}, ErrWrongCredentials
 	}
+	// The right password starts the count again
 	s.mu.Lock()
-	delete(s.attempts, key)
+	if w := s.attempts[key]; w != nil {
+		w.count = 0
+	}
 	s.mu.Unlock()
 	return u, nil
 }
 
 // attempt counts an attempt with the email key at now, before its password is checked, so attempts made at once can't
 // get past the limit together. It returns how long until the email may try again, or 0 if it may now.
-func (s *SignIn) attempt(key string, now time.Time) time.Duration {
+func (s *SignIn) attempt(key [sha256.Size]byte, now time.Time) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Closed windows are the oldest, so each goes once, from the front
+	for len(s.opened) > 0 && now.Sub(s.opened[0].opened) >= attemptWindow {
+		s.dropOldest()
+	}
 	w := s.attempts[key]
-	if w == nil || now.Sub(w.opened) >= attemptWindow {
-		if len(s.attempts) >= pruneAt {
-			s.prune(now)
+	if w == nil {
+		if len(s.opened) >= maxEmails {
+			s.dropOldest()
 		}
-		w = &window{opened: now}
+		w = &window{key: key, opened: now}
 		s.attempts[key] = w
+		s.opened = append(s.opened, w)
 	}
 	if w.count >= maxAttempts {
 		return w.opened.Add(attemptWindow).Sub(now)
@@ -110,12 +125,11 @@ func (s *SignIn) attempt(key string, now time.Time) time.Duration {
 	return 0
 }
 
-func (s *SignIn) prune(now time.Time) {
-	for key, w := range s.attempts {
-		if now.Sub(w.opened) >= attemptWindow {
-			delete(s.attempts, key)
-		}
-	}
+// dropOldest forgets the window opened longest ago.
+func (s *SignIn) dropOldest() {
+	delete(s.attempts, s.opened[0].key)
+	s.opened[0] = nil
+	s.opened = s.opened[1:]
 }
 
 // byEmail returns the account with email, whatever its case, and its password hash.

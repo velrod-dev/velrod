@@ -1,6 +1,6 @@
 # Services for local development only. `pnpm dev` starts them; to start them alone, run
 # `docker compose -f compose.dev.yaml up -d`. Override settings in .env (see .env.example).
-name: velrod
+name: velrod-dev
 
 services:
   postgres:

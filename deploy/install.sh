@@ -61,15 +61,28 @@ fetch() {
   curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 10 -o "$2" "$1"
 }
 
+# compose_url REF: compose.yaml as it is at a commit or tag
 compose_url() {
-  local ref=v$1
-  [ "$1" != edge ] || ref=main
-  printf 'https://raw.githubusercontent.com/%s/%s/deploy/compose.yaml' "$REPO" "$ref"
+  printf 'https://raw.githubusercontent.com/%s/%s/deploy/compose.yaml' "$REPO" "$1"
+}
+
+github_api() {
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 10 -H 'Accept: application/vnd.github+json' \
+    "https://api.github.com/repos/$REPO/$1"
 }
 
 latest_release() {
-  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 10 -H 'Accept: application/vnd.github+json' \
-    "https://api.github.com/repos/$REPO/releases/latest" | grep -o '"tag_name": *"v[^"]*"' | sed 's/.*"v//; s/"$//'
+  github_api releases/latest | grep -o '"tag_name": *"v[^"]*"' | sed 's/.*"v//; s/"$//'
+}
+
+# commits_ahead BASE HEAD: how many commits HEAD has that BASE doesn't
+commits_ahead() {
+  github_api "compare/$1...$2?per_page=1" | grep -o '"ahead_by": *[0-9]*' | grep -o '[0-9]*$'
+}
+
+# revision IMAGE_OR_CONTAINER: the commit Velrod's image was built from, which CI labels it with
+revision() {
+  docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$1"
 }
 
 is_release() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; }
@@ -85,9 +98,9 @@ older() {
   [ "$(printf '%s\n' "$1" "$2" | sort -V)" = "$(printf '%s\n' "$1" "$2")" ]
 }
 
-# env_get FILE KEY: KEY's value in a .env file, without quotes around it
-env_get() {
-  sed -n "s/^$2=//p" "$1" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+# env_value FILE KEY: KEY's value in a .env file as Compose reads it, with its quoting and comments
+env_value() {
+  docker compose -f "$stage/none.yaml" --env-file "$1" config --environment | sed -n "s/^$2=//p"
 }
 
 # env_set FILE KEY VALUE: sets KEY in a .env file, on the line that has it or a new one
@@ -142,9 +155,9 @@ compose_staged() {
   docker compose --project-directory . --env-file "$stage/.env" "${files[@]}" "$@"
 }
 
-# project_container PROJECT SERVICE: the ID of the service's container, running or not
-project_container() {
-  docker ps -aq --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=$2"
+# install_container SERVICE: the ID of the service's container Compose made from this directory, running or not
+install_container() {
+  docker ps -aq --filter "label=com.docker.compose.project.working_dir=$PWD" --filter "label=com.docker.compose.service=$1"
 }
 
 # The directories of the Velrod installs here, from the labels Compose and Velrod's image put on their containers
@@ -173,15 +186,15 @@ VELROD_ENCRYPTION_KEY=$key
 EOF
 }
 
-# backup_database PROJECT VERSION: dumps the database into backup, under backups/, keeping the newest few
+# backup_database VERSION: dumps the database into backup, under backups/, keeping the newest few
 backup_database() {
   local pg i dumps
-  pg=$(project_container "$1" postgres)
+  pg=$(install_container postgres)
   if [ -n "$pg" ]; then
     docker start "$pg" >/dev/null
   else
     compose_staged up -d --no-deps postgres
-    pg=$(project_container "$1" postgres)
+    pg=$(install_container postgres)
   fi
   for i in $(seq 60); do
     if docker exec "$pg" pg_isready -q 2>/dev/null; then
@@ -192,7 +205,7 @@ backup_database() {
   done
   mkdir -p -m 700 backups
   # Timestamps first, so names sort by age
-  backup=backups/$(date -u +%Y%m%dT%H%M%SZ)-velrod-$2.dump
+  backup=backups/$(date -u +%Y%m%dT%H%M%SZ)-velrod-$1.dump
   (umask 077 && docker exec "$pg" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' >"$backup.partial") ||
     die "Couldn't back the database up. Nothing else has changed."
   mv "$backup.partial" "$backup"
@@ -231,7 +244,7 @@ main() {
 
   [ "$(uname -s)" = Linux ] || die "Velrod's installer runs on Linux."
   local cmd
-  for cmd in curl flock od base64 awk sed cmp; do
+  for cmd in curl flock od base64 awk sed cmp sha256sum; do
     command -v "$cmd" >/dev/null || die "This script needs $cmd. Install it, then run this again."
   done
   command -v docker >/dev/null ||
@@ -258,9 +271,17 @@ main() {
   trap cleanup EXIT
   exec 9<.
   flock -n 9 || die "Another run of this script is working in $dir. Wait for it to finish."
+  stage=$(mktemp -d "$dir/.install.XXXXXX")
+  printf 'services: {}\n' >"$stage/none.yaml"
 
-  local current=""
-  [ ! -f .env ] || current=$(env_get .env VELROD_VERSION)
+  # What runs here: its version, and the commit its image was built from, or else its release's tag
+  local current="" api installed_rev=""
+  [ ! -f .env ] || current=$(env_value .env VELROD_VERSION)
+  api=$(install_container api)
+  [ -z "$api" ] || installed_rev=$(revision "$api")
+  if [ -z "$installed_rev" ] && is_release "$current"; then
+    installed_rev=v$current
+  fi
   if is_release "$current" && older "$current" "$MIN_VERSION"; then
     die "Velrod $current runs here. This script upgrades $MIN_VERSION and later: upgrade to $MIN_VERSION by hand first."
   fi
@@ -279,6 +300,17 @@ main() {
     if is_release "$current" && older "$version" "$current"; then
       die "Velrod $current runs here, which is newer than $version. It can't go back to an older release, whose database may differ."
     fi
+    # Edge has no number to order it by, so the release must have every commit edge runs
+    if [ "$current" = edge ]; then
+      [ -n "$installed_rev" ] ||
+        die "Can't tell whether $version is older than the edge build here, whose containers are gone. Start it with docker compose up -d in $dir, then run this again."
+      local ahead
+      ahead=$(commits_ahead "v$version" "$installed_rev") ||
+        die "Couldn't ask GitHub whether $version has every commit edge runs here. Try again later."
+      if [ "$ahead" != 0 ]; then
+        die "Velrod edge runs commit ${installed_rev:0:7} here, which has $ahead commits $version doesn't. It can't go back to older code, whose database may differ: wait for a release with them."
+      fi
+    fi
   fi
 
   if [ ! -f .env ]; then
@@ -290,14 +322,19 @@ main() {
     port=${port:-$DEFAULT_PORT} hosts_given=1
   fi
 
-  stage=$(mktemp -d "$dir/.install.XXXXXX")
   step "Getting Velrod $version"
-  fetch "$(compose_url "$version")" "$stage/compose.yaml" ||
-    die "Couldn't download compose.yaml for Velrod $version. See its releases at $SOURCE/releases"
-  # A compose.yaml unlike the new one must be the installed release's own, or upgrading would drop changes made to it
-  if [ -f compose.yaml ] && ! cmp -s compose.yaml "$stage/compose.yaml"; then
-    if [ -z "$current" ] || ! fetch "$(compose_url "$current")" "$stage/installed.yaml" || ! cmp -s compose.yaml "$stage/installed.yaml"; then
-      die "$dir/compose.yaml has changes of your own, which upgrading would drop. Move them to compose.override.yaml beside it, which Compose reads too and upgrades leave alone, then delete compose.yaml and run this again."
+  docker pull "$IMAGE:$version" || die "Couldn't pull Velrod $version. See its releases at $SOURCE/releases"
+  local target_rev
+  target_rev=$(revision "$IMAGE:$version")
+  [ -n "$target_rev" ] || die "Velrod $version's image doesn't say which commit it was built from, so not which compose.yaml goes with it."
+  # compose.yaml comes from the commit its image was built from, so the two always match
+  fetch "$(compose_url "$target_rev")" "$stage/compose.yaml" || die "Couldn't download compose.yaml for Velrod $version."
+  # One left as it was is the one this script wrote, by its checksum, or else the one the running image's commit has
+  if [ -f compose.yaml ] && ! cmp -s compose.yaml "$stage/compose.yaml" && ! sha256sum --check --status .compose.yaml.sha256 2>/dev/null; then
+    if [ -z "$installed_rev" ] || ! fetch "$(compose_url "$installed_rev")" "$stage/installed.yaml" || ! cmp -s compose.yaml "$stage/installed.yaml"; then
+      local why="has changes of your own"
+      [ -n "$installed_rev" ] || why="may have changes of your own, which can't be checked with Velrod's containers gone"
+      die "$dir/compose.yaml $why, and upgrading would drop them. Move them to compose.override.yaml beside it, which Compose reads too and upgrades leave alone, then delete compose.yaml and run this again."
     fi
   fi
   if [ -f .env ]; then
@@ -330,11 +367,9 @@ main() {
   compose_staged pull || die "Couldn't pull Velrod's images. Nothing has changed."
 
   # Before a new image runs its migrations, unless the database is new or the running API has that image already
-  local api
-  api=$(project_container "$project" api)
   if [ "${#volumes[@]}" -gt 0 ] && { [ -z "$api" ] || [ "$(docker inspect -f '{{.Image}}' "$api")" != "$(docker image inspect -f '{{.Id}}' "$IMAGE:$version")" ]; }; then
     step "Backing the database up"
-    backup_database "$project" "${current:-unknown}"
+    backup_database "${current:-unknown}"
     say "Saved it to $dir/$backup"
   fi
 
@@ -344,19 +379,20 @@ main() {
     [ "$EUID" -ne 0 ] || chown --reference=.env "$stage/.env"
   fi
   chmod 644 "$stage/compose.yaml"
+  (cd "$stage" && sha256sum compose.yaml >compose.yaml.sha256)
   mv -f "$stage/compose.yaml" compose.yaml
+  mv -f "$stage/compose.yaml.sha256" .compose.yaml.sha256
   mv -f "$stage/.env" .env
   local failed="Velrod $version didn't start. See why with: cd $dir && docker compose logs migrate api worker"
   [ -z "$backup" ] || failed+=". The database as it was before is in $dir/$backup"
   docker compose up -d --remove-orphans || die "$failed"
 
-  local spec port_num bind local_host base i
-  spec=$(env_get .env VELROD_PORT)
-  spec=${spec:-$DEFAULT_PORT}
-  port_num=${spec##*:}
-  bind=${spec%"$port_num"}
-  bind=${bind%:}
-  case $bind in '' | 0.0.0.0 | '[::]') local_host=127.0.0.1 ;; *) local_host=$bind ;; esac
+  # Where Docker published the API, like 0.0.0.0:8443 for every address or 127.0.0.1:8443 for this server alone
+  local published bind port_num local_host base i
+  published=$(docker compose port api 8443) || die "$failed"
+  port_num=${published##*:}
+  bind=${published%:*}
+  case $bind in 0.0.0.0 | '[::]' | ::) local_host=127.0.0.1 ;; *) local_host=$bind ;; esac
   base=https://$local_host:$port_num
   # Velrod's own certificate is self-signed, and this only asks whether it answers
   for i in $(seq 90); do
@@ -388,21 +424,22 @@ main() {
     step "Velrod $version is up to date"
   fi
   say "Open it at:"
-  local address
+  local address=$bind
   case $bind in
-    '' | 0.0.0.0 | '[::]')
+    0.0.0.0 | '[::]' | ::)
       address=$(primary_ip)
       [ -n "$address" ] || address="<this server's address>"
       ;;
-    *) address=$bind ;;
   esac
-  IFS=, read -ra names <<<"$(env_get .env VELROD_ALLOWED_HOSTS)"
+  IFS=, read -ra names <<<"$(sed -n 's/^VELROD_ALLOWED_HOSTS=//p' <<<"$api_env")"
   for i in "$address" "${names[@]}"; do
     say "  https://$i:$port_num"
   done
-  if [ "$local_host" = 127.0.0.1 ] && [ -n "$bind" ]; then
-    say "It listens on this server alone: reach it through an SSH tunnel, like: ssh -N -L $port_num:127.0.0.1:$port_num you@this-server"
-  fi
+  case $bind in
+    127.* | '[::1]' | ::1)
+      say "It listens on this server alone: reach it through an SSH tunnel, like: ssh -N -L $port_num:$bind:$port_num you@this-server"
+      ;;
+  esac
   if [ -n "$fingerprint" ]; then
     say "Your browser warns about Velrod's own certificate once. Check that it shows this SHA-256 fingerprint before going on:"
     say "  $fingerprint"

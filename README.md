@@ -30,6 +30,16 @@
 
 Velrod is one image, `ghcr.io/velrod-dev/velrod`, for linux/amd64 and linux/arm64. It runs the API with the dashboard built in, the worker that sets your nodes up, and the database migrations. [`deploy/compose.yaml`](./deploy/compose.yaml) runs all three on one server, with Postgres.
 
+On a Linux server with [Docker Engine](https://docs.docker.com/engine/install/), install it with [`deploy/install.sh`](./deploy/install.sh):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/velrod-dev/velrod/main/deploy/install.sh | sudo bash
+```
+
+It asks which port to serve Velrod on and the names you reach it at, makes the database password and encryption key, and puts `compose.yaml` and `.env` in `/opt/velrod`. Then it prints the address to open, the fingerprint of Velrod's certificate and the setup code for the first admin. Run it again to upgrade: it keeps your settings, and backs the database up first. `--help` lists its options, such as `--version` and `--dir`; pass them after `bash -s --`.
+
+To set it up by hand instead:
+
 1. On the server, put [`compose.yaml`](./deploy/compose.yaml) in a directory of its own, with a `.env` beside it that only you can read (`chmod 600 .env`):
 
    ```sh
@@ -47,11 +57,21 @@ Velrod is one image, `ghcr.io/velrod-dev/velrod`, for linux/amd64 and linux/arm6
 
 Velrod listens on every address the server has. An account can run commands as root on the servers you add, so keep it where only your people reach it, behind a firewall or a VPN. To listen on one address alone, set `VELROD_PORT` to it with the port, like `127.0.0.1:8443`, and reach it through an SSH tunnel.
 
-To serve your own certificate, such as one from Let's Encrypt or your own CA, mount the directory that holds it and its key into the `api` service, as [`compose.yaml`](./deploy/compose.yaml) shows, and set `VELROD_TLS_CERT_FILE` and `VELROD_TLS_KEY_FILE` to their paths inside the container. Velrod reads them again whenever they change, so a renewal needs no restart. Mount the directory rather than the files, which a renewal replaces, and make the key readable by the container's user, UID 65532.
+To serve your own certificate, such as one from Let's Encrypt or your own CA, mount the directory that holds it and its key into the `api` service with a `compose.override.yaml` beside `compose.yaml`, as [`compose.yaml`](./deploy/compose.yaml) shows, and set `VELROD_TLS_CERT_FILE` and `VELROD_TLS_KEY_FILE` to their paths inside the container. Velrod reads them again whenever they change, so a renewal needs no restart. Mount the directory rather than the files, which a renewal replaces, and make the key readable by the container's user, UID 65532.
 
 Anyone who forgets their password gets a reset link from an admin, on the Users page. If you're the only admin, make one on the server with `docker compose exec api /velrod users reset-password you@example.com --url https://your-server:8443`.
 
-Keep a copy of `VELROD_ENCRYPTION_KEY` somewhere safe, and back up the database: the key encrypts the SSH key Velrod logs in to your nodes with, and without it Velrod can't read that key. To upgrade, change `VELROD_VERSION`, then run `docker compose pull && docker compose up -d`. An edge build is deleted a week after a newer one replaces it, so pin a release, not an edge digest, to keep running the same image.
+Put changes of your own in `compose.override.yaml`, which Compose reads too: the installer replaces `compose.yaml` on each upgrade, and won't while it has changes.
+
+Keep a copy of `VELROD_ENCRYPTION_KEY` somewhere safe, and back up the database: the key encrypts the SSH key Velrod logs in to your nodes with, and without it Velrod can't read that key. To upgrade by hand, change `VELROD_VERSION`, then run `docker compose pull && docker compose up -d`. An edge build is deleted a week after a newer one replaces it, so pin a release, not an edge digest, to keep running the same image.
+
+Before each upgrade, the installer backs the database up to `backups/` beside `compose.yaml`, keeping the last three. To go back to one, run these there, then set `VELROD_VERSION` in `.env` to the version in the backup's name and run `docker compose up -d`:
+
+```sh
+docker compose stop api worker
+docker compose exec -T postgres sh -c 'dropdb -U "$POSTGRES_USER" --force "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction' < backups/BACKUP.dump
+```
 
 Each image is built by this repository's CI and comes with build provenance, an SBOM and a signed attestation. To check where an image came from:
 

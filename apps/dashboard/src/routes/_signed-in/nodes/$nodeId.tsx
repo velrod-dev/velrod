@@ -4,18 +4,25 @@ import { getGetNodeSuspenseQueryOptions } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { LoadError } from '@/components/load-error'
 import { PageBody } from '@/components/page-body'
+import { NotFound } from '@/routes/_signed-in'
 import { nodeHealthQuery, readsNode } from '@/lib/metrics'
 
 export const Route = createFileRoute('/_signed-in/nodes/$nodeId')({
-  loader: async ({ context: { queryClient }, params: { nodeId } }) => {
-    const res = await queryClient.query(getGetNodeSuspenseQueryOptions(nodeId)).catch((err: unknown) => {
+  // Before any of its pages loads, so a node that isn't there shows as not found at once
+  beforeLoad: async ({ context: { queryClient }, params: { nodeId } }) => {
+    await queryClient.query(getGetNodeSuspenseQueryOptions(nodeId)).catch((err: unknown) => {
       if (err instanceof ApiError && err.status === 404) throw notFound()
       throw err
     })
+  },
+  loader: async ({ context: { queryClient }, params: { nodeId } }) => {
+    const res = await queryClient.query(getGetNodeSuspenseQueryOptions(nodeId))
     await queryClient.query(nodeHealthQuery(nodeId))
     // The page's h1, which the root layout reads
     return { title: successData(res).name }
   },
+  // In place of its pages, inside the app's layout
+  notFoundComponent: NotFound,
   head: ({ loaderData }) => ({ meta: [{ title: `${loaderData?.title ?? 'Node'} | Velrod` }] }),
   // Each of its pages fills the panel, so the error screen brings the padding other pages get from the layout
   errorComponent: ({ error }) => (

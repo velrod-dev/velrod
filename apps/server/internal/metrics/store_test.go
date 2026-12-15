@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -233,5 +234,47 @@ func TestStoreAveragesAndForgets(t *testing.T) {
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM node_samples_5m WHERE bucket < $1`, now.Add(-AverageRetention)).Scan(&buckets); err != nil || buckets != 0 {
 		t.Errorf("%d averages older than 30 days, %v", buckets, err)
+	}
+}
+
+// Every column comes back as the field it was written from, as read and as averaged.
+func TestStoreKeepsEveryColumn(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, _ := newNodes(t, pool)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 14, 12, 7, 0, 0, time.UTC)
+	in := Sample{NodeID: cp, At: time.Date(2026, 12, 14, 12, 1, 0, 0, time.UTC)}
+	for i, c := range in.columns() {
+		switch f := c.field.(type) {
+		case **float64:
+			*f = ptr(float64(i) + 0.5)
+		case **int64:
+			*f = ptr(int64(i+1) << 32)
+		case **int32:
+			*f = ptr(int32(i + 1))
+		default:
+			t.Fatalf("column %s holds a %T, which the store doesn't know", c.name, f)
+		}
+	}
+	if err := store.write(ctx, []Sample{in}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Series(ctx, cp, RangeHour, now)
+	if err != nil || len(s.Points) != 1 {
+		t.Fatalf("read %+v, %v", s.Points, err)
+	}
+	if read := s.Points[0].Sample; !read.At.Equal(in.At) || !reflect.DeepEqual(read.fields(), in.fields()) {
+		t.Errorf("read %+v\nwant %+v", read, in)
+	}
+
+	if err := store.average(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = store.Series(ctx, cp, RangeWeek, now); err != nil || len(s.Points) != 1 {
+		t.Fatalf("averaged: %+v, %v", s.Points, err)
+	}
+	if averaged := s.Points[0].Sample; !reflect.DeepEqual(averaged.fields(), in.fields()) {
+		t.Errorf("averaged %+v\nwant %+v", averaged, in)
 	}
 }

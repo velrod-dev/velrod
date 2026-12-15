@@ -32,15 +32,56 @@ func NewStore(pool *pgxpool.Pool) *Store {
 // averageStep is the span each row of node_samples_5m averages.
 const averageStep = 5 * time.Minute
 
-// sampleColumns are node_samples's columns after node_id and at, in Sample's order, which node_samples_5m shares
-var sampleColumns = []string{"cpu_cores", "memory_working_set", "memory_available", "swap_used", "filesystem_used", "filesystem_capacity",
-	"image_filesystem_used", "image_filesystem_capacity", "network_receive", "network_transmit", "network_errors", "processes",
-	"processes_max", "cpu_pressure", "memory_pressure", "io_pressure"}
+// column is one of node_samples's columns after node_id and at, which node_samples_5m shares, with the field of a
+// Sample it holds.
+type column struct {
+	name string
+	// field points to the Sample's field
+	field any
+}
 
+// columns are the sample's columns, in node_samples's order.
+func (s *Sample) columns() []column {
+	return []column{{"cpu_cores", &s.CPUCores}, {"memory_working_set", &s.MemoryWorkingSet}, {"memory_available", &s.MemoryAvailable},
+		{"swap_used", &s.SwapUsed}, {"filesystem_used", &s.FilesystemUsed}, {"filesystem_capacity", &s.FilesystemCapacity},
+		{"image_filesystem_used", &s.ImageFilesystemUsed}, {"image_filesystem_capacity", &s.ImageFilesystemCapacity},
+		{"network_receive", &s.NetworkReceive}, {"network_transmit", &s.NetworkTransmit}, {"network_errors", &s.NetworkErrors},
+		{"processes", &s.Processes}, {"processes_max", &s.ProcessesMax}, {"cpu_pressure", &s.CPUPressure},
+		{"memory_pressure", &s.MemoryPressure}, {"io_pressure", &s.IOPressure}}
+}
+
+// sampleColumns are the columns' names
+var sampleColumns = func() []string {
+	var names []string
+	for _, c := range (&Sample{}).columns() {
+		names = append(names, c.name)
+	}
+	return names
+}()
+
+// values are the sample's node_id, at and columns, as CopyFrom takes them.
 func (s Sample) values() []any {
-	return []any{s.NodeID, s.At, s.CPUCores, s.MemoryWorkingSet, s.MemoryAvailable, s.SwapUsed, s.FilesystemUsed, s.FilesystemCapacity,
-		s.ImageFilesystemUsed, s.ImageFilesystemCapacity, s.NetworkReceive, s.NetworkTransmit, s.NetworkErrors, s.Processes,
-		s.ProcessesMax, s.CPUPressure, s.MemoryPressure, s.IOPressure}
+	values := []any{s.NodeID, s.At}
+	for _, c := range s.columns() {
+		switch f := c.field.(type) {
+		case **float64:
+			values = append(values, *f)
+		case **int64:
+			values = append(values, *f)
+		case **int32:
+			values = append(values, *f)
+		}
+	}
+	return values
+}
+
+// fields point to the sample's columns, as Scan takes them.
+func (s *Sample) fields() []any {
+	var fields []any
+	for _, c := range s.columns() {
+		fields = append(fields, c.field)
+	}
+	return fields
 }
 
 // healthUpdate is what one try at a node found.
@@ -138,14 +179,14 @@ func (s *Store) ensurePartition(ctx context.Context, at time.Time) error {
 // going back as far as Velrod keeps samples, from the start of those 5 minutes, which their day's partition still
 // holds. Averaging a span again replaces what it gave before.
 func (s *Store) average(ctx context.Context, now time.Time) error {
-	columns := strings.Join(sampleColumns, ", ")
-	selects := make([]string, len(sampleColumns))
-	updates := make([]string, len(sampleColumns))
-	for i, c := range sampleColumns {
-		selects[i] = average(c)
-		updates[i] = c + " = EXCLUDED." + c
+	columns := (&Sample{}).columns()
+	selects := make([]string, len(columns))
+	updates := make([]string, len(columns))
+	for i, c := range columns {
+		selects[i] = c.average()
+		updates[i] = c.name + " = EXCLUDED." + c.name
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO node_samples_5m (node_id, bucket, `+columns+`, cpu_cores_peak, memory_working_set_peak)
+	_, err := s.pool.Exec(ctx, `INSERT INTO node_samples_5m (node_id, bucket, `+strings.Join(sampleColumns, ", ")+`, cpu_cores_peak, memory_working_set_peak)
 		SELECT node_id, date_bin($3, at, 'epoch'), `+strings.Join(selects, ", ")+`, max(cpu_cores), max(memory_working_set)
 		FROM node_samples
 		WHERE at >= greatest(coalesce((SELECT max(bucket) FROM node_samples_5m), $1), $1) AND at < $2
@@ -159,15 +200,15 @@ func (s *Store) average(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// average is the SQL that averages column c, as the type c has.
-func average(c string) string {
-	switch c {
-	case "memory_working_set", "memory_available", "swap_used", "filesystem_used", "filesystem_capacity", "image_filesystem_used", "image_filesystem_capacity":
-		return "round(avg(" + c + "))::bigint"
-	case "processes", "processes_max":
-		return "round(avg(" + c + "))::integer"
+// average is the SQL that averages the column, as the type it has.
+func (c column) average() string {
+	switch c.field.(type) {
+	case **int64:
+		return "round(avg(" + c.name + "))::bigint"
+	case **int32:
+		return "round(avg(" + c.name + "))::integer"
 	}
-	return "avg(" + c + ")::real"
+	return "avg(" + c.name + ")::real"
 }
 
 // dropOld drops the days of samples Velrod no longer keeps, once all of a day is older than RawRetention, and the
@@ -298,9 +339,10 @@ func (s *Store) Series(ctx context.Context, nodeID uuid.UUID, r Range, now time.
 	if spec.span > RawRetention {
 		table, at, cpuPeak, memoryPeak = "node_samples_5m", "bucket", "cpu_cores_peak", "memory_working_set_peak"
 	}
-	selects := make([]string, len(sampleColumns))
-	for i, c := range sampleColumns {
-		selects[i] = average(c)
+	columns := (&Sample{}).columns()
+	selects := make([]string, len(columns))
+	for i, c := range columns {
+		selects[i] = c.average()
 	}
 	rows, err := s.pool.Query(ctx, `SELECT date_bin($4, `+at+`, 'epoch') AS t, `+strings.Join(selects, ", ")+`, max(`+cpuPeak+`), max(`+memoryPeak+`)
 		FROM `+table+` WHERE node_id = $1 AND `+at+` >= $2 AND `+at+` < $3 GROUP BY t ORDER BY t`, nodeID, series.From, series.To, spec.step)
@@ -309,9 +351,7 @@ func (s *Store) Series(ctx context.Context, nodeID uuid.UUID, r Range, now time.
 	}
 	series.Points, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Point, error) {
 		p := Point{Sample: Sample{NodeID: nodeID}}
-		err := row.Scan(&p.At, &p.CPUCores, &p.MemoryWorkingSet, &p.MemoryAvailable, &p.SwapUsed, &p.FilesystemUsed, &p.FilesystemCapacity,
-			&p.ImageFilesystemUsed, &p.ImageFilesystemCapacity, &p.NetworkReceive, &p.NetworkTransmit, &p.NetworkErrors, &p.Processes,
-			&p.ProcessesMax, &p.CPUPressure, &p.MemoryPressure, &p.IOPressure, &p.CPUCoresPeak, &p.MemoryWorkingSetPeak)
+		err := row.Scan(slices.Concat([]any{&p.At}, p.fields(), []any{&p.CPUCoresPeak, &p.MemoryWorkingSetPeak})...)
 		return p, err
 	})
 	return series, err

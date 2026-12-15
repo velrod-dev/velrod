@@ -27,6 +27,7 @@ import { Route as SignedInNodesNewRouteImport } from './routes/_signed-in/nodes/
 import { Route as SignedInUsersIndexRouteImport } from './routes/_signed-in/users/index'
 import { Route as SignedInUsersInviteRouteImport } from './routes/_signed-in/users/invite'
 import { Route as SignedInClustersClusterIdIndexRouteImport } from './routes/_signed-in/clusters/$clusterId/index'
+import { Route as SignedInClustersClusterIdOperationsRouteImport } from './routes/_signed-in/clusters/$clusterId/operations'
 import { Route as SignedInNodesNodeIdIndexRouteImport } from './routes/_signed-in/nodes/$nodeId/index'
 import { Route as SignedInNodesNodeIdOperationsRouteImport } from './routes/_signed-in/nodes/$nodeId/operations'
 
@@ -121,6 +122,12 @@ const SignedInClustersClusterIdIndexRoute =
     path: '/',
     getParentRoute: () => SignedInClustersClusterIdRoute,
   } as any)
+const SignedInClustersClusterIdOperationsRoute =
+  SignedInClustersClusterIdOperationsRouteImport.update({
+    id: '/operations',
+    path: '/operations',
+    getParentRoute: () => SignedInClustersClusterIdRoute,
+  } as any)
 const SignedInNodesNodeIdIndexRoute =
   SignedInNodesNodeIdIndexRouteImport.update({
     id: '/',
@@ -151,6 +158,7 @@ export interface FileRoutesByFullPath {
   '/clusters/': typeof SignedInClustersIndexRoute
   '/nodes/': typeof SignedInNodesIndexRoute
   '/users/': typeof SignedInUsersIndexRoute
+  '/clusters/$clusterId/operations': typeof SignedInClustersClusterIdOperationsRoute
   '/nodes/$nodeId/operations': typeof SignedInNodesNodeIdOperationsRoute
   '/clusters/$clusterId/': typeof SignedInClustersClusterIdIndexRoute
   '/nodes/$nodeId/': typeof SignedInNodesNodeIdIndexRoute
@@ -170,6 +178,7 @@ export interface FileRoutesByTo {
   '/clusters': typeof SignedInClustersIndexRoute
   '/nodes': typeof SignedInNodesIndexRoute
   '/users': typeof SignedInUsersIndexRoute
+  '/clusters/$clusterId/operations': typeof SignedInClustersClusterIdOperationsRoute
   '/nodes/$nodeId/operations': typeof SignedInNodesNodeIdOperationsRoute
   '/clusters/$clusterId': typeof SignedInClustersClusterIdIndexRoute
   '/nodes/$nodeId': typeof SignedInNodesNodeIdIndexRoute
@@ -193,6 +202,7 @@ export interface FileRoutesById {
   '/_signed-in/clusters/': typeof SignedInClustersIndexRoute
   '/_signed-in/nodes/': typeof SignedInNodesIndexRoute
   '/_signed-in/users/': typeof SignedInUsersIndexRoute
+  '/_signed-in/clusters/$clusterId/operations': typeof SignedInClustersClusterIdOperationsRoute
   '/_signed-in/nodes/$nodeId/operations': typeof SignedInNodesNodeIdOperationsRoute
   '/_signed-in/clusters/$clusterId/': typeof SignedInClustersClusterIdIndexRoute
   '/_signed-in/nodes/$nodeId/': typeof SignedInNodesNodeIdIndexRoute
@@ -216,6 +226,7 @@ export interface FileRouteTypes {
     | '/clusters/'
     | '/nodes/'
     | '/users/'
+    | '/clusters/$clusterId/operations'
     | '/nodes/$nodeId/operations'
     | '/clusters/$clusterId/'
     | '/nodes/$nodeId/'
@@ -235,6 +246,7 @@ export interface FileRouteTypes {
     | '/clusters'
     | '/nodes'
     | '/users'
+    | '/clusters/$clusterId/operations'
     | '/nodes/$nodeId/operations'
     | '/clusters/$clusterId'
     | '/nodes/$nodeId'
@@ -257,6 +269,7 @@ export interface FileRouteTypes {
     | '/_signed-in/clusters/'
     | '/_signed-in/nodes/'
     | '/_signed-in/users/'
+    | '/_signed-in/clusters/$clusterId/operations'
     | '/_signed-in/nodes/$nodeId/operations'
     | '/_signed-in/clusters/$clusterId/'
     | '/_signed-in/nodes/$nodeId/'
@@ -398,6 +411,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignedInClustersClusterIdIndexRouteImport
       parentRoute: typeof SignedInClustersClusterIdRoute
     }
+    '/_signed-in/clusters/$clusterId/operations': {
+      id: '/_signed-in/clusters/$clusterId/operations'
+      path: '/operations'
+      fullPath: '/clusters/$clusterId/operations'
+      preLoaderRoute: typeof SignedInClustersClusterIdOperationsRouteImport
+      parentRoute: typeof SignedInClustersClusterIdRoute
+    }
     '/_signed-in/nodes/$nodeId/': {
       id: '/_signed-in/nodes/$nodeId/'
       path: '/'
@@ -416,11 +436,14 @@ declare module '@tanstack/react-router' {
 }
 
 interface SignedInClustersClusterIdRouteChildren {
+  SignedInClustersClusterIdOperationsRoute: typeof SignedInClustersClusterIdOperationsRoute
   SignedInClustersClusterIdIndexRoute: typeof SignedInClustersClusterIdIndexRoute
 }
 
 const SignedInClustersClusterIdRouteChildren: SignedInClustersClusterIdRouteChildren =
   {
+    SignedInClustersClusterIdOperationsRoute:
+      SignedInClustersClusterIdOperationsRoute,
     SignedInClustersClusterIdIndexRoute: SignedInClustersClusterIdIndexRoute,
   }
 

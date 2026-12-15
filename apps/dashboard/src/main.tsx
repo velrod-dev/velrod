@@ -8,6 +8,8 @@ import { routeTree } from './routeTree.gen'
 import './index.css'
 
 const signedOut = (error: unknown) => error instanceof ApiError && error.status === 401
+const finalAnswer = (error: unknown) =>
+  error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429
 
 // A request refused for want of a session while one was held means it ended: forget it, and run the routes' checks
 // again, which send anyone signed out to sign in and bring them back after. Without one held there's nothing to
@@ -21,8 +23,9 @@ const onError = (error: unknown) => {
 const queryClient = new QueryClient({
   queryCache: new QueryCache({ onError }),
   mutationCache: new MutationCache({ onError }),
-  // Asking again doesn't bring a session back
-  defaultOptions: { queries: { retry: (failures, error) => !signedOut(error) && failures < 3 } },
+  // Asking again changes no answer about the request itself, such as no session or nothing there, but a timeout's or a
+  // rate limit's
+  defaultOptions: { queries: { retry: (failures, error) => !finalAnswer(error) && failures < 3 } },
 })
 
 const router = createRouter({

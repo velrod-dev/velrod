@@ -24,9 +24,9 @@ import {
 import { RangePicker } from '@/components/range-picker'
 import { Trend } from '@/components/sparkline'
 import { TableHead, TableRow } from '@/components/ui/table'
+import { When } from '@/components/when'
 import { finishedFormat, nameList } from '@/lib/format'
 import {
-  ago,
   clusterMetricsQuery,
   clusterStateQuery,
   formatBytes,
@@ -36,6 +36,7 @@ import {
   rangeWords,
   readsCluster,
   stepValues,
+  useReadInterval,
   workloadMetricsQuery,
 } from '@/lib/metrics'
 import { cn } from '@/lib/utils'
@@ -43,7 +44,7 @@ import { cn } from '@/lib/utils'
 // What Velrod reads of the cluster: once a minute its control plane, workloads and warnings, and every 15 seconds
 // each node's usage, over a range
 export const Route = createFileRoute('/_signed-in/clusters/$clusterId/')({
-  staticData: { fill: true },
+  staticData: { fill: true, live: true },
   validateSearch: (search: Record<string, unknown>): { range?: MetricsRange } => ({
     range: isMetricsRange(search.range) ? search.range : undefined,
   }),
@@ -63,7 +64,7 @@ export const Route = createFileRoute('/_signed-in/clusters/$clusterId/')({
 function Overview() {
   const { clusterId } = Route.useParams()
   const { data: cluster } = useSuspenseQuery({ ...getGetClusterSuspenseQueryOptions(clusterId), select: successData })
-  const { data: state } = useSuspenseQuery(clusterStateQuery(clusterId))
+  const { data: state } = useSuspenseQuery({ ...clusterStateQuery(clusterId), refetchInterval: useReadInterval() })
   return (
     <div className="flex flex-col">
       <Health cluster={cluster} state={state} />
@@ -82,11 +83,7 @@ const componentTitles: Record<string, string> = {
 
 // How the cluster is: whether Velrod can read it, and whether its control plane and nodes are ready
 function Health({ cluster, state }: { cluster: Cluster; state: ClusterState }) {
-  const lastRead = state.readAt ? (
-    <time dateTime={state.readAt} title={finishedFormat.format(new Date(state.readAt))}>
-      {ago(state.readAt)}
-    </time>
-  ) : null
+  const lastRead = state.readAt ? <When time={state.readAt} /> : null
   const cp = state.controlPlane
   const notReady = (state.nodes ?? 0) - (state.nodesReady ?? 0)
   const down = cp?.components.filter((c) => !c.ready) ?? []
@@ -188,8 +185,9 @@ function Fact({ term, children }: { term: string; children: ReactNode }) {
 function Usage({ cluster, state }: { cluster: Cluster; state: ClusterState }) {
   const { range = '1h' } = Route.useSearch()
   const navigate = Route.useNavigate()
-  const nodes = useQuery(clusterMetricsQuery(cluster.id, range))
-  const workloads = useQuery(workloadMetricsQuery(cluster.id, range))
+  const every = useReadInterval()
+  const nodes = useQuery({ ...clusterMetricsQuery(cluster.id, range), refetchInterval: every })
+  const workloads = useQuery({ ...workloadMetricsQuery(cluster.id, range), refetchInterval: every })
   const loading = nodes.isPlaceholderData || workloads.isPlaceholderData
   return (
     <section aria-labelledby="usage-heading" className="flex flex-col gap-3 border-b px-4 py-3">
@@ -377,9 +375,7 @@ function Warnings({ events }: { events: NonNullable<ClusterState['events']> }) {
             {events.map((e, i) => (
               <DataTableRow key={`${e.at}/${e.kind}/${e.name}/${e.reason}/${i}`}>
                 <DataTableRowHeader>
-                  <time dateTime={e.at} title={finishedFormat.format(new Date(e.at))}>
-                    {ago(e.at)}
-                  </time>
+                  <When time={e.at} />
                 </DataTableRowHeader>
                 <DataTableCell label="About" className="wrap-anywhere">
                   {e.kind} {e.namespace ? `${e.namespace}/${e.name}` : e.name}

@@ -27,8 +27,8 @@ import { MetricChart, type Series } from '@/components/metric-chart'
 import { RangePicker } from '@/components/range-picker'
 import { Trend } from '@/components/sparkline'
 import { TableHead, TableRow } from '@/components/ui/table'
+import { When } from '@/components/when'
 import {
-  ago,
   formatBytes,
   formatCores,
   formatPerSecond,
@@ -43,13 +43,14 @@ import {
   readsNode,
   stepFormat,
   stepValues,
+  useReadInterval,
   type MetricsRow,
 } from '@/lib/metrics'
 import { cn } from '@/lib/utils'
 
 // What Velrod reads of the node every 15 seconds: its health, and its usage over a range
 export const Route = createFileRoute('/_signed-in/nodes/$nodeId/')({
-  staticData: { fill: true },
+  staticData: { fill: true, live: true },
   validateSearch: (search: Record<string, unknown>): { range?: MetricsRange } => ({
     range: isMetricsRange(search.range) ? search.range : undefined,
   }),
@@ -68,7 +69,7 @@ export const Route = createFileRoute('/_signed-in/nodes/$nodeId/')({
 function Overview() {
   const { nodeId } = Route.useParams()
   const { data: node } = useSuspenseQuery({ ...getGetNodeSuspenseQueryOptions(nodeId), select: successData })
-  const { data: health } = useSuspenseQuery(nodeHealthQuery(nodeId))
+  const { data: health } = useSuspenseQuery({ ...nodeHealthQuery(nodeId), refetchInterval: useReadInterval() })
   return (
     <div className="flex flex-col">
       <Health node={node} health={health} />
@@ -92,11 +93,7 @@ function Health({ node, health }: { node: Node; health: NodeHealth }) {
   const ready = k?.conditions.find((c) => c.type === 'Ready')
   // Conditions that only show while something's wrong
   const troubles = k?.conditions.filter((c) => c.type !== 'Ready' && c.status === 'True') ?? []
-  const lastRead = health.readAt ? (
-    <time dateTime={health.readAt} title={finishedFormat.format(new Date(health.readAt))}>
-      {ago(health.readAt)}
-    </time>
-  ) : null
+  const lastRead = health.readAt ? <When time={health.readAt} /> : null
 
   let status: { icon: ReactNode; title: string; text?: ReactNode }
   if (health.problem) {
@@ -277,7 +274,7 @@ function Filesystems({ filesystems }: { filesystems: NodeFilesystem[] }) {
 // names, which the usage above it shows
 function Pods({ node }: { node: Node }) {
   const { range = '1h' } = Route.useSearch()
-  const { data, isPlaceholderData } = useQuery(nodePodsQuery(node.id, range))
+  const { data, isPlaceholderData } = useQuery({ ...nodePodsQuery(node.id, range), refetchInterval: useReadInterval() })
   if (!data) return null
   return (
     <section
@@ -285,9 +282,14 @@ function Pods({ node }: { node: Node }) {
       aria-busy={isPlaceholderData}
       className={cn('flex flex-col gap-3 border-t px-4 py-3 motion-safe:transition-opacity', isPlaceholderData && 'opacity-60')}
     >
-      <h2 id="pods-heading" className="text-sm font-medium">
-        Pods
-      </h2>
+      <div className="flex flex-col gap-1">
+        <h2 id="pods-heading" className="text-sm font-medium">
+          Pods
+        </h2>
+        {data.readAt && data.pods.length > 0 ? (
+          <p className="text-sm text-muted-foreground">The CPU and memory lines cover the last {rangeWords[data.range]}, as chosen under Usage.</p>
+        ) : null}
+      </div>
       {!data.readAt ? (
         <p className="text-sm text-muted-foreground">Velrod reads the cluster's Pods once a minute, and they show here shortly.</p>
       ) : data.pods.length === 0 ? (
@@ -316,7 +318,7 @@ function Pods({ node }: { node: Node }) {
                   {p.namespace}
                 </DataTableCell>
                 <DataTableCell label="Run by" className="wrap-anywhere">
-                  {p.workloadKind ? `${p.workloadKind} ${p.workloadName}` : 'Itself'}
+                  {p.workloadKind ? `${p.workloadKind} ${p.workloadName}` : 'No workload'}
                 </DataTableCell>
                 <DataTableCell label="Status">
                   <PodStatus pod={p} />
@@ -335,9 +337,7 @@ function Pods({ node }: { node: Node }) {
                 </DataTableCell>
                 <DataTableCell label="Started">
                   {p.startedAt ? (
-                    <time dateTime={p.startedAt} title={finishedFormat.format(new Date(p.startedAt))}>
-                      {ago(p.startedAt)}
-                    </time>
+                    <When time={p.startedAt} />
                   ) : (
                     'Not yet'
                   )}
@@ -375,7 +375,7 @@ function PodStatus({ pod }: { pod: Pod }) {
 function Usage({ node, health }: { node: Node; health: NodeHealth }) {
   const { range = '1h' } = Route.useSearch()
   const navigate = Route.useNavigate()
-  const { data, isPlaceholderData, isError } = useQuery({ ...nodeMetricsQuery(node.id, range) })
+  const { data, isPlaceholderData, isError } = useQuery({ ...nodeMetricsQuery(node.id, range), refetchInterval: useReadInterval() })
 
   return (
     <section aria-labelledby="usage-heading" className="@container flex flex-col gap-4 px-4 py-3">

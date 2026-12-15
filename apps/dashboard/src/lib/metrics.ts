@@ -1,4 +1,5 @@
 import { keepPreviousData, queryOptions } from '@tanstack/react-query'
+import { createContext, useContext } from 'react'
 import {
   getClusterMetrics,
   getClusterState,
@@ -23,13 +24,19 @@ import {
 import { successData } from '@/api/fetch'
 
 // How often Velrod reads each node, so how often its pages ask again
-export const readInterval = 15_000
+const readInterval = 15_000
+
+// Whether the reader paused the page they're on, to read it as it is; the layout offers that on a page that updates
+export const PausedContext = createContext(false)
+export const usePaused = () => useContext(PausedContext)
+
+// How often a page's readings ask again: each component that shows them asks through this, so a pause holds them all
+export const useReadInterval = () => (usePaused() ? false : readInterval)
 
 export const nodeHealthQuery = (nodeId: string) =>
   queryOptions({
     queryKey: getGetNodeHealthQueryKey(nodeId),
     queryFn: async ({ signal }) => successData(await getNodeHealth(nodeId, { signal })),
-    refetchInterval: readInterval,
   })
 
 // A new range keeps showing the last one's charts until its own arrive
@@ -37,7 +44,6 @@ export const nodeMetricsQuery = (nodeId: string, range: MetricsRange) =>
   queryOptions({
     queryKey: getGetNodeMetricsQueryKey(nodeId, { range }),
     queryFn: async ({ signal }) => successData(await getNodeMetrics(nodeId, { range }, { signal })),
-    refetchInterval: readInterval,
     placeholderData: keepPreviousData,
   })
 
@@ -49,14 +55,12 @@ export const clusterStateQuery = (clusterId: string) =>
   queryOptions({
     queryKey: getGetClusterStateQueryKey(clusterId),
     queryFn: async ({ signal }) => successData(await getClusterState(clusterId, { signal })),
-    refetchInterval: readInterval,
   })
 
 export const clusterMetricsQuery = (clusterId: string, range: MetricsRange) =>
   queryOptions({
     queryKey: getGetClusterMetricsQueryKey(clusterId, { range }),
     queryFn: async ({ signal }) => successData(await getClusterMetrics(clusterId, { range }, { signal })),
-    refetchInterval: readInterval,
     placeholderData: keepPreviousData,
   })
 
@@ -64,7 +68,6 @@ export const nodePodsQuery = (nodeId: string, range: MetricsRange) =>
   queryOptions({
     queryKey: getGetNodePodsQueryKey(nodeId, { range }),
     queryFn: async ({ signal }) => successData(await getNodePods(nodeId, { range }, { signal })),
-    refetchInterval: readInterval,
     placeholderData: keepPreviousData,
   })
 
@@ -72,7 +75,6 @@ export const workloadMetricsQuery = (clusterId: string, range: MetricsRange) =>
   queryOptions({
     queryKey: getGetWorkloadMetricsQueryKey(clusterId, { range }),
     queryFn: async ({ signal }) => successData(await getWorkloadMetrics(clusterId, { range }, { signal })),
-    refetchInterval: readInterval,
     placeholderData: keepPreviousData,
   })
 
@@ -96,7 +98,6 @@ export const overviewQuery = () =>
   queryOptions({
     queryKey: getGetOverviewQueryKey(),
     queryFn: async ({ signal }) => successData(await getOverview({ signal })),
-    refetchInterval: readInterval,
   })
 
 // Whether the cluster has an Overview, as a node does

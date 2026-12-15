@@ -47,6 +47,8 @@ declare module '@tanstack/react-router' {
     title?: string
     // The page fills the panel below the header, edge to edge, and scrolls its own parts
     fill?: boolean
+    // The page updates itself as Velrod reads, and the header offers to pause it
+    live?: boolean
   }
 }
 

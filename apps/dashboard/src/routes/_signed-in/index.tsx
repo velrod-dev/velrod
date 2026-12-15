@@ -14,12 +14,12 @@ import {
 import { LoadError } from '@/components/load-error'
 import { Trend } from '@/components/sparkline'
 import { TableHead, TableRow } from '@/components/ui/table'
-import { formatBytes, formatCores, ofTotal, overviewQuery, stepValues } from '@/lib/metrics'
+import { formatBytes, formatCores, ofTotal, overviewQuery, stepValues, useReadInterval } from '@/lib/metrics'
 import { EmptyClusters } from '@/routes/_signed-in/clusters'
 
 // The home page: every cluster at a glance, with what needs attention first
 export const Route = createFileRoute('/_signed-in/')({
-  staticData: { title: 'Overview' },
+  staticData: { title: 'Overview', live: true },
   head: () => ({ meta: [{ title: 'Overview | Velrod' }] }),
   loader: ({ context }) => context.queryClient.query(overviewQuery()),
   errorComponent: ({ error }) => <LoadError title="Couldn't load the overview." error={error} />,
@@ -27,7 +27,7 @@ export const Route = createFileRoute('/_signed-in/')({
 })
 
 function Overview() {
-  const { data } = useSuspenseQuery(overviewQuery())
+  const { data } = useSuspenseQuery({ ...overviewQuery(), refetchInterval: useReadInterval() })
   if (data.clusters.length === 0) return <EmptyClusters />
   const attention = data.clusters.flatMap(troubles)
   return (
@@ -92,9 +92,12 @@ function Attention({ items }: { items: Trouble[] }) {
 function Clusters({ overview }: { overview: OverviewData }) {
   return (
     <section aria-labelledby="clusters-heading" className="flex flex-col gap-3">
-      <h2 id="clusters-heading" className="text-sm font-medium">
-        Clusters
-      </h2>
+      <div className="flex flex-col gap-1">
+        <h2 id="clusters-heading" className="text-sm font-medium">
+          Clusters
+        </h2>
+        <p className="text-sm text-muted-foreground">The CPU and memory lines add up each cluster's nodes over the last hour.</p>
+      </div>
       <DataTable caption="Each cluster, with its nodes' CPU and memory together over the last hour">
         <DataTableHeader>
           <TableRow>

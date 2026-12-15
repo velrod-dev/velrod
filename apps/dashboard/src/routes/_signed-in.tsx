@@ -1,13 +1,15 @@
-import type { CSSProperties } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { Link, Outlet, createFileRoute, isNotFound, redirect, useMatches } from '@tanstack/react-router'
 import { AppSidebar } from '@/components/app-sidebar'
 import { ColorSchemeToggle } from '@/components/color-scheme-toggle'
 import { PageBody } from '@/components/page-body'
+import { PauseToggle } from '@/components/pause-toggle'
 import { buttonVariants } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useAllowed } from '@/hooks/use-allowed'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
+import { PausedContext } from '@/lib/metrics'
 import { signedInSession } from '@/lib/session'
 import { cn } from '@/lib/utils'
 
@@ -39,18 +41,29 @@ function usePageTitle() {
   })
 }
 
-// A filling page keeps the layout for its error screen, which pads itself, so it lays out the same whether loading
-// or rendering failed. Not found is this layout's screen, so that one is padded here.
-function useFillLayout() {
+// What the page asks of the layout: to fill the panel, and, naming its path, to offer pausing its updates. A filling
+// page keeps the layout for its error screen, which pads itself, so it lays out the same whether loading or rendering
+// failed. Not found is this layout's screen, so that one is padded here, and has nothing to pause.
+function usePageLayout() {
   return useMatches({
-    select: (matches) =>
-      !!matches.at(-1)?.staticData.fill && !matches.some((match) => match.status === 'notFound' || isNotFound(match.error)),
+    select: (matches) => {
+      const page = matches.some((match) => match.status === 'notFound' || isNotFound(match.error)) ? undefined : matches.at(-1)
+      return { fill: !!page?.staticData.fill, livePath: page?.staticData.live ? page.pathname : undefined }
+    },
   })
+}
+
+// Whether the reader paused the page: a pause holds the page it was made on, and ends once another page shows
+function usePause(livePath: string | undefined) {
+  const [pausedOn, setPausedOn] = useState<string>()
+  if (pausedOn !== undefined && pausedOn !== livePath) setPausedOn(undefined)
+  return [pausedOn !== undefined, (paused: boolean) => setPausedOn(paused ? livePath : undefined)] as const
 }
 
 function SignedInLayout() {
   const title = usePageTitle()
-  const fill = useFillLayout()
+  const { fill, livePath } = usePageLayout()
+  const [paused, setPaused] = usePause(livePath)
   const operate = useAllowed('operate')
 
   return (
@@ -75,17 +88,21 @@ function SignedInLayout() {
               {operate ? null : (
                 <span className="shrink-0 rounded-md border px-1.5 py-0.5 text-xs text-muted-foreground">View only</span>
               )}
-              <ColorSchemeToggle className="ms-auto -me-1.5" />
+              {livePath ? <PauseToggle paused={paused} onChange={setPaused} className="ms-auto" /> : null}
+              <ColorSchemeToggle className={cn('-me-1.5', !livePath && 'ms-auto')} />
             </div>
-            {fill ? (
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-                <Outlet />
-              </div>
-            ) : (
-              <PageBody>
-                <Outlet />
-              </PageBody>
-            )}
+            <PausedContext value={paused}>
+              {fill ? (
+                // Its padding at the top keeps what gets focus clear of a page's tabs, which stick there
+                <div className="flex min-h-0 flex-1 scroll-pt-10 flex-col overflow-y-auto">
+                  <Outlet />
+                </div>
+              ) : (
+                <PageBody>
+                  <Outlet />
+                </PageBody>
+              )}
+            </PausedContext>
           </main>
         </SidebarInset>
       </SidebarProvider>

@@ -23,7 +23,7 @@
 - **Nodes by cluster**: Every node under its cluster with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release; any worker can be removed, rolled back first or left as it is.
 - **Overview**: Every cluster at a glance on the home page, with what needs attention first: its status, nodes, workloads and warnings, and its nodes' CPU and memory together over the last hour.
 - **Node metrics**: Each node's health, its filesystems and Pods, and charts of its CPU, load, memory, disk space and I/O, network and pressure, read every 15 seconds over SSH: from its kubelet, as a read-only account, and from the node itself, without sudo.
-- **Cluster overview**: Each cluster's control plane, nodes, workloads and warnings of the last hour, read once a minute, with each node's CPU and memory over time.
+- **Cluster overview**: Each cluster's control plane, nodes, workloads and warnings of the last hour, read once a minute, with each node's CPU and memory over time. These three pages update as Velrod reads, and each can be paused, to read it as it is.
 - **Its own SSH key**: An Ed25519 key, stored encrypted and authorized on a server with one command.
 - **Sign-in and roles**: Accounts by invitation link, each an admin, operator or viewer, with reset links for forgotten passwords and a record of who asked for each run.
 - **HTTPS built in**: A certificate Velrod makes and keeps for itself, or yours, read again whenever it's renewed.

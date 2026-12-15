@@ -6,7 +6,7 @@ import { LoadError } from '@/components/load-error'
 import { PageBody } from '@/components/page-body'
 import { PageTabs, tabClass } from '@/components/page-tabs'
 import { NotFound } from '@/routes/_signed-in'
-import { nodeHealthQuery, readsNode } from '@/lib/metrics'
+import { nodeHealthQuery, readsNode, useReadInterval } from '@/lib/metrics'
 
 export const Route = createFileRoute('/_signed-in/nodes/$nodeId')({
   // Before any of its pages loads, so a node that isn't there shows as not found at once
@@ -37,7 +37,7 @@ export const Route = createFileRoute('/_signed-in/nodes/$nodeId')({
 // The node's pages, as links: Overview once Velrod has read the node, and Operations, its checks, setup and removal
 function NodeLayout() {
   const { nodeId } = Route.useParams()
-  const { data: health } = useSuspenseQuery(nodeHealthQuery(nodeId))
+  const { data: health } = useSuspenseQuery({ ...nodeHealthQuery(nodeId), refetchInterval: useReadInterval() })
   return (
     <>
       {readsNode(health) ? (

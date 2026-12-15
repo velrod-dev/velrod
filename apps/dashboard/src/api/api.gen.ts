@@ -134,6 +134,135 @@ export interface NodeList {
   items: Node[];
 }
 
+export type NodeConditionStatus = typeof NodeConditionStatus[keyof typeof NodeConditionStatus];
+
+
+export const NodeConditionStatus = {
+  True: 'True',
+  False: 'False',
+  Unknown: 'Unknown',
+} as const;
+
+/**
+ * One of the Node's conditions, such as Ready or MemoryPressure.
+ */
+export interface NodeCondition {
+  type: string;
+  status: NodeConditionStatus;
+  reason?: string;
+  message?: string;
+  /** When the status last changed. */
+  since: string;
+}
+
+/**
+ * The node's resources: all of them, as its capacity, or what Pods may have, once the system and the kubelet's reserves are set aside.
+ */
+export interface NodeResources {
+  cpuCores: number;
+  /** Bytes. */
+  memory: number;
+  /** Bytes. */
+  ephemeralStorage: number;
+  pods: number;
+}
+
+/**
+ * What the node's Node says of it, as the API server last gave it.
+ */
+export interface KubernetesNode {
+  conditions: NodeCondition[];
+  capacity: NodeResources;
+  allocatable: NodeResources;
+  /** Whether the node is cordoned, so no new Pods go to it. */
+  unschedulable: boolean;
+  kubeletVersion: string;
+  kernelVersion: string;
+  osImage: string;
+  /** The runtime and its version, such as containerd://2.4.3. */
+  containerRuntime: string;
+  architecture: string;
+}
+
+export interface NodeHealth {
+  /** Whether Velrod reads the node now: it does every 15 seconds while the node's cluster is set up, until the cluster or the node is being deleted. */
+  collected: boolean;
+  /** When Velrod last read the node's kubelet; absent until it has. */
+  readAt?: string;
+  /** Why Velrod's latest try at reading the node failed, in a sentence or two; absent once a try works. */
+  problem?: string;
+  /** When the tries that failed began. */
+  problemSince?: string;
+  kubernetes?: KubernetesNode;
+  /** When Velrod last read the node's Node. */
+  kubernetesReadAt?: string;
+}
+
+/**
+ * How far back a series goes. Each range averages over a step of its own: 15 seconds over an hour, a minute over 6 hours, 5 minutes over 24 hours, 30 minutes over 7 days and 2 hours over 30 days.
+ */
+export type MetricsRange = typeof MetricsRange[keyof typeof MetricsRange];
+
+
+export const MetricsRange = {
+  '1h': '1h',
+  '6h': '6h',
+  '24h': '24h',
+  '7d': '7d',
+  '30d': '30d',
+} as const;
+
+/**
+ * The node's samples over one step, averaged. A field is absent when no sample in the step had it: rates have none on the first read after Velrod logs in to the node.
+ */
+export interface NodeMetricsPoint {
+  /** When the step starts. */
+  time: string;
+  /** How many cores' worth of CPU time the node used. */
+  cpuCores?: number;
+  /** The most cpuCores of any sample in the step. */
+  cpuCoresPeak?: number;
+  /** Bytes of memory the node can't free, which the kubelet evicts Pods by. */
+  memoryWorkingSet?: number;
+  memoryWorkingSetPeak?: number;
+  /** Bytes of memory left; with memoryWorkingSet, all the node has. */
+  memoryAvailable?: number;
+  swapUsed?: number;
+  /** Bytes used of the node's root filesystem. */
+  filesystemUsed?: number;
+  filesystemCapacity?: number;
+  /** Bytes the container runtime's images use, on its filesystem, which may be the root one. */
+  imageFilesystemUsed?: number;
+  imageFilesystemCapacity?: number;
+  /** Bytes a second received over the node's network interfaces. */
+  networkReceive?: number;
+  /** Bytes a second sent. */
+  networkTransmit?: number;
+  /** Receive and transmit errors a second. */
+  networkErrors?: number;
+  processes?: number;
+  /** The most processes the node allows. */
+  processesMax?: number;
+  /** The share of the time some tasks waited for the CPU, from 0 to 1, from Linux's pressure stall information. */
+  cpuPressure?: number;
+  /** The share of the time some tasks waited for memory, from 0 to 1. */
+  memoryPressure?: number;
+  /** The share of the time some tasks waited for I/O, from 0 to 1. */
+  ioPressure?: number;
+}
+
+export interface NodeMetrics {
+  range: MetricsRange;
+  /** How many seconds each point averages. */
+  step: number;
+  /** When the first step starts. */
+  from: string;
+  /** When the last step, which holds now, ends. */
+  to: string;
+  /** The steps that have samples, oldest first. A step with none is a gap, as when Velrod couldn't read the node. */
+  points: NodeMetricsPoint[];
+}
+
 /**
  * A Kubernetes minor version: one of the three the Kubernetes project maintains. Each node gets the latest patch release of it from pkgs.k8s.io.
  */
@@ -294,7 +423,7 @@ export const SetupStageStatus = {
 } as const;
 
 /**
- * A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, what an upgrade changes backed up, or a node upgraded with kubeadm.
+ * A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, Velrod's read-only account given its access in the cluster, what an upgrade changes backed up, or a node upgraded with kubeadm.
  */
 export type SetupChangeKind = typeof SetupChangeKind[keyof typeof SetupChangeKind];
 
@@ -312,12 +441,13 @@ export const SetupChangeKind = {
   PodNetwork: 'pod-network',
   Join: 'join',
   Kubeconfig: 'kubeconfig',
+  Observer: 'observer',
   Backup: 'backup',
   Upgrade: 'upgrade',
 } as const;
 
 export interface SetupChange {
-  /** A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, what an upgrade changes backed up, or a node upgraded with kubeadm. */
+  /** A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, Velrod's read-only account given its access in the cluster, what an upgrade changes backed up, or a node upgraded with kubeadm. */
   kind: SetupChangeKind;
   /** What the change did, in a sentence. */
   summary: string;
@@ -858,6 +988,11 @@ export type UnreadableResponse = Problem;
 export type DeleteNodeParams = {
   /** Whether to take the node out of the cluster, undoing what Velrod changed on it, before removing it. */
   rollBack?: boolean;
+};
+
+export type GetNodeMetricsParams = {
+  /** How far back the series goes. */
+  range?: MetricsRange;
 };
 
 export type DeleteClusterParams = {
@@ -1765,7 +1900,7 @@ export const getConnectClusterUrl = () => {
 }
 
 /**
- * Reads the cluster again from its control plane, as discovering it does, then logs in to each of its other nodes, where Velrod needs root too, or passwordless sudo, and checks that each login reaches the server that runs its Node, going by the machine ID and system UUID the Node reports. It then records the cluster and its nodes in one step, or none of it, keeping the SSH host key each node presented. The cluster is set up already, so Velrod changes nothing on its nodes and starts no checks: it checks and sets up only the workers added to it later. Connecting takes a minute and a half at most.
+ * Reads the cluster again from its control plane, as discovering it does, then logs in to each of its other nodes, where Velrod needs root too, or passwordless sudo, and checks that each login reaches the server that runs its Node, going by the machine ID and system UUID the Node reports. Once all of that passes, it gives Velrod's read-only account, velrod-observer, its access in the cluster, for reading the nodes' usage, then records the cluster and its nodes in one step, or none of it, keeping the SSH host key each node presented. The cluster is set up already, so Velrod changes nothing on its nodes and starts no checks: it checks and sets up only the workers added to it later. Connecting takes two minutes at most.
  * @summary Connect a cluster Velrod didn't create
  */
 export const connectCluster = async (connectClusterBody: ConnectCluster, options?: Parameters<typeof apiFetch>[1]): Promise<connectClusterResponse> => {
@@ -1818,7 +1953,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ConnectClusterMutationVariables = {data: ConnectCluster}
 
     /**
- * Reads the cluster again from its control plane, as discovering it does, then logs in to each of its other nodes, where Velrod needs root too, or passwordless sudo, and checks that each login reaches the server that runs its Node, going by the machine ID and system UUID the Node reports. It then records the cluster and its nodes in one step, or none of it, keeping the SSH host key each node presented. The cluster is set up already, so Velrod changes nothing on its nodes and starts no checks: it checks and sets up only the workers added to it later. Connecting takes a minute and a half at most.
+ * Reads the cluster again from its control plane, as discovering it does, then logs in to each of its other nodes, where Velrod needs root too, or passwordless sudo, and checks that each login reaches the server that runs its Node, going by the machine ID and system UUID the Node reports. Once all of that passes, it gives Velrod's read-only account, velrod-observer, its access in the cluster, for reading the nodes' usage, then records the cluster and its nodes in one step, or none of it, keeping the SSH host key each node presented. The cluster is set up already, so Velrod changes nothing on its nodes and starts no checks: it checks and sets up only the workers added to it later. Connecting takes two minutes at most.
  * @summary Connect a cluster Velrod didn't create
  */
 export const useConnectCluster = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | NotConnectedResponse>,
@@ -2470,6 +2605,441 @@ export const useDeleteNode = <TError = ErrorType<UnauthorizedResponse | Forbidde
       > => {
       return useMutation(getDeleteNodeMutationOptions(options), queryClient);
     }
+
+export type getNodeHealthResponse200 = {
+  data: NodeHealth
+  status: 200
+}
+
+export type getNodeHealthResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getNodeHealthResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getNodeHealthResponseSuccess = (getNodeHealthResponse200) & {
+  headers: Headers;
+};
+export type getNodeHealthResponseError = (getNodeHealthResponse401 | getNodeHealthResponse404) & {
+  headers: Headers;
+};
+
+export type getNodeHealthResponse = (getNodeHealthResponseSuccess | getNodeHealthResponseError)
+
+export const getGetNodeHealthUrl = (nodeId: string,) => {
+
+
+
+
+  return `/api/v1/nodes/${nodeId}/health`
+}
+
+/**
+ * Whether Velrod reads the node, when it last could, why it couldn't since, and the node's Node as the API server last gave it: its conditions, resources and versions.
+ * @summary Get what Velrod last found of a node
+ */
+export const getNodeHealth = async (nodeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getNodeHealthResponse> => {
+
+  return apiFetch<getNodeHealthResponse>(getGetNodeHealthUrl(nodeId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetNodeHealthQueryKey = (nodeId: string,) => {
+    return [
+    `/api/v1/nodes/${nodeId}/health`
+    ] as const;
+    }
+
+
+export const getGetNodeHealthQueryOptions = <TData = Awaited<ReturnType<typeof getNodeHealth>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodeHealth>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetNodeHealthQueryKey(nodeId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getNodeHealth>>> = ({ signal }) => getNodeHealth(nodeId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: nodeId !== null && nodeId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getNodeHealth>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetNodeHealthQueryResult = NonNullable<Awaited<ReturnType<typeof getNodeHealth>>>
+export type GetNodeHealthQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * Whether Velrod reads the node, when it last could, why it couldn't since, and the node's Node as the API server last gave it: its conditions, resources and versions.
+ * @summary Get what Velrod last found of a node
+ */
+export function useGetNodeHealth<TData = Awaited<ReturnType<typeof getNodeHealth>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodeHealth>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getNodeHealth>>,
+          TError,
+          Awaited<ReturnType<typeof getNodeHealth>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Whether Velrod reads the node, when it last could, why it couldn't since, and the node's Node as the API server last gave it: its conditions, resources and versions.
+ * @summary Get what Velrod last found of a node
+ */
+export function useGetNodeHealth<TData = Awaited<ReturnType<typeof getNodeHealth>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodeHealth>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getNodeHealth>>,
+          TError,
+          Awaited<ReturnType<typeof getNodeHealth>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Whether Velrod reads the node, when it last could, why it couldn't since, and the node's Node as the API server last gave it: its conditions, resources and versions.
+ * @summary Get what Velrod last found of a node
+ */
+export function useGetNodeHealth<TData = Awaited<ReturnType<typeof getNodeHealth>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodeHealth>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Whether Velrod reads the node, when it last could, why it couldn't since, and the node's Node as the API server last gave it: its conditions, resources and versions.
+ * @summary Get what Velrod last found of a node
+ */
+export function useGetNodeHealth<TData = Awaited<ReturnType<typeof getNodeHealth>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodeHealth>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetNodeHealthQueryOptions(nodeId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetNodeHealthSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getNodeHealth>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodeHealth>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetNodeHealthQueryKey(nodeId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getNodeHealth>>> = ({ signal }) => getNodeHealth(nodeId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodeHealth>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetNodeHealthSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getNodeHealth>>>
+export type GetNodeHealthSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * Whether Velrod reads the node, when it last could, why it couldn't since, and the node's Node as the API server last gave it: its conditions, resources and versions.
+ * @summary Get what Velrod last found of a node
+ */
+export function useGetNodeHealthSuspense<TData = Awaited<ReturnType<typeof getNodeHealth>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodeHealth>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Whether Velrod reads the node, when it last could, why it couldn't since, and the node's Node as the API server last gave it: its conditions, resources and versions.
+ * @summary Get what Velrod last found of a node
+ */
+export function useGetNodeHealthSuspense<TData = Awaited<ReturnType<typeof getNodeHealth>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodeHealth>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Whether Velrod reads the node, when it last could, why it couldn't since, and the node's Node as the API server last gave it: its conditions, resources and versions.
+ * @summary Get what Velrod last found of a node
+ */
+export function useGetNodeHealthSuspense<TData = Awaited<ReturnType<typeof getNodeHealth>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodeHealth>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Whether Velrod reads the node, when it last could, why it couldn't since, and the node's Node as the API server last gave it: its conditions, resources and versions.
+ * @summary Get what Velrod last found of a node
+ */
+export function useGetNodeHealthSuspense<TData = Awaited<ReturnType<typeof getNodeHealth>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodeHealth>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetNodeHealthSuspenseQueryOptions(nodeId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type getNodeMetricsResponse200 = {
+  data: NodeMetrics
+  status: 200
+}
+
+export type getNodeMetricsResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type getNodeMetricsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getNodeMetricsResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getNodeMetricsResponseSuccess = (getNodeMetricsResponse200) & {
+  headers: Headers;
+};
+export type getNodeMetricsResponseError = (getNodeMetricsResponse400 | getNodeMetricsResponse401 | getNodeMetricsResponse404) & {
+  headers: Headers;
+};
+
+export type getNodeMetricsResponse = (getNodeMetricsResponseSuccess | getNodeMetricsResponseError)
+
+export const getGetNodeMetricsUrl = (nodeId: string,
+    params?: GetNodeMetricsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/nodes/${nodeId}/metrics?${stringifiedParams}` : `/api/v1/nodes/${nodeId}/metrics`
+}
+
+/**
+ * The node's samples over the range, up to now, averaged over each of the range's steps, for a few hundred points. Ranges up to 24 hours average every sample; longer ones average the 5-minute averages.
+ * @summary Get a node's metrics over a range
+ */
+export const getNodeMetrics = async (nodeId: string,
+    params?: GetNodeMetricsParams, options?: Parameters<typeof apiFetch>[1]): Promise<getNodeMetricsResponse> => {
+
+  return apiFetch<getNodeMetricsResponse>(getGetNodeMetricsUrl(nodeId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetNodeMetricsQueryKey = (nodeId: string,
+    params?: GetNodeMetricsParams,) => {
+    return [
+    `/api/v1/nodes/${nodeId}/metrics`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetNodeMetricsQueryOptions = <TData = Awaited<ReturnType<typeof getNodeMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(nodeId: string,
+    params?: GetNodeMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodeMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetNodeMetricsQueryKey(nodeId,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getNodeMetrics>>> = ({ signal }) => getNodeMetrics(nodeId,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: nodeId !== null && nodeId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getNodeMetrics>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetNodeMetricsQueryResult = NonNullable<Awaited<ReturnType<typeof getNodeMetrics>>>
+export type GetNodeMetricsQueryError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The node's samples over the range, up to now, averaged over each of the range's steps, for a few hundred points. Ranges up to 24 hours average every sample; longer ones average the 5-minute averages.
+ * @summary Get a node's metrics over a range
+ */
+export function useGetNodeMetrics<TData = Awaited<ReturnType<typeof getNodeMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params: undefined |  GetNodeMetricsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodeMetrics>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getNodeMetrics>>,
+          TError,
+          Awaited<ReturnType<typeof getNodeMetrics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The node's samples over the range, up to now, averaged over each of the range's steps, for a few hundred points. Ranges up to 24 hours average every sample; longer ones average the 5-minute averages.
+ * @summary Get a node's metrics over a range
+ */
+export function useGetNodeMetrics<TData = Awaited<ReturnType<typeof getNodeMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params?: GetNodeMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodeMetrics>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getNodeMetrics>>,
+          TError,
+          Awaited<ReturnType<typeof getNodeMetrics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The node's samples over the range, up to now, averaged over each of the range's steps, for a few hundred points. Ranges up to 24 hours average every sample; longer ones average the 5-minute averages.
+ * @summary Get a node's metrics over a range
+ */
+export function useGetNodeMetrics<TData = Awaited<ReturnType<typeof getNodeMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params?: GetNodeMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodeMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The node's samples over the range, up to now, averaged over each of the range's steps, for a few hundred points. Ranges up to 24 hours average every sample; longer ones average the 5-minute averages.
+ * @summary Get a node's metrics over a range
+ */
+export function useGetNodeMetrics<TData = Awaited<ReturnType<typeof getNodeMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params?: GetNodeMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodeMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetNodeMetricsQueryOptions(nodeId,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetNodeMetricsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getNodeMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(nodeId: string,
+    params?: GetNodeMetricsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodeMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetNodeMetricsQueryKey(nodeId,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getNodeMetrics>>> = ({ signal }) => getNodeMetrics(nodeId,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodeMetrics>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetNodeMetricsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getNodeMetrics>>>
+export type GetNodeMetricsSuspenseQueryError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The node's samples over the range, up to now, averaged over each of the range's steps, for a few hundred points. Ranges up to 24 hours average every sample; longer ones average the 5-minute averages.
+ * @summary Get a node's metrics over a range
+ */
+export function useGetNodeMetricsSuspense<TData = Awaited<ReturnType<typeof getNodeMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params: undefined |  GetNodeMetricsParams, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodeMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The node's samples over the range, up to now, averaged over each of the range's steps, for a few hundred points. Ranges up to 24 hours average every sample; longer ones average the 5-minute averages.
+ * @summary Get a node's metrics over a range
+ */
+export function useGetNodeMetricsSuspense<TData = Awaited<ReturnType<typeof getNodeMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params?: GetNodeMetricsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodeMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The node's samples over the range, up to now, averaged over each of the range's steps, for a few hundred points. Ranges up to 24 hours average every sample; longer ones average the 5-minute averages.
+ * @summary Get a node's metrics over a range
+ */
+export function useGetNodeMetricsSuspense<TData = Awaited<ReturnType<typeof getNodeMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params?: GetNodeMetricsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodeMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The node's samples over the range, up to now, averaged over each of the range's steps, for a few hundred points. Ranges up to 24 hours average every sample; longer ones average the 5-minute averages.
+ * @summary Get a node's metrics over a range
+ */
+export function useGetNodeMetricsSuspense<TData = Awaited<ReturnType<typeof getNodeMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params?: GetNodeMetricsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodeMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetNodeMetricsSuspenseQueryOptions(nodeId,params,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 
 export type startNodePrecheckResponse202 = {
   data: PrecheckRun

@@ -281,12 +281,13 @@ function ConnectClusterPage() {
         {connectable && draft ? <Review cluster={connectable} draft={draft} onEdit={show} /> : pending}
         <FormErrors title="Couldn't connect the cluster." errors={connectErrors} />
         <p className="text-sm text-muted-foreground">
-          Velrod then logs in to each node as root, checks that it's the server its Node runs on, and records the
-          cluster as set up. It changes nothing on the nodes, and checks and sets up only the workers you add later.
+          Velrod then logs in to each node as root, checks that it's the server its Node runs on, adds a read-only
+          account to the cluster for reading its nodes' usage, and records the cluster as set up. It changes nothing
+          on the nodes, and checks and sets up only the workers you add later.
         </p>
         <div role="status" className="empty:sr-only">
           {connectCluster.isPending ? (
-            <Busy>Logging in to each node and connecting the cluster. This can take up to a minute and a half.</Busy>
+            <Busy>Logging in to each node and connecting the cluster. This can take up to two minutes.</Busy>
           ) : null}
         </div>
       </Step>
@@ -311,8 +312,8 @@ function ConnectNotice() {
         <p className="text-muted-foreground">
           That's a cluster kubeadm made, with one control plane, running Kubernetes {versionList} with containerd or
           CRI-O, and Flannel or Cilium, on IPv4 networks. Its nodes need a Linux distribution that installs packages
-          with apt, such as Debian or Ubuntu. Velrod reads the cluster through its control plane over SSH, as root,
-          and changes nothing on it.
+          with apt, such as Debian or Ubuntu. Velrod reads the cluster through its control plane over SSH, as root.
+          Connecting it adds only a read-only account to the cluster, for reading its nodes' usage.
         </p>
       </div>
     </section>

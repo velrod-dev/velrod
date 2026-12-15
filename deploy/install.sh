@@ -206,7 +206,8 @@ backup_database() {
   mkdir -p -m 700 backups
   # Timestamps first, so names sort by age
   backup=backups/$(date -u +%Y%m%dT%H%M%SZ)-velrod-$1.dump
-  (umask 077 && docker exec "$pg" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' >"$backup.partial") ||
+  # Without the nodes' metrics, which can be large and which Velrod reads again
+  (umask 077 && docker exec "$pg" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --exclude-table-data="node_samples*"' >"$backup.partial") ||
     die "Couldn't back the database up. Nothing else has changed."
   mv "$backup.partial" "$backup"
   dumps=(backups/*-velrod-*.dump)

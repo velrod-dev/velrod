@@ -13,12 +13,17 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/observer"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
 
-// loginTimeout bounds logging in to a cluster's other nodes, all at once, and reading which server each is
-const loginTimeout = 30 * time.Second
+const (
+	// loginTimeout bounds logging in to a cluster's other nodes, all at once, and reading which server each is
+	loginTimeout = 30 * time.Second
+	// grantTimeout bounds giving Velrod's read-only account its access, whose kubectl gives up after 10 s
+	grantTimeout = 15 * time.Second
+)
 
 // NotConnectedError says why Velrod didn't connect a cluster it read, in sentences for the person to act on: what keeps
 // Velrod from managing it, how its Nodes differ from the ones named, or why logins to them failed.
@@ -44,9 +49,11 @@ func (e *NotConnectedError) Error() string {
 }
 
 // Connect reads the cluster again from the control plane among n's nodes, then logs in to each of its other nodes as
-// root, and checks each login reaches the server that runs its Node. It returns n as clusters.Store's Create keeps it:
-// with the cluster's settings, and each node connected, with its InternalIP and the host key its server presented. n
-// gives the cluster's name and a login for each of its Nodes, by name and role. Connect changes nothing on the servers.
+// root, and checks each login reaches the server that runs its Node. Once all of it has, it gives Velrod's read-only
+// account its access in the cluster, which Velrod reads the nodes' usage as, and which is all it changes there. It
+// returns n as clusters.Store's Create keeps it: with the cluster's settings, and each node connected, with its
+// InternalIP and the host key its server presented. n gives the cluster's name and a login for each of its Nodes, by
+// name and role.
 //
 // It returns a *validation.Error naming each invalid login, an *UnreadError when it couldn't read the cluster, a
 // *NotConnectedError when the cluster or a login is why it won't connect it, and another error when Velrod's own key
@@ -61,10 +68,11 @@ func (c *Connector) Connect(ctx context.Context, n clusters.New) (clusters.New, 
 		return clusters.New{}, err
 	}
 	cp := slices.IndexFunc(list, func(node nodes.New) bool { return node.Role == nodes.RoleControlPlane })
-	f, key, err := c.read(ctx, signer, target(list[cp]))
+	f, l, err := c.read(ctx, signer, target(list[cp]))
 	if err != nil {
 		return clusters.New{}, err
 	}
+	defer l.Close()
 	if len(f.Problems) > 0 {
 		return clusters.New{}, &NotConnectedError{Reason: strings.Join(f.Problems, " ")}
 	}
@@ -72,8 +80,11 @@ func (c *Connector) Connect(ctx context.Context, n clusters.New) (clusters.New, 
 	if err != nil {
 		return clusters.New{}, err
 	}
-	list[cp].HostKey = key
+	list[cp].HostKey = l.hostKey
 	if err := c.logInToOthers(ctx, signer, list, named, f.Nodes); err != nil {
+		return clusters.New{}, err
+	}
+	if err := giveObserver(ctx, l); err != nil {
 		return clusters.New{}, err
 	}
 	for i := range list {
@@ -85,6 +96,22 @@ func (c *Connector) Connect(ctx context.Context, n clusters.New) (clusters.New, 
 		ControlPlaneEndpoint: f.ControlPlaneEndpoint, ScheduleOnControlPlane: f.ScheduleOnControlPlane, Nodes: list,
 	}, nil
 }
+
+// giveObserver gives Velrod's read-only account its access in the cluster, through the control plane's login, l.
+func giveObserver(ctx context.Context, l *login) error {
+	ctx, cancel := context.WithTimeout(ctx, grantTimeout)
+	defer cancel()
+	out, err := l.asRoot(ctx, observerScript)
+	if err != nil || out.ExitCode != 0 {
+		return &NotConnectedError{Reason: fmt.Sprintf("Velrod couldn't give its read-only account, %s, which reads the nodes' usage, access to the cluster: %s",
+			observer.Name, prose.EndSentence(failure(err, out)))}
+	}
+	return nil
+}
+
+// observerScript applies the account's manifest as root, with kubectl on the control plane
+var observerScript = "kubectl --kubeconfig /etc/kubernetes/admin.conf --cache-dir /dev/null --request-timeout 10s " + observer.Apply +
+	" <<'VELROD'\n" + observer.Manifest + "VELROD\n"
 
 // match finds the Node each login names, in the order given, or says how the cluster's Nodes differ from the ones
 // named, as when a Node joined or left since the cluster was read.

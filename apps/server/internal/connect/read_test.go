@@ -40,6 +40,8 @@ type fakeServer struct {
 	access string
 	id     nodes.Identity
 	read   remote.Output
+	// grant is what applying Velrod's read-only account prints
+	grant  remote.Output
 	ran    []string
 	closed bool
 }
@@ -57,6 +59,9 @@ func (f *fakeServer) Run(_ context.Context, cmd string, stdin io.Reader) (remote
 	case readScript:
 		f.ran = append(f.ran, cmd+" with read.sh")
 		return f.read, nil
+	case observerScript:
+		f.ran = append(f.ran, cmd+" with the account")
+		return f.grant, nil
 	}
 	return remote.Output{}, fmt.Errorf("unexpected %q with %q", cmd, script)
 }

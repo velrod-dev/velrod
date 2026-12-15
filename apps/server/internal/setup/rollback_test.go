@@ -49,6 +49,7 @@ type snapshot struct {
 	applied   string
 	ipRules   map[string][]string
 	mounts    []string
+	observer  bool
 }
 
 func snap(m *fakeNode) snapshot {
@@ -62,7 +63,7 @@ func snap(m *fakeNode) snapshot {
 	return snapshot{maps.Clone(m.installed), slices.Sorted(maps.Keys(m.held)), maps.Clone(m.files), maps.Clone(m.services), running,
 		// Copied onto nil, so none is the same as an emptied list
 		maps.Clone(m.sysctl), append([]string(nil), m.images...), append([]string(nil), m.rules...), slices.Sorted(maps.Keys(m.dirs)),
-		append([]string(nil), m.links...), m.applied, maps.Clone(m.ipRules), append([]string(nil), m.mounts...)}
+		append([]string(nil), m.links...), m.applied, maps.Clone(m.ipRules), append([]string(nil), m.mounts...), m.observer}
 }
 
 func setUpOn(t *testing.T, m *fakeNode, runtime clusters.Runtime, runID string) []Change {

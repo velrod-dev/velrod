@@ -17,6 +17,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/database"
 	"github.com/velrod-dev/velrod/apps/server/internal/deletion"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/metrics"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
@@ -115,6 +116,7 @@ func newAPICmd() *cobra.Command {
 				Sessions:    accounts,
 				Credentials: users.NewSignIn(accounts),
 				Users:       accounts,
+				Metrics:     metrics.NewStore(pool),
 			}, web.Handler(dashboard), hostnames(hosts)), tlsConfig)
 		},
 	}

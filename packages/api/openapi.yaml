@@ -18,6 +18,11 @@ tags:
       they are made of.
   - name: nodes
     description: The servers Velrod reaches over SSH and turns into Kubernetes nodes.
+  - name: metrics
+    description: >-
+      What Velrod reads of each node every 15 seconds while its cluster is set up: from its kubelet's
+      stats and its Node, through the SSH login Velrod has to it, as a read-only account Velrod keeps in
+      the cluster. Velrod keeps every read for 48 hours, and 5-minute averages of them for 30 days.
   - name: ssh-key
     description: The SSH key pair Velrod logs in to nodes with.
   - name: prechecks
@@ -179,10 +184,12 @@ paths:
         Reads the cluster again from its control plane, as discovering it does, then logs in to
         each of its other nodes, where Velrod needs root too, or passwordless sudo, and checks that
         each login reaches the server that runs its Node, going by the machine ID and system UUID
-        the Node reports. It then records the cluster and its nodes in one step, or none of it,
-        keeping the SSH host key each node presented. The cluster is set up already, so Velrod
-        changes nothing on its nodes and starts no checks: it checks and sets up only the workers
-        added to it later. Connecting takes a minute and a half at most.
+        the Node reports. Once all of that passes, it gives Velrod's read-only account,
+        velrod-observer, its access in the cluster, for reading the nodes' usage, then records the
+        cluster and its nodes in one step, or none of it, keeping the SSH host key each node
+        presented. The cluster is set up already, so Velrod changes nothing on its nodes and starts
+        no checks: it checks and sets up only the workers added to it later. Connecting takes two
+        minutes at most.
       requestBody:
         required: true
         content:
@@ -321,6 +328,59 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /api/v1/nodes/{nodeId}/health:
+    parameters:
+      - $ref: '#/components/parameters/NodeID'
+    get:
+      operationId: getNodeHealth
+      tags: [metrics]
+      summary: Get what Velrod last found of a node
+      description: >-
+        Whether Velrod reads the node, when it last could, why it couldn't since, and the node's
+        Node as the API server last gave it: its conditions, resources and versions.
+      responses:
+        '200':
+          description: What Velrod last found of the node.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeHealth'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/nodes/{nodeId}/metrics:
+    parameters:
+      - $ref: '#/components/parameters/NodeID'
+    get:
+      operationId: getNodeMetrics
+      tags: [metrics]
+      summary: Get a node's metrics over a range
+      description: >-
+        The node's samples over the range, up to now, averaged over each of the range's steps, for
+        a few hundred points. Ranges up to 24 hours average every sample; longer ones average the
+        5-minute averages.
+      parameters:
+        - name: range
+          in: query
+          description: How far back the series goes.
+          schema:
+            $ref: '#/components/schemas/MetricsRange'
+      responses:
+        '200':
+          description: The node's metrics.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeMetrics'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/nodes/{nodeId}/prechecks:
     parameters:
@@ -1692,6 +1752,219 @@ components:
           items:
             $ref: '#/components/schemas/Node'
 
+    NodeHealth:
+      type: object
+      required: [collected]
+      properties:
+        collected:
+          type: boolean
+          description: >-
+            Whether Velrod reads the node now: it does every 15 seconds while the node's cluster is
+            set up, until the cluster or the node is being deleted.
+        readAt:
+          type: string
+          format: date-time
+          description: When Velrod last read the node's kubelet; absent until it has.
+        problem:
+          type: string
+          description: >-
+            Why Velrod's latest try at reading the node failed, in a sentence or two; absent once a
+            try works.
+        problemSince:
+          type: string
+          format: date-time
+          description: When the tries that failed began.
+        kubernetes:
+          $ref: '#/components/schemas/KubernetesNode'
+        kubernetesReadAt:
+          type: string
+          format: date-time
+          description: When Velrod last read the node's Node.
+
+    KubernetesNode:
+      type: object
+      description: What the node's Node says of it, as the API server last gave it.
+      required: [conditions, capacity, allocatable, unschedulable, kubeletVersion, kernelVersion, osImage, containerRuntime, architecture]
+      properties:
+        conditions:
+          type: array
+          items:
+            $ref: '#/components/schemas/NodeCondition'
+        capacity:
+          $ref: '#/components/schemas/NodeResources'
+        allocatable:
+          $ref: '#/components/schemas/NodeResources'
+        unschedulable:
+          type: boolean
+          description: Whether the node is cordoned, so no new Pods go to it.
+        kubeletVersion:
+          type: string
+        kernelVersion:
+          type: string
+        osImage:
+          type: string
+        containerRuntime:
+          type: string
+          description: The runtime and its version, such as containerd://2.4.3.
+        architecture:
+          type: string
+
+    NodeCondition:
+      type: object
+      description: One of the Node's conditions, such as Ready or MemoryPressure.
+      required: [type, status, since]
+      properties:
+        type:
+          type: string
+        status:
+          type: string
+          enum: ['True', 'False', 'Unknown']
+        reason:
+          type: string
+        message:
+          type: string
+        since:
+          type: string
+          format: date-time
+          description: When the status last changed.
+
+    NodeResources:
+      type: object
+      description: >-
+        The node's resources: all of them, as its capacity, or what Pods may have, once the system
+        and the kubelet's reserves are set aside.
+      required: [cpuCores, memory, ephemeralStorage, pods]
+      properties:
+        cpuCores:
+          type: number
+          format: double
+        memory:
+          type: integer
+          format: int64
+          description: Bytes.
+        ephemeralStorage:
+          type: integer
+          format: int64
+          description: Bytes.
+        pods:
+          type: integer
+          format: int64
+
+    MetricsRange:
+      type: string
+      description: >-
+        How far back a series goes. Each range averages over a step of its own: 15 seconds over an
+        hour, a minute over 6 hours, 5 minutes over 24 hours, 30 minutes over 7 days and 2 hours over
+        30 days.
+      enum: ['1h', '6h', '24h', '7d', '30d']
+      default: '1h'
+
+    NodeMetrics:
+      type: object
+      required: [range, step, from, to, points]
+      properties:
+        range:
+          $ref: '#/components/schemas/MetricsRange'
+        step:
+          type: integer
+          description: How many seconds each point averages.
+        from:
+          type: string
+          format: date-time
+          description: When the first step starts.
+        to:
+          type: string
+          format: date-time
+          description: When the last step, which holds now, ends.
+        points:
+          type: array
+          description: >-
+            The steps that have samples, oldest first. A step with none is a gap, as when Velrod
+            couldn't read the node.
+          items:
+            $ref: '#/components/schemas/NodeMetricsPoint'
+
+    NodeMetricsPoint:
+      type: object
+      description: >-
+        The node's samples over one step, averaged. A field is absent when no sample in the step had
+        it: rates have none on the first read after Velrod logs in to the node.
+      required: [time]
+      properties:
+        time:
+          type: string
+          format: date-time
+          description: When the step starts.
+        cpuCores:
+          type: number
+          format: double
+          description: How many cores' worth of CPU time the node used.
+        cpuCoresPeak:
+          type: number
+          format: double
+          description: The most cpuCores of any sample in the step.
+        memoryWorkingSet:
+          type: integer
+          format: int64
+          description: Bytes of memory the node can't free, which the kubelet evicts Pods by.
+        memoryWorkingSetPeak:
+          type: integer
+          format: int64
+        memoryAvailable:
+          type: integer
+          format: int64
+          description: Bytes of memory left; with memoryWorkingSet, all the node has.
+        swapUsed:
+          type: integer
+          format: int64
+        filesystemUsed:
+          type: integer
+          format: int64
+          description: Bytes used of the node's root filesystem.
+        filesystemCapacity:
+          type: integer
+          format: int64
+        imageFilesystemUsed:
+          type: integer
+          format: int64
+          description: Bytes the container runtime's images use, on its filesystem, which may be the root one.
+        imageFilesystemCapacity:
+          type: integer
+          format: int64
+        networkReceive:
+          type: number
+          format: double
+          description: Bytes a second received over the node's network interfaces.
+        networkTransmit:
+          type: number
+          format: double
+          description: Bytes a second sent.
+        networkErrors:
+          type: number
+          format: double
+          description: Receive and transmit errors a second.
+        processes:
+          type: integer
+          format: int32
+        processesMax:
+          type: integer
+          format: int32
+          description: The most processes the node allows.
+        cpuPressure:
+          type: number
+          format: double
+          description: >-
+            The share of the time some tasks waited for the CPU, from 0 to 1, from Linux's pressure
+            stall information.
+        memoryPressure:
+          type: number
+          format: double
+          description: The share of the time some tasks waited for memory, from 0 to 1.
+        ioPressure:
+          type: number
+          format: double
+          description: The share of the time some tasks waited for I/O, from 0 to 1.
+
     KubernetesVersion:
       type: string
       description: >-
@@ -2465,10 +2738,11 @@ components:
             version, a project's release installed from GitHub, a service turned on at boot, a
             directory made, the directories a runtime made for its data as it first started, the
             cluster's control plane created with kubeadm init, its Pod network installed, a worker
-            joined to it with kubeadm join, a user given a copy of the admin kubeconfig, what an
-            upgrade changes backed up, or a node upgraded with kubeadm.
-          enum: [file, package, package-removed, package-held, release, service, directory, runtime-data, control-plane, pod-network, join, kubeconfig, backup, upgrade]
-          x-enum-varnames: [File, Package, PackageRemoved, PackageHeld, Release, Service, Directory, RuntimeData, SetupChangeKindControlPlane, PodNetwork, Join, Kubeconfig, Backup, Upgrade]
+            joined to it with kubeadm join, a user given a copy of the admin kubeconfig, Velrod's
+            read-only account given its access in the cluster, what an upgrade changes backed up, or
+            a node upgraded with kubeadm.
+          enum: [file, package, package-removed, package-held, release, service, directory, runtime-data, control-plane, pod-network, join, kubeconfig, observer, backup, upgrade]
+          x-enum-varnames: [File, Package, PackageRemoved, PackageHeld, Release, Service, Directory, RuntimeData, SetupChangeKindControlPlane, PodNetwork, Join, Kubeconfig, Observer, Backup, Upgrade]
         summary:
           type: string
           description: What the change did, in a sentence.

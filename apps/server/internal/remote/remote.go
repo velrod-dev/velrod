@@ -148,6 +148,11 @@ func (c *Client) Run(ctx context.Context, cmd string, stdin io.Reader) (Output, 
 	return out, err
 }
 
+// DialContext opens a TCP connection to addr from the node, as ssh -L does: the node resolves addr and connects to it.
+func (c *Client) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return c.conn.DialContext(ctx, network, addr)
+}
+
 // Close ends the connection.
 func (c *Client) Close() error {
 	return c.conn.Close()

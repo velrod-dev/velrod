@@ -1,0 +1,253 @@
+{
+ "node": {
+  "nodeName": "worker-1",
+  "systemContainers": [
+   {
+    "name": "pods",
+    "startTime": "2026-12-14T19:06:26Z",
+    "cpu": {
+     "time": "2026-12-14T19:06:46Z",
+     "usageNanoCores": 0,
+     "usageCoreNanoSeconds": 33624000,
+     "psi": {
+      "full": {
+       "total": 7561,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      },
+      "some": {
+       "total": 13428,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      }
+     }
+    },
+    "memory": {
+     "time": "2026-12-14T19:06:46Z",
+     "availableBytes": 2594172928,
+     "usageBytes": 1241088,
+     "workingSetBytes": 1220608,
+     "rssBytes": 81920,
+     "pageFaults": 1112,
+     "majorPageFaults": 6,
+     "psi": {
+      "full": {
+       "total": 0,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      },
+      "some": {
+       "total": 0,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      }
+     }
+    },
+    "io": {
+     "time": "2026-12-14T19:06:46Z",
+     "psi": {
+      "full": {
+       "total": 1492,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      },
+      "some": {
+       "total": 1532,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      }
+     }
+    },
+    "swap": {
+     "time": "2026-12-14T19:06:46Z",
+     "swapUsageBytes": 0
+    }
+   },
+   {
+    "name": "kubelet",
+    "startTime": "2026-12-14T19:06:22Z",
+    "cpu": {
+     "time": "2026-12-14T19:06:41Z",
+     "usageNanoCores": 19561941,
+     "usageCoreNanoSeconds": 463946000,
+     "psi": {
+      "full": {
+       "total": 70861,
+       "avg10": 0.03,
+       "avg60": 0.02,
+       "avg300": 0
+      },
+      "some": {
+       "total": 143219,
+       "avg10": 0.18,
+       "avg60": 0.05,
+       "avg300": 0.01
+      }
+     }
+    },
+    "memory": {
+     "time": "2026-12-14T19:06:41Z",
+     "usageBytes": 82882560,
+     "workingSetBytes": 82296832,
+     "rssBytes": 25174016,
+     "pageFaults": 5271,
+     "majorPageFaults": 488,
+     "psi": {
+      "full": {
+       "total": 0,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      },
+      "some": {
+       "total": 0,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      }
+     }
+    },
+    "io": {
+     "time": "2026-12-14T19:06:41Z",
+     "psi": {
+      "full": {
+       "total": 175972,
+       "avg10": 0.29,
+       "avg60": 0.19,
+       "avg300": 0.05
+      },
+      "some": {
+       "total": 179054,
+       "avg10": 0.29,
+       "avg60": 0.19,
+       "avg300": 0.05
+      }
+     }
+    },
+    "swap": {
+     "time": "2026-12-14T19:06:41Z",
+     "swapUsageBytes": 0
+    }
+   }
+  ],
+  "startTime": "2026-12-14T19:06:17Z",
+  "cpu": {
+   "time": "2026-12-14T19:06:46Z",
+   "usageNanoCores": 31741416,
+   "usageCoreNanoSeconds": 4437256000,
+   "psi": {
+    "full": {
+     "total": 0,
+     "avg10": 0,
+     "avg60": 0,
+     "avg300": 0
+    },
+    "some": {
+     "total": 1109840,
+     "avg10": 1.2,
+     "avg60": 1.08,
+     "avg300": 0.3
+    }
+   }
+  },
+  "memory": {
+   "time": "2026-12-14T19:06:46Z",
+   "availableBytes": 2329858048,
+   "usageBytes": 293109760,
+   "workingSetBytes": 265535488,
+   "rssBytes": 94408704,
+   "pageFaults": 138952,
+   "majorPageFaults": 1626,
+   "psi": {
+    "full": {
+     "total": 0,
+     "avg10": 0,
+     "avg60": 0,
+     "avg300": 0
+    },
+    "some": {
+     "total": 0,
+     "avg10": 0,
+     "avg60": 0,
+     "avg300": 0
+    }
+   }
+  },
+  "io": {
+   "time": "2026-12-14T19:06:46Z",
+   "psi": {
+    "full": {
+     "total": 802890,
+     "avg10": 0.79,
+     "avg60": 0.84,
+     "avg300": 0.23
+    },
+    "some": {
+     "total": 1019158,
+     "avg10": 0.98,
+     "avg60": 1.09,
+     "avg300": 0.3
+    }
+   }
+  },
+  "network": {
+   "time": "2026-12-14T19:06:46Z",
+   "name": "",
+   "interfaces": [
+    {
+     "name": "enp1s0",
+     "rxBytes": 206252,
+     "rxErrors": 0,
+     "txBytes": 69239,
+     "txErrors": 0
+    }
+   ]
+  },
+  "fs": {
+   "time": "2026-12-14T19:06:46Z",
+   "availableBytes": 17996517376,
+   "capacityBytes": 20922114048,
+   "usedBytes": 2024398848,
+   "inodesFree": 1269478,
+   "inodes": 1302528,
+   "inodesUsed": 33050
+  },
+  "runtime": {
+   "imageFs": {
+    "time": "2026-12-14T19:06:41Z",
+    "availableBytes": 17996517376,
+    "capacityBytes": 20922114048,
+    "usedBytes": 333873152,
+    "inodesFree": 1269478,
+    "inodes": 1302528,
+    "inodesUsed": 5558
+   },
+   "containerFs": {
+    "time": "2026-12-14T19:06:41Z",
+    "availableBytes": 17996517376,
+    "capacityBytes": 20922114048,
+    "usedBytes": 333873152,
+    "inodesFree": 1269478,
+    "inodes": 1302528,
+    "inodesUsed": 5558
+   }
+  },
+  "rlimit": {
+   "time": "2026-12-14T19:06:47Z",
+   "maxpid": 19598,
+   "curproc": 186
+  },
+  "swap": {
+   "time": "2026-12-14T19:06:46Z",
+   "swapAvailableBytes": 0,
+   "swapUsageBytes": 0
+  }
+ },
+ "pods": []
+}

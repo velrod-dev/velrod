@@ -68,8 +68,12 @@ func (c *Connector) Discover(ctx context.Context, t remote.Target) (Found, error
 	if err != nil {
 		return Found{}, err
 	}
-	f, _, err := c.read(ctx, signer, t)
-	return f, err
+	f, l, err := c.read(ctx, signer, t)
+	if err != nil {
+		return Found{}, err
+	}
+	l.Close()
+	return f, nil
 }
 
 func (c *Connector) signer(ctx context.Context) (ssh.Signer, error) {
@@ -80,24 +84,26 @@ func (c *Connector) signer(ctx context.Context) (ssh.Signer, error) {
 	return signer, nil
 }
 
-// read logs in to the control plane at t and reads its cluster, returning the host key the server presented, or an
+// read logs in to the control plane at t and reads its cluster, returning the login, which the caller closes, or an
 // *UnreadError.
-func (c *Connector) read(ctx context.Context, signer ssh.Signer, t remote.Target) (Found, ssh.PublicKey, error) {
+func (c *Connector) read(ctx context.Context, signer ssh.Signer, t remote.Target) (Found, *login, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	l, why := c.logIn(ctx, signer, t)
 	if l == nil {
 		return Found{}, nil, &UnreadError{why}
 	}
-	defer l.Close()
 	f, err := readCluster(ctx, l)
+	if err != nil {
+		l.Close()
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return Found{}, nil, &UnreadError{fmt.Sprintf("%s took longer than %s to say what its cluster is, so Velrod stopped waiting.", t.Address, readTimeout)}
 	}
 	if err != nil {
 		return Found{}, nil, &UnreadError{prose.Sentence(err)}
 	}
-	return f, l.hostKey, nil
+	return f, l, nil
 }
 
 // login is Velrod logged in to a server, where it runs commands as root, directly or through sudo.

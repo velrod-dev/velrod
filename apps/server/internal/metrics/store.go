@@ -425,6 +425,16 @@ func (s *Store) ClusterState(ctx context.Context, clusterID uuid.UUID) (ClusterS
 	return st, err
 }
 
+// Bounds are a nodes' series's range, step and bounds, over r up to now, without its points.
+func Bounds(r Range, now time.Time) (Series, error) {
+	spec, ok := ranges[r]
+	if !ok {
+		return Series{}, ErrUnknownRange
+	}
+	to := now.Truncate(spec.step).Add(spec.step)
+	return Series{Range: r, Step: spec.step, From: to.Add(-spec.span), To: to}, nil
+}
+
 // NodeSeries is one node's CPU and memory over a range, for a cluster's page.
 type NodeSeries struct {
 	NodeID uuid.UUID
@@ -434,12 +444,11 @@ type NodeSeries struct {
 // ClusterSeries reads the CPU and memory of each of the cluster's nodes over r, up to now, as Series does for one.
 // The series share one range, step and bounds, which the first return gives; nodes without samples have none.
 func (s *Store) ClusterSeries(ctx context.Context, clusterID uuid.UUID, r Range, now time.Time) (Series, []NodeSeries, error) {
-	spec, ok := ranges[r]
-	if !ok {
-		return Series{}, nil, ErrUnknownRange
+	bounds, err := Bounds(r, now)
+	if err != nil {
+		return Series{}, nil, err
 	}
-	to := now.Truncate(spec.step).Add(spec.step)
-	bounds := Series{Range: r, Step: spec.step, From: to.Add(-spec.span), To: to}
+	spec := ranges[r]
 	table, at := "node_samples", "at"
 	if spec.span > RawRetention {
 		table, at = "node_samples_5m", "bucket"

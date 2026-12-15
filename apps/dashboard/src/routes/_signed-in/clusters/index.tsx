@@ -110,7 +110,8 @@ function ClusterActions({ className }: { className?: string }) {
   )
 }
 
-function EmptyClusters() {
+// No clusters yet, with how to add one
+export function EmptyClusters() {
   const operate = useAllowed('operate')
   return (
     <Empty className="border border-dashed">

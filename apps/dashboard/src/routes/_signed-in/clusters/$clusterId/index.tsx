@@ -32,6 +32,7 @@ import {
   formatBytes,
   formatCores,
   isMetricsRange,
+  ofTotal,
   rangeWords,
   readsCluster,
   stepValues,
@@ -216,12 +217,6 @@ function Usage({ cluster, state }: { cluster: Cluster; state: ClusterState }) {
       )}
     </section>
   )
-}
-
-// A reading of a total, as "0.08 of 2 cores", or the reading alone when the total isn't known
-function ofTotal(value: number | undefined, total: number | undefined, format: (n: number) => string, unit = '') {
-  if (value === undefined) return 'No reading'
-  return total === undefined ? `${format(value)}${unit}` : `${format(value)} of ${format(total)}${unit}`
 }
 
 function NodesTable({ cluster, metrics }: { cluster: Cluster; metrics: ClusterMetrics }) {

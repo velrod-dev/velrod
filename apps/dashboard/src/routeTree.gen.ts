@@ -26,6 +26,7 @@ import { Route as SignedInNodesNodeIdRouteImport } from './routes/_signed-in/nod
 import { Route as SignedInNodesNewRouteImport } from './routes/_signed-in/nodes/new'
 import { Route as SignedInUsersIndexRouteImport } from './routes/_signed-in/users/index'
 import { Route as SignedInUsersInviteRouteImport } from './routes/_signed-in/users/invite'
+import { Route as SignedInClustersClusterIdIndexRouteImport } from './routes/_signed-in/clusters/$clusterId/index'
 import { Route as SignedInNodesNodeIdIndexRouteImport } from './routes/_signed-in/nodes/$nodeId/index'
 import { Route as SignedInNodesNodeIdOperationsRouteImport } from './routes/_signed-in/nodes/$nodeId/operations'
 
@@ -114,6 +115,12 @@ const SignedInUsersInviteRoute = SignedInUsersInviteRouteImport.update({
   path: '/users/invite',
   getParentRoute: () => SignedInRoute,
 } as any)
+const SignedInClustersClusterIdIndexRoute =
+  SignedInClustersClusterIdIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => SignedInClustersClusterIdRoute,
+  } as any)
 const SignedInNodesNodeIdIndexRoute =
   SignedInNodesNodeIdIndexRouteImport.update({
     id: '/',
@@ -135,7 +142,7 @@ export interface FileRoutesByFullPath {
   '/sign-in': typeof SignInRoute
   '/$': typeof SignedInSplatRoute
   '/change-password': typeof SignedInChangePasswordRoute
-  '/clusters/$clusterId': typeof SignedInClustersClusterIdRoute
+  '/clusters/$clusterId': typeof SignedInClustersClusterIdRouteWithChildren
   '/clusters/connect': typeof SignedInClustersConnectRoute
   '/clusters/new': typeof SignedInClustersNewRoute
   '/nodes/$nodeId': typeof SignedInNodesNodeIdRouteWithChildren
@@ -145,6 +152,7 @@ export interface FileRoutesByFullPath {
   '/nodes/': typeof SignedInNodesIndexRoute
   '/users/': typeof SignedInUsersIndexRoute
   '/nodes/$nodeId/operations': typeof SignedInNodesNodeIdOperationsRoute
+  '/clusters/$clusterId/': typeof SignedInClustersClusterIdIndexRoute
   '/nodes/$nodeId/': typeof SignedInNodesNodeIdIndexRoute
 }
 export interface FileRoutesByTo {
@@ -155,7 +163,6 @@ export interface FileRoutesByTo {
   '/$': typeof SignedInSplatRoute
   '/change-password': typeof SignedInChangePasswordRoute
   '/': typeof SignedInIndexRoute
-  '/clusters/$clusterId': typeof SignedInClustersClusterIdRoute
   '/clusters/connect': typeof SignedInClustersConnectRoute
   '/clusters/new': typeof SignedInClustersNewRoute
   '/nodes/new': typeof SignedInNodesNewRoute
@@ -164,6 +171,7 @@ export interface FileRoutesByTo {
   '/nodes': typeof SignedInNodesIndexRoute
   '/users': typeof SignedInUsersIndexRoute
   '/nodes/$nodeId/operations': typeof SignedInNodesNodeIdOperationsRoute
+  '/clusters/$clusterId': typeof SignedInClustersClusterIdIndexRoute
   '/nodes/$nodeId': typeof SignedInNodesNodeIdIndexRoute
 }
 export interface FileRoutesById {
@@ -176,7 +184,7 @@ export interface FileRoutesById {
   '/_signed-in/$': typeof SignedInSplatRoute
   '/_signed-in/change-password': typeof SignedInChangePasswordRoute
   '/_signed-in/': typeof SignedInIndexRoute
-  '/_signed-in/clusters/$clusterId': typeof SignedInClustersClusterIdRoute
+  '/_signed-in/clusters/$clusterId': typeof SignedInClustersClusterIdRouteWithChildren
   '/_signed-in/clusters/connect': typeof SignedInClustersConnectRoute
   '/_signed-in/clusters/new': typeof SignedInClustersNewRoute
   '/_signed-in/nodes/$nodeId': typeof SignedInNodesNodeIdRouteWithChildren
@@ -186,6 +194,7 @@ export interface FileRoutesById {
   '/_signed-in/nodes/': typeof SignedInNodesIndexRoute
   '/_signed-in/users/': typeof SignedInUsersIndexRoute
   '/_signed-in/nodes/$nodeId/operations': typeof SignedInNodesNodeIdOperationsRoute
+  '/_signed-in/clusters/$clusterId/': typeof SignedInClustersClusterIdIndexRoute
   '/_signed-in/nodes/$nodeId/': typeof SignedInNodesNodeIdIndexRoute
 }
 export interface FileRouteTypes {
@@ -208,6 +217,7 @@ export interface FileRouteTypes {
     | '/nodes/'
     | '/users/'
     | '/nodes/$nodeId/operations'
+    | '/clusters/$clusterId/'
     | '/nodes/$nodeId/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -218,7 +228,6 @@ export interface FileRouteTypes {
     | '/$'
     | '/change-password'
     | '/'
-    | '/clusters/$clusterId'
     | '/clusters/connect'
     | '/clusters/new'
     | '/nodes/new'
@@ -227,6 +236,7 @@ export interface FileRouteTypes {
     | '/nodes'
     | '/users'
     | '/nodes/$nodeId/operations'
+    | '/clusters/$clusterId'
     | '/nodes/$nodeId'
   id:
     | '__root__'
@@ -248,6 +258,7 @@ export interface FileRouteTypes {
     | '/_signed-in/nodes/'
     | '/_signed-in/users/'
     | '/_signed-in/nodes/$nodeId/operations'
+    | '/_signed-in/clusters/$clusterId/'
     | '/_signed-in/nodes/$nodeId/'
   fileRoutesById: FileRoutesById
 }
@@ -380,6 +391,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignedInUsersInviteRouteImport
       parentRoute: typeof SignedInRoute
     }
+    '/_signed-in/clusters/$clusterId/': {
+      id: '/_signed-in/clusters/$clusterId/'
+      path: '/'
+      fullPath: '/clusters/$clusterId/'
+      preLoaderRoute: typeof SignedInClustersClusterIdIndexRouteImport
+      parentRoute: typeof SignedInClustersClusterIdRoute
+    }
     '/_signed-in/nodes/$nodeId/': {
       id: '/_signed-in/nodes/$nodeId/'
       path: '/'
@@ -396,6 +414,20 @@ declare module '@tanstack/react-router' {
     }
   }
 }
+
+interface SignedInClustersClusterIdRouteChildren {
+  SignedInClustersClusterIdIndexRoute: typeof SignedInClustersClusterIdIndexRoute
+}
+
+const SignedInClustersClusterIdRouteChildren: SignedInClustersClusterIdRouteChildren =
+  {
+    SignedInClustersClusterIdIndexRoute: SignedInClustersClusterIdIndexRoute,
+  }
+
+const SignedInClustersClusterIdRouteWithChildren =
+  SignedInClustersClusterIdRoute._addFileChildren(
+    SignedInClustersClusterIdRouteChildren,
+  )
 
 interface SignedInNodesNodeIdRouteChildren {
   SignedInNodesNodeIdOperationsRoute: typeof SignedInNodesNodeIdOperationsRoute
@@ -414,7 +446,7 @@ interface SignedInRouteChildren {
   SignedInSplatRoute: typeof SignedInSplatRoute
   SignedInChangePasswordRoute: typeof SignedInChangePasswordRoute
   SignedInIndexRoute: typeof SignedInIndexRoute
-  SignedInClustersClusterIdRoute: typeof SignedInClustersClusterIdRoute
+  SignedInClustersClusterIdRoute: typeof SignedInClustersClusterIdRouteWithChildren
   SignedInClustersConnectRoute: typeof SignedInClustersConnectRoute
   SignedInClustersNewRoute: typeof SignedInClustersNewRoute
   SignedInNodesNodeIdRoute: typeof SignedInNodesNodeIdRouteWithChildren
@@ -429,7 +461,7 @@ const SignedInRouteChildren: SignedInRouteChildren = {
   SignedInSplatRoute: SignedInSplatRoute,
   SignedInChangePasswordRoute: SignedInChangePasswordRoute,
   SignedInIndexRoute: SignedInIndexRoute,
-  SignedInClustersClusterIdRoute: SignedInClustersClusterIdRoute,
+  SignedInClustersClusterIdRoute: SignedInClustersClusterIdRouteWithChildren,
   SignedInClustersConnectRoute: SignedInClustersConnectRoute,
   SignedInClustersNewRoute: SignedInClustersNewRoute,
   SignedInNodesNodeIdRoute: SignedInNodesNodeIdRouteWithChildren,

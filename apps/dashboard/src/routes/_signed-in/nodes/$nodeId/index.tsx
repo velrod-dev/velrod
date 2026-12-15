@@ -23,6 +23,7 @@ import {
 import { Fold } from '@/components/fold'
 import { finishedFormat } from '@/lib/format'
 import { MetricChart, type Series } from '@/components/metric-chart'
+import { RangePicker } from '@/components/range-picker'
 import { TableHead, TableRow } from '@/components/ui/table'
 import {
   ago,
@@ -32,7 +33,6 @@ import {
   formatRate,
   formatShare,
   isMetricsRange,
-  metricsRanges,
   metricsRows,
   nodeHealthQuery,
   nodeMetricsQuery,
@@ -279,27 +279,7 @@ function Usage({ node, health }: { node: Node; health: NodeHealth }) {
         <h2 id="usage-heading" className="text-sm font-medium">
           Usage
         </h2>
-        <fieldset className="flex flex-wrap items-center gap-2">
-          <legend className="float-start me-1 text-sm text-muted-foreground">Last</legend>
-          <div className="flex flex-wrap rounded-md border p-0.5">
-            {metricsRanges.map((r) => (
-              <label
-                key={r.value}
-                className="cursor-pointer rounded-sm px-2 py-0.5 text-sm text-muted-foreground hover:text-foreground has-checked:bg-foreground has-checked:text-background has-focus-visible:ring-3 has-focus-visible:ring-ring"
-              >
-                <input
-                  type="radio"
-                  name="range"
-                  value={r.value}
-                  checked={range === r.value}
-                  onChange={() => void navigate({ search: { range: r.value }, replace: true })}
-                  className="sr-only"
-                />
-                {r.label}
-              </label>
-            ))}
-          </div>
-        </fieldset>
+        <RangePicker value={range} onChange={(r) => void navigate({ search: { range: r }, replace: true })} />
       </div>
       {data ? (
         <div aria-busy={isPlaceholderData} className={cn('motion-safe:transition-opacity', isPlaceholderData && 'opacity-60')}>

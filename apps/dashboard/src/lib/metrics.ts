@@ -89,6 +89,8 @@ export function niceTicks(max: number, base: 1000 | 1024, cover = false) {
 }
 export const formatCores = (n: number) => cores.format(n)
 export const formatShare = (n: number) => share.format(n)
+// Counts a second, such as disk operations or dropped packets
+export const formatPerSecond = (n: number) => `${cores.format(n)}/s`
 
 // Axis ticks: times of day over a day or less, dates over longer
 const timeOfDay = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })

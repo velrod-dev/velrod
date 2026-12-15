@@ -98,16 +98,19 @@ func TestStoreKeepsWhatEachTryFound(t *testing.T) {
 		return got
 	}
 
-	h := write(healthUpdate{nodeID: cp, at: t0, read: true, kubernetes: node})
+	booted := time.Date(2026, 12, 14, 3, 38, 52, 0, time.UTC)
+	root := Filesystem{Path: "/", Device: "/dev/vda1", Type: "ext4", Size: 20922114048, Used: 2058289152, Inodes: 1302528, InodesUsed: 33158}
+	h := write(healthUpdate{nodeID: cp, at: t0, read: true, kubernetes: node, host: &host{booted: booted, filesystems: []Filesystem{root}}})
 	if !h.ReadAt.Equal(t0) || h.Problem != "" || h.Kubernetes == nil || h.Kubernetes.KubeletVersion != "v1.37.4" ||
-		h.Kubernetes.Conditions[0].Type != "Ready" || !h.KubernetesReadAt.Equal(t0) {
+		h.Kubernetes.Conditions[0].Type != "Ready" || !h.KubernetesReadAt.Equal(t0) || !h.BootedAt.Equal(booted) ||
+		!reflect.DeepEqual(h.Filesystems, []Filesystem{root}) {
 		t.Errorf("after a read: %+v", h)
 	}
 	// Tries that fail keep when the node was last read, and when they began
 	h = write(healthUpdate{nodeID: cp, at: t0.Add(Interval), problem: "Velrod couldn't log in to cp-1."})
 	h = write(healthUpdate{nodeID: cp, at: t0.Add(2 * Interval), problem: "Velrod couldn't log in to cp-1 still."})
 	if !h.ReadAt.Equal(t0) || h.Problem != "Velrod couldn't log in to cp-1 still." || !h.ProblemSince.Equal(t0.Add(Interval)) ||
-		h.Kubernetes == nil || !h.KubernetesReadAt.Equal(t0) {
+		h.Kubernetes == nil || !h.KubernetesReadAt.Equal(t0) || !h.BootedAt.Equal(booted) || len(h.Filesystems) != 1 {
 		t.Errorf("after failing: %+v", h)
 	}
 	h = write(healthUpdate{nodeID: cp, at: t0.Add(3 * Interval), read: true, kubernetes: node})

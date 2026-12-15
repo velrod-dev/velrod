@@ -177,8 +177,10 @@ type nodeLink struct {
 	retryAt  time.Time
 	// lastErr is why Velrod couldn't log in last, which it says again until it tries again
 	lastErr error
-	// prev are the node's running totals at the last read, which the next turns into rates
-	prev counters
+	// prev and prevHost are the node's running totals at the last read, from its kubelet and from the node itself,
+	// which the next turns into rates
+	prev     counters
+	prevHost host
 }
 
 // read reads the cluster's nodes, and returns their samples and what it found of each. Only it changes the cluster's
@@ -270,12 +272,15 @@ func (st *clusterState) read(ctx context.Context, cl clusters.Cluster, mark time
 			kn, ok := byName[n.Name]
 			if !ok {
 				h.problem = fmt.Sprintf("The cluster has no Node named %s.", n.Name)
-			} else if sample, problem := st.readNode(ctx, st.links[n.ID], n, hostKeys[n.ID], kn, mark); problem != "" {
-				h.problem, h.kubernetes = problem, kn.kubernetes()
-			} else {
-				h.read, h.kubernetes = true, kn.kubernetes()
+				health[i] = h
+				return
+			}
+			sample, read, problem := st.readNode(ctx, st.links[n.ID], n, hostKeys[n.ID], kn, mark)
+			h.problem, h.kubernetes, h.host = problem, kn.kubernetes(), read
+			if sample != nil {
+				h.read = true
 				mu.Lock()
-				samples = append(samples, sample)
+				samples = append(samples, *sample)
 				mu.Unlock()
 			}
 			health[i] = h
@@ -285,19 +290,28 @@ func (st *clusterState) read(ctx context.Context, cl clusters.Cluster, mark time
 	return samples, health
 }
 
-// readNode reads one node's kubelet, returning its sample, or why it couldn't.
-func (st *clusterState) readNode(ctx context.Context, nl *nodeLink, n nodes.Node, hostKey ssh.PublicKey, kn kubeNode, mark time.Time) (Sample, string) {
+// readNode reads one node's kubelet, then the node itself, returning the sample, nil when the kubelet didn't answer,
+// what the node said of itself, nil when it didn't, and why either failed.
+func (st *clusterState) readNode(ctx context.Context, nl *nodeLink, n nodes.Node, hostKey ssh.PublicKey, kn kubeNode, mark time.Time) (*Sample, *host, string) {
 	if err := st.open(ctx, nl, n, hostKey, mark); err != nil {
-		return Sample{}, fmt.Sprintf("Velrod couldn't log in to %s: %s", n.Name, prose.EndSentence(err.Error()))
+		return nil, nil, fmt.Sprintf("Velrod couldn't log in to %s: %s", n.Name, prose.EndSentence(err.Error()))
 	}
 	s, err := nl.summary(ctx, kn.kubeletAddress(), st.access.token)
 	if err != nil {
 		st.drop(ctx, nl)
-		return Sample{}, fmt.Sprintf("Velrod couldn't read the kubelet on %s at %s: %s", n.Name, kn.kubeletAddress(), prose.EndSentence(err.Error()))
+		return nil, nil, fmt.Sprintf("Velrod couldn't read the kubelet on %s at %s: %s", n.Name, kn.kubeletAddress(), prose.EndSentence(err.Error()))
 	}
 	sample, cur := s.sample(n.ID, mark, nl.prev)
 	nl.prev = cur
-	return sample, ""
+	h, err := nl.readHost(ctx)
+	if err != nil {
+		nl.prevHost = host{}
+		st.drop(ctx, nl)
+		return &sample, nil, fmt.Sprintf("Velrod read the kubelet on %s, but not its load, disks and filesystems: %s", n.Name, prose.EndSentence(err.Error()))
+	}
+	h.addTo(&sample, nl.prevHost)
+	nl.prevHost = h
+	return &sample, &h, ""
 }
 
 // open logs in to the node unless Velrod has a login to it already, or couldn't log in lately and waits to try again,

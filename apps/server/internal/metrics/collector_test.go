@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,6 +45,8 @@ type fakeLogin struct {
 	mu    sync.Mutex
 	// conns are the connections made through the login, which end with it, as SSH channels do
 	conns []net.Conn
+	// hostReads counts the times host.sh ran, which prints the lab worker's first read, then its second
+	hostReads int
 }
 
 // kill ends the login as a dropped SSH connection does, with every connection through it.
@@ -65,6 +68,19 @@ func (f *fakeLogin) Run(_ context.Context, cmd string, stdin io.Reader) (remote.
 		return remote.Output{Stdout: []byte("0\n")}, nil
 	case cmd == "true":
 		return remote.Output{}, nil
+	case cmd == "bash -c "+shellQuote(hostScript):
+		if f.lab.hostDown.Load() {
+			return remote.Output{ExitCode: 1, Stderr: []byte("bash: line 1: /proc/uptime: Permission denied\n")}, nil
+		}
+		f.mu.Lock()
+		f.hostReads++
+		read := "a"
+		if f.hostReads > 1 {
+			read = "b"
+		}
+		f.mu.Unlock()
+		out, err := os.ReadFile("testdata/host-worker-1-" + read + ".txt")
+		return remote.Output{Stdout: out}, err
 	case strings.Contains(cmd, "BEGIN CERTIFICATE"):
 		return remote.Output{Stdout: f.lab.kubeletCertPEM()}, nil
 	case strings.Contains(cmd, "create token"):
@@ -109,6 +125,8 @@ type lab struct {
 	// tokens counts the tokens access.sh printed; apiStatus, when set, is what the API server answers
 	tokens    atomic.Int32
 	apiStatus atomic.Int32
+	// hostDown makes host.sh fail on every node
+	hostDown atomic.Bool
 	// dials counts each node's logins, and refused makes them fail
 	mu      sync.Mutex
 	logins  map[string]*fakeLogin
@@ -302,8 +320,14 @@ func TestReadsEveryNodeThroughItsLogin(t *testing.T) {
 		}
 	}
 	for _, s := range samples {
-		if !s.At.Equal(mark) || s.MemoryWorkingSet == nil || s.CPUCores != nil {
+		if !s.At.Equal(mark) || s.MemoryWorkingSet == nil || s.CPUCores != nil || !near(s.Load, 0) || s.DiskWrites != nil {
 			t.Errorf("first sample %+v", s)
+		}
+	}
+	// What each node said of itself, as the login's own user, never through sudo
+	for _, name := range []string{"cp-1", "worker-1"} {
+		if h := health[name].host; h == nil || !h.booted.Equal(time.Unix(1797279532, 0)) || len(h.filesystems) != 2 {
+			t.Errorf("%s: host %+v", name, h)
 		}
 	}
 
@@ -317,9 +341,20 @@ func TestReadsEveryNodeThroughItsLogin(t *testing.T) {
 		t.Fatalf("%d samples, %d and %d logins, %d tokens", len(samples), l.dialsOf("cp-1"), l.dialsOf("worker-1"), l.tokens.Load())
 	}
 	for _, s := range samples {
-		if !near(s.CPUCores, 0.2) || !near(s.NetworkReceive, 1000) {
-			t.Errorf("rates %v %v", s.CPUCores, s.NetworkReceive)
+		if !near(s.CPUCores, 0.2) || !near(s.NetworkReceive, 1000) || !near(s.Load, 0.16) || !near(s.DiskWrites, 80/15.29) {
+			t.Errorf("rates %v %v, load %v, disk writes %v", s.CPUCores, s.NetworkReceive, s.Load, s.DiskWrites)
 		}
+	}
+
+	// When the node can't say, the kubelet's sample stays, and the health says why the rest is missing
+	l.hostDown.Store(true)
+	samples, health = readOnce(c, cl, mark.Add(2*Interval))
+	if h := health["worker-1"]; len(samples) != 2 || !h.read || h.host != nil ||
+		h.problem != "Velrod read the kubelet on worker-1, but not its load, disks and filesystems: bash: line 1: /proc/uptime: Permission denied." {
+		t.Errorf("%d samples, worker-1 %+v", len(samples), h)
+	}
+	if samples[0].MemoryWorkingSet == nil || samples[0].Load != nil {
+		t.Errorf("sample without the node's own read: %+v", samples[0])
 	}
 }
 

@@ -1780,6 +1780,17 @@ components:
           type: string
           format: date-time
           description: When Velrod last read the node's Node.
+        bootedAt:
+          type: string
+          format: date-time
+          description: When the node last started, as Velrod last read it from the node.
+        filesystems:
+          type: array
+          description: >-
+            The node's local filesystems, by path, as Velrod last read them; absent until it has. Those
+            of containers and Pods are left out.
+          items:
+            $ref: '#/components/schemas/NodeFilesystem'
 
     KubernetesNode:
       type: object
@@ -1964,6 +1975,77 @@ components:
           type: number
           format: double
           description: The share of the time some tasks waited for I/O, from 0 to 1.
+        load:
+          type: number
+          format: double
+          description: >-
+            The 1-minute load average: how many tasks ran or waited to. This and the rest Velrod
+            reads from the node itself, over SSH, as the login's own user.
+        cpuIOWait:
+          type: number
+          format: double
+          description: How many cores' worth of time sat idle waiting for I/O.
+        cpuSteal:
+          type: number
+          format: double
+          description: How many cores' worth of time went to other virtual machines on the node's host.
+        cpuBusiestCore:
+          type: number
+          format: double
+          description: The share of the time the busiest core was busy, from 0 to 1.
+        diskRead:
+          type: number
+          format: double
+          description: Bytes a second read from the node's disks.
+        diskWritten:
+          type: number
+          format: double
+          description: Bytes a second written to them.
+        diskReads:
+          type: number
+          format: double
+          description: Read operations a second.
+        diskWrites:
+          type: number
+          format: double
+          description: Write operations a second.
+        diskBusy:
+          type: number
+          format: double
+          description: The share of the time the busiest disk had I/O under way, from 0 to 1.
+        networkDrops:
+          type: number
+          format: double
+          description: Packets a second the node's physical network interfaces dropped, received and sent.
+
+    NodeFilesystem:
+      type: object
+      description: One of the node's local filesystems, where it's mounted.
+      required: [path, device, type, size, used]
+      properties:
+        path:
+          type: string
+          examples: [/]
+        device:
+          type: string
+          examples: [/dev/vda1]
+        type:
+          type: string
+          examples: [ext4]
+        size:
+          type: integer
+          format: int64
+          description: Bytes.
+        used:
+          type: integer
+          format: int64
+        inodes:
+          type: integer
+          format: int64
+          description: How many files it can hold; absent for a filesystem without inodes, such as vfat.
+        inodesUsed:
+          type: integer
+          format: int64
 
     KubernetesVersion:
       type: string

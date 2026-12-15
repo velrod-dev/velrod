@@ -46,9 +46,19 @@ func (s *server) GetNodeHealth(ctx context.Context, req GetNodeHealthRequestObje
 
 func toAPINodeHealth(collected bool, h metrics.Health) NodeHealth {
 	out := NodeHealth{Collected: collected, ReadAt: timeOrNil(h.ReadAt), ProblemSince: timeOrNil(h.ProblemSince),
-		KubernetesReadAt: timeOrNil(h.KubernetesReadAt)}
+		KubernetesReadAt: timeOrNil(h.KubernetesReadAt), BootedAt: timeOrNil(h.BootedAt)}
 	if h.Problem != "" {
 		out.Problem = &h.Problem
+	}
+	if h.Filesystems != nil {
+		filesystems := make([]NodeFilesystem, len(h.Filesystems))
+		for i, f := range h.Filesystems {
+			filesystems[i] = NodeFilesystem{Path: f.Path, Device: f.Device, Type: f.Type, Size: f.Size, Used: f.Used}
+			if f.Inodes > 0 {
+				filesystems[i].Inodes, filesystems[i].InodesUsed = &f.Inodes, &f.InodesUsed
+			}
+		}
+		out.Filesystems = &filesystems
 	}
 	if k := h.Kubernetes; k != nil {
 		conditions := make([]NodeCondition, len(k.Conditions))
@@ -119,6 +129,16 @@ func (s *server) GetNodeMetrics(ctx context.Context, req GetNodeMetricsRequestOb
 			CPUPressure:             p.CPUPressure,
 			MemoryPressure:          p.MemoryPressure,
 			IoPressure:              p.IOPressure,
+			Load:                    p.Load,
+			CPUIOWait:               p.CPUIOWait,
+			CPUSteal:                p.CPUSteal,
+			CPUBusiestCore:          p.CPUBusiestCore,
+			DiskRead:                p.DiskRead,
+			DiskWritten:             p.DiskWritten,
+			DiskReads:               p.DiskReads,
+			DiskWrites:              p.DiskWrites,
+			DiskBusy:                p.DiskBusy,
+			NetworkDrops:            p.NetworkDrops,
 		}
 	}
 	return GetNodeMetrics200JSONResponse(out), nil

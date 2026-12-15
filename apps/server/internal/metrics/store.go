@@ -47,7 +47,9 @@ func (s *Sample) columns() []column {
 		{"image_filesystem_used", &s.ImageFilesystemUsed}, {"image_filesystem_capacity", &s.ImageFilesystemCapacity},
 		{"network_receive", &s.NetworkReceive}, {"network_transmit", &s.NetworkTransmit}, {"network_errors", &s.NetworkErrors},
 		{"processes", &s.Processes}, {"processes_max", &s.ProcessesMax}, {"cpu_pressure", &s.CPUPressure},
-		{"memory_pressure", &s.MemoryPressure}, {"io_pressure", &s.IOPressure}}
+		{"memory_pressure", &s.MemoryPressure}, {"io_pressure", &s.IOPressure}, {"load", &s.Load}, {"cpu_iowait", &s.CPUIOWait},
+		{"cpu_steal", &s.CPUSteal}, {"cpu_busiest_core", &s.CPUBusiestCore}, {"disk_read", &s.DiskRead}, {"disk_written", &s.DiskWritten},
+		{"disk_reads", &s.DiskReads}, {"disk_writes", &s.DiskWrites}, {"disk_busy", &s.DiskBusy}, {"network_drops", &s.NetworkDrops}}
 }
 
 // sampleColumns are the columns' names
@@ -92,8 +94,9 @@ type healthUpdate struct {
 	read bool
 	// problem says why the try failed, empty when it worked
 	problem string
-	// kubernetes is the node's Node, when the API server gave it
+	// kubernetes is the node's Node, when the API server gave it, and host what the node said of itself, when it did
 	kubernetes *KubernetesNode
+	host       *host
 }
 
 // write stores samples, in their days' partitions, and what each try found.
@@ -131,16 +134,24 @@ func (s *Store) write(ctx context.Context, samples []Sample, health []healthUpda
 		if h.problem != "" {
 			problem = &h.problem
 		}
+		var booted *time.Time
+		var filesystems []Filesystem
+		if h.host != nil {
+			booted, filesystems = &h.host.booted, h.host.filesystems
+		}
 		// Only for nodes still in Velrod, which one may have left while Velrod read it
-		b.Queue(`INSERT INTO node_health AS h (node_id, read_at, problem, problem_since, kubernetes, kubernetes_read_at)
-			SELECT $1, $2, $3::text, CASE WHEN $3 IS NULL THEN NULL ELSE $4::timestamptz END, $5, $6 WHERE EXISTS (SELECT 1 FROM nodes WHERE id = $1)
+		b.Queue(`INSERT INTO node_health AS h (node_id, read_at, problem, problem_since, kubernetes, kubernetes_read_at, booted_at, filesystems)
+			SELECT $1, $2, $3::text, CASE WHEN $3 IS NULL THEN NULL ELSE $4::timestamptz END, $5, $6, $7, $8
+			WHERE EXISTS (SELECT 1 FROM nodes WHERE id = $1)
 			ON CONFLICT (node_id) DO UPDATE SET
 				read_at = coalesce(EXCLUDED.read_at, h.read_at),
 				problem = EXCLUDED.problem,
 				problem_since = CASE WHEN EXCLUDED.problem IS NULL THEN NULL ELSE coalesce(h.problem_since, EXCLUDED.problem_since) END,
 				kubernetes = coalesce(EXCLUDED.kubernetes, h.kubernetes),
-				kubernetes_read_at = coalesce(EXCLUDED.kubernetes_read_at, h.kubernetes_read_at)`,
-			h.nodeID, readAt, problem, h.at, h.kubernetes, kubernetesReadAt)
+				kubernetes_read_at = coalesce(EXCLUDED.kubernetes_read_at, h.kubernetes_read_at),
+				booted_at = coalesce(EXCLUDED.booted_at, h.booted_at),
+				filesystems = coalesce(EXCLUDED.filesystems, h.filesystems)`,
+			h.nodeID, readAt, problem, h.at, h.kubernetes, kubernetesReadAt, booted, filesystems)
 	}
 	if err := s.pool.SendBatch(ctx, b).Close(); err != nil {
 		return fmt.Errorf("write node health: %w", err)
@@ -244,18 +255,18 @@ func (s *Store) dropOld(ctx context.Context, now time.Time) error {
 // Health reads what Velrod last found of the node, which is empty until it has tried.
 func (s *Store) Health(ctx context.Context, nodeID uuid.UUID) (Health, error) {
 	var h Health
-	var readAt, problemSince, kubernetesReadAt *time.Time
+	var readAt, problemSince, kubernetesReadAt, bootedAt *time.Time
 	var problem *string
 	var kubernetes []byte
-	err := s.pool.QueryRow(ctx, `SELECT read_at, problem, problem_since, kubernetes, kubernetes_read_at FROM node_health WHERE node_id = $1`,
-		nodeID).Scan(&readAt, &problem, &problemSince, &kubernetes, &kubernetesReadAt)
+	err := s.pool.QueryRow(ctx, `SELECT read_at, problem, problem_since, kubernetes, kubernetes_read_at, booted_at, filesystems
+		FROM node_health WHERE node_id = $1`, nodeID).Scan(&readAt, &problem, &problemSince, &kubernetes, &kubernetesReadAt, &bootedAt, &h.Filesystems)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return h, nil
 	}
 	if err != nil {
 		return h, err
 	}
-	h.ReadAt, h.ProblemSince, h.KubernetesReadAt = valueOf(readAt), valueOf(problemSince), valueOf(kubernetesReadAt)
+	h.ReadAt, h.ProblemSince, h.KubernetesReadAt, h.BootedAt = valueOf(readAt), valueOf(problemSince), valueOf(kubernetesReadAt), valueOf(bootedAt)
 	h.Problem = valueOf(problem)
 	if kubernetes != nil {
 		h.Kubernetes = &KubernetesNode{}

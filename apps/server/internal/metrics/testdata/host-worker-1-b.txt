@@ -1,0 +1,30 @@
+=== uptime
+59597.91 118788.36
+=== loadavg
+0.16 0.04 0.01 1/194 37585
+=== stat
+cpu  11529 224 13253 11878836 334 0 3007 1136 0 0
+cpu0 5666 44 6604 5942863 143 0 1461 566 0 0
+cpu1 5862 179 6649 5935972 191 0 1545 569 0 0
+btime 1797279532
+=== disks
+sr0
+vda
+=== diskstats
+ 254       0 vda 7974 1960 1034911 1519 3948 1506 423203 3680 0 2548 6787 2676 0 38038836 44 604 1542
+ 254       1 vda1 7558 1713 1021125 1478 3946 1506 423202 3680 0 2672 5203 2674 0 37803688 44 0 0
+ 254      14 vda14 72 0 576 9 0 0 0 0 0 12 9 0 0 0 0 0 0
+ 254      15 vda15 185 247 8890 25 1 0 1 0 0 24 25 2 0 235148 0 0 0
+  11       0 sr0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+=== interfaces
+enp1s0
+=== netdev
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 2776748    1696    0    0    0     0          0         0  2776748    1696    0    0    0     0       0          0
+enp1s0: 5195123   17743    0    0    0     0          0         0  4184624   13807    0    0    0     0       0          0
+flannel.1:       0       0    0    0    0     0          0         0        0       0    0 3711    0     0       0          0
+=== filesystems
+Filesystem     Type   1B-blocks       Used  Inodes IUsed Mounted on
+/dev/vda1      ext4 20922114048 2058289152 1302528 33158 /
+/dev/vda15     vfat   129718272    9322496       0     0 /boot/efi

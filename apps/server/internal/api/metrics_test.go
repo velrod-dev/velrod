@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -39,9 +40,13 @@ func clusterOf(n nodes.Node) *fakeClusters {
 func TestGetNodeHealth(t *testing.T) {
 	n := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleWorker, Name: "worker-1", Status: nodes.StatusSetUp}
 	read := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)
+	booted := time.Date(2026, 12, 14, 3, 38, 52, 0, time.UTC)
 	m := &fakeMetrics{health: metrics.Health{ReadAt: read, KubernetesReadAt: read, Kubernetes: &metrics.KubernetesNode{
 		KubeletVersion: "v1.37.4", Capacity: metrics.Resources{CPUCores: 2, Memory: 4 << 30, Pods: 110},
 		Conditions: []metrics.Condition{{Type: "Ready", Status: "True", Reason: "KubeletReady", Message: "kubelet is posting ready status\n", Since: read}},
+	}, BootedAt: booted, Filesystems: []metrics.Filesystem{
+		{Path: "/", Device: "/dev/vda1", Type: "ext4", Size: 20922114048, Used: 2058289152, Inodes: 1302528, InodesUsed: 33158},
+		{Path: "/boot/efi", Device: "/dev/vda15", Type: "vfat", Size: 129718272, Used: 9322496},
 	}}}
 	h := handler(Stores{Nodes: &fakeNodes{list: []nodes.Node{n}}, Clusters: clusterOf(n), Metrics: m})
 
@@ -54,6 +59,11 @@ func TestGetNodeHealth(t *testing.T) {
 	if !got.Collected || got.ReadAt == nil || !got.ReadAt.Equal(read) || got.Problem != nil || got.ProblemSince != nil || k == nil ||
 		k.KubeletVersion != "v1.37.4" || k.Capacity.Memory != 4<<30 || k.Conditions[0].Status != True || *k.Conditions[0].Message != "kubelet is posting ready status" {
 		t.Errorf("health %+v, node %+v", got, k)
+	}
+	// A filesystem without inodes says nothing of them, rather than that it has none
+	if fs := *got.Filesystems; got.BootedAt == nil || !got.BootedAt.Equal(booted) || len(fs) != 2 || *fs[0].Inodes != 1302528 ||
+		*fs[0].InodesUsed != 33158 || fs[1].Path != "/boot/efi" || fs[1].Inodes != nil || fs[1].InodesUsed != nil {
+		t.Errorf("booted %v, filesystems %+v", got.BootedAt, fs)
 	}
 
 	// A node Velrod never read, in a cluster it doesn't read, has nothing to say
@@ -104,6 +114,30 @@ func TestGetNodeMetrics(t *testing.T) {
 	rec = do(t, h, http.MethodGet, "/api/v1/nodes/"+uuid.NewString()+"/metrics", "")
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("unknown node: %d", rec.Code)
+	}
+}
+
+// Every field of a sample the store reads reaches the API, as do the peaks.
+func TestNodeMetricsCarryEveryField(t *testing.T) {
+	n := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleWorker, Name: "worker-1"}
+	p := metrics.Point{CPUCoresPeak: new(float64), MemoryWorkingSetPeak: new(int64)}
+	fields := 2
+	sample := reflect.ValueOf(&p.Sample).Elem()
+	for i := range sample.NumField() {
+		if f := sample.Field(i); f.Kind() == reflect.Pointer {
+			f.Set(reflect.New(f.Type().Elem()))
+			fields++
+		}
+	}
+	h := handler(Stores{Nodes: &fakeNodes{list: []nodes.Node{n}}, Metrics: &fakeMetrics{series: metrics.Series{Points: []metrics.Point{p}}}})
+	rec := do(t, h, http.MethodGet, "/api/v1/nodes/"+n.ID.String()+"/metrics", "")
+	var got struct{ Points []map[string]any }
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Points) != 1 {
+		t.Fatalf("%v: %s", err, rec.Body)
+	}
+	// Besides the time
+	if len(got.Points[0]) != fields+1 {
+		t.Errorf("the point has %d fields, want %d of the sample's and peaks, and the time: %v", len(got.Points[0]), fields+1, got.Points[0])
 	}
 }
 

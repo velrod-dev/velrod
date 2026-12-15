@@ -7,6 +7,7 @@ import {
   type KubernetesNode,
   type MetricsRange,
   type Node,
+  type NodeFilesystem,
   type NodeHealth,
   type NodeMetrics,
 } from '@/api/api.gen'
@@ -27,6 +28,7 @@ import {
   ago,
   formatBytes,
   formatCores,
+  formatPerSecond,
   formatRate,
   formatShare,
   isMetricsRange,
@@ -65,6 +67,7 @@ function Overview() {
   return (
     <div className="flex flex-col">
       <Health node={node} health={health} />
+      {health.filesystems?.length ? <Filesystems filesystems={health.filesystems} /> : null}
       <Usage node={node} health={health} />
     </div>
   )
@@ -161,13 +164,13 @@ function Health({ node, health }: { node: Node; health: NodeHealth }) {
           ) : null}
         </ul>
       ) : null}
-      {k ? <Facts k={k} /> : null}
+      {k ? <Facts k={k} bootedAt={health.bootedAt} /> : null}
     </section>
   )
 }
 
 // What the node has, and what runs it
-function Facts({ k }: { k: KubernetesNode }) {
+function Facts({ k, bootedAt }: { k: KubernetesNode; bootedAt?: string }) {
   const rows: { term: string; value: ReactNode }[] = [
     { term: 'CPU', value: `${formatCores(k.capacity.cpuCores)} cores, ${formatCores(k.allocatable.cpuCores)} for Pods` },
     { term: 'Memory', value: `${formatBytes(k.capacity.memory)}, ${formatBytes(k.allocatable.memory)} for Pods` },
@@ -183,6 +186,9 @@ function Facts({ k }: { k: KubernetesNode }) {
     { term: 'Kernel', value: <span className="wrap-anywhere">{k.kernelVersion}</span> },
     { term: 'Architecture', value: k.architecture },
   ]
+  if (bootedAt) {
+    rows.push({ term: 'Up since', value: <time dateTime={bootedAt}>{finishedFormat.format(new Date(bootedAt))}</time> })
+  }
   return (
     <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 text-sm">
       {rows.map(({ term, value }) => (
@@ -192,6 +198,72 @@ function Facts({ k }: { k: KubernetesNode }) {
         </div>
       ))}
     </dl>
+  )
+}
+
+// Kubernetes starts evicting Pods when a node's filesystem has less than 10% free, by default
+const nearlyFull = 0.9
+
+// The node's local filesystems as Velrod last read them, each with how full it is
+function Filesystems({ filesystems }: { filesystems: NodeFilesystem[] }) {
+  return (
+    <section aria-labelledby="filesystems-heading" className="flex flex-col gap-3 border-b px-4 py-3">
+      <h2 id="filesystems-heading" className="text-sm font-medium">
+        Filesystems
+      </h2>
+      <DataTable caption="Each filesystem, where it's mounted, and how full it is">
+        <DataTableHeader>
+          <TableRow>
+            <TableHead scope="col" className="px-4">
+              Mounted at
+            </TableHead>
+            <TableHead scope="col">Device</TableHead>
+            <TableHead scope="col">Type</TableHead>
+            <TableHead scope="col">Used</TableHead>
+            <TableHead scope="col">Inodes used</TableHead>
+          </TableRow>
+        </DataTableHeader>
+        <DataTableBody>
+          {filesystems.map((f) => {
+            const used = f.used / f.size
+            const full = used >= nearlyFull
+            return (
+              <DataTableRow key={f.path}>
+                <DataTableRowHeader className="wrap-anywhere">{f.path}</DataTableRowHeader>
+                <DataTableCell label="Device" className="wrap-anywhere">
+                  {f.device}
+                </DataTableCell>
+                <DataTableCell label="Type">{f.type}</DataTableCell>
+                <DataTableCell label="Used">
+                  {/* As a card, the value wraps beside its label rather than run past the edge */}
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-xl:justify-end">
+                    {/* The text says the same; the bar is for scanning down the list */}
+                    <span aria-hidden="true" className="h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-muted">
+                      <span
+                        className={cn('block h-full rounded-full', full ? 'bg-warning' : 'bg-chart-1')}
+                        style={{ width: `${Math.min(used, 1) * 100}%` }}
+                      />
+                    </span>
+                    <span className="tabular-nums">
+                      {formatShare(used)}, {formatBytes(f.used)} of {formatBytes(f.size)}
+                    </span>
+                    {full ? (
+                      <span className="flex items-center gap-1 text-warning">
+                        <TriangleAlertIcon aria-hidden="true" className="size-4 shrink-0" />
+                        Nearly full
+                      </span>
+                    ) : null}
+                  </span>
+                </DataTableCell>
+                <DataTableCell label="Inodes used" className="tabular-nums">
+                  {f.inodes ? `${formatShare((f.inodesUsed ?? 0) / f.inodes)} of ${f.inodes.toLocaleString()}` : `Not used by ${f.type}`}
+                </DataTableCell>
+              </DataTableRow>
+            )
+          })}
+        </DataTableBody>
+      </DataTable>
+    </section>
   )
 }
 
@@ -273,6 +345,7 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
   const available = latest('memoryAvailable')
   const memoryTotal = workingSet !== undefined && available !== undefined ? workingSet + available : kubernetes?.capacity.memory
   const filesystemCapacity = latest('filesystemCapacity')
+  const cores = kubernetes?.capacity.cpuCores
   const common = { rows, range: metrics.range, from: Date.parse(metrics.from), to: Date.parse(metrics.to) }
   const series = (key: Series['key'], label: string, n: 1 | 2 | 3): Series => ({ key, label, color: `var(--chart-${n})` })
   const of = (value: string, total: number | undefined, format: (n: number) => string) =>
@@ -284,10 +357,20 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
         <MetricChart
           {...common}
           title="CPU"
-          series={[series('cpuCores', 'Used', 1)]}
-          scale={{ max: kubernetes?.capacity.cpuCores, least: 1, base: 1000 }}
+          description="I/O wait is time the CPU sat idle waiting for disks; steal is time the node's host gave other virtual machines."
+          series={[series('cpuCores', 'Used', 1), series('cpuIOWait', 'I/O wait', 2), series('cpuSteal', 'Steal', 3)]}
+          scale={{ max: cores, least: 1, base: 1000 }}
           format={formatCores}
-          latest={(key) => of(shown(key, formatCores), kubernetes?.capacity.cpuCores, (n) => `${formatCores(n)} cores`)}
+          latest={(key) => (key === 'cpuCores' ? of(shown(key, formatCores), cores, (n) => `${formatCores(n)} cores`) : shown(key, formatCores))}
+        />
+        <MetricChart
+          {...common}
+          title="Load"
+          description={`How many tasks ran or waited to, over a minute.${cores ? ` Above ${formatCores(cores)}, the node's cores, some wait for one.` : ''}`}
+          series={[series('load', 'Load', 1)]}
+          scale={{ least: cores ?? 1, base: 1000 }}
+          format={formatCores}
+          latest={(key) => shown(key, formatCores)}
         />
         <MetricChart
           {...common}
@@ -300,11 +383,20 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
         />
         <MetricChart
           {...common}
-          title="Disk"
+          title="Disk space"
+          description="The root filesystem, and the container runtime's images, which may be on it."
           series={[series('filesystemUsed', 'Root filesystem', 1), series('imageFilesystemUsed', 'Images', 2)]}
           scale={{ max: filesystemCapacity, base: 1024 }}
           format={formatBytes}
           latest={(key) => (key === 'filesystemUsed' ? of(shown(key, formatBytes), filesystemCapacity, formatBytes) : shown(key, formatBytes))}
+        />
+        <MetricChart
+          {...common}
+          title="Disk I/O"
+          series={[series('diskRead', 'Read', 1), series('diskWritten', 'Written', 2)]}
+          scale={{ least: 1024, base: 1024 }}
+          format={formatRate}
+          latest={(key) => shown(key, formatRate)}
         />
         <MetricChart
           {...common}
@@ -313,6 +405,15 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
           scale={{ least: 1024, base: 1024 }}
           format={formatRate}
           latest={(key) => shown(key, formatRate)}
+        />
+        <MetricChart
+          {...common}
+          title="Busiest core and disk"
+          description="The share of the time each was busy. One near 100% holds the node back while its averages look fine."
+          series={[series('cpuBusiestCore', 'Core', 1), series('diskBusy', 'Disk', 2)]}
+          scale={{ max: 1, base: 1000 }}
+          format={formatShare}
+          latest={(key) => shown(key, formatShare)}
         />
         <MetricChart
           {...common}
@@ -331,12 +432,22 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
 
 const columns: { key: keyof Omit<MetricsRow, 't'>; label: string; format: (n: number) => string }[] = [
   { key: 'cpuCores', label: 'CPU cores', format: formatCores },
+  { key: 'cpuIOWait', label: 'I/O wait cores', format: formatCores },
+  { key: 'cpuSteal', label: 'Steal cores', format: formatCores },
+  { key: 'cpuBusiestCore', label: 'Busiest core', format: formatShare },
+  { key: 'load', label: 'Load', format: formatCores },
   { key: 'memoryWorkingSet', label: 'Memory working set', format: formatBytes },
   { key: 'filesystemUsed', label: 'Root filesystem', format: formatBytes },
   { key: 'imageFilesystemUsed', label: 'Images', format: formatBytes },
+  { key: 'diskRead', label: 'Disk read', format: formatRate },
+  { key: 'diskWritten', label: 'Disk written', format: formatRate },
+  { key: 'diskReads', label: 'Disk reads', format: formatPerSecond },
+  { key: 'diskWrites', label: 'Disk writes', format: formatPerSecond },
+  { key: 'diskBusy', label: 'Busiest disk', format: formatShare },
   { key: 'networkReceive', label: 'Received', format: formatRate },
   { key: 'networkTransmit', label: 'Sent', format: formatRate },
-  { key: 'networkErrors', label: 'Network errors', format: (n) => `${formatCores(n)}/s` },
+  { key: 'networkErrors', label: 'Network errors', format: formatPerSecond },
+  { key: 'networkDrops', label: 'Dropped packets', format: formatPerSecond },
   { key: 'processes', label: 'Processes', format: String },
   { key: 'cpuPressure', label: 'CPU pressure', format: formatShare },
   { key: 'memoryPressure', label: 'Memory pressure', format: formatShare },

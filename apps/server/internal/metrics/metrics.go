@@ -1,6 +1,7 @@
 // Package metrics reads every set-up cluster's nodes for what they use, every 15 seconds, and keeps it in Postgres.
 // It reaches each node's kubelet, and the cluster's API server, through the SSH login Velrod already has to the node,
-// as a read-only account it keeps in the cluster, which may read the kubelet's stats and nothing else of its API.
+// as a read-only account it keeps in the cluster, which may read the kubelet's stats and nothing else of its API. Over
+// the same login it reads what the kubelet doesn't report from the node itself, as the login's own user.
 package metrics
 
 import (
@@ -18,8 +19,8 @@ const (
 	AverageRetention = 30 * 24 * time.Hour
 )
 
-// Sample is one read of a node. Each field is nil when the kubelet didn't report it, and rates are nil on the first
-// read after Velrod logs in to the node, as they're averages since the read before.
+// Sample is one read of a node. Each field is nil when the kubelet or the node didn't report it, and rates are nil on
+// the first read after Velrod logs in to the node, as they're averages since the read before.
 type Sample struct {
 	NodeID uuid.UUID
 	At     time.Time
@@ -36,6 +37,17 @@ type Sample struct {
 	Processes, ProcessesMax                        *int32
 	// The share of the time some tasks waited for the CPU, memory or I/O, from 0 to 1 (Linux's pressure stall information)
 	CPUPressure, MemoryPressure, IOPressure *float64
+
+	// The rest Velrod reads from the node itself. Load is the 1-minute load average: how many tasks ran or waited to
+	Load *float64
+	// CPUIOWait and CPUSteal are how many cores' worth of time sat waiting for I/O, and went to other virtual machines
+	// on the node's host; CPUBusiestCore is the share of the time the busiest core was busy, from 0 to 1
+	CPUIOWait, CPUSteal, CPUBusiestCore *float64
+	// DiskRead and DiskWritten are bytes a second, and DiskReads and DiskWrites operations a second, over the node's
+	// disks; DiskBusy is the share of the time the busiest disk had I/O under way
+	DiskRead, DiskWritten, DiskReads, DiskWrites, DiskBusy *float64
+	// NetworkDrops is packets a second the node's physical network interfaces dropped
+	NetworkDrops *float64
 }
 
 // Health is what Velrod last found of a node.
@@ -48,6 +60,21 @@ type Health struct {
 	// Kubernetes is the node's Node, as the API server last gave it at KubernetesReadAt; nil until Velrod has read it
 	Kubernetes       *KubernetesNode
 	KubernetesReadAt time.Time
+	// BootedAt is when the node last started, and Filesystems its local filesystems, as Velrod last read them
+	BootedAt    time.Time
+	Filesystems []Filesystem
+}
+
+// Filesystem is one of a node's local filesystems, where it's mounted.
+type Filesystem struct {
+	Path   string `json:"path"`
+	Device string `json:"device"`
+	Type   string `json:"type"`
+	// Size and Used are bytes; Inodes and InodesUsed are 0 for a filesystem without inodes, such as vfat
+	Size       int64 `json:"size"`
+	Used       int64 `json:"used"`
+	Inodes     int64 `json:"inodes"`
+	InodesUsed int64 `json:"inodesUsed"`
 }
 
 // KubernetesNode is what a node's Node says of it.

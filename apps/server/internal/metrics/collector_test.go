@@ -127,6 +127,11 @@ type lab struct {
 	apiStatus atomic.Int32
 	// hostDown makes host.sh fail on every node
 	hostDown atomic.Bool
+	// objects are the lists the API server answers besides Nodes, by path, a page of pageSize at a time when it's set;
+	// lists counts the pages it answered
+	objects  map[string][]json.RawMessage
+	pageSize int
+	lists    atomic.Int32
 	// dials counts each node's logins, and refused makes them fail
 	mu      sync.Mutex
 	logins  map[string]*fakeLogin
@@ -175,6 +180,17 @@ func newLab(t *testing.T) *lab {
 	}
 	l.summaries.Store("cp-1", readSummary(t, "summary-cp-1.json"))
 	l.summaries.Store("worker-1", readSummary(t, "summary-worker-1.json"))
+	raw, err := os.ReadFile("testdata/cluster-lab.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lists map[string]struct{ Items []json.RawMessage }
+	if err := json.Unmarshal(raw, &lists); err != nil {
+		t.Fatal(err)
+	}
+	l.objects = map[string][]json.RawMessage{"/api/v1/pods": lists["pods"].Items, "/api/v1/events": lists["events"].Items,
+		"/apis/apps/v1/deployments": lists["deployments"].Items, "/apis/apps/v1/statefulsets": lists["statefulsets"].Items,
+		"/apis/apps/v1/daemonsets": lists["daemonsets"].Items, "/apis/apps/v1/replicasets": lists["replicasets"].Items}
 	return l
 }
 
@@ -208,7 +224,20 @@ func (l *lab) serveAPI(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"kind": "Status", "message": "Unauthorized"})
 		return
 	}
-	if r.URL.Path != "/api/v1/nodes" || !l.authorized(r) {
+	if !l.authorized(r) {
+		http.Error(w, "no", http.StatusForbidden)
+		return
+	}
+	if r.URL.Path == "/readyz" && r.URL.RawQuery == "verbose" {
+		body, _ := os.ReadFile("testdata/readyz-lab.txt")
+		_, _ = w.Write(body)
+		return
+	}
+	if items, ok := l.objects[r.URL.Path]; ok {
+		l.servePage(w, r, items)
+		return
+	}
+	if r.URL.Path != "/api/v1/nodes" {
 		http.Error(w, "no", http.StatusForbidden)
 		return
 	}
@@ -229,6 +258,28 @@ func (l *lab) serveAPI(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+}
+
+// servePage answers a list a page at a time, as the API server does: pageSize objects to a page when set, or as many
+// as the limit asks for, with a continue token naming where the next page starts.
+func (l *lab) servePage(w http.ResponseWriter, r *http.Request, items []json.RawMessage) {
+	q := r.URL.Query()
+	if r.URL.Path == "/api/v1/events" && q.Get("fieldSelector") != "type=Warning" {
+		http.Error(w, "Velrod lists warnings only", http.StatusBadRequest)
+		return
+	}
+	size, _ := strconv.Atoi(q.Get("limit"))
+	if l.pageSize > 0 {
+		size = l.pageSize
+	}
+	start, _ := strconv.Atoi(q.Get("continue"))
+	end := min(start+size, len(items))
+	next := ""
+	if end < len(items) {
+		next = strconv.Itoa(end)
+	}
+	l.lists.Add(1)
+	_ = json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]string{"continue": next}, "items": items[start:end]})
 }
 
 func (l *lab) serveKubelet(name string) http.HandlerFunc {
@@ -291,16 +342,16 @@ func readOnce(c *Collector, cl clusters.Cluster, mark time.Time) ([]Sample, map[
 		st = &clusterState{c: c, links: map[uuid.UUID]*nodeLink{}}
 		c.states[cl.ID] = st
 	}
-	samples, health := st.read(context.Background(), cl, mark)
+	r := st.read(context.Background(), cl, mark)
 	byName := map[string]healthUpdate{}
-	for _, h := range health {
+	for _, h := range r.health {
 		for _, n := range cl.Nodes {
 			if n.ID == h.nodeID {
 				byName[n.Name] = h
 			}
 		}
 	}
-	return samples, byName
+	return r.samples, byName
 }
 
 func TestReadsEveryNodeThroughItsLogin(t *testing.T) {
@@ -355,6 +406,62 @@ func TestReadsEveryNodeThroughItsLogin(t *testing.T) {
 	}
 	if samples[0].MemoryWorkingSet == nil || samples[0].Load != nil {
 		t.Errorf("sample without the node's own read: %+v", samples[0])
+	}
+}
+
+func TestReadsTheClusterOnceAMinute(t *testing.T) {
+	l := newLab(t)
+	// Pods a few to a page, which Velrod follows to the end
+	l.pageSize = 3
+	l.summaries.Store("cp-1", readSummary(t, "summary-pods-cp-1.json"))
+	l.summaries.Store("worker-1", readSummary(t, "summary-pods-worker-1.json"))
+	c, cl := l.collector()
+	st := &clusterState{c: c, links: map[uuid.UUID]*nodeLink{}}
+	c.states[cl.ID] = st
+	mark := time.Date(2026, 12, 15, 13, 13, 45, 0, time.UTC)
+
+	// At once, then on each minute
+	r := st.read(t.Context(), cl, mark)
+	if r.state == nil || r.state.problem != "" || r.state.snapshot == nil || r.state.clusterID != cl.ID {
+		t.Fatalf("first read: state %+v", r.state)
+	}
+	s := r.state.snapshot
+	if s.Nodes != 2 || s.NodesReady != 2 || len(s.Pods) != 10 || len(s.Workloads) != 3 || !s.ControlPlane.Ready || len(s.ControlPlane.Components) != 4 {
+		t.Errorf("snapshot: %d of %d nodes ready, %d pods, %d workloads, control plane %+v", s.NodesReady, s.Nodes, len(s.Pods), len(s.Workloads), s.ControlPlane)
+	}
+	// What each Pod uses, from both kubelets, kept as history too, by the node it's on
+	if flannel := s.Workloads[0]; !near(flannel.CPUCores, (6080191+4675591)/1e9) {
+		t.Errorf("flannel %+v", flannel)
+	}
+	onWorker := 0
+	for _, p := range r.state.pods {
+		if p.nodeID == cl.Nodes[1].ID {
+			onWorker++
+		}
+		if !p.at.Equal(mark) || p.memory == nil {
+			t.Errorf("pod sample %+v", p)
+		}
+	}
+	if len(r.state.pods) != 10 || onWorker != 2 || cl.Nodes[1].Name != "worker-1" {
+		t.Errorf("%d pod samples, %d on worker-1", len(r.state.pods), onWorker)
+	}
+	if l.lists.Load() < 6+3 {
+		t.Errorf("%d pages listed; want the 10 Pods over 4 of them", l.lists.Load())
+	}
+	// 13:14:00 is on the minute; the reads after it aren't, until 13:15:00
+	for i, want := range []bool{true, false, false, false, true} {
+		m := mark.Add(time.Duration(i+1) * Interval)
+		if r := st.read(t.Context(), cl, m); (r.state != nil) != want || (want && r.state.snapshot == nil) {
+			t.Errorf("read at %v: state %+v; want one %v", m.Format(time.TimeOnly), r.state, want)
+		}
+	}
+
+	// When the account can't list what's needed, the state says why
+	delete(l.objects, "/apis/apps/v1/statefulsets")
+	r = st.read(t.Context(), cl, mark.Add(135*time.Second))
+	if r.state == nil || r.state.snapshot != nil || !strings.HasPrefix(r.state.problem, "Velrod couldn't read the cluster's Pods and workloads from its API server: it answered 403 Forbidden") ||
+		len(r.samples) != 2 {
+		t.Errorf("state %+v, %d samples", r.state, len(r.samples))
 	}
 }
 

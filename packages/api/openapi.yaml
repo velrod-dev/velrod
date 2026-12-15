@@ -22,7 +22,9 @@ tags:
     description: >-
       What Velrod reads of each node every 15 seconds while its cluster is set up: from its kubelet's
       stats and its Node, through the SSH login Velrod has to it, as a read-only account Velrod keeps in
-      the cluster. Velrod keeps every read for 48 hours, and 5-minute averages of them for 30 days.
+      the cluster, and from the node itself. Velrod keeps every read for 48 hours, and 5-minute averages
+      of them for 30 days. Once a minute it reads each cluster as a whole, as the same account: its
+      Pods, workloads, warnings and control plane, of which it keeps the latest.
   - name: ssh-key
     description: The SSH key pair Velrod logs in to nodes with.
   - name: prechecks
@@ -382,6 +384,37 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/nodes/{nodeId}/pods:
+    parameters:
+      - $ref: '#/components/parameters/NodeID'
+    get:
+      operationId: getNodePods
+      tags: [metrics]
+      summary: Get the Pods on a node
+      description: >-
+        The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a
+        minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a
+        Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+      parameters:
+        - name: range
+          in: query
+          description: How far back each Pod's points go.
+          schema:
+            $ref: '#/components/schemas/MetricsRange'
+      responses:
+        '200':
+          description: The node's Pods.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodePods'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/v1/nodes/{nodeId}/prechecks:
     parameters:
       - $ref: '#/components/parameters/NodeID'
@@ -668,6 +701,89 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /api/v1/clusters/{clusterId}/state:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: getClusterState
+      tags: [metrics]
+      summary: Get a cluster's state
+      description: >-
+        What Velrod last read of the cluster as a whole, once a minute while it's set up: how many of
+        its Nodes are ready, its control plane's health, its workloads and its warnings of the last
+        hour, newest first.
+      responses:
+        '200':
+          description: The cluster's state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/clusters/{clusterId}/metrics:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: getClusterMetrics
+      tags: [metrics]
+      summary: Get a cluster's nodes' metrics over a range
+      description: >-
+        Each of the cluster's nodes' CPU and memory over the range, up to now, averaged over the
+        range's steps, as getNodeMetrics gives them for one node.
+      parameters:
+        - name: range
+          in: query
+          description: How far back the series go.
+          schema:
+            $ref: '#/components/schemas/MetricsRange'
+      responses:
+        '200':
+          description: The nodes' metrics.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterMetrics'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/clusters/{clusterId}/workloads/metrics:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: getWorkloadMetrics
+      tags: [metrics]
+      summary: Get a cluster's workloads' metrics over a range
+      description: >-
+        What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to
+        now: in each step, the sum of its Pods' averages, wherever they ran.
+      parameters:
+        - name: range
+          in: query
+          description: How far back the series go.
+          schema:
+            $ref: '#/components/schemas/MetricsRange'
+      responses:
+        '200':
+          description: The workloads' metrics.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkloadMetrics'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/clusters/{clusterId}/prechecks:
     parameters:
@@ -2017,6 +2133,323 @@ components:
           type: number
           format: double
           description: Packets a second the node's physical network interfaces dropped, received and sent.
+
+    ClusterState:
+      type: object
+      required: [collected]
+      properties:
+        collected:
+          type: boolean
+          description: Whether Velrod reads the cluster now, as it does while it's set up and not being deleted.
+        readAt:
+          type: string
+          format: date-time
+          description: When Velrod last read the cluster; absent until it has.
+        problem:
+          type: string
+          description: Why Velrod's latest read of the cluster failed; absent once one works.
+        problemSince:
+          type: string
+          format: date-time
+        nodes:
+          type: integer
+          description: How many Nodes the cluster has, as the API server lists them.
+        nodesReady:
+          type: integer
+        controlPlane:
+          $ref: '#/components/schemas/ClusterControlPlane'
+        workloads:
+          type: array
+          description: The cluster's Deployments, StatefulSets and DaemonSets, by namespace and name.
+          items:
+            $ref: '#/components/schemas/Workload'
+        events:
+          type: array
+          description: Warnings of the last hour, newest first, 50 at most.
+          items:
+            $ref: '#/components/schemas/ClusterEvent'
+
+    ClusterControlPlane:
+      type: object
+      required: [ready, failedChecks, components]
+      properties:
+        ready:
+          type: boolean
+          description: Whether the API server says it's ready.
+        failedChecks:
+          type: array
+          description: The API server's readiness checks that failed, such as etcd.
+          items:
+            type: string
+        components:
+          type: array
+          description: The control plane's static Pods, as kubeadm runs them.
+          items:
+            $ref: '#/components/schemas/ControlPlaneComponent'
+
+    ControlPlaneComponent:
+      type: object
+      required: [name, node, ready]
+      properties:
+        name:
+          type: string
+          examples: [kube-apiserver]
+        node:
+          type: string
+        ready:
+          type: boolean
+
+    Workload:
+      type: object
+      required: [kind, namespace, name, desired, ready, pods, restarts]
+      properties:
+        kind:
+          $ref: '#/components/schemas/WorkloadKind'
+        namespace:
+          type: string
+        name:
+          type: string
+        desired:
+          type: integer
+          format: int32
+          description: How many Pods it wants.
+        ready:
+          type: integer
+          format: int32
+          description: How many of them are ready.
+        pods:
+          type: integer
+          description: How many Pods it has.
+        restarts:
+          type: integer
+          format: int32
+          description: Its Pods' containers' restarts, together.
+        cpuCores:
+          type: number
+          format: double
+          description: What its Pods use now, as their kubelets report it.
+        memory:
+          type: integer
+          format: int64
+          description: Its Pods' memory working set now, in bytes.
+
+    WorkloadKind:
+      type: string
+      enum: [Deployment, StatefulSet, DaemonSet]
+
+    ClusterEvent:
+      type: object
+      required: [at, count, kind, name, reason, message]
+      properties:
+        at:
+          type: string
+          format: date-time
+          description: When it last happened.
+        count:
+          type: integer
+          format: int32
+          description: How many times it has happened.
+        namespace:
+          type: string
+        kind:
+          type: string
+          description: The kind of object it's about, such as Pod.
+        name:
+          type: string
+        reason:
+          type: string
+          examples: [BackOff]
+        message:
+          type: string
+
+    NodePods:
+      type: object
+      required: [range, step, from, to, pods]
+      properties:
+        readAt:
+          type: string
+          format: date-time
+          description: When Velrod last read the node's cluster; absent until it has.
+        range:
+          $ref: '#/components/schemas/MetricsRange'
+        step:
+          type: integer
+          description: Seconds each of the Pods' points averages, a minute at least, as Velrod reads them.
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        pods:
+          type: array
+          description: The node's Pods, by namespace and name.
+          items:
+            $ref: '#/components/schemas/Pod'
+
+    Pod:
+      type: object
+      required: [namespace, name, phase, ready, containers, readyContainers, restarts, points]
+      properties:
+        namespace:
+          type: string
+        name:
+          type: string
+        workloadKind:
+          type: string
+          description: >-
+            The kind of what runs it, such as Deployment rather than its ReplicaSet; absent for a Pod
+            of its own, as a static Pod is.
+        workloadName:
+          type: string
+        phase:
+          type: string
+          examples: [Running]
+        ready:
+          type: boolean
+        containers:
+          type: integer
+        readyContainers:
+          type: integer
+        restarts:
+          type: integer
+          format: int32
+        reason:
+          type: string
+          description: Why a container isn't running, as the kubelet gives it, such as CrashLoopBackOff.
+        startedAt:
+          type: string
+          format: date-time
+        cpuCores:
+          type: number
+          format: double
+          description: What it uses now, as its kubelet reports it.
+        memory:
+          type: integer
+          format: int64
+        points:
+          type: array
+          description: What it used over the range, at the steps it ran, oldest first.
+          items:
+            $ref: '#/components/schemas/UsagePoint'
+
+    UsagePoint:
+      type: object
+      required: [time]
+      properties:
+        time:
+          type: string
+          format: date-time
+          description: When the step starts.
+        cpuCores:
+          type: number
+          format: double
+        memory:
+          type: integer
+          format: int64
+          description: Bytes of memory working set.
+
+    WorkloadMetrics:
+      type: object
+      required: [range, step, from, to, workloads]
+      properties:
+        range:
+          $ref: '#/components/schemas/MetricsRange'
+        step:
+          type: integer
+          description: Seconds each point averages.
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        workloads:
+          type: array
+          description: Each workload that ran a Pod in the range, by kind, namespace and name.
+          items:
+            $ref: '#/components/schemas/WorkloadSeries'
+
+    WorkloadSeries:
+      type: object
+      required: [kind, namespace, name, points]
+      properties:
+        kind:
+          $ref: '#/components/schemas/WorkloadKind'
+        namespace:
+          type: string
+        name:
+          type: string
+        points:
+          type: array
+          description: Its Pods' usage together, at the steps any ran, oldest first.
+          items:
+            $ref: '#/components/schemas/UsagePoint'
+
+    ClusterMetrics:
+      type: object
+      required: [range, step, from, to, nodes]
+      properties:
+        range:
+          $ref: '#/components/schemas/MetricsRange'
+        step:
+          type: integer
+          description: Seconds each point averages.
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        nodes:
+          type: array
+          description: Each of the cluster's nodes, as the cluster lists them.
+          items:
+            $ref: '#/components/schemas/ClusterNodeMetrics'
+
+    ClusterNodeMetrics:
+      type: object
+      required: [nodeId, points]
+      properties:
+        nodeId:
+          type: string
+          format: uuid
+        ready:
+          type: boolean
+          description: Whether the node's Node is Ready, as Velrod last read it; absent until it has.
+        problem:
+          type: string
+          description: Why Velrod's latest try at reading the node failed; absent once a try works.
+        cpuCapacity:
+          type: number
+          format: double
+          description: The node's cores, as its Node gives them.
+        memoryCapacity:
+          type: integer
+          format: int64
+          description: The node's memory, in bytes, as its Node gives it.
+        points:
+          type: array
+          description: The node's steps that have samples, oldest first.
+          items:
+            $ref: '#/components/schemas/ClusterNodePoint'
+
+    ClusterNodePoint:
+      type: object
+      required: [time]
+      properties:
+        time:
+          type: string
+          format: date-time
+        cpuCores:
+          type: number
+          format: double
+        memoryWorkingSet:
+          type: integer
+          format: int64
+        memoryAvailable:
+          type: integer
+          format: int64
 
     NodeFilesystem:
       type: object

@@ -19,8 +19,31 @@ import (
 type fakeMetrics struct {
 	health metrics.Health
 	series metrics.Series
-	// asked is the range Series was last asked for
-	asked metrics.Range
+	// asked is the range Series or ClusterSeries was last asked for
+	asked     metrics.Range
+	state     metrics.ClusterState
+	nodes     []metrics.NodeSeries
+	pods      []metrics.PodSeries
+	workloads []metrics.WorkloadSeries
+}
+
+func (f *fakeMetrics) PodSeries(_ context.Context, _ uuid.UUID, r metrics.Range, _ time.Time) (metrics.Series, []metrics.PodSeries, error) {
+	f.asked = r
+	return f.series, f.pods, nil
+}
+
+func (f *fakeMetrics) WorkloadSeries(_ context.Context, _ uuid.UUID, r metrics.Range, _ time.Time) (metrics.Series, []metrics.WorkloadSeries, error) {
+	f.asked = r
+	return f.series, f.workloads, nil
+}
+
+func (f *fakeMetrics) ClusterState(context.Context, uuid.UUID) (metrics.ClusterState, error) {
+	return f.state, nil
+}
+
+func (f *fakeMetrics) ClusterSeries(_ context.Context, _ uuid.UUID, r metrics.Range, _ time.Time) (metrics.Series, []metrics.NodeSeries, error) {
+	f.asked = r
+	return f.series, f.nodes, nil
 }
 
 func (f *fakeMetrics) Health(context.Context, uuid.UUID) (metrics.Health, error) {
@@ -152,5 +175,152 @@ func TestMetricsRangesMatchTheContract(t *testing.T) {
 		if string(r) != string(ranges[i]) {
 			t.Errorf("range %d: contract %q, store %q", i, r, ranges[i])
 		}
+	}
+}
+
+// labState is the lab's cluster as Velrod last read it: one Deployment, a Pod on each node and a warning.
+func labState(read time.Time) metrics.ClusterState {
+	cpu, memory := 0.002, int64(19<<20)
+	return metrics.ClusterState{ReadAt: read, Snapshot: &metrics.Snapshot{Nodes: 2, NodesReady: 1,
+		ControlPlane: metrics.ControlPlane{Ready: true, FailedChecks: []string{}, Components: []metrics.Component{{Name: "etcd", Node: "cp-1", Ready: true}}},
+		Workloads:    []metrics.Workload{{Kind: "Deployment", Namespace: "kube-system", Name: "coredns", Desired: 2, Ready: 1, Pods: 2, Restarts: 3, CPUCores: &cpu}},
+		Pods: []metrics.Pod{
+			{Namespace: "kube-system", Name: "coredns-1", Node: "cp-1", WorkloadKind: "Deployment", WorkloadName: "coredns", Phase: "Running", Ready: true,
+				Containers: 1, ReadyContainers: 1, StartedAt: read.Add(-time.Hour), CPUCores: &cpu, Memory: &memory},
+			{Namespace: "kube-system", Name: "coredns-2", Node: "worker-1", WorkloadKind: "Deployment", WorkloadName: "coredns", Phase: "Running",
+				Containers: 1, Restarts: 3, Reason: "CrashLoopBackOff"},
+		},
+		Events: []metrics.Event{{At: read.Add(-time.Minute), Count: 3, Namespace: "kube-system", Kind: "Pod", Name: "coredns-2", Reason: "BackOff",
+			Message: "Back-off restarting failed container"}},
+	}}
+}
+
+func TestGetClusterState(t *testing.T) {
+	cp := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleControlPlane, Name: "cp-1"}
+	read := time.Date(2026, 12, 15, 13, 14, 0, 0, time.UTC)
+	m := &fakeMetrics{state: labState(read)}
+	h := handler(Stores{Clusters: clusterOf(cp), Metrics: m})
+
+	rec := do(t, h, http.MethodGet, "/api/v1/clusters/"+cp.ClusterID.String()+"/state", "")
+	var got ClusterState
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("status %d, %v: %s", rec.Code, err, rec.Body)
+	}
+	w, e := (*got.Workloads)[0], (*got.Events)[0]
+	if !got.Collected || !got.ReadAt.Equal(read) || *got.Nodes != 2 || *got.NodesReady != 1 || !got.ControlPlane.Ready ||
+		got.ControlPlane.Components[0].Name != "etcd" || w.Kind != Deployment || w.Ready != 1 || *w.CPUCores != 0.002 || w.Memory != nil ||
+		e.Reason != "BackOff" || e.Count != 3 || *e.Namespace != "kube-system" {
+		t.Errorf("state %+v", got)
+	}
+	// Pods are each node's to list
+	if strings.Contains(rec.Body.String(), "coredns-1") {
+		t.Errorf("body %s", rec.Body)
+	}
+
+	// A cluster Velrod never read, and doesn't read, has nothing to say
+	m.state = metrics.ClusterState{}
+	h = handler(Stores{Clusters: &fakeClusters{list: []clusters.Cluster{{ID: cp.ClusterID}}}, Metrics: m})
+	rec = do(t, h, http.MethodGet, "/api/v1/clusters/"+cp.ClusterID.String()+"/state", "")
+	if body := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || body != `{"collected":false}` {
+		t.Errorf("status %d, body %s", rec.Code, body)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v1/clusters/"+uuid.NewString()+"/state", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Cluster not found" {
+		t.Errorf("unknown cluster: %d %+v", rec.Code, p)
+	}
+}
+
+func TestGetNodePods(t *testing.T) {
+	worker := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleWorker, Name: "worker-1"}
+	read := time.Date(2026, 12, 15, 13, 14, 0, 0, time.UTC)
+	cpu := 0.004
+	m := &fakeMetrics{state: labState(read), series: metrics.Series{Range: metrics.Range6h, Step: 2 * time.Minute, From: read.Add(-6 * time.Hour), To: read},
+		pods: []metrics.PodSeries{{Namespace: "kube-system", Name: "coredns-2", Points: []metrics.UsagePoint{{At: read.Add(-time.Hour), CPUCores: &cpu}}}}}
+	h := handler(Stores{Nodes: &fakeNodes{list: []nodes.Node{worker}}, Metrics: m})
+
+	rec := do(t, h, http.MethodGet, "/api/v1/nodes/"+worker.ID.String()+"/pods?range=6h", "")
+	var got NodePods
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("status %d, %v: %s", rec.Code, err, rec.Body)
+	}
+	if !got.ReadAt.Equal(read) || len(got.Pods) != 1 {
+		t.Fatalf("pods %+v", got)
+	}
+	if p := got.Pods[0]; p.Name != "coredns-2" || *p.WorkloadName != "coredns" || p.Ready || *p.Reason != "CrashLoopBackOff" || p.Restarts != 3 ||
+		p.CPUCores != nil || p.StartedAt != nil || len(p.Points) != 1 || *p.Points[0].CPUCores != 0.004 {
+		t.Errorf("pod %+v", p)
+	}
+	if m.asked != metrics.Range6h || got.Range != N6H || got.Step != 120 {
+		t.Errorf("asked %q, range %q, step %d", m.asked, got.Range, got.Step)
+	}
+
+	// Before Velrod reads the cluster, a node has no Pods to list
+	h = handler(Stores{Nodes: &fakeNodes{list: []nodes.Node{worker}}, Metrics: &fakeMetrics{}})
+	rec = do(t, h, http.MethodGet, "/api/v1/nodes/"+worker.ID.String()+"/pods", "")
+	var none NodePods
+	if err := json.Unmarshal(rec.Body.Bytes(), &none); rec.Code != http.StatusOK || err != nil || none.ReadAt != nil || len(none.Pods) != 0 {
+		t.Errorf("status %d, body %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v1/nodes/"+worker.ID.String()+"/pods?range=2h", "")
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("unknown range: %d", rec.Code)
+	}
+}
+
+func TestGetWorkloadMetrics(t *testing.T) {
+	cp := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleControlPlane, Name: "cp-1"}
+	from := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	cpu := 0.75
+	m := &fakeMetrics{series: metrics.Series{Range: metrics.RangeHour, Step: time.Minute, From: from, To: from.Add(time.Hour)},
+		workloads: []metrics.WorkloadSeries{
+			{Kind: "Job", Namespace: "default", Name: "backup-29340000", Points: []metrics.UsagePoint{{At: from, CPUCores: &cpu}}},
+			{Kind: "Deployment", Namespace: "kube-system", Name: "coredns", Points: []metrics.UsagePoint{{At: from, CPUCores: &cpu}}},
+		}}
+	h := handler(Stores{Clusters: clusterOf(cp), Metrics: m})
+
+	rec := do(t, h, http.MethodGet, "/api/v1/clusters/"+cp.ClusterID.String()+"/workloads/metrics", "")
+	var got WorkloadMetrics
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("status %d, %v: %s", rec.Code, err, rec.Body)
+	}
+	// A Job's Pods aren't a workload Velrod lists
+	if m.asked != metrics.RangeHour || got.Step != 60 || len(got.Workloads) != 1 || got.Workloads[0].Kind != Deployment || *got.Workloads[0].Points[0].CPUCores != 0.75 {
+		t.Errorf("metrics %+v", got)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v1/clusters/"+uuid.NewString()+"/workloads/metrics", "")
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("unknown cluster: %d", rec.Code)
+	}
+}
+
+func TestGetClusterMetrics(t *testing.T) {
+	cp := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleControlPlane, Name: "cp-1"}
+	worker := nodes.Node{ID: uuid.New(), ClusterID: cp.ClusterID, Role: nodes.RoleWorker, Name: "worker-1"}
+	from := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	cpu := 0.5
+	m := &fakeMetrics{series: metrics.Series{Range: metrics.Range6h, Step: time.Minute, From: from, To: from.Add(6 * time.Hour)},
+		nodes: []metrics.NodeSeries{{NodeID: worker.ID, Points: []metrics.Point{{Sample: metrics.Sample{At: from, CPUCores: &cpu}}}}},
+		health: metrics.Health{Problem: "Velrod couldn't log in to worker-1.", Kubernetes: &metrics.KubernetesNode{
+			Capacity: metrics.Resources{CPUCores: 2, Memory: 4 << 30}, Conditions: []metrics.Condition{{Type: "Ready", Status: "False"}}}}}
+	cl := &fakeClusters{list: []clusters.Cluster{{ID: cp.ClusterID, SetUp: true, Nodes: []nodes.Node{cp, worker}}}}
+	h := handler(Stores{Clusters: cl, Metrics: m})
+
+	rec := do(t, h, http.MethodGet, "/api/v1/clusters/"+cp.ClusterID.String()+"/metrics?range=6h", "")
+	var got ClusterMetrics
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("status %d, %v: %s", rec.Code, err, rec.Body)
+	}
+	// Every node, as the cluster lists them, one with no samples yet
+	if m.asked != metrics.Range6h || got.Step != 60 || len(got.Nodes) != 2 || got.Nodes[0].NodeID != cp.ID || len(got.Nodes[0].Points) != 0 ||
+		got.Nodes[1].NodeID != worker.ID || *got.Nodes[1].Points[0].CPUCores != 0.5 || got.Nodes[1].Points[0].MemoryWorkingSet != nil {
+		t.Errorf("metrics %+v", got)
+	}
+	// With what each node's health says of it
+	if n := got.Nodes[1]; *n.Ready || *n.CPUCapacity != 2 || *n.MemoryCapacity != 4<<30 || *n.Problem != "Velrod couldn't log in to worker-1." {
+		t.Errorf("node %+v", n)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v1/clusters/"+cp.ClusterID.String()+"/metrics?range=2h", "")
+	if p := decodeProblem(t, rec); rec.Code != http.StatusBadRequest || p.Title != "Unknown range" {
+		t.Errorf("unknown range: %d %+v", rec.Code, p)
 	}
 }

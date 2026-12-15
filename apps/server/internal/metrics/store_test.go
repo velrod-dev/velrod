@@ -281,3 +281,92 @@ func TestStoreKeepsEveryColumn(t *testing.T) {
 		t.Errorf("averaged %+v\nwant %+v", averaged, in)
 	}
 }
+
+func TestStoreKeepsTheClusterState(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, _ := newNodes(t, pool)
+	ctx := t.Context()
+	var clusterID uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT cluster_id FROM nodes WHERE id = $1`, cp).Scan(&clusterID); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := store.ClusterState(ctx, clusterID); err != nil || !st.ReadAt.IsZero() || st.Snapshot != nil {
+		t.Fatalf("before any read: %+v, %v", st, err)
+	}
+	t0 := time.Date(2026, 12, 15, 13, 14, 0, 0, time.UTC)
+	snap := labCluster(t).snapshot(labUsage(t), t0)
+	write := func(u stateUpdate) ClusterState {
+		t.Helper()
+		if err := store.writeState(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		st, err := store.ClusterState(ctx, clusterID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	st := write(stateUpdate{clusterID: clusterID, at: t0, snapshot: snap})
+	if !st.ReadAt.Equal(t0) || st.Problem != "" || st.Snapshot == nil || !reflect.DeepEqual(st.Snapshot.Workloads, snap.Workloads) ||
+		len(st.Snapshot.Pods) != 10 || !st.Snapshot.Events[0].At.Equal(snap.Events[0].At) {
+		t.Errorf("after a read: %+v", st)
+	}
+	// Reads that fail keep the last snapshot, and when they began
+	write(stateUpdate{clusterID: clusterID, at: t0.Add(time.Minute), problem: "Velrod couldn't read the cluster."})
+	st = write(stateUpdate{clusterID: clusterID, at: t0.Add(2 * time.Minute), problem: "Velrod couldn't read the cluster still."})
+	if !st.ReadAt.Equal(t0) || st.Problem != "Velrod couldn't read the cluster still." || !st.ProblemSince.Equal(t0.Add(time.Minute)) || st.Snapshot == nil {
+		t.Errorf("after failing: %+v", st)
+	}
+	// A cluster gone from Velrod gets nothing
+	if err := store.writeState(ctx, stateUpdate{clusterID: uuid.New(), at: t0, snapshot: snap}); err != nil {
+		t.Errorf("writing for a cluster that's gone: %v", err)
+	}
+}
+
+func TestStoreClusterSeries(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, worker := newNodes(t, pool)
+	ctx := t.Context()
+	var clusterID uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT cluster_id FROM nodes WHERE id = $1`, cp).Scan(&clusterID); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 12, 0, 7, 0, time.UTC)
+	var samples []Sample
+	for i := range 8 {
+		at := now.Truncate(Interval).Add(-time.Duration(7-i) * Interval)
+		samples = append(samples, Sample{NodeID: cp, At: at, CPUCores: ptr(float64(i)), MemoryWorkingSet: ptr[int64](1 << 30), MemoryAvailable: ptr[int64](3 << 30)})
+		if i%2 == 0 {
+			samples = append(samples, Sample{NodeID: worker, At: at, CPUCores: ptr(0.5)})
+		}
+	}
+	if err := store.write(ctx, samples, nil); err != nil {
+		t.Fatal(err)
+	}
+	bounds, nodes, err := store.ClusterSeries(ctx, clusterID, RangeHour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bounds.Step != Interval || !bounds.To.Equal(time.Date(2026, 12, 14, 12, 0, 15, 0, time.UTC)) || len(nodes) != 2 {
+		t.Fatalf("bounds %+v, %d nodes", bounds, len(nodes))
+	}
+	for _, n := range nodes {
+		last := n.Points[len(n.Points)-1]
+		switch n.NodeID {
+		case cp:
+			if len(n.Points) != 8 || *last.CPUCores != 7 || *last.MemoryWorkingSet != 1<<30 || *last.MemoryAvailable != 3<<30 {
+				t.Errorf("cp: %d points, last %+v", len(n.Points), last)
+			}
+		case worker:
+			if len(n.Points) != 4 || *last.CPUCores != 0.5 || last.MemoryWorkingSet != nil {
+				t.Errorf("worker: %d points, last %+v", len(n.Points), last)
+			}
+		}
+	}
+	if _, _, err := store.ClusterSeries(ctx, clusterID, "2h", now); err != ErrUnknownRange {
+		t.Errorf("unknown range: %v", err)
+	}
+}

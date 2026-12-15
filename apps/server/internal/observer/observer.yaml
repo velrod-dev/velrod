@@ -1,6 +1,7 @@
 # Velrod's account in the cluster, which it reads metrics as. It may read Nodes and the kubelet's stats, and nothing
-# else of the kubelet's API: not nodes/proxy, which runs commands in containers. Each object carries the revision of
-# this file, which Velrod puts in place of REVISION.
+# else of the kubelet's API: not nodes/proxy, which runs commands in containers. It may list Pods, warnings and
+# workloads, of which Velrod keeps only their status, never their specs. Each object carries the revision of this
+# file, which Velrod puts in place of REVISION.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -26,6 +27,12 @@ rules:
   - apiGroups: [""]
     resources: [nodes/stats]
     verbs: [get]
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets, replicasets]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

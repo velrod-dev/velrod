@@ -1,0 +1,683 @@
+{
+ "node": {
+  "nodeName": "worker-1",
+  "systemContainers": [
+   {
+    "name": "kubelet",
+    "startTime": "2026-12-14T20:18:57Z",
+    "cpu": {
+     "time": "2026-12-15T13:13:34Z",
+     "usageNanoCores": 8304629,
+     "usageCoreNanoSeconds": 112254363000,
+     "psi": {
+      "full": {
+       "total": 18179514,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      },
+      "some": {
+       "total": 35398865,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      }
+     }
+    },
+    "memory": {
+     "time": "2026-12-15T13:13:34Z",
+     "usageBytes": 95039488,
+     "workingSetBytes": 94371840,
+     "rssBytes": 36028416,
+     "pageFaults": 46154,
+     "majorPageFaults": 505,
+     "psi": {
+      "full": {
+       "total": 0,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      },
+      "some": {
+       "total": 0,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      }
+     }
+    },
+    "io": {
+     "time": "2026-12-15T13:13:34Z",
+     "psi": {
+      "full": {
+       "total": 43235,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      },
+      "some": {
+       "total": 45721,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      }
+     }
+    },
+    "swap": {
+     "time": "2026-12-15T13:13:34Z",
+     "swapUsageBytes": 0
+    }
+   },
+   {
+    "name": "pods",
+    "startTime": "2026-12-14T20:19:00Z",
+    "cpu": {
+     "time": "2026-12-15T13:13:37Z",
+     "usageNanoCores": 5613944,
+     "usageCoreNanoSeconds": 81941824000,
+     "psi": {
+      "full": {
+       "total": 2648726,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      },
+      "some": {
+       "total": 8160309,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      }
+     }
+    },
+    "memory": {
+     "time": "2026-12-15T13:13:37Z",
+     "availableBytes": 2468990976,
+     "usageBytes": 139386880,
+     "workingSetBytes": 126402560,
+     "rssBytes": 30187520,
+     "pageFaults": 4408077,
+     "majorPageFaults": 846,
+     "psi": {
+      "full": {
+       "total": 0,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      },
+      "some": {
+       "total": 0,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      }
+     }
+    },
+    "io": {
+     "time": "2026-12-15T13:13:37Z",
+     "psi": {
+      "full": {
+       "total": 36185,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      },
+      "some": {
+       "total": 38547,
+       "avg10": 0,
+       "avg60": 0,
+       "avg300": 0
+      }
+     }
+    },
+    "swap": {
+     "time": "2026-12-15T13:13:37Z",
+     "swapUsageBytes": 0
+    }
+   }
+  ],
+  "startTime": "2026-12-14T20:18:52Z",
+  "cpu": {
+   "time": "2026-12-15T13:13:37Z",
+   "usageNanoCores": 21957949,
+   "usageCoreNanoSeconds": 349665294000,
+   "psi": {
+    "full": {
+     "total": 0,
+     "avg10": 0,
+     "avg60": 0,
+     "avg300": 0
+    },
+    "some": {
+     "total": 73220100,
+     "avg10": 0,
+     "avg60": 0.02,
+     "avg300": 0
+    }
+   }
+  },
+  "memory": {
+   "time": "2026-12-15T13:13:37Z",
+   "availableBytes": 2151231488,
+   "usageBytes": 705040384,
+   "workingSetBytes": 444162048,
+   "rssBytes": 146096128,
+   "pageFaults": 5114456,
+   "majorPageFaults": 2655,
+   "psi": {
+    "full": {
+     "total": 1,
+     "avg10": 0,
+     "avg60": 0,
+     "avg300": 0
+    },
+    "some": {
+     "total": 1,
+     "avg10": 0,
+     "avg60": 0,
+     "avg300": 0
+    }
+   }
+  },
+  "io": {
+   "time": "2026-12-15T13:13:37Z",
+   "psi": {
+    "full": {
+     "total": 2197709,
+     "avg10": 0,
+     "avg60": 0,
+     "avg300": 0
+    },
+    "some": {
+     "total": 2549736,
+     "avg10": 0,
+     "avg60": 0,
+     "avg300": 0
+    }
+   }
+  },
+  "network": {
+   "time": "2026-12-15T13:13:37Z",
+   "name": "",
+   "interfaces": [
+    {
+     "name": "enp1s0",
+     "rxBytes": 5857654,
+     "rxErrors": 0,
+     "txBytes": 5606011,
+     "txErrors": 0
+    },
+    {
+     "name": "flannel.1",
+     "rxBytes": 0,
+     "rxErrors": 0,
+     "txBytes": 0,
+     "txErrors": 0
+    }
+   ]
+  },
+  "fs": {
+   "time": "2026-12-15T13:13:37Z",
+   "availableBytes": 17962627072,
+   "capacityBytes": 20922114048,
+   "usedBytes": 2058289152,
+   "inodesFree": 1269370,
+   "inodes": 1302528,
+   "inodesUsed": 33158
+  },
+  "runtime": {
+   "imageFs": {
+    "time": "2026-12-15T13:13:35Z",
+    "availableBytes": 17962627072,
+    "capacityBytes": 20922114048,
+    "usedBytes": 334028800,
+    "inodesFree": 1269370,
+    "inodes": 1302528,
+    "inodesUsed": 5613
+   },
+   "containerFs": {
+    "time": "2026-12-15T13:13:35Z",
+    "availableBytes": 17962627072,
+    "capacityBytes": 20922114048,
+    "usedBytes": 334028800,
+    "inodesFree": 1269370,
+    "inodes": 1302528,
+    "inodesUsed": 5613
+   }
+  },
+  "rlimit": {
+   "time": "2026-12-15T13:13:42Z",
+   "maxpid": 19598,
+   "curproc": 188
+  },
+  "swap": {
+   "time": "2026-12-15T13:13:37Z",
+   "swapAvailableBytes": 0,
+   "swapUsageBytes": 0
+  }
+ },
+ "pods": [
+  {
+   "podRef": {
+    "name": "kube-flannel-ds-n2p2w",
+    "namespace": "kube-flannel",
+    "uid": "a94d45e4-822c-457a-9308-d39d409aa2e3"
+   },
+   "startTime": "2026-12-14T20:19:16Z",
+   "containers": [
+    {
+     "name": "kube-flannel",
+     "startTime": "2026-12-14T20:19:19Z",
+     "cpu": {
+      "time": "2026-12-15T13:13:28Z",
+      "usageNanoCores": 5087771,
+      "usageCoreNanoSeconds": 77614247000,
+      "psi": {
+       "full": {
+        "total": 2200324,
+        "avg10": 0,
+        "avg60": 0,
+        "avg300": 0
+       },
+       "some": {
+        "total": 6900603,
+        "avg10": 0,
+        "avg60": 0,
+        "avg300": 0
+       }
+      }
+     },
+     "memory": {
+      "time": "2026-12-15T13:13:28Z",
+      "usageBytes": 60248064,
+      "workingSetBytes": 59842560,
+      "rssBytes": 13418496,
+      "pageFaults": 4267686,
+      "majorPageFaults": 409,
+      "psi": {
+       "full": {
+        "total": 0,
+        "avg10": 0,
+        "avg60": 0,
+        "avg300": 0
+       },
+       "some": {
+        "total": 0,
+        "avg10": 0,
+        "avg60": 0,
+        "avg300": 0
+       }
+      }
+     },
+     "io": {
+      "time": "2026-12-15T13:13:28Z",
+      "psi": {
+       "full": {
+        "total": 14496,
+        "avg10": 0,
+        "avg60": 0,
+        "avg300": 0
+       },
+       "some": {
+        "total": 14894,
+        "avg10": 0,
+        "avg60": 0,
+        "avg300": 0
+       }
+      }
+     },
+     "rootfs": {
+      "time": "2026-12-15T13:13:35Z",
+      "availableBytes": 17962627072,
+      "capacityBytes": 20922114048,
+      "usedBytes": 49152,
+      "inodesFree": 1269370,
+      "inodes": 1302528,
+      "inodesUsed": 19
+     },
+     "logs": {
+      "time": "2026-12-15T13:13:42Z",
+      "availableBytes": 17962627072,
+      "capacityBytes": 20922114048,
+      "usedBytes": 16384,
+      "inodesFree": 1269370,
+      "inodes": 1302528,
+      "inodesUsed": 2
+     },
+     "swap": {
+      "time": "2026-12-15T13:13:28Z",
+      "swapAvailableBytes": 0,
+      "swapUsageBytes": 0
+     }
+    }
+   ],
+   "cpu": {
+    "time": "2026-12-15T13:13:31Z",
+    "usageNanoCores": 4675591,
+    "usageCoreNanoSeconds": 77682601000,
+    "psi": {
+     "full": {
+      "total": 2210637,
+      "avg10": 0,
+      "avg60": 0,
+      "avg300": 0
+     },
+     "some": {
+      "total": 6897805,
+      "avg10": 0,
+      "avg60": 0,
+      "avg300": 0
+     }
+    }
+   },
+   "memory": {
+    "time": "2026-12-15T13:13:31Z",
+    "usageBytes": 75173888,
+    "workingSetBytes": 62976000,
+    "rssBytes": 13459456,
+    "pageFaults": 4269805,
+    "majorPageFaults": 434,
+    "psi": {
+     "full": {
+      "total": 0,
+      "avg10": 0,
+      "avg60": 0,
+      "avg300": 0
+     },
+     "some": {
+      "total": 0,
+      "avg10": 0,
+      "avg60": 0,
+      "avg300": 0
+     }
+    }
+   },
+   "io": {
+    "time": "2026-12-15T13:13:31Z",
+    "psi": {
+     "full": {
+      "total": 19557,
+      "avg10": 0,
+      "avg60": 0,
+      "avg300": 0
+     },
+     "some": {
+      "total": 20264,
+      "avg10": 0,
+      "avg60": 0,
+      "avg300": 0
+     }
+    }
+   },
+   "network": {
+    "time": "2026-12-15T13:13:34Z",
+    "name": "",
+    "interfaces": [
+     {
+      "name": "enp1s0",
+      "rxBytes": 5857602,
+      "rxErrors": 0,
+      "txBytes": 5605855,
+      "txErrors": 0
+     },
+     {
+      "name": "flannel.1",
+      "rxBytes": 0,
+      "rxErrors": 0,
+      "txBytes": 0,
+      "txErrors": 0
+     }
+    ]
+   },
+   "volume": [
+    {
+     "time": "2026-12-15T13:13:23Z",
+     "availableBytes": 17962627072,
+     "capacityBytes": 20922114048,
+     "usedBytes": 16384,
+     "inodesFree": 1269370,
+     "inodes": 1302528,
+     "inodesUsed": 7,
+     "name": "flannel-cfg"
+    },
+    {
+     "time": "2026-12-15T13:13:23Z",
+     "availableBytes": 2490523648,
+     "capacityBytes": 2490535936,
+     "usedBytes": 12288,
+     "inodesFree": 316811,
+     "inodes": 316820,
+     "inodesUsed": 9,
+     "name": "kube-api-access-w9fr9"
+    }
+   ],
+   "ephemeral-storage": {
+    "time": "2026-12-15T13:13:42Z",
+    "availableBytes": 17962627072,
+    "capacityBytes": 20922114048,
+    "usedBytes": 86016,
+    "inodesFree": 1269370,
+    "inodes": 1302528,
+    "inodesUsed": 29
+   },
+   "process_stats": {
+    "process_count": 1
+   },
+   "swap": {
+    "time": "2026-12-15T13:13:31Z",
+    "swapUsageBytes": 0
+   }
+  },
+  {
+   "podRef": {
+    "name": "kube-proxy-shp6n",
+    "namespace": "kube-system",
+    "uid": "c33be330-0e7e-4745-9103-ab0251bcada7"
+   },
+   "startTime": "2026-12-14T20:19:16Z",
+   "containers": [
+    {
+     "name": "kube-proxy",
+     "startTime": "2026-12-14T20:19:17Z",
+     "cpu": {
+      "time": "2026-12-15T13:13:34Z",
+      "usageNanoCores": 55472,
+      "usageCoreNanoSeconds": 4200270000,
+      "psi": {
+       "full": {
+        "total": 899263,
+        "avg10": 0,
+        "avg60": 0,
+        "avg300": 0
+       },
+       "some": {
+        "total": 1533079,
+        "avg10": 0,
+        "avg60": 0,
+        "avg300": 0
+       }
+      }
+     },
+     "memory": {
+      "time": "2026-12-15T13:13:34Z",
+      "usageBytes": 63291392,
+      "workingSetBytes": 62537728,
+      "rssBytes": 16691200,
+      "pageFaults": 134159,
+      "majorPageFaults": 407,
+      "psi": {
+       "full": {
+        "total": 1,
+        "avg10": 0,
+        "avg60": 0,
+        "avg300": 0
+       },
+       "some": {
+        "total": 1,
+        "avg10": 0,
+        "avg60": 0,
+        "avg300": 0
+       }
+      }
+     },
+     "io": {
+      "time": "2026-12-15T13:13:34Z",
+      "psi": {
+       "full": {
+        "total": 29385,
+        "avg10": 0,
+        "avg60": 0,
+        "avg300": 0
+       },
+       "some": {
+        "total": 30297,
+        "avg10": 0,
+        "avg60": 0,
+        "avg300": 0
+       }
+      }
+     },
+     "rootfs": {
+      "time": "2026-12-15T13:13:35Z",
+      "availableBytes": 17962627072,
+      "capacityBytes": 20922114048,
+      "usedBytes": 65536,
+      "inodesFree": 1269370,
+      "inodes": 1302528,
+      "inodesUsed": 24
+     },
+     "logs": {
+      "time": "2026-12-15T13:13:42Z",
+      "availableBytes": 17962627072,
+      "capacityBytes": 20922114048,
+      "usedBytes": 8192,
+      "inodesFree": 1269370,
+      "inodes": 1302528,
+      "inodesUsed": 2
+     },
+     "swap": {
+      "time": "2026-12-15T13:13:34Z",
+      "swapAvailableBytes": 0,
+      "swapUsageBytes": 0
+     }
+    }
+   ],
+   "cpu": {
+    "time": "2026-12-15T13:13:35Z",
+    "usageNanoCores": 47315,
+    "usageCoreNanoSeconds": 4212823000,
+    "psi": {
+     "full": {
+      "total": 895638,
+      "avg10": 0,
+      "avg60": 0,
+      "avg300": 0
+     },
+     "some": {
+      "total": 1524346,
+      "avg10": 0,
+      "avg60": 0,
+      "avg300": 0
+     }
+    }
+   },
+   "memory": {
+    "time": "2026-12-15T13:13:35Z",
+    "usageBytes": 64163840,
+    "workingSetBytes": 63377408,
+    "rssBytes": 16728064,
+    "pageFaults": 134572,
+    "majorPageFaults": 412,
+    "psi": {
+     "full": {
+      "total": 1,
+      "avg10": 0,
+      "avg60": 0,
+      "avg300": 0
+     },
+     "some": {
+      "total": 1,
+      "avg10": 0,
+      "avg60": 0,
+      "avg300": 0
+     }
+    }
+   },
+   "io": {
+    "time": "2026-12-15T13:13:35Z",
+    "psi": {
+     "full": {
+      "total": 30556,
+      "avg10": 0,
+      "avg60": 0,
+      "avg300": 0
+     },
+     "some": {
+      "total": 31454,
+      "avg10": 0,
+      "avg60": 0,
+      "avg300": 0
+     }
+    }
+   },
+   "network": {
+    "time": "2026-12-15T13:13:38Z",
+    "name": "",
+    "interfaces": [
+     {
+      "name": "enp1s0",
+      "rxBytes": 5857706,
+      "rxErrors": 0,
+      "txBytes": 5606011,
+      "txErrors": 0
+     },
+     {
+      "name": "flannel.1",
+      "rxBytes": 0,
+      "rxErrors": 0,
+      "txBytes": 0,
+      "txErrors": 0
+     }
+    ]
+   },
+   "volume": [
+    {
+     "time": "2026-12-15T13:11:53Z",
+     "availableBytes": 17962627072,
+     "capacityBytes": 20922114048,
+     "usedBytes": 16384,
+     "inodesFree": 1269370,
+     "inodes": 1302528,
+     "inodesUsed": 7,
+     "name": "kube-proxy"
+    },
+    {
+     "time": "2026-12-15T13:11:53Z",
+     "availableBytes": 2490523648,
+     "capacityBytes": 2490535936,
+     "usedBytes": 12288,
+     "inodesFree": 316811,
+     "inodes": 316820,
+     "inodesUsed": 9,
+     "name": "kube-api-access-5gq8h"
+    }
+   ],
+   "ephemeral-storage": {
+    "time": "2026-12-15T13:13:42Z",
+    "availableBytes": 17962627072,
+    "capacityBytes": 20922114048,
+    "usedBytes": 94208,
+    "inodesFree": 1269370,
+    "inodes": 1302528,
+    "inodesUsed": 34
+   },
+   "process_stats": {
+    "process_count": 1
+   },
+   "swap": {
+    "time": "2026-12-15T13:13:35Z",
+    "swapUsageBytes": 0
+   }
+  }
+ ]
+}

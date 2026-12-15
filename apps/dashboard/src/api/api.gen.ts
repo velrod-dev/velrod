@@ -383,6 +383,44 @@ export interface UsagePoint {
   memory?: number;
 }
 
+export interface ClusterSummary {
+  id: string;
+  name: string;
+  setUp: boolean;
+  /** Whether Velrod reads the cluster now, as it does while it's set up and not being deleted. */
+  collected: boolean;
+  deleting: boolean;
+  /** How many nodes the cluster has in Velrod. */
+  nodes: number;
+  /** When Velrod last read the cluster as a whole; absent until it has. */
+  readAt?: string;
+  /** Why Velrod's latest read of the cluster failed; absent once one works. */
+  problem?: string;
+  /** How many of the cluster's Nodes are Ready, as Velrod last read them. */
+  nodesReady?: number;
+  controlPlaneReady?: boolean;
+  /** How many Deployments, StatefulSets and DaemonSets it has. */
+  workloads?: number;
+  /** How many of them have every Pod they want ready. */
+  workloadsReady?: number;
+  /** How many warnings Kubernetes recorded in the last hour, 50 at most. */
+  warnings?: number;
+  /** Its nodes' cores together; absent while Velrod hasn't read every node's Node. */
+  cpuCapacity?: number;
+  /** Its nodes' memory together, in bytes, likewise. */
+  memoryCapacity?: number;
+  /** What its nodes used together over the last hour, oldest first, at the steps every node Velrod reads has a sample; none while it reads none. */
+  points: UsagePoint[];
+}
+
+export interface Overview {
+  /** Seconds each of the clusters' points averages. */
+  step: number;
+  from: string;
+  to: string;
+  clusters: ClusterSummary[];
+}
+
 export interface Pod {
   namespace: string;
   name: string;
@@ -5506,6 +5544,206 @@ export function useGetClusterMetricsSuspense<TData = Awaited<ReturnType<typeof g
  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getGetClusterMetricsSuspenseQueryOptions(clusterId,params,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type getOverviewResponse200 = {
+  data: Overview
+  status: 200
+}
+
+export type getOverviewResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getOverviewResponseSuccess = (getOverviewResponse200) & {
+  headers: Headers;
+};
+export type getOverviewResponseError = (getOverviewResponse401) & {
+  headers: Headers;
+};
+
+export type getOverviewResponse = (getOverviewResponseSuccess | getOverviewResponseError)
+
+export const getGetOverviewUrl = () => {
+
+
+
+
+  return `/api/v1/overview`
+}
+
+/**
+ * Each cluster, as the home page shows it: how its nodes, control plane and workloads are, as Velrod last read it, its nodes' capacity, and what they used together over the last hour.
+ * @summary Get every cluster at a glance
+ */
+export const getOverview = async ( options?: Parameters<typeof apiFetch>[1]): Promise<getOverviewResponse> => {
+
+  return apiFetch<getOverviewResponse>(getGetOverviewUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetOverviewQueryKey = () => {
+    return [
+    `/api/v1/overview`
+    ] as const;
+    }
+
+
+export const getGetOverviewQueryOptions = <TData = Awaited<ReturnType<typeof getOverview>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getOverview>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetOverviewQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getOverview>>> = ({ signal }) => getOverview({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getOverview>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetOverviewQueryResult = NonNullable<Awaited<ReturnType<typeof getOverview>>>
+export type GetOverviewQueryError = ErrorType<UnauthorizedResponse>
+
+
+/**
+ * Each cluster, as the home page shows it: how its nodes, control plane and workloads are, as Velrod last read it, its nodes' capacity, and what they used together over the last hour.
+ * @summary Get every cluster at a glance
+ */
+export function useGetOverview<TData = Awaited<ReturnType<typeof getOverview>>, TError = ErrorType<UnauthorizedResponse>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getOverview>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getOverview>>,
+          TError,
+          Awaited<ReturnType<typeof getOverview>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Each cluster, as the home page shows it: how its nodes, control plane and workloads are, as Velrod last read it, its nodes' capacity, and what they used together over the last hour.
+ * @summary Get every cluster at a glance
+ */
+export function useGetOverview<TData = Awaited<ReturnType<typeof getOverview>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getOverview>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getOverview>>,
+          TError,
+          Awaited<ReturnType<typeof getOverview>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Each cluster, as the home page shows it: how its nodes, control plane and workloads are, as Velrod last read it, its nodes' capacity, and what they used together over the last hour.
+ * @summary Get every cluster at a glance
+ */
+export function useGetOverview<TData = Awaited<ReturnType<typeof getOverview>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getOverview>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Each cluster, as the home page shows it: how its nodes, control plane and workloads are, as Velrod last read it, its nodes' capacity, and what they used together over the last hour.
+ * @summary Get every cluster at a glance
+ */
+export function useGetOverview<TData = Awaited<ReturnType<typeof getOverview>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getOverview>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetOverviewQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetOverviewSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getOverview>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getOverview>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetOverviewQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getOverview>>> = ({ signal }) => getOverview({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getOverview>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetOverviewSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getOverview>>>
+export type GetOverviewSuspenseQueryError = ErrorType<UnauthorizedResponse>
+
+
+/**
+ * Each cluster, as the home page shows it: how its nodes, control plane and workloads are, as Velrod last read it, its nodes' capacity, and what they used together over the last hour.
+ * @summary Get every cluster at a glance
+ */
+export function useGetOverviewSuspense<TData = Awaited<ReturnType<typeof getOverview>>, TError = ErrorType<UnauthorizedResponse>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getOverview>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Each cluster, as the home page shows it: how its nodes, control plane and workloads are, as Velrod last read it, its nodes' capacity, and what they used together over the last hour.
+ * @summary Get every cluster at a glance
+ */
+export function useGetOverviewSuspense<TData = Awaited<ReturnType<typeof getOverview>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getOverview>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Each cluster, as the home page shows it: how its nodes, control plane and workloads are, as Velrod last read it, its nodes' capacity, and what they used together over the last hour.
+ * @summary Get every cluster at a glance
+ */
+export function useGetOverviewSuspense<TData = Awaited<ReturnType<typeof getOverview>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getOverview>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Each cluster, as the home page shows it: how its nodes, control plane and workloads are, as Velrod last read it, its nodes' capacity, and what they used together over the last hour.
+ * @summary Get every cluster at a glance
+ */
+export function useGetOverviewSuspense<TData = Awaited<ReturnType<typeof getOverview>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getOverview>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetOverviewSuspenseQueryOptions(options)
 
   const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

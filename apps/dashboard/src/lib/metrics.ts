@@ -7,10 +7,12 @@ import {
   getGetNodeHealthQueryKey,
   getGetNodeMetricsQueryKey,
   getGetNodePodsQueryKey,
+  getGetOverviewQueryKey,
   getGetWorkloadMetricsQueryKey,
   getNodeHealth,
   getNodeMetrics,
   getNodePods,
+  getOverview,
   getWorkloadMetrics,
   type ClusterState,
   type MetricsRange,
@@ -89,6 +91,14 @@ export function stepValues<P extends { time: string }>(
   return values
 }
 
+// Every cluster at a glance, for the home page
+export const overviewQuery = () =>
+  queryOptions({
+    queryKey: getGetOverviewQueryKey(),
+    queryFn: async ({ signal }) => successData(await getOverview({ signal })),
+    refetchInterval: readInterval,
+  })
+
 // Whether the cluster has an Overview, as a node does
 export const readsCluster = (state: ClusterState) => state.collected || state.readAt !== undefined
 
@@ -153,6 +163,12 @@ export function niceTicks(max: number, base: 1000 | 1024, cover = false) {
 const smallCores = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 2 })
 export const formatCores = (n: number) => (n !== 0 && Math.abs(n) < 0.1 ? smallCores : cores).format(n)
 export const formatShare = (n: number) => share.format(n)
+// A reading of a total, as "0.08 of 2 cores", or the reading alone when the total isn't known
+export function ofTotal(value: number | undefined, total: number | undefined, format: (n: number) => string, unit = '') {
+  if (value === undefined) return 'No reading'
+  return total === undefined ? `${format(value)}${unit}` : `${format(value)} of ${format(total)}${unit}`
+}
+
 // Counts a second, such as disk operations or dropped packets
 export const formatPerSecond = (n: number) => `${cores.format(n)}/s`
 

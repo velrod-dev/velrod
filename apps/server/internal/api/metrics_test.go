@@ -20,8 +20,10 @@ type fakeMetrics struct {
 	health metrics.Health
 	series metrics.Series
 	// asked is the range Series or ClusterSeries was last asked for
-	asked     metrics.Range
-	state     metrics.ClusterState
+	asked metrics.Range
+	state metrics.ClusterState
+	// states, when set, are each cluster's state, in place of state for every one
+	states    map[uuid.UUID]metrics.ClusterState
 	nodes     []metrics.NodeSeries
 	pods      []metrics.PodSeries
 	workloads []metrics.WorkloadSeries
@@ -37,7 +39,10 @@ func (f *fakeMetrics) WorkloadSeries(_ context.Context, _ uuid.UUID, r metrics.R
 	return f.series, f.workloads, nil
 }
 
-func (f *fakeMetrics) ClusterState(context.Context, uuid.UUID) (metrics.ClusterState, error) {
+func (f *fakeMetrics) ClusterState(_ context.Context, id uuid.UUID) (metrics.ClusterState, error) {
+	if f.states != nil {
+		return f.states[id], nil
+	}
 	return f.state, nil
 }
 

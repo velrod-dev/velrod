@@ -98,7 +98,7 @@ export function NotFound() {
     <div className="flex flex-col items-start gap-4">
       <p className="text-muted-foreground">The page you were looking for doesn't exist.</p>
       <Link to="/" className={buttonVariants()}>
-        Back to clusters
+        Back to the overview
       </Link>
     </div>
   )

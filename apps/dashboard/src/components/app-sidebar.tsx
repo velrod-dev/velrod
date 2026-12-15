@@ -1,5 +1,5 @@
 import { Link, useMatchRoute } from '@tanstack/react-router'
-import { NetworkIcon, ServerIcon, UsersIcon } from 'lucide-react'
+import { LayoutDashboardIcon, NetworkIcon, ServerIcon, UsersIcon } from 'lucide-react'
 import { UserMenu } from '@/components/user-menu'
 import { useAllowed } from '@/hooks/use-allowed'
 import { VelrodLogo } from '@/components/velrod-logo'
@@ -19,6 +19,7 @@ import {
 
 // Users is for admins alone, as the page is
 const navItems = [
+  { title: 'Overview', to: '/', icon: LayoutDashboardIcon, admin: false },
   { title: 'Clusters', to: '/clusters', icon: NetworkIcon, admin: false },
   { title: 'Nodes', to: '/nodes', icon: ServerIcon, admin: false },
   { title: 'Users', to: '/users', icon: UsersIcon, admin: true },
@@ -55,7 +56,8 @@ export function AppSidebar() {
                 <SidebarMenuItem key={item.to}>
                   <SidebarMenuButton
                     tooltip={item.title}
-                    isActive={!!matchRoute({ to: item.to, fuzzy: true })}
+                    // Every page is under /, so only the home page itself makes Overview current
+                    isActive={!!matchRoute({ to: item.to, fuzzy: item.to !== '/' })}
                     render={<Link to={item.to} onClick={closeDrawer} />}
                     className="px-3 text-muted-foreground"
                   >

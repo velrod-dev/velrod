@@ -8,7 +8,7 @@
 
 </div>
 
-**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, upgrades them, rolls any of it back, and charts each node's usage, for the people you invite, each with a role.
+**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, upgrades them, rolls any of it back, and shows how each cluster, node and workload is doing, for the people you invite, each with a role.
 
 ## Features
 
@@ -21,6 +21,7 @@
 - **Full rollback**: Undo setup and any upgrades since, or the checks and their fixes, until every node is as it was.
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
 - **Nodes by cluster**: Every node under its cluster with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release; any worker can be removed, rolled back first or left as it is.
+- **Overview**: Every cluster at a glance on the home page, with what needs attention first: its status, nodes, workloads and warnings, and its nodes' CPU and memory together over the last hour.
 - **Node metrics**: Each node's health, its filesystems and Pods, and charts of its CPU, load, memory, disk space and I/O, network and pressure, read every 15 seconds over SSH: from its kubelet, as a read-only account, and from the node itself, without sudo.
 - **Cluster overview**: Each cluster's control plane, nodes, workloads and warnings of the last hour, read once a minute, with each node's CPU and memory over time.
 - **Its own SSH key**: An Ed25519 key, stored encrypted and authorized on a server with one command.
@@ -84,6 +85,21 @@ gh attestation verify oci://ghcr.io/velrod-dev/velrod:0.5.0 --owner velrod-dev
 To build the image yourself, run `docker buildx build -t velrod .` in this repository.
 
 ## Screenshots
+
+<div align="center">
+  <h3> Overview </h3>
+  <img src="./.github/images/overview.png" alt="The home page: a cluster Velrod can't read under Needs attention, above every cluster's status, nodes, workloads, warnings, and CPU and memory over the last hour" width="100%"/>
+</div>
+
+<div align="center">
+  <h3> Cluster </h3>
+  <img src="./.github/images/cluster-overview.png" alt="A cluster's Overview: its control plane and nodes ready, each node's and workload's CPU and memory over the last hour, and Kubernetes's warnings of the last hour" width="100%"/>
+</div>
+
+<div align="center">
+  <h3> Node </h3>
+  <img src="./.github/images/node-overview.png" alt="A node's Overview: its health and facts, its filesystems, and charts of its CPU, load, memory and disk space over the last hour" width="100%"/>
+</div>
 
 <div align="center">
   <h3> Connect Cluster </h3>

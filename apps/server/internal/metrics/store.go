@@ -1,0 +1,318 @@
+package metrics
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Store keeps what Velrod reads of nodes in Postgres.
+type Store struct {
+	pool *pgxpool.Pool
+	mu   sync.Mutex
+	// days are the days whose partition of node_samples this Store made sure of
+	days map[time.Time]bool
+}
+
+// NewStore returns a Store backed by pool.
+func NewStore(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool, days: map[time.Time]bool{}}
+}
+
+// averageStep is the span each row of node_samples_5m averages.
+const averageStep = 5 * time.Minute
+
+// sampleColumns are node_samples's columns after node_id and at, in Sample's order, which node_samples_5m shares
+var sampleColumns = []string{"cpu_cores", "memory_working_set", "memory_available", "swap_used", "filesystem_used", "filesystem_capacity",
+	"image_filesystem_used", "image_filesystem_capacity", "network_receive", "network_transmit", "network_errors", "processes",
+	"processes_max", "cpu_pressure", "memory_pressure", "io_pressure"}
+
+func (s Sample) values() []any {
+	return []any{s.NodeID, s.At, s.CPUCores, s.MemoryWorkingSet, s.MemoryAvailable, s.SwapUsed, s.FilesystemUsed, s.FilesystemCapacity,
+		s.ImageFilesystemUsed, s.ImageFilesystemCapacity, s.NetworkReceive, s.NetworkTransmit, s.NetworkErrors, s.Processes,
+		s.ProcessesMax, s.CPUPressure, s.MemoryPressure, s.IOPressure}
+}
+
+// healthUpdate is what one try at a node found.
+type healthUpdate struct {
+	nodeID uuid.UUID
+	at     time.Time
+	// read is whether the kubelet answered
+	read bool
+	// problem says why the try failed, empty when it worked
+	problem string
+	// kubernetes is the node's Node, when the API server gave it
+	kubernetes *KubernetesNode
+}
+
+// write stores samples, in their days' partitions, and what each try found.
+func (s *Store) write(ctx context.Context, samples []Sample, health []healthUpdate) error {
+	if len(samples) > 0 {
+		for _, sm := range samples {
+			if err := s.ensurePartition(ctx, sm.At); err != nil {
+				return err
+			}
+		}
+		rows := make([][]any, len(samples))
+		for i, sm := range samples {
+			rows[i] = sm.values()
+		}
+		_, err := s.pool.CopyFrom(ctx, pgx.Identifier{"node_samples"}, append([]string{"node_id", "at"}, sampleColumns...), pgx.CopyFromRows(rows))
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23503" {
+			// A node went from Velrod while Velrod read it; the next read leaves it out
+			err = nil
+		}
+		if err != nil {
+			return fmt.Errorf("write node samples: %w", err)
+		}
+	}
+
+	b := &pgx.Batch{}
+	for _, h := range health {
+		var readAt, kubernetesReadAt *time.Time
+		if h.read {
+			readAt = &h.at
+		}
+		if h.kubernetes != nil {
+			kubernetesReadAt = &h.at
+		}
+		var problem *string
+		if h.problem != "" {
+			problem = &h.problem
+		}
+		// Only for nodes still in Velrod, which one may have left while Velrod read it
+		b.Queue(`INSERT INTO node_health AS h (node_id, read_at, problem, problem_since, kubernetes, kubernetes_read_at)
+			SELECT $1, $2, $3::text, CASE WHEN $3 IS NULL THEN NULL ELSE $4::timestamptz END, $5, $6 WHERE EXISTS (SELECT 1 FROM nodes WHERE id = $1)
+			ON CONFLICT (node_id) DO UPDATE SET
+				read_at = coalesce(EXCLUDED.read_at, h.read_at),
+				problem = EXCLUDED.problem,
+				problem_since = CASE WHEN EXCLUDED.problem IS NULL THEN NULL ELSE coalesce(h.problem_since, EXCLUDED.problem_since) END,
+				kubernetes = coalesce(EXCLUDED.kubernetes, h.kubernetes),
+				kubernetes_read_at = coalesce(EXCLUDED.kubernetes_read_at, h.kubernetes_read_at)`,
+			h.nodeID, readAt, problem, h.at, h.kubernetes, kubernetesReadAt)
+	}
+	if err := s.pool.SendBatch(ctx, b).Close(); err != nil {
+		return fmt.Errorf("write node health: %w", err)
+	}
+	return nil
+}
+
+// day is the start of the UTC day at falls in, which names its partition.
+func day(at time.Time) time.Time {
+	return at.UTC().Truncate(24 * time.Hour)
+}
+
+func partitionName(d time.Time) string {
+	return "node_samples_p" + d.Format("20060102")
+}
+
+// ensurePartition makes the partition of node_samples for at's day, and the next day's, ahead of midnight.
+func (s *Store) ensurePartition(ctx context.Context, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range []time.Time{day(at), day(at).Add(24 * time.Hour)} {
+		if s.days[d] {
+			continue
+		}
+		_, err := s.pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s PARTITION OF node_samples FOR VALUES FROM ('%s') TO ('%s')`,
+			pgx.Identifier{partitionName(d)}.Sanitize(), d.Format(time.RFC3339), d.Add(24*time.Hour).Format(time.RFC3339)))
+		if err != nil {
+			return fmt.Errorf("make the partition for %s: %w", d.Format(time.DateOnly), err)
+		}
+		s.days[d] = true
+	}
+	return nil
+}
+
+// average averages every 5 minutes of samples that ended before now into node_samples_5m, from where it left off,
+// going back as far as Velrod keeps samples, from the start of those 5 minutes, which their day's partition still
+// holds. Averaging a span again replaces what it gave before.
+func (s *Store) average(ctx context.Context, now time.Time) error {
+	columns := strings.Join(sampleColumns, ", ")
+	selects := make([]string, len(sampleColumns))
+	updates := make([]string, len(sampleColumns))
+	for i, c := range sampleColumns {
+		selects[i] = average(c)
+		updates[i] = c + " = EXCLUDED." + c
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO node_samples_5m (node_id, bucket, `+columns+`, cpu_cores_peak, memory_working_set_peak)
+		SELECT node_id, date_bin($3, at, 'epoch'), `+strings.Join(selects, ", ")+`, max(cpu_cores), max(memory_working_set)
+		FROM node_samples
+		WHERE at >= greatest(coalesce((SELECT max(bucket) FROM node_samples_5m), $1), $1) AND at < $2
+		GROUP BY 1, 2
+		ON CONFLICT (node_id, bucket) DO UPDATE SET `+strings.Join(updates, ", ")+`,
+			cpu_cores_peak = EXCLUDED.cpu_cores_peak, memory_working_set_peak = EXCLUDED.memory_working_set_peak`,
+		now.Add(-RawRetention).Truncate(averageStep), now.Truncate(averageStep), averageStep)
+	if err != nil {
+		return fmt.Errorf("average node samples: %w", err)
+	}
+	return nil
+}
+
+// average is the SQL that averages column c, as the type c has.
+func average(c string) string {
+	switch c {
+	case "memory_working_set", "memory_available", "swap_used", "filesystem_used", "filesystem_capacity", "image_filesystem_used", "image_filesystem_capacity":
+		return "round(avg(" + c + "))::bigint"
+	case "processes", "processes_max":
+		return "round(avg(" + c + "))::integer"
+	}
+	return "avg(" + c + ")::real"
+}
+
+// dropOld drops the days of samples Velrod no longer keeps, once all of a day is older than RawRetention, and the
+// averages older than AverageRetention.
+func (s *Store) dropOld(ctx context.Context, now time.Time) error {
+	rows, err := s.pool.Query(ctx, `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+		WHERE i.inhparent = 'node_samples'::regclass`)
+	if err != nil {
+		return err
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		d, err := time.Parse("20060102", strings.TrimPrefix(name, "node_samples_p"))
+		if err != nil || d.Add(24*time.Hour).After(now.Add(-RawRetention)) {
+			continue
+		}
+		if _, err := s.pool.Exec(ctx, "DROP TABLE "+pgx.Identifier{name}.Sanitize()); err != nil {
+			return fmt.Errorf("drop %s: %w", name, err)
+		}
+		s.mu.Lock()
+		delete(s.days, d)
+		s.mu.Unlock()
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM node_samples_5m WHERE bucket < $1`, now.Add(-AverageRetention)); err != nil {
+		return fmt.Errorf("delete old averages: %w", err)
+	}
+	return nil
+}
+
+// Health reads what Velrod last found of the node, which is empty until it has tried.
+func (s *Store) Health(ctx context.Context, nodeID uuid.UUID) (Health, error) {
+	var h Health
+	var readAt, problemSince, kubernetesReadAt *time.Time
+	var problem *string
+	var kubernetes []byte
+	err := s.pool.QueryRow(ctx, `SELECT read_at, problem, problem_since, kubernetes, kubernetes_read_at FROM node_health WHERE node_id = $1`,
+		nodeID).Scan(&readAt, &problem, &problemSince, &kubernetes, &kubernetesReadAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return h, nil
+	}
+	if err != nil {
+		return h, err
+	}
+	h.ReadAt, h.ProblemSince, h.KubernetesReadAt = valueOf(readAt), valueOf(problemSince), valueOf(kubernetesReadAt)
+	h.Problem = valueOf(problem)
+	if kubernetes != nil {
+		h.Kubernetes = &KubernetesNode{}
+		if err := json.Unmarshal(kubernetes, h.Kubernetes); err != nil {
+			return h, fmt.Errorf("read the node's Node: %w", err)
+		}
+	}
+	return h, nil
+}
+
+func valueOf[T any](p *T) T {
+	var zero T
+	if p == nil {
+		return zero
+	}
+	return *p
+}
+
+// Range is how far back a series goes.
+type Range string
+
+const (
+	RangeHour  Range = "1h"
+	Range6h    Range = "6h"
+	RangeDay   Range = "24h"
+	RangeWeek  Range = "7d"
+	RangeMonth Range = "30d"
+)
+
+// span is how far back each range goes, and step how long each of its points averages: a few hundred points each
+var ranges = map[Range]struct{ span, step time.Duration }{
+	RangeHour:  {time.Hour, Interval},
+	Range6h:    {6 * time.Hour, time.Minute},
+	RangeDay:   {24 * time.Hour, 5 * time.Minute},
+	RangeWeek:  {7 * 24 * time.Hour, 30 * time.Minute},
+	RangeMonth: {30 * 24 * time.Hour, 2 * time.Hour},
+}
+
+// Ranges are the ranges a series can cover, shortest first.
+func Ranges() []Range {
+	list := make([]Range, 0, len(ranges))
+	for r := range ranges {
+		list = append(list, r)
+	}
+	slices.SortFunc(list, func(a, b Range) int { return int(ranges[a].span - ranges[b].span) })
+	return list
+}
+
+// ErrUnknownRange means a series was asked for over a range Velrod doesn't offer.
+var ErrUnknownRange = errors.New("unknown range")
+
+// Series is a node's samples over a range, averaged over each step.
+type Series struct {
+	Range Range
+	Step  time.Duration
+	// From and To bound the series: its first step starts at From, and its last, which holds now, ends at To
+	From, To time.Time
+	// Points are the steps that have samples, oldest first; a step without one is a gap, as when Velrod couldn't read the node
+	Points []Point
+}
+
+// Point is the average of a node's samples over a step, starting at Time, with the most each step's own CPU and
+// memory samples reached as their peaks.
+type Point struct {
+	Sample
+	CPUCoresPeak         *float64
+	MemoryWorkingSetPeak *int64
+}
+
+// Series reads the node's samples over r, up to now: every sample while Velrod keeps them, and the 5-minute averages
+// before that.
+func (s *Store) Series(ctx context.Context, nodeID uuid.UUID, r Range, now time.Time) (Series, error) {
+	spec, ok := ranges[r]
+	if !ok {
+		return Series{}, ErrUnknownRange
+	}
+	to := now.Truncate(spec.step).Add(spec.step)
+	series := Series{Range: r, Step: spec.step, From: to.Add(-spec.span), To: to, Points: []Point{}}
+
+	table, at, cpuPeak, memoryPeak := "node_samples", "at", "cpu_cores", "memory_working_set"
+	if spec.span > RawRetention {
+		table, at, cpuPeak, memoryPeak = "node_samples_5m", "bucket", "cpu_cores_peak", "memory_working_set_peak"
+	}
+	selects := make([]string, len(sampleColumns))
+	for i, c := range sampleColumns {
+		selects[i] = average(c)
+	}
+	rows, err := s.pool.Query(ctx, `SELECT date_bin($4, `+at+`, 'epoch') AS t, `+strings.Join(selects, ", ")+`, max(`+cpuPeak+`), max(`+memoryPeak+`)
+		FROM `+table+` WHERE node_id = $1 AND `+at+` >= $2 AND `+at+` < $3 GROUP BY t ORDER BY t`, nodeID, series.From, series.To, spec.step)
+	if err != nil {
+		return Series{}, err
+	}
+	series.Points, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Point, error) {
+		p := Point{Sample: Sample{NodeID: nodeID}}
+		err := row.Scan(&p.At, &p.CPUCores, &p.MemoryWorkingSet, &p.MemoryAvailable, &p.SwapUsed, &p.FilesystemUsed, &p.FilesystemCapacity,
+			&p.ImageFilesystemUsed, &p.ImageFilesystemCapacity, &p.NetworkReceive, &p.NetworkTransmit, &p.NetworkErrors, &p.Processes,
+			&p.ProcessesMax, &p.CPUPressure, &p.MemoryPressure, &p.IOPressure, &p.CPUCoresPeak, &p.MemoryWorkingSetPeak)
+		return p, err
+	})
+	return series, err
+}

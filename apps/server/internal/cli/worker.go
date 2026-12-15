@@ -10,6 +10,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/database"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/metrics"
 	"github.com/velrod-dev/velrod/apps/server/internal/orphans"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
@@ -54,16 +55,23 @@ func newWorkerCmd() *cobra.Command {
 			river.AddWorker(workers, setup.NewRollbackWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, setup.NewUpgradeWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, orphans.NewWorker(pool))
-			client, err := jobs.NewClient(pool, workers, orphans.Periodic())
+			river.AddWorker(workers, metrics.NewMaintenanceWorker(pool))
+			client, err := jobs.NewClient(pool, workers, orphans.Periodic(), metrics.Periodic())
 			if err != nil {
 				return err
 			}
-			// Ctrl+C or SIGTERM cancels the context, which stops River gracefully
+			// Ctrl+C or SIGTERM cancels the context, which stops River gracefully, and the metrics collector
 			if err := client.Start(cmd.Context()); err != nil {
 				return err
 			}
+			collected := make(chan struct{})
+			go func() {
+				defer close(collected)
+				metrics.NewCollector(pool, clusters.NewStore(pool), keys).Run(cmd.Context())
+			}()
 			slog.Info("worker started")
 			<-client.Stopped()
+			<-collected
 			slog.Info("worker stopped")
 			return nil
 		},

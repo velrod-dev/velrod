@@ -1,0 +1,84 @@
+// Package metrics reads every set-up cluster's nodes for what they use, every 15 seconds, and keeps it in Postgres.
+// It reaches each node's kubelet, and the cluster's API server, through the SSH login Velrod already has to the node,
+// as a read-only account it keeps in the cluster, which may read the kubelet's stats and nothing else of its API.
+package metrics
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Interval is how often Velrod reads each node.
+const Interval = 15 * time.Second
+
+// Retention is how long Velrod keeps every read, and then their 5-minute averages.
+const (
+	RawRetention     = 48 * time.Hour
+	AverageRetention = 30 * 24 * time.Hour
+)
+
+// Sample is one read of a node. Each field is nil when the kubelet didn't report it, and rates are nil on the first
+// read after Velrod logs in to the node, as they're averages since the read before.
+type Sample struct {
+	NodeID uuid.UUID
+	At     time.Time
+	// CPUCores is how many cores' worth of time the node used
+	CPUCores *float64
+	// MemoryWorkingSet is the memory the node can't free, which the kubelet evicts Pods by; MemoryAvailable is the rest
+	MemoryWorkingSet, MemoryAvailable *int64
+	SwapUsed                          *int64
+	// Filesystem is the node's root filesystem, and ImageFilesystem the container runtime's, which may be the same one
+	FilesystemUsed, FilesystemCapacity           *int64
+	ImageFilesystemUsed, ImageFilesystemCapacity *int64
+	// NetworkReceive and NetworkTransmit are bytes a second, NetworkErrors errors a second, over the node's interfaces
+	NetworkReceive, NetworkTransmit, NetworkErrors *float64
+	Processes, ProcessesMax                        *int32
+	// The share of the time some tasks waited for the CPU, memory or I/O, from 0 to 1 (Linux's pressure stall information)
+	CPUPressure, MemoryPressure, IOPressure *float64
+}
+
+// Health is what Velrod last found of a node.
+type Health struct {
+	// ReadAt is when Velrod last read the node's kubelet, zero if it never has
+	ReadAt time.Time
+	// Problem says why the latest try failed, since ProblemSince, and is empty once one works
+	Problem      string
+	ProblemSince time.Time
+	// Kubernetes is the node's Node, as the API server last gave it at KubernetesReadAt; nil until Velrod has read it
+	Kubernetes       *KubernetesNode
+	KubernetesReadAt time.Time
+}
+
+// KubernetesNode is what a node's Node says of it.
+type KubernetesNode struct {
+	Conditions  []Condition `json:"conditions"`
+	Capacity    Resources   `json:"capacity"`
+	Allocatable Resources   `json:"allocatable"`
+	// Unschedulable is whether the node is cordoned, so no new Pods go to it
+	Unschedulable    bool   `json:"unschedulable"`
+	KubeletVersion   string `json:"kubeletVersion"`
+	KernelVersion    string `json:"kernelVersion"`
+	OSImage          string `json:"osImage"`
+	ContainerRuntime string `json:"containerRuntime"`
+	Architecture     string `json:"architecture"`
+}
+
+// Condition is one of a Node's conditions, such as Ready or MemoryPressure.
+type Condition struct {
+	Type string `json:"type"`
+	// Status is True, False or Unknown
+	Status  string `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+	// Since is when the status last changed
+	Since time.Time `json:"since"`
+}
+
+// Resources are a node's resources, all of them or those Pods may have.
+type Resources struct {
+	CPUCores         float64 `json:"cpuCores"`
+	Memory           int64   `json:"memory"`
+	EphemeralStorage int64   `json:"ephemeralStorage"`
+	Pods             int64   `json:"pods"`
+}

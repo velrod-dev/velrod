@@ -155,6 +155,8 @@ const (
 	ChangePodNetwork ChangeKind = "pod-network"
 	// ChangeKubeconfig gave user Name the admin kubeconfig at Path, keeping one it replaced as Backup and any ~/.kube made as Files; undoing reverses it
 	ChangeKubeconfig ChangeKind = "kubeconfig"
+	// ChangeObserver gave Velrod's read-only account, Name, its access in the cluster; undoing the control plane deletes it with the cluster's data
+	ChangeObserver ChangeKind = "observer"
 	// ChangeBackup kept what an upgrade changes on the node in the directory at Path, making the directories Files for
 	// it; rolling the upgrade back restores it, and undoing it removes them
 	ChangeBackup ChangeKind = "backup"
@@ -212,6 +214,8 @@ func (c Change) Summary() string {
 		return fmt.Sprintf("Backed up what the upgrade changes on the node to %s.", c.Path)
 	case ChangeUpgrade:
 		return fmt.Sprintf("Upgraded the node with %s, from Kubernetes %s to %s.", c.Name, c.Previous, c.Value)
+	case ChangeObserver:
+		return fmt.Sprintf("Gave Velrod's read-only account, %s, access to read the cluster's Nodes and their usage.", c.Name)
 	case ChangeKubeconfig:
 		summary := fmt.Sprintf("Gave %s a copy of the cluster's admin kubeconfig, as %s, so it can run kubectl.", c.Name, c.Path)
 		if c.Backup != "" {

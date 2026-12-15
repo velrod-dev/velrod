@@ -1,0 +1,237 @@
+package metrics
+
+import (
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+)
+
+// newNodes stores a cluster of two nodes, and returns their IDs.
+func newNodes(t *testing.T, pool *pgxpool.Pool) (uuid.UUID, uuid.UUID) {
+	t.Helper()
+	c, err := clusters.NewStore(pool).Create(t.Context(), clusters.New{Name: "lab", KubernetesVersion: "1.37", ContainerRuntime: clusters.RuntimeContainerd,
+		CNI: clusters.CNIFlannel, PodNetworkCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12", DNSDomain: "cluster.local",
+		Nodes: []nodes.New{
+			{Role: nodes.RoleControlPlane, Name: "cp-1", Address: "10.0.0.1", SSHPort: 22, SSHUser: "root"},
+			{Role: nodes.RoleWorker, Name: "worker-1", Address: "10.0.0.2", SSHPort: 22, SSHUser: "root"},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Nodes[0].ID, c.Nodes[1].ID
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func partitions(t *testing.T, pool *pgxpool.Pool) []string {
+	t.Helper()
+	rows, _ := pool.Query(t.Context(), `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+		WHERE i.inhparent = 'node_samples'::regclass ORDER BY 1`)
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStoreWritesSamplesIntoTheirDaysPartitions(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, worker := newNodes(t, pool)
+	at := time.Date(2026, 12, 14, 23, 59, 45, 0, time.UTC)
+
+	samples := []Sample{{NodeID: cp, At: at, CPUCores: ptr(0.5), MemoryWorkingSet: ptr[int64](1 << 30)}, {NodeID: worker, At: at}}
+	if err := store.write(t.Context(), samples, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Each day's partition, and the next day's, ready for midnight
+	if got := partitions(t, pool); len(got) != 2 || got[0] != "node_samples_p20261214" || got[1] != "node_samples_p20261215" {
+		t.Errorf("partitions %v", got)
+	}
+	if err := store.write(t.Context(), []Sample{{NodeID: cp, At: at.Add(Interval)}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM node_samples_p20261215`).Scan(&count); err != nil || count != 1 {
+		t.Errorf("%d samples after midnight, %v", count, err)
+	}
+
+	// A node that went from Velrod while Velrod read it is left out, with no error
+	if _, err := pool.Exec(t.Context(), `DELETE FROM nodes WHERE id = $1`, worker); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.write(t.Context(), []Sample{{NodeID: worker, At: at}}, []healthUpdate{{nodeID: worker, at: at, read: true}}); err != nil {
+		t.Errorf("writing for a deleted node: %v", err)
+	}
+}
+
+func TestStoreKeepsWhatEachTryFound(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, _ := newNodes(t, pool)
+	ctx := t.Context()
+
+	if h, err := store.Health(ctx, cp); err != nil || !h.ReadAt.IsZero() || h.Kubernetes != nil {
+		t.Fatalf("before any try: %+v, %v", h, err)
+	}
+	node := &KubernetesNode{KubeletVersion: "v1.37.4", Capacity: Resources{CPUCores: 2, Memory: 4 << 30},
+		Conditions: []Condition{{Type: "Ready", Status: "True", Since: time.Date(2026, 12, 14, 19, 6, 27, 0, time.UTC)}}}
+	t0 := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)
+	write := func(h healthUpdate) Health {
+		t.Helper()
+		if err := store.write(ctx, nil, []healthUpdate{h}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.Health(ctx, cp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	h := write(healthUpdate{nodeID: cp, at: t0, read: true, kubernetes: node})
+	if !h.ReadAt.Equal(t0) || h.Problem != "" || h.Kubernetes == nil || h.Kubernetes.KubeletVersion != "v1.37.4" ||
+		h.Kubernetes.Conditions[0].Type != "Ready" || !h.KubernetesReadAt.Equal(t0) {
+		t.Errorf("after a read: %+v", h)
+	}
+	// Tries that fail keep when the node was last read, and when they began
+	h = write(healthUpdate{nodeID: cp, at: t0.Add(Interval), problem: "Velrod couldn't log in to cp-1."})
+	h = write(healthUpdate{nodeID: cp, at: t0.Add(2 * Interval), problem: "Velrod couldn't log in to cp-1 still."})
+	if !h.ReadAt.Equal(t0) || h.Problem != "Velrod couldn't log in to cp-1 still." || !h.ProblemSince.Equal(t0.Add(Interval)) ||
+		h.Kubernetes == nil || !h.KubernetesReadAt.Equal(t0) {
+		t.Errorf("after failing: %+v", h)
+	}
+	h = write(healthUpdate{nodeID: cp, at: t0.Add(3 * Interval), read: true, kubernetes: node})
+	if !h.ReadAt.Equal(t0.Add(3*Interval)) || h.Problem != "" || !h.ProblemSince.IsZero() {
+		t.Errorf("after reading again: %+v", h)
+	}
+}
+
+func TestStoreSeries(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, worker := newNodes(t, pool)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 14, 12, 0, 7, 0, time.UTC)
+
+	// A sample every 15 seconds for the last 10 minutes, with a minute's gap, and the CPU rising
+	var samples []Sample
+	for i := range 40 {
+		at := now.Truncate(Interval).Add(-time.Duration(39-i) * Interval)
+		if i >= 20 && i < 24 {
+			continue
+		}
+		samples = append(samples, Sample{NodeID: cp, At: at, CPUCores: ptr(float64(i)), MemoryWorkingSet: ptr(int64(i) << 20), Processes: ptr[int32](100)},
+			Sample{NodeID: worker, At: at, CPUCores: ptr(99.0)})
+	}
+	if err := store.write(ctx, samples, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := store.Series(ctx, cp, RangeHour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Step != Interval || !s.To.Equal(time.Date(2026, 12, 14, 12, 0, 15, 0, time.UTC)) || !s.From.Equal(s.To.Add(-time.Hour)) {
+		t.Errorf("series from %v to %v by %v", s.From, s.To, s.Step)
+	}
+	if len(s.Points) != 36 || *s.Points[0].CPUCores != 0 || *s.Points[35].CPUCores != 39 || *s.Points[35].Processes != 100 ||
+		*s.Points[35].MemoryWorkingSet != 39<<20 || s.Points[35].NetworkReceive != nil {
+		t.Fatalf("%d points, first %+v, last %+v", len(s.Points), s.Points[0], s.Points[len(s.Points)-1])
+	}
+
+	// Over 6 hours, a point a minute: the average, and the peak
+	s, err = store.Series(ctx, cp, Range6h, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := s.Points[len(s.Points)-1]
+	if s.Step != time.Minute || len(s.Points) != 11 || !last.At.Equal(time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)) ||
+		*last.CPUCores != 39 || *last.CPUCoresPeak != 39 {
+		t.Errorf("6h: %d points, last %+v", len(s.Points), last)
+	}
+	prev := s.Points[len(s.Points)-2]
+	if *prev.CPUCores != 36.5 || *prev.CPUCoresPeak != 38 || *prev.MemoryWorkingSetPeak != 38<<20 {
+		t.Errorf("the minute before: cpu %v, peak %v, memory peak %v", *prev.CPUCores, *prev.CPUCoresPeak, *prev.MemoryWorkingSetPeak)
+	}
+
+	if _, err := store.Series(ctx, cp, "2h", now); err != ErrUnknownRange {
+		t.Errorf("unknown range: %v", err)
+	}
+}
+
+func TestStoreAveragesAndForgets(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, _ := newNodes(t, pool)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 14, 12, 7, 0, 0, time.UTC)
+
+	// Samples over the last 3 days, every 5 minutes, with CPU alternating 1 and 3
+	var samples []Sample
+	for at := now.Add(-72 * time.Hour); at.Before(now); at = at.Add(150 * time.Second) {
+		cpu := 1.0
+		if at.Unix()/150%2 == 1 {
+			cpu = 3
+		}
+		samples = append(samples, Sample{NodeID: cp, At: at, CPUCores: &cpu})
+	}
+	if err := store.write(ctx, samples, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.average(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	var buckets int
+	var first, last time.Time
+	var avg, peak float64
+	if err := pool.QueryRow(ctx, `SELECT count(*), min(bucket), max(bucket) FROM node_samples_5m`).Scan(&buckets, &first, &last); err != nil {
+		t.Fatal(err)
+	}
+	// From the 5 minutes holding the oldest sample Velrod keeps, up to the 5 minutes that ended last
+	if !first.Equal(now.Add(-RawRetention).Truncate(averageStep)) || !last.Equal(now.Truncate(averageStep).Add(-averageStep)) || buckets != 48*12 {
+		t.Errorf("%d buckets, %v to %v", buckets, first, last)
+	}
+	if err := pool.QueryRow(ctx, `SELECT cpu_cores, cpu_cores_peak FROM node_samples_5m WHERE bucket = $1`, last).Scan(&avg, &peak); err != nil || avg != 2 || peak != 3 {
+		t.Errorf("last bucket: average %v, peak %v, %v", avg, peak, err)
+	}
+	// Averaging again picks up where it left off, and replaces what it averaged before
+	if err := store.average(ctx, now.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM node_samples_5m`).Scan(&buckets); err != nil || buckets != 48*12 {
+		t.Errorf("%d buckets after averaging again, %v", buckets, err)
+	}
+
+	// Over 7 days, the series reads the averages
+	s, err := store.Series(ctx, cp, RangeWeek, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Step != 30*time.Minute || len(s.Points) < 90 || *s.Points[5].CPUCores != 2 || *s.Points[5].CPUCoresPeak != 3 {
+		t.Errorf("7d: %d points, %+v", len(s.Points), s.Points[5])
+	}
+
+	// Days of samples go once all of them are older than 48 hours, and averages after 30 days
+	if _, err := pool.Exec(ctx, `INSERT INTO node_samples_5m (node_id, bucket, cpu_cores) VALUES ($1, $2, 1)`, cp, now.Add(-31*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.dropOld(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	// The 11th ended more than 48 hours ago; the 15th was made ahead of midnight
+	if got := partitions(t, pool); len(got) != 4 || got[0] != "node_samples_p20261212" || got[3] != "node_samples_p20261215" {
+		t.Errorf("partitions %v", got)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM node_samples_5m WHERE bucket < $1`, now.Add(-AverageRetention)).Scan(&buckets); err != nil || buckets != 0 {
+		t.Errorf("%d averages older than 30 days, %v", buckets, err)
+	}
+}

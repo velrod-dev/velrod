@@ -1,0 +1,45 @@
+# Velrod's account in the cluster, which it reads metrics as. It may read Nodes and the kubelet's stats, and nothing
+# else of the kubelet's API: not nodes/proxy, which runs commands in containers. Each object carries the revision of
+# this file, which Velrod puts in place of REVISION.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: velrod-observer
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/managed-by: velrod
+  annotations:
+    velrod.dev/revision: "REVISION"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: velrod:observer
+  labels:
+    app.kubernetes.io/managed-by: velrod
+  annotations:
+    velrod.dev/revision: "REVISION"
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [nodes/stats]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: velrod:observer
+  labels:
+    app.kubernetes.io/managed-by: velrod
+  annotations:
+    velrod.dev/revision: "REVISION"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: velrod:observer
+subjects:
+  - kind: ServiceAccount
+    name: velrod-observer
+    namespace: kube-system

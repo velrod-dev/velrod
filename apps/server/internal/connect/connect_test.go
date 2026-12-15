@@ -46,11 +46,11 @@ func TestConnect(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
-	// Only read, on each server
+	// Only read on each server, then give Velrod's account its access, through the control plane
 	if want := []string{"the access check", "sudo -n bash -s with the identity command"}; !slices.Equal(worker.ran, want) || !worker.closed {
 		t.Errorf("on the worker, ran %q, closed %v; want %q, then the login closed", worker.ran, worker.closed, want)
 	}
-	if want := []string{"the access check", "bash -s with the identity command", "bash -s with read.sh"}; !slices.Equal(cp.ran, want) || !cp.closed {
+	if want := []string{"the access check", "bash -s with the identity command", "bash -s with read.sh", "bash -s with the account"}; !slices.Equal(cp.ran, want) || !cp.closed {
 		t.Errorf("on the control plane, ran %q, closed %v; want %q, then the login closed", cp.ran, cp.closed, want)
 	}
 }
@@ -112,6 +112,18 @@ func TestConnectRefuses(t *testing.T) {
 		}
 		if !reflect.DeepEqual(e, want) || len(worker.ran) != 0 {
 			t.Errorf("err = %+v, ran %q on the worker; want %+v, before logging in to the worker", e, worker.ran, want)
+		}
+	})
+
+	t.Run("a cluster that refuses Velrod's account", func(t *testing.T) {
+		cp, worker, servers := labServers(t)
+		cp.grant = remote.Output{ExitCode: 1, Stderr: []byte(`Error from server (Forbidden): clusterroles.rbac.authorization.k8s.io "velrod:observer" is forbidden` + "\n")}
+		_, err := dialing(t, servers).Connect(t.Context(), labLogins())
+		e := notConnected(t, err)
+		want := "Velrod couldn't give its read-only account, velrod-observer, which reads the nodes' usage, access to the cluster: " +
+			`Error from server (Forbidden): clusterroles.rbac.authorization.k8s.io "velrod:observer" is forbidden.`
+		if e.Reason != want || len(e.Nodes) != 0 || len(worker.ran) != 2 || !cp.closed {
+			t.Errorf("err = %+v, ran %q on the worker, closed the control plane's login %v; want %q, after logging in to the worker", e, worker.ran, cp.closed, want)
 		}
 	})
 

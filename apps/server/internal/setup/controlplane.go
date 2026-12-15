@@ -14,6 +14,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/observer"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -114,10 +115,20 @@ func (s *stageChanges) createControlPlane(ctx context.Context, c clusters.Cluste
 	if err := s.deleteJoinTokens(ctx); err != nil {
 		return err
 	}
+	if err := s.giveObserver(ctx); err != nil {
+		return err
+	}
 	if !c.KubectlForSSHUser {
 		return nil
 	}
 	return s.giveKubeconfig(ctx, n.SSHUser)
+}
+
+// giveObserver gives Velrod's read-only account its access in the cluster, which Velrod reads the nodes' usage as.
+func (s *stageChanges) giveObserver(ctx context.Context) error {
+	s.log(runlog.Info, fmt.Sprintf("Giving Velrod's read-only account, %s, access to read the cluster's Nodes and their usage.", observer.Name))
+	s.changes = append(s.changes, Change{Kind: ChangeObserver, Name: observer.Name})
+	return s.change(ctx, kubectl+" "+observer.Apply, observer.Manifest)
 }
 
 // giveKubeconfig copies the cluster's admin kubeconfig to user's ~/.kube/config, as kubeadm's guide does, so it can run

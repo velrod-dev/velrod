@@ -112,7 +112,8 @@ func TestCreateControlPlane(t *testing.T) {
 			"-6 0:\tfrom all lookup local", "-6 32766:\tfrom all lookup main"},
 		Settings: map[string]string{"kernel.keys.root_maxbytes": "25000000", "kernel.keys.root_maxkeys": "1000000", "kernel.panic": "0",
 			"kernel.panic_on_oops": "0", "vm.overcommit_memory": "0", "vm.panic_on_oom": "0", "net.ipv4.conf.all.route_localnet": "0",
-			"kernel.timer_migration": "1", "kernel.unprivileged_bpf_disabled": "2"}}}
+			"kernel.timer_migration": "1", "kernel.unprivileged_bpf_disabled": "2"}},
+		{Kind: ChangeObserver, Name: "velrod-observer"}}
 	if !reflect.DeepEqual(changes, want) {
 		t.Errorf("changes = %+v\nwant %+v", changes, want)
 	}
@@ -136,6 +137,9 @@ func TestCreateControlPlane(t *testing.T) {
 	// kubeadm init's join token goes, by its ID, so its secret stays out of the log
 	if len(m.tokens) != 0 || !slices.Contains(m.changed, "kubeadm token delete initok") {
 		t.Errorf("tokens %q, ran %q", m.tokens, m.changed)
+	}
+	if !m.observer {
+		t.Errorf("Velrod's read-only account has no access in the cluster; ran %q", m.changed)
 	}
 }
 
@@ -271,7 +275,7 @@ func TestCreateControlPlaneAfterAnEarlierTry(t *testing.T) {
 	}
 	// The second try finds the first one's images, settings and directories, which undoing the first puts right
 	// kubeadm's directories are there; the Pod network's aren't yet
-	if len(second) != 1 || !slices.Equal(second[0].Files, controlPlanePaths[6:]) || len(second[0].Images) != len(controlPlaneImages) || second[0].Settings["kernel.panic"] != "10" {
+	if len(second) != 2 || second[1].Kind != ChangeObserver || !slices.Equal(second[0].Files, controlPlanePaths[6:]) || len(second[0].Images) != len(controlPlaneImages) || second[0].Settings["kernel.panic"] != "10" {
 		t.Errorf("second try's changes = %+v", second)
 	}
 	if _, err := rollBackOn(t, m, slices.Concat(packages, first), second); err != nil {

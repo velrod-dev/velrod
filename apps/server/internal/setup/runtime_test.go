@@ -19,6 +19,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/observer"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -64,6 +65,8 @@ type fakeNode struct {
 	links           []string
 	applied         string
 	networkNotReady int
+	// observer is whether Velrod's read-only account has its access in the cluster
+	observer bool
 	// ipRules are its routing rules by family, as ip rule lists them, and oneWay the kernel settings it won't put back
 	ipRules map[string][]string
 	oneWay  map[string]bool
@@ -836,6 +839,9 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		}
 		m.active["kubelet"] = false
 		m.links = slices.DeleteFunc(m.links, func(l string) bool { return strings.HasPrefix(l, "veth") || strings.HasPrefix(l, "lxc") })
+		m.observer = false
+	case c == kubectl+" "+observer.Apply && stdin == observer.Manifest:
+		m.observer = true
 	case c == kubectl+" apply -f -" && stdin == fakeCiliumManifest:
 		// Cilium's DaemonSet sets other CNI configs aside, puts its own and its plugin on the node, moves the local
 		// table's rule, mounts cgroup2 and pins its programs, and changes kernel settings, one for good

@@ -13,10 +13,13 @@ import (
 // Interval is how often Velrod reads each node.
 const Interval = 15 * time.Second
 
-// Retention is how long Velrod keeps every read, and then their 5-minute averages.
+// Retention is how long Velrod keeps every read of a node, and then their 5-minute averages; and the same of each
+// Pod, which it reads once a minute.
 const (
-	RawRetention     = 48 * time.Hour
-	AverageRetention = 30 * 24 * time.Hour
+	RawRetention        = 48 * time.Hour
+	AverageRetention    = 30 * 24 * time.Hour
+	PodRawRetention     = 24 * time.Hour
+	PodAverageRetention = 7 * 24 * time.Hour
 )
 
 // Sample is one read of a node. Each field is nil when the kubelet or the node didn't report it, and rates are nil on

@@ -302,6 +302,169 @@ export interface NodeMetrics {
   points: NodeMetricsPoint[];
 }
 
+export interface ControlPlaneComponent {
+  name: string;
+  node: string;
+  ready: boolean;
+}
+
+export interface ClusterControlPlane {
+  /** Whether the API server says it's ready. */
+  ready: boolean;
+  /** The API server's readiness checks that failed, such as etcd. */
+  failedChecks: string[];
+  /** The control plane's static Pods, as kubeadm runs them. */
+  components: ControlPlaneComponent[];
+}
+
+export type WorkloadKind = typeof WorkloadKind[keyof typeof WorkloadKind];
+
+
+export const WorkloadKind = {
+  Deployment: 'Deployment',
+  StatefulSet: 'StatefulSet',
+  DaemonSet: 'DaemonSet',
+} as const;
+
+export interface Workload {
+  kind: WorkloadKind;
+  namespace: string;
+  name: string;
+  /** How many Pods it wants. */
+  desired: number;
+  /** How many of them are ready. */
+  ready: number;
+  /** How many Pods it has. */
+  pods: number;
+  /** Its Pods' containers' restarts, together. */
+  restarts: number;
+  /** What its Pods use now, as their kubelets report it. */
+  cpuCores?: number;
+  /** Its Pods' memory working set now, in bytes. */
+  memory?: number;
+}
+
+export interface ClusterEvent {
+  /** When it last happened. */
+  at: string;
+  /** How many times it has happened. */
+  count: number;
+  namespace?: string;
+  /** The kind of object it's about, such as Pod. */
+  kind: string;
+  name: string;
+  reason: string;
+  message: string;
+}
+
+export interface ClusterState {
+  /** Whether Velrod reads the cluster now, as it does while it's set up and not being deleted. */
+  collected: boolean;
+  /** When Velrod last read the cluster; absent until it has. */
+  readAt?: string;
+  /** Why Velrod's latest read of the cluster failed; absent once one works. */
+  problem?: string;
+  problemSince?: string;
+  /** How many Nodes the cluster has, as the API server lists them. */
+  nodes?: number;
+  nodesReady?: number;
+  controlPlane?: ClusterControlPlane;
+  /** The cluster's Deployments, StatefulSets and DaemonSets, by namespace and name. */
+  workloads?: Workload[];
+  /** Warnings of the last hour, newest first, 50 at most. */
+  events?: ClusterEvent[];
+}
+
+export interface UsagePoint {
+  /** When the step starts. */
+  time: string;
+  cpuCores?: number;
+  /** Bytes of memory working set. */
+  memory?: number;
+}
+
+export interface Pod {
+  namespace: string;
+  name: string;
+  /** The kind of what runs it, such as Deployment rather than its ReplicaSet; absent for a Pod of its own, as a static Pod is. */
+  workloadKind?: string;
+  workloadName?: string;
+  phase: string;
+  ready: boolean;
+  containers: number;
+  readyContainers: number;
+  restarts: number;
+  /** Why a container isn't running, as the kubelet gives it, such as CrashLoopBackOff. */
+  reason?: string;
+  startedAt?: string;
+  /** What it uses now, as its kubelet reports it. */
+  cpuCores?: number;
+  memory?: number;
+  /** What it used over the range, at the steps it ran, oldest first. */
+  points: UsagePoint[];
+}
+
+export interface NodePods {
+  /** When Velrod last read the node's cluster; absent until it has. */
+  readAt?: string;
+  range: MetricsRange;
+  /** Seconds each of the Pods' points averages, a minute at least, as Velrod reads them. */
+  step: number;
+  from: string;
+  to: string;
+  /** The node's Pods, by namespace and name. */
+  pods: Pod[];
+}
+
+export interface WorkloadSeries {
+  kind: WorkloadKind;
+  namespace: string;
+  name: string;
+  /** Its Pods' usage together, at the steps any ran, oldest first. */
+  points: UsagePoint[];
+}
+
+export interface WorkloadMetrics {
+  range: MetricsRange;
+  /** Seconds each point averages. */
+  step: number;
+  from: string;
+  to: string;
+  /** Each workload that ran a Pod in the range, by kind, namespace and name. */
+  workloads: WorkloadSeries[];
+}
+
+export interface ClusterNodePoint {
+  time: string;
+  cpuCores?: number;
+  memoryWorkingSet?: number;
+  memoryAvailable?: number;
+}
+
+export interface ClusterNodeMetrics {
+  nodeId: string;
+  /** Whether the node's Node is Ready, as Velrod last read it; absent until it has. */
+  ready?: boolean;
+  /** Why Velrod's latest try at reading the node failed; absent once a try works. */
+  problem?: string;
+  /** The node's cores, as its Node gives them. */
+  cpuCapacity?: number;
+  /** The node's memory, in bytes, as its Node gives it. */
+  memoryCapacity?: number;
+  /** The node's steps that have samples, oldest first. */
+  points: ClusterNodePoint[];
+}
+
+export interface ClusterMetrics {
+  range: MetricsRange;
+  /** Seconds each point averages. */
+  step: number;
+  from: string;
+  to: string;
+  /** Each of the cluster's nodes, as the cluster lists them. */
+  nodes: ClusterNodeMetrics[];
+}
+
 /**
  * A Kubernetes minor version: one of the three the Kubernetes project maintains. Each node gets the latest patch release of it from pkgs.k8s.io.
  */
@@ -1034,9 +1197,24 @@ export type GetNodeMetricsParams = {
   range?: MetricsRange;
 };
 
+export type GetNodePodsParams = {
+  /** How far back each Pod's points go. */
+  range?: MetricsRange;
+};
+
 export type DeleteClusterParams = {
   /** Whether to undo what Velrod changed on the nodes before deleting the cluster. */
   rollBack?: boolean;
+};
+
+export type GetClusterMetricsParams = {
+  /** How far back the series go. */
+  range?: MetricsRange;
+};
+
+export type GetWorkloadMetricsParams = {
+  /** How far back the series go. */
+  range?: MetricsRange;
 };
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
@@ -3080,6 +3258,236 @@ export function useGetNodeMetricsSuspense<TData = Awaited<ReturnType<typeof getN
 
 
 
+export type getNodePodsResponse200 = {
+  data: NodePods
+  status: 200
+}
+
+export type getNodePodsResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type getNodePodsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getNodePodsResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getNodePodsResponseSuccess = (getNodePodsResponse200) & {
+  headers: Headers;
+};
+export type getNodePodsResponseError = (getNodePodsResponse400 | getNodePodsResponse401 | getNodePodsResponse404) & {
+  headers: Headers;
+};
+
+export type getNodePodsResponse = (getNodePodsResponseSuccess | getNodePodsResponseError)
+
+export const getGetNodePodsUrl = (nodeId: string,
+    params?: GetNodePodsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/nodes/${nodeId}/pods?${stringifiedParams}` : `/api/v1/nodes/${nodeId}/pods`
+}
+
+/**
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * @summary Get the Pods on a node
+ */
+export const getNodePods = async (nodeId: string,
+    params?: GetNodePodsParams, options?: Parameters<typeof apiFetch>[1]): Promise<getNodePodsResponse> => {
+
+  return apiFetch<getNodePodsResponse>(getGetNodePodsUrl(nodeId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetNodePodsQueryKey = (nodeId: string,
+    params?: GetNodePodsParams,) => {
+    return [
+    `/api/v1/nodes/${nodeId}/pods`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetNodePodsQueryOptions = <TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(nodeId: string,
+    params?: GetNodePodsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodePods>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetNodePodsQueryKey(nodeId,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getNodePods>>> = ({ signal }) => getNodePods(nodeId,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: nodeId !== null && nodeId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getNodePods>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetNodePodsQueryResult = NonNullable<Awaited<ReturnType<typeof getNodePods>>>
+export type GetNodePodsQueryError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * @summary Get the Pods on a node
+ */
+export function useGetNodePods<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params: undefined |  GetNodePodsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodePods>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getNodePods>>,
+          TError,
+          Awaited<ReturnType<typeof getNodePods>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * @summary Get the Pods on a node
+ */
+export function useGetNodePods<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params?: GetNodePodsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodePods>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getNodePods>>,
+          TError,
+          Awaited<ReturnType<typeof getNodePods>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * @summary Get the Pods on a node
+ */
+export function useGetNodePods<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params?: GetNodePodsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodePods>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * @summary Get the Pods on a node
+ */
+export function useGetNodePods<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params?: GetNodePodsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getNodePods>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetNodePodsQueryOptions(nodeId,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetNodePodsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(nodeId: string,
+    params?: GetNodePodsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodePods>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetNodePodsQueryKey(nodeId,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getNodePods>>> = ({ signal }) => getNodePods(nodeId,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodePods>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetNodePodsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getNodePods>>>
+export type GetNodePodsSuspenseQueryError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * @summary Get the Pods on a node
+ */
+export function useGetNodePodsSuspense<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params: undefined |  GetNodePodsParams, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodePods>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * @summary Get the Pods on a node
+ */
+export function useGetNodePodsSuspense<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params?: GetNodePodsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodePods>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * @summary Get the Pods on a node
+ */
+export function useGetNodePodsSuspense<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params?: GetNodePodsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodePods>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * @summary Get the Pods on a node
+ */
+export function useGetNodePodsSuspense<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ nodeId: string,
+    params?: GetNodePodsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getNodePods>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetNodePodsSuspenseQueryOptions(nodeId,params,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
 export type startNodePrecheckResponse202 = {
   data: PrecheckRun
   status: 202
@@ -4674,6 +5082,671 @@ export const useDeleteCluster = <TError = ErrorType<UnauthorizedResponse | Forbi
       > => {
       return useMutation(getDeleteClusterMutationOptions(options), queryClient);
     }
+
+export type getClusterStateResponse200 = {
+  data: ClusterState
+  status: 200
+}
+
+export type getClusterStateResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getClusterStateResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getClusterStateResponseSuccess = (getClusterStateResponse200) & {
+  headers: Headers;
+};
+export type getClusterStateResponseError = (getClusterStateResponse401 | getClusterStateResponse404) & {
+  headers: Headers;
+};
+
+export type getClusterStateResponse = (getClusterStateResponseSuccess | getClusterStateResponseError)
+
+export const getGetClusterStateUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/state`
+}
+
+/**
+ * What Velrod last read of the cluster as a whole, once a minute while it's set up: how many of its Nodes are ready, its control plane's health, its workloads and its warnings of the last hour, newest first.
+ * @summary Get a cluster's state
+ */
+export const getClusterState = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getClusterStateResponse> => {
+
+  return apiFetch<getClusterStateResponse>(getGetClusterStateUrl(clusterId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetClusterStateQueryKey = (clusterId: string,) => {
+    return [
+    `/api/v1/clusters/${clusterId}/state`
+    ] as const;
+    }
+
+
+export const getGetClusterStateQueryOptions = <TData = Awaited<ReturnType<typeof getClusterState>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getClusterState>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetClusterStateQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getClusterState>>> = ({ signal }) => getClusterState(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getClusterState>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetClusterStateQueryResult = NonNullable<Awaited<ReturnType<typeof getClusterState>>>
+export type GetClusterStateQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * What Velrod last read of the cluster as a whole, once a minute while it's set up: how many of its Nodes are ready, its control plane's health, its workloads and its warnings of the last hour, newest first.
+ * @summary Get a cluster's state
+ */
+export function useGetClusterState<TData = Awaited<ReturnType<typeof getClusterState>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getClusterState>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getClusterState>>,
+          TError,
+          Awaited<ReturnType<typeof getClusterState>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What Velrod last read of the cluster as a whole, once a minute while it's set up: how many of its Nodes are ready, its control plane's health, its workloads and its warnings of the last hour, newest first.
+ * @summary Get a cluster's state
+ */
+export function useGetClusterState<TData = Awaited<ReturnType<typeof getClusterState>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getClusterState>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getClusterState>>,
+          TError,
+          Awaited<ReturnType<typeof getClusterState>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What Velrod last read of the cluster as a whole, once a minute while it's set up: how many of its Nodes are ready, its control plane's health, its workloads and its warnings of the last hour, newest first.
+ * @summary Get a cluster's state
+ */
+export function useGetClusterState<TData = Awaited<ReturnType<typeof getClusterState>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getClusterState>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What Velrod last read of the cluster as a whole, once a minute while it's set up: how many of its Nodes are ready, its control plane's health, its workloads and its warnings of the last hour, newest first.
+ * @summary Get a cluster's state
+ */
+export function useGetClusterState<TData = Awaited<ReturnType<typeof getClusterState>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getClusterState>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetClusterStateQueryOptions(clusterId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetClusterStateSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getClusterState>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getClusterState>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetClusterStateQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getClusterState>>> = ({ signal }) => getClusterState(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getClusterState>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetClusterStateSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getClusterState>>>
+export type GetClusterStateSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * What Velrod last read of the cluster as a whole, once a minute while it's set up: how many of its Nodes are ready, its control plane's health, its workloads and its warnings of the last hour, newest first.
+ * @summary Get a cluster's state
+ */
+export function useGetClusterStateSuspense<TData = Awaited<ReturnType<typeof getClusterState>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getClusterState>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What Velrod last read of the cluster as a whole, once a minute while it's set up: how many of its Nodes are ready, its control plane's health, its workloads and its warnings of the last hour, newest first.
+ * @summary Get a cluster's state
+ */
+export function useGetClusterStateSuspense<TData = Awaited<ReturnType<typeof getClusterState>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getClusterState>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What Velrod last read of the cluster as a whole, once a minute while it's set up: how many of its Nodes are ready, its control plane's health, its workloads and its warnings of the last hour, newest first.
+ * @summary Get a cluster's state
+ */
+export function useGetClusterStateSuspense<TData = Awaited<ReturnType<typeof getClusterState>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getClusterState>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What Velrod last read of the cluster as a whole, once a minute while it's set up: how many of its Nodes are ready, its control plane's health, its workloads and its warnings of the last hour, newest first.
+ * @summary Get a cluster's state
+ */
+export function useGetClusterStateSuspense<TData = Awaited<ReturnType<typeof getClusterState>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getClusterState>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetClusterStateSuspenseQueryOptions(clusterId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type getClusterMetricsResponse200 = {
+  data: ClusterMetrics
+  status: 200
+}
+
+export type getClusterMetricsResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type getClusterMetricsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getClusterMetricsResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getClusterMetricsResponseSuccess = (getClusterMetricsResponse200) & {
+  headers: Headers;
+};
+export type getClusterMetricsResponseError = (getClusterMetricsResponse400 | getClusterMetricsResponse401 | getClusterMetricsResponse404) & {
+  headers: Headers;
+};
+
+export type getClusterMetricsResponse = (getClusterMetricsResponseSuccess | getClusterMetricsResponseError)
+
+export const getGetClusterMetricsUrl = (clusterId: string,
+    params?: GetClusterMetricsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/clusters/${clusterId}/metrics?${stringifiedParams}` : `/api/v1/clusters/${clusterId}/metrics`
+}
+
+/**
+ * Each of the cluster's nodes' CPU and memory over the range, up to now, averaged over the range's steps, as getNodeMetrics gives them for one node.
+ * @summary Get a cluster's nodes' metrics over a range
+ */
+export const getClusterMetrics = async (clusterId: string,
+    params?: GetClusterMetricsParams, options?: Parameters<typeof apiFetch>[1]): Promise<getClusterMetricsResponse> => {
+
+  return apiFetch<getClusterMetricsResponse>(getGetClusterMetricsUrl(clusterId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetClusterMetricsQueryKey = (clusterId: string,
+    params?: GetClusterMetricsParams,) => {
+    return [
+    `/api/v1/clusters/${clusterId}/metrics`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetClusterMetricsQueryOptions = <TData = Awaited<ReturnType<typeof getClusterMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(clusterId: string,
+    params?: GetClusterMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getClusterMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetClusterMetricsQueryKey(clusterId,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getClusterMetrics>>> = ({ signal }) => getClusterMetrics(clusterId,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getClusterMetrics>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetClusterMetricsQueryResult = NonNullable<Awaited<ReturnType<typeof getClusterMetrics>>>
+export type GetClusterMetricsQueryError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * Each of the cluster's nodes' CPU and memory over the range, up to now, averaged over the range's steps, as getNodeMetrics gives them for one node.
+ * @summary Get a cluster's nodes' metrics over a range
+ */
+export function useGetClusterMetrics<TData = Awaited<ReturnType<typeof getClusterMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params: undefined |  GetClusterMetricsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getClusterMetrics>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getClusterMetrics>>,
+          TError,
+          Awaited<ReturnType<typeof getClusterMetrics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Each of the cluster's nodes' CPU and memory over the range, up to now, averaged over the range's steps, as getNodeMetrics gives them for one node.
+ * @summary Get a cluster's nodes' metrics over a range
+ */
+export function useGetClusterMetrics<TData = Awaited<ReturnType<typeof getClusterMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params?: GetClusterMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getClusterMetrics>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getClusterMetrics>>,
+          TError,
+          Awaited<ReturnType<typeof getClusterMetrics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Each of the cluster's nodes' CPU and memory over the range, up to now, averaged over the range's steps, as getNodeMetrics gives them for one node.
+ * @summary Get a cluster's nodes' metrics over a range
+ */
+export function useGetClusterMetrics<TData = Awaited<ReturnType<typeof getClusterMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params?: GetClusterMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getClusterMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Each of the cluster's nodes' CPU and memory over the range, up to now, averaged over the range's steps, as getNodeMetrics gives them for one node.
+ * @summary Get a cluster's nodes' metrics over a range
+ */
+export function useGetClusterMetrics<TData = Awaited<ReturnType<typeof getClusterMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params?: GetClusterMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getClusterMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetClusterMetricsQueryOptions(clusterId,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetClusterMetricsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getClusterMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(clusterId: string,
+    params?: GetClusterMetricsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getClusterMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetClusterMetricsQueryKey(clusterId,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getClusterMetrics>>> = ({ signal }) => getClusterMetrics(clusterId,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getClusterMetrics>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetClusterMetricsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getClusterMetrics>>>
+export type GetClusterMetricsSuspenseQueryError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * Each of the cluster's nodes' CPU and memory over the range, up to now, averaged over the range's steps, as getNodeMetrics gives them for one node.
+ * @summary Get a cluster's nodes' metrics over a range
+ */
+export function useGetClusterMetricsSuspense<TData = Awaited<ReturnType<typeof getClusterMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params: undefined |  GetClusterMetricsParams, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getClusterMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Each of the cluster's nodes' CPU and memory over the range, up to now, averaged over the range's steps, as getNodeMetrics gives them for one node.
+ * @summary Get a cluster's nodes' metrics over a range
+ */
+export function useGetClusterMetricsSuspense<TData = Awaited<ReturnType<typeof getClusterMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params?: GetClusterMetricsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getClusterMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Each of the cluster's nodes' CPU and memory over the range, up to now, averaged over the range's steps, as getNodeMetrics gives them for one node.
+ * @summary Get a cluster's nodes' metrics over a range
+ */
+export function useGetClusterMetricsSuspense<TData = Awaited<ReturnType<typeof getClusterMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params?: GetClusterMetricsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getClusterMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Each of the cluster's nodes' CPU and memory over the range, up to now, averaged over the range's steps, as getNodeMetrics gives them for one node.
+ * @summary Get a cluster's nodes' metrics over a range
+ */
+export function useGetClusterMetricsSuspense<TData = Awaited<ReturnType<typeof getClusterMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params?: GetClusterMetricsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getClusterMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetClusterMetricsSuspenseQueryOptions(clusterId,params,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type getWorkloadMetricsResponse200 = {
+  data: WorkloadMetrics
+  status: 200
+}
+
+export type getWorkloadMetricsResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type getWorkloadMetricsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getWorkloadMetricsResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getWorkloadMetricsResponseSuccess = (getWorkloadMetricsResponse200) & {
+  headers: Headers;
+};
+export type getWorkloadMetricsResponseError = (getWorkloadMetricsResponse400 | getWorkloadMetricsResponse401 | getWorkloadMetricsResponse404) & {
+  headers: Headers;
+};
+
+export type getWorkloadMetricsResponse = (getWorkloadMetricsResponseSuccess | getWorkloadMetricsResponseError)
+
+export const getGetWorkloadMetricsUrl = (clusterId: string,
+    params?: GetWorkloadMetricsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/clusters/${clusterId}/workloads/metrics?${stringifiedParams}` : `/api/v1/clusters/${clusterId}/workloads/metrics`
+}
+
+/**
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * @summary Get a cluster's workloads' metrics over a range
+ */
+export const getWorkloadMetrics = async (clusterId: string,
+    params?: GetWorkloadMetricsParams, options?: Parameters<typeof apiFetch>[1]): Promise<getWorkloadMetricsResponse> => {
+
+  return apiFetch<getWorkloadMetricsResponse>(getGetWorkloadMetricsUrl(clusterId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetWorkloadMetricsQueryKey = (clusterId: string,
+    params?: GetWorkloadMetricsParams,) => {
+    return [
+    `/api/v1/clusters/${clusterId}/workloads/metrics`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetWorkloadMetricsQueryOptions = <TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(clusterId: string,
+    params?: GetWorkloadMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getWorkloadMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetWorkloadMetricsQueryKey(clusterId,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getWorkloadMetrics>>> = ({ signal }) => getWorkloadMetrics(clusterId,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getWorkloadMetrics>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetWorkloadMetricsQueryResult = NonNullable<Awaited<ReturnType<typeof getWorkloadMetrics>>>
+export type GetWorkloadMetricsQueryError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * @summary Get a cluster's workloads' metrics over a range
+ */
+export function useGetWorkloadMetrics<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params: undefined |  GetWorkloadMetricsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getWorkloadMetrics>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getWorkloadMetrics>>,
+          TError,
+          Awaited<ReturnType<typeof getWorkloadMetrics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * @summary Get a cluster's workloads' metrics over a range
+ */
+export function useGetWorkloadMetrics<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params?: GetWorkloadMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getWorkloadMetrics>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getWorkloadMetrics>>,
+          TError,
+          Awaited<ReturnType<typeof getWorkloadMetrics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * @summary Get a cluster's workloads' metrics over a range
+ */
+export function useGetWorkloadMetrics<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params?: GetWorkloadMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getWorkloadMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * @summary Get a cluster's workloads' metrics over a range
+ */
+export function useGetWorkloadMetrics<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params?: GetWorkloadMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getWorkloadMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetWorkloadMetricsQueryOptions(clusterId,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetWorkloadMetricsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(clusterId: string,
+    params?: GetWorkloadMetricsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getWorkloadMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetWorkloadMetricsQueryKey(clusterId,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getWorkloadMetrics>>> = ({ signal }) => getWorkloadMetrics(clusterId,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getWorkloadMetrics>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetWorkloadMetricsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getWorkloadMetrics>>>
+export type GetWorkloadMetricsSuspenseQueryError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * @summary Get a cluster's workloads' metrics over a range
+ */
+export function useGetWorkloadMetricsSuspense<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params: undefined |  GetWorkloadMetricsParams, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getWorkloadMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * @summary Get a cluster's workloads' metrics over a range
+ */
+export function useGetWorkloadMetricsSuspense<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params?: GetWorkloadMetricsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getWorkloadMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * @summary Get a cluster's workloads' metrics over a range
+ */
+export function useGetWorkloadMetricsSuspense<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params?: GetWorkloadMetricsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getWorkloadMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * @summary Get a cluster's workloads' metrics over a range
+ */
+export function useGetWorkloadMetricsSuspense<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string,
+    params?: GetWorkloadMetricsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getWorkloadMetrics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetWorkloadMetricsSuspenseQueryOptions(clusterId,params,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 
 export type startPrecheckResponse202 = {
   data: PrecheckRun

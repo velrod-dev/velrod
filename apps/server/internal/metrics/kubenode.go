@@ -83,6 +83,16 @@ func (k kubeNode) kubernetes() *KubernetesNode {
 	return n
 }
 
+// ready reports whether the Node's Ready condition is True.
+func (k kubeNode) ready() bool {
+	for _, c := range k.Status.Conditions {
+		if c.Type == "Ready" {
+			return c.Status == "True"
+		}
+	}
+	return false
+}
+
 // resources reads a Node's capacity or allocatable resources, leaving out any it doesn't list or that don't read.
 func resources(list map[string]string) Resources {
 	quantity := func(name string) float64 {

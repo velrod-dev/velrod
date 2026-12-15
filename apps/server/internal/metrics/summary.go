@@ -47,6 +47,36 @@ type summary struct {
 			SwapUsageBytes *int64 `json:"swapUsageBytes"`
 		} `json:"swap"`
 	} `json:"node"`
+	// Pods are those the kubelet runs, which it lists a few seconds after it starts
+	Pods []struct {
+		PodRef struct {
+			Name      string `json:"name"`
+			Namespace string `json:"namespace"`
+		} `json:"podRef"`
+		CPU *struct {
+			UsageNanoCores *uint64 `json:"usageNanoCores"`
+		} `json:"cpu"`
+		Memory *struct {
+			WorkingSetBytes *int64 `json:"workingSetBytes"`
+		} `json:"memory"`
+	} `json:"pods"`
+}
+
+// pods is what each of the node's Pods uses now: the CPU the kubelet saw over its last stats window, and the memory it
+// can't free.
+func (s summary) pods() map[podKey]podUsage {
+	usage := make(map[podKey]podUsage, len(s.Pods))
+	for _, p := range s.Pods {
+		var u podUsage
+		if p.CPU != nil && p.CPU.UsageNanoCores != nil {
+			u.cpuCores = ptrTo(float64(*p.CPU.UsageNanoCores) / 1e9)
+		}
+		if p.Memory != nil {
+			u.memory = p.Memory.WorkingSetBytes
+		}
+		usage[podKey{p.PodRef.Namespace, p.PodRef.Name}] = u
+	}
+	return usage
 }
 
 // psiStats is Linux's pressure stall information for a resource; Velrod reads how long some tasks waited, in

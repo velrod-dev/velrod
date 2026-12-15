@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -19,10 +20,14 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
 
-// Collects reports whether Velrod reads the node: it does while the node's cluster is set up, until the cluster or
-// node is being deleted.
+// CollectsCluster reports whether Velrod reads the cluster: it does while it's set up, until it's being deleted.
+func CollectsCluster(c clusters.Cluster) bool {
+	return c.SetUp && !c.Deleting
+}
+
+// Collects reports whether Velrod reads the node: it does while its cluster does, until the node is being removed.
 func Collects(c clusters.Cluster, n nodes.Node) bool {
-	return c.SetUp && !c.Deleting && !n.Removing
+	return CollectsCluster(c) && !n.Removing
 }
 
 // ClusterLister lists the clusters Velrod knows, with their nodes.
@@ -129,7 +134,7 @@ func (c *Collector) read(ctx context.Context, mark time.Time) {
 	var wg sync.WaitGroup
 	reading := map[uuid.UUID]bool{}
 	for _, cl := range list {
-		if !cl.SetUp || cl.Deleting {
+		if !CollectsCluster(cl) {
 			continue
 		}
 		st := c.states[cl.ID]
@@ -139,9 +144,15 @@ func (c *Collector) read(ctx context.Context, mark time.Time) {
 		}
 		reading[cl.ID] = true
 		wg.Go(func() {
-			samples, health := st.read(ctx, cl, mark)
-			if err := c.store.write(context.WithoutCancel(ctx), samples, health); err != nil {
+			r := st.read(ctx, cl, mark)
+			if err := c.store.write(context.WithoutCancel(ctx), r.samples, r.health); err != nil {
 				slog.Warn("couldn't store what Velrod read of a cluster's nodes", "cluster", cl.Name, "err", err)
+			}
+			if r.state == nil {
+				return
+			}
+			if err := c.store.writeState(context.WithoutCancel(ctx), *r.state); err != nil {
+				slog.Warn("couldn't store what Velrod read of a cluster", "cluster", cl.Name, "err", err)
 			}
 		})
 	}
@@ -168,6 +179,25 @@ type clusterState struct {
 	access *access
 	// apiVia is the control plane login the access reaches the API server through
 	apiVia *link
+	// nextState is when Velrod reads the cluster as a whole next: at once, then on each minute
+	nextState time.Time
+}
+
+// clusterRead is what one read of a cluster found: each node's sample and health, and, once a minute, the cluster's
+// state.
+type clusterRead struct {
+	samples []Sample
+	health  []healthUpdate
+	state   *stateUpdate
+}
+
+// nodeRead is what one read of a node found: the sample, nil when the kubelet didn't answer, what the node said of
+// itself, nil when it didn't, what its Pods use, and why any of it failed.
+type nodeRead struct {
+	sample  *Sample
+	host    *host
+	pods    map[podKey]podUsage
+	problem string
 }
 
 // nodeLink is Velrod's login to a node, while it has one, and when it may try again after it couldn't log in.
@@ -185,7 +215,11 @@ type nodeLink struct {
 
 // read reads the cluster's nodes, and returns their samples and what it found of each. Only it changes the cluster's
 // state: the goroutine it starts for each node changes only that node's login.
-func (st *clusterState) read(ctx context.Context, cl clusters.Cluster, mark time.Time) ([]Sample, []healthUpdate) {
+func (st *clusterState) read(ctx context.Context, cl clusters.Cluster, mark time.Time) clusterRead {
+	readState := !mark.Before(st.nextState)
+	if readState {
+		st.nextState = mark.Truncate(StateInterval).Add(StateInterval)
+	}
 	var read []nodes.Node
 	var cp *nodes.Node
 	links := map[uuid.UUID]*nodeLink{}
@@ -211,12 +245,15 @@ func (st *clusterState) read(ctx context.Context, cl clusters.Cluster, mark time
 	st.links = links
 
 	// Every node gets the same problem when Velrod can't reach the cluster at all
-	failAll := func(problem string) ([]Sample, []healthUpdate) {
-		health := make([]healthUpdate, len(read))
+	failAll := func(problem string) clusterRead {
+		r := clusterRead{health: make([]healthUpdate, len(read))}
 		for i, n := range read {
-			health[i] = healthUpdate{nodeID: n.ID, at: mark, problem: problem}
+			r.health[i] = healthUpdate{nodeID: n.ID, at: mark, problem: problem}
 		}
-		return nil, health
+		if readState {
+			r.state = &stateUpdate{clusterID: cl.ID, at: mark, problem: problem}
+		}
+		return r
 	}
 	if cp == nil {
 		return failAll("The cluster has no control plane in Velrod to read it through.")
@@ -224,7 +261,7 @@ func (st *clusterState) read(ctx context.Context, cl clusters.Cluster, mark time
 	hostKeys, err := st.c.hostKeys(ctx, cl.ID)
 	if err != nil {
 		slog.Warn("couldn't read the host keys of a cluster's nodes", "cluster", cl.Name, "err", err)
-		return nil, nil
+		return clusterRead{}
 	}
 	cpLink := st.links[cp.ID]
 	if err := st.open(ctx, cpLink, *cp, hostKeys[cp.ID], mark); err != nil {
@@ -262,56 +299,80 @@ func (st *clusterState) read(ctx context.Context, cl clusters.Cluster, mark time
 		byName[kn.Metadata.Name] = kn
 	}
 
-	var mu sync.Mutex
-	var samples []Sample
-	health := make([]healthUpdate, len(read))
+	reads := make([]nodeRead, len(read))
 	var wg sync.WaitGroup
 	for i, n := range read {
 		wg.Go(func() {
-			h := healthUpdate{nodeID: n.ID, at: mark}
-			kn, ok := byName[n.Name]
-			if !ok {
-				h.problem = fmt.Sprintf("The cluster has no Node named %s.", n.Name)
-				health[i] = h
-				return
+			if kn, ok := byName[n.Name]; ok {
+				reads[i] = st.readNode(ctx, st.links[n.ID], n, hostKeys[n.ID], kn, mark)
+			} else {
+				reads[i].problem = fmt.Sprintf("The cluster has no Node named %s.", n.Name)
 			}
-			sample, read, problem := st.readNode(ctx, st.links[n.ID], n, hostKeys[n.ID], kn, mark)
-			h.problem, h.kubernetes, h.host = problem, kn.kubernetes(), read
-			if sample != nil {
-				h.read = true
-				mu.Lock()
-				samples = append(samples, *sample)
-				mu.Unlock()
-			}
-			health[i] = h
 		})
 	}
 	wg.Wait()
-	return samples, health
+	r := clusterRead{health: make([]healthUpdate, len(read))}
+	usage := map[podKey]podUsage{}
+	for i, n := range read {
+		nr := reads[i]
+		r.health[i] = healthUpdate{nodeID: n.ID, at: mark, read: nr.sample != nil, problem: nr.problem, host: nr.host}
+		if kn, ok := byName[n.Name]; ok {
+			r.health[i].kubernetes = kn.kubernetes()
+		}
+		if nr.sample != nil {
+			r.samples = append(r.samples, *nr.sample)
+		}
+		maps.Copy(usage, nr.pods)
+	}
+	if readState {
+		r.state = st.readState(ctx, cl, kubeNodes, usage, mark)
+	}
+	return r
 }
 
-// readNode reads one node's kubelet, then the node itself, returning the sample, nil when the kubelet didn't answer,
-// what the node said of itself, nil when it didn't, and why either failed.
-func (st *clusterState) readNode(ctx context.Context, nl *nodeLink, n nodes.Node, hostKey ssh.PublicKey, kn kubeNode, mark time.Time) (*Sample, *host, string) {
+// readState reads the cluster as a whole, with what its Pods use from their kubelets.
+func (st *clusterState) readState(ctx context.Context, cl clusters.Cluster, kubeNodes []kubeNode, usage map[podKey]podUsage, mark time.Time) *stateUpdate {
+	objects, err := st.access.readCluster(ctx, kubeNodes)
+	if err != nil {
+		if unauthorized(err) {
+			st.access.close()
+			st.access = nil
+		}
+		return &stateUpdate{clusterID: cl.ID, at: mark, problem: fmt.Sprintf("Velrod couldn't read the cluster's Pods and workloads from its API server: %s",
+			prose.EndSentence(err.Error()))}
+	}
+	snap := objects.snapshot(usage, mark)
+	nodeIDs := make(map[string]uuid.UUID, len(cl.Nodes))
+	for _, n := range cl.Nodes {
+		nodeIDs[n.Name] = n.ID
+	}
+	return &stateUpdate{clusterID: cl.ID, at: mark, snapshot: snap, pods: snap.podSamples(nodeIDs, mark)}
+}
+
+// readNode reads one node's kubelet, then the node itself.
+func (st *clusterState) readNode(ctx context.Context, nl *nodeLink, n nodes.Node, hostKey ssh.PublicKey, kn kubeNode, mark time.Time) nodeRead {
 	if err := st.open(ctx, nl, n, hostKey, mark); err != nil {
-		return nil, nil, fmt.Sprintf("Velrod couldn't log in to %s: %s", n.Name, prose.EndSentence(err.Error()))
+		return nodeRead{problem: fmt.Sprintf("Velrod couldn't log in to %s: %s", n.Name, prose.EndSentence(err.Error()))}
 	}
 	s, err := nl.summary(ctx, kn.kubeletAddress(), st.access.token)
 	if err != nil {
 		st.drop(ctx, nl)
-		return nil, nil, fmt.Sprintf("Velrod couldn't read the kubelet on %s at %s: %s", n.Name, kn.kubeletAddress(), prose.EndSentence(err.Error()))
+		return nodeRead{problem: fmt.Sprintf("Velrod couldn't read the kubelet on %s at %s: %s", n.Name, kn.kubeletAddress(), prose.EndSentence(err.Error()))}
 	}
 	sample, cur := s.sample(n.ID, mark, nl.prev)
 	nl.prev = cur
+	r := nodeRead{sample: &sample, pods: s.pods()}
 	h, err := nl.readHost(ctx)
 	if err != nil {
 		nl.prevHost = host{}
 		st.drop(ctx, nl)
-		return &sample, nil, fmt.Sprintf("Velrod read the kubelet on %s, but not its load, disks and filesystems: %s", n.Name, prose.EndSentence(err.Error()))
+		r.problem = fmt.Sprintf("Velrod read the kubelet on %s, but not its load, disks and filesystems: %s", n.Name, prose.EndSentence(err.Error()))
+		return r
 	}
 	h.addTo(&sample, nl.prevHost)
 	nl.prevHost = h
-	return &sample, &h, ""
+	r.host = &h
+	return r
 }
 
 // open logs in to the node unless Velrod has a login to it already, or couldn't log in lately and waits to try again,

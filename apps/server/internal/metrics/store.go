@@ -16,18 +16,21 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Store keeps what Velrod reads of nodes in Postgres.
+// Store keeps what Velrod reads of nodes and clusters in Postgres.
 type Store struct {
 	pool *pgxpool.Pool
 	mu   sync.Mutex
-	// days are the days whose partition of node_samples this Store made sure of
-	days map[time.Time]bool
+	// partitions are the partitions of node_samples and pod_samples, by name, this Store made sure of
+	partitions map[string]bool
 }
 
 // NewStore returns a Store backed by pool.
 func NewStore(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool, days: map[time.Time]bool{}}
+	return &Store{pool: pool, partitions: map[string]bool{}}
 }
+
+// partitioned are the tables kept in a partition a day, with how long Velrod keeps each day
+var partitioned = map[string]time.Duration{"node_samples": RawRetention, "pod_samples": PodRawRetention}
 
 // averageStep is the span each row of node_samples_5m averages.
 const averageStep = 5 * time.Minute
@@ -103,7 +106,7 @@ type healthUpdate struct {
 func (s *Store) write(ctx context.Context, samples []Sample, health []healthUpdate) error {
 	if len(samples) > 0 {
 		for _, sm := range samples {
-			if err := s.ensurePartition(ctx, sm.At); err != nil {
+			if err := s.ensurePartition(ctx, "node_samples", sm.At); err != nil {
 				return err
 			}
 		}
@@ -164,24 +167,25 @@ func day(at time.Time) time.Time {
 	return at.UTC().Truncate(24 * time.Hour)
 }
 
-func partitionName(d time.Time) string {
-	return "node_samples_p" + d.Format("20060102")
+func partitionName(table string, d time.Time) string {
+	return table + "_p" + d.Format("20060102")
 }
 
-// ensurePartition makes the partition of node_samples for at's day, and the next day's, ahead of midnight.
-func (s *Store) ensurePartition(ctx context.Context, at time.Time) error {
+// ensurePartition makes table's partition for at's day, and the next day's, ahead of midnight.
+func (s *Store) ensurePartition(ctx context.Context, table string, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range []time.Time{day(at), day(at).Add(24 * time.Hour)} {
-		if s.days[d] {
+		name := partitionName(table, d)
+		if s.partitions[name] {
 			continue
 		}
-		_, err := s.pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s PARTITION OF node_samples FOR VALUES FROM ('%s') TO ('%s')`,
-			pgx.Identifier{partitionName(d)}.Sanitize(), d.Format(time.RFC3339), d.Add(24*time.Hour).Format(time.RFC3339)))
+		_, err := s.pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')`,
+			pgx.Identifier{name}.Sanitize(), pgx.Identifier{table}.Sanitize(), d.Format(time.RFC3339), d.Add(24*time.Hour).Format(time.RFC3339)))
 		if err != nil {
-			return fmt.Errorf("make the partition for %s: %w", d.Format(time.DateOnly), err)
+			return fmt.Errorf("make %s's partition for %s: %w", table, d.Format(time.DateOnly), err)
 		}
-		s.days[d] = true
+		s.partitions[name] = true
 	}
 	return nil
 }
@@ -222,32 +226,36 @@ func (c column) average() string {
 	return "avg(" + c.name + ")::real"
 }
 
-// dropOld drops the days of samples Velrod no longer keeps, once all of a day is older than RawRetention, and the
-// averages older than AverageRetention.
+// dropOld drops the days of samples Velrod no longer keeps, once all of a day is older than the table keeps them,
+// and the averages older than Velrod keeps them.
 func (s *Store) dropOld(ctx context.Context, now time.Time) error {
-	rows, err := s.pool.Query(ctx, `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
-		WHERE i.inhparent = 'node_samples'::regclass`)
-	if err != nil {
-		return err
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
-		d, err := time.Parse("20060102", strings.TrimPrefix(name, "node_samples_p"))
-		if err != nil || d.Add(24*time.Hour).After(now.Add(-RawRetention)) {
-			continue
+	for table, keep := range partitioned {
+		rows, err := s.pool.Query(ctx, `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+			WHERE i.inhparent = $1::regclass`, table)
+		if err != nil {
+			return err
 		}
-		if _, err := s.pool.Exec(ctx, "DROP TABLE "+pgx.Identifier{name}.Sanitize()); err != nil {
-			return fmt.Errorf("drop %s: %w", name, err)
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
 		}
-		s.mu.Lock()
-		delete(s.days, d)
-		s.mu.Unlock()
+		for _, name := range names {
+			d, err := time.Parse("20060102", strings.TrimPrefix(name, table+"_p"))
+			if err != nil || d.Add(24*time.Hour).After(now.Add(-keep)) {
+				continue
+			}
+			if _, err := s.pool.Exec(ctx, "DROP TABLE "+pgx.Identifier{name}.Sanitize()); err != nil {
+				return fmt.Errorf("drop %s: %w", name, err)
+			}
+			s.mu.Lock()
+			delete(s.partitions, name)
+			s.mu.Unlock()
+		}
 	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM node_samples_5m WHERE bucket < $1`, now.Add(-AverageRetention)); err != nil {
-		return fmt.Errorf("delete old averages: %w", err)
+	for table, keep := range map[string]time.Duration{"node_samples_5m": AverageRetention, "pod_samples_5m": PodAverageRetention} {
+		if _, err := s.pool.Exec(ctx, `DELETE FROM `+table+` WHERE bucket < $1`, now.Add(-keep)); err != nil {
+			return fmt.Errorf("delete old averages from %s: %w", table, err)
+		}
 	}
 	return nil
 }
@@ -366,4 +374,97 @@ func (s *Store) Series(ctx context.Context, nodeID uuid.UUID, r Range, now time.
 		return p, err
 	})
 	return series, err
+}
+
+// stateUpdate is what one read of a cluster as a whole found: its snapshot, with what each Pod used, or why the read
+// failed.
+type stateUpdate struct {
+	clusterID uuid.UUID
+	at        time.Time
+	snapshot  *Snapshot
+	pods      []podSample
+	problem   string
+}
+
+// writeState stores what a read of a cluster found, keeping the last snapshot while reads fail.
+func (s *Store) writeState(ctx context.Context, u stateUpdate) error {
+	var readAt *time.Time
+	var problem *string
+	if u.snapshot != nil {
+		readAt = &u.at
+	}
+	if u.problem != "" {
+		problem = &u.problem
+	}
+	// Only for a cluster still in Velrod, which it may have left while Velrod read it
+	_, err := s.pool.Exec(ctx, `INSERT INTO cluster_state AS c (cluster_id, read_at, problem, problem_since, snapshot)
+		SELECT $1, $2, $3::text, CASE WHEN $3 IS NULL THEN NULL ELSE $4::timestamptz END, $5 WHERE EXISTS (SELECT 1 FROM clusters WHERE id = $1)
+		ON CONFLICT (cluster_id) DO UPDATE SET
+			read_at = coalesce(EXCLUDED.read_at, c.read_at),
+			problem = EXCLUDED.problem,
+			problem_since = CASE WHEN EXCLUDED.problem IS NULL THEN NULL ELSE coalesce(c.problem_since, EXCLUDED.problem_since) END,
+			snapshot = coalesce(EXCLUDED.snapshot, c.snapshot)`,
+		u.clusterID, readAt, problem, u.at, u.snapshot)
+	if err != nil {
+		return fmt.Errorf("write cluster state: %w", err)
+	}
+	return s.writePods(ctx, u.pods)
+}
+
+// ClusterState reads what Velrod last read of the cluster as a whole, which is empty until it has tried.
+func (s *Store) ClusterState(ctx context.Context, clusterID uuid.UUID) (ClusterState, error) {
+	var st ClusterState
+	var readAt, problemSince *time.Time
+	var problem *string
+	err := s.pool.QueryRow(ctx, `SELECT read_at, problem, problem_since, snapshot FROM cluster_state WHERE cluster_id = $1`,
+		clusterID).Scan(&readAt, &problem, &problemSince, &st.Snapshot)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return st, nil
+	}
+	st.ReadAt, st.Problem, st.ProblemSince = valueOf(readAt), valueOf(problem), valueOf(problemSince)
+	return st, err
+}
+
+// NodeSeries is one node's CPU and memory over a range, for a cluster's page.
+type NodeSeries struct {
+	NodeID uuid.UUID
+	Points []Point
+}
+
+// ClusterSeries reads the CPU and memory of each of the cluster's nodes over r, up to now, as Series does for one.
+// The series share one range, step and bounds, which the first return gives; nodes without samples have none.
+func (s *Store) ClusterSeries(ctx context.Context, clusterID uuid.UUID, r Range, now time.Time) (Series, []NodeSeries, error) {
+	spec, ok := ranges[r]
+	if !ok {
+		return Series{}, nil, ErrUnknownRange
+	}
+	to := now.Truncate(spec.step).Add(spec.step)
+	bounds := Series{Range: r, Step: spec.step, From: to.Add(-spec.span), To: to}
+	table, at := "node_samples", "at"
+	if spec.span > RawRetention {
+		table, at = "node_samples_5m", "bucket"
+	}
+	rows, err := s.pool.Query(ctx, `SELECT s.node_id, date_bin($4, s.`+at+`, 'epoch') AS t, avg(s.cpu_cores)::real,
+			round(avg(s.memory_working_set))::bigint, round(avg(s.memory_available))::bigint
+		FROM `+table+` s JOIN nodes n ON n.id = s.node_id
+		WHERE n.cluster_id = $1 AND s.`+at+` >= $2 AND s.`+at+` < $3 GROUP BY 1, 2 ORDER BY 1, 2`, clusterID, bounds.From, bounds.To, spec.step)
+	if err != nil {
+		return Series{}, nil, err
+	}
+	defer rows.Close()
+	var list []NodeSeries
+	for rows.Next() {
+		var id uuid.UUID
+		p := Point{}
+		if err := rows.Scan(&id, &p.At, &p.CPUCores, &p.MemoryWorkingSet, &p.MemoryAvailable); err != nil {
+			return Series{}, nil, err
+		}
+		if len(list) == 0 || list[len(list)-1].NodeID != id {
+			list = append(list, NodeSeries{NodeID: id})
+		}
+		p.NodeID = id
+		last := &list[len(list)-1]
+		last.Points = append(last.Points, p)
+	}
+	return bounds, list, rows.Err()
 }

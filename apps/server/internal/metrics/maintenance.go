@@ -8,7 +8,8 @@ import (
 	"github.com/riverqueue/river"
 )
 
-// MaintenanceArgs is the periodic job that averages nodes' samples every 5 minutes, and drops what Velrod no longer keeps.
+// MaintenanceArgs is the periodic job that averages nodes' and Pods' samples every 5 minutes, and drops what Velrod no
+// longer keeps.
 type MaintenanceArgs struct{}
 
 func (MaintenanceArgs) Kind() string { return "metrics-maintenance" }
@@ -36,6 +37,9 @@ func NewMaintenanceWorker(pool *pgxpool.Pool) *MaintenanceWorker {
 func (w *MaintenanceWorker) Work(ctx context.Context, _ *river.Job[MaintenanceArgs]) error {
 	now := time.Now()
 	if err := w.store.average(ctx, now); err != nil {
+		return err
+	}
+	if err := w.store.averagePods(ctx, now); err != nil {
 		return err
 	}
 	return w.store.dropOld(ctx, now)

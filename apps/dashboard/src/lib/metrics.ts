@@ -1,9 +1,18 @@
 import { keepPreviousData, queryOptions } from '@tanstack/react-query'
 import {
+  getClusterMetrics,
+  getClusterState,
+  getGetClusterMetricsQueryKey,
+  getGetClusterStateQueryKey,
   getGetNodeHealthQueryKey,
   getGetNodeMetricsQueryKey,
+  getGetNodePodsQueryKey,
+  getGetWorkloadMetricsQueryKey,
   getNodeHealth,
   getNodeMetrics,
+  getNodePods,
+  getWorkloadMetrics,
+  type ClusterState,
   type MetricsRange,
   type NodeHealth,
   type NodeMetrics,
@@ -33,6 +42,56 @@ export const nodeMetricsQuery = (nodeId: string, range: MetricsRange) =>
 // Whether the node has an Overview: Velrod reads it, or did and kept what it read
 export const readsNode = (health: NodeHealth) => health.collected || health.readAt !== undefined
 
+// What Velrod last read of a cluster as a whole, which it reads once a minute
+export const clusterStateQuery = (clusterId: string) =>
+  queryOptions({
+    queryKey: getGetClusterStateQueryKey(clusterId),
+    queryFn: async ({ signal }) => successData(await getClusterState(clusterId, { signal })),
+    refetchInterval: readInterval,
+  })
+
+export const clusterMetricsQuery = (clusterId: string, range: MetricsRange) =>
+  queryOptions({
+    queryKey: getGetClusterMetricsQueryKey(clusterId, { range }),
+    queryFn: async ({ signal }) => successData(await getClusterMetrics(clusterId, { range }, { signal })),
+    refetchInterval: readInterval,
+    placeholderData: keepPreviousData,
+  })
+
+export const nodePodsQuery = (nodeId: string, range: MetricsRange) =>
+  queryOptions({
+    queryKey: getGetNodePodsQueryKey(nodeId, { range }),
+    queryFn: async ({ signal }) => successData(await getNodePods(nodeId, { range }, { signal })),
+    refetchInterval: readInterval,
+    placeholderData: keepPreviousData,
+  })
+
+export const workloadMetricsQuery = (clusterId: string, range: MetricsRange) =>
+  queryOptions({
+    queryKey: getGetWorkloadMetricsQueryKey(clusterId, { range }),
+    queryFn: async ({ signal }) => successData(await getWorkloadMetrics(clusterId, { range }, { signal })),
+    refetchInterval: readInterval,
+    placeholderData: keepPreviousData,
+  })
+
+// A series' value at each of its range's steps, none where it has no point, so its line breaks over the gap
+export function stepValues<P extends { time: string }>(
+  bounds: { from: string; to: string; step: number },
+  points: P[],
+  value: (point: P) => number | undefined,
+) {
+  const byTime = new Map(points.map((p) => [Date.parse(p.time), p]))
+  const values: (number | undefined)[] = []
+  for (let t = Date.parse(bounds.from); t < Date.parse(bounds.to); t += bounds.step * 1000) {
+    const p = byTime.get(t)
+    values.push(p ? value(p) : undefined)
+  }
+  return values
+}
+
+// Whether the cluster has an Overview, as a node does
+export const readsCluster = (state: ClusterState) => state.collected || state.readAt !== undefined
+
 export const metricsRanges: { value: MetricsRange; label: string }[] = [
   { value: '1h', label: '1 hour' },
   { value: '6h', label: '6 hours' },
@@ -40,6 +99,9 @@ export const metricsRanges: { value: MetricsRange; label: string }[] = [
   { value: '7d', label: '7 days' },
   { value: '30d', label: '30 days' },
 ]
+
+// A range as "the last hour" or "the last 7 days" ends it
+export const rangeWords: Record<MetricsRange, string> = { '1h': 'hour', '6h': '6 hours', '24h': '24 hours', '7d': '7 days', '30d': '30 days' }
 
 export const isMetricsRange = (value: unknown): value is MetricsRange => metricsRanges.some((r) => r.value === value)
 
@@ -87,7 +149,9 @@ export function niceTicks(max: number, base: 1000 | 1024, cover = false) {
   if (cover && ticks.at(-1)! < max) ticks.push(ticks.length * step)
   return ticks
 }
-export const formatCores = (n: number) => cores.format(n)
+// Two decimals, but a small amount, such as a Pod's 0.0023 cores, to two significant digits rather than as 0
+const smallCores = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 2 })
+export const formatCores = (n: number) => (n !== 0 && Math.abs(n) < 0.1 ? smallCores : cores).format(n)
 export const formatShare = (n: number) => share.format(n)
 // Counts a second, such as disk operations or dropped packets
 export const formatPerSecond = (n: number) => `${cores.format(n)}/s`

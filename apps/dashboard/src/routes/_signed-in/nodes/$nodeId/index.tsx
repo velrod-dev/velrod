@@ -10,6 +10,7 @@ import {
   type NodeFilesystem,
   type NodeHealth,
   type NodeMetrics,
+  type Pod,
 } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import {
@@ -24,6 +25,7 @@ import { Fold } from '@/components/fold'
 import { finishedFormat } from '@/lib/format'
 import { MetricChart, type Series } from '@/components/metric-chart'
 import { RangePicker } from '@/components/range-picker'
+import { Trend } from '@/components/sparkline'
 import { TableHead, TableRow } from '@/components/ui/table'
 import {
   ago,
@@ -36,8 +38,11 @@ import {
   metricsRows,
   nodeHealthQuery,
   nodeMetricsQuery,
+  nodePodsQuery,
+  rangeWords,
   readsNode,
   stepFormat,
+  stepValues,
   type MetricsRow,
 } from '@/lib/metrics'
 import { cn } from '@/lib/utils'
@@ -69,6 +74,7 @@ function Overview() {
       <Health node={node} health={health} />
       {health.filesystems?.length ? <Filesystems filesystems={health.filesystems} /> : null}
       <Usage node={node} health={health} />
+      <Pods node={node} />
     </div>
   )
 }
@@ -264,6 +270,104 @@ function Filesystems({ filesystems }: { filesystems: NodeFilesystem[] }) {
         </DataTableBody>
       </DataTable>
     </section>
+  )
+}
+
+// The Pods on the node, as Velrod last read its cluster, once a minute, with what each used over the range the URL
+// names, which the usage above it shows
+function Pods({ node }: { node: Node }) {
+  const { range = '1h' } = Route.useSearch()
+  const { data, isPlaceholderData } = useQuery(nodePodsQuery(node.id, range))
+  if (!data) return null
+  return (
+    <section
+      aria-labelledby="pods-heading"
+      aria-busy={isPlaceholderData}
+      className={cn('flex flex-col gap-3 border-t px-4 py-3 motion-safe:transition-opacity', isPlaceholderData && 'opacity-60')}
+    >
+      <h2 id="pods-heading" className="text-sm font-medium">
+        Pods
+      </h2>
+      {!data.readAt ? (
+        <p className="text-sm text-muted-foreground">Velrod reads the cluster's Pods once a minute, and they show here shortly.</p>
+      ) : data.pods.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No Pods run on {node.name}.</p>
+      ) : (
+        <DataTable caption={`The Pods on ${node.name}, with what each uses now and used over the last ${rangeWords[data.range]}`}>
+          <DataTableHeader>
+            <TableRow>
+              <TableHead scope="col" className="px-4">
+                Name
+              </TableHead>
+              <TableHead scope="col">Namespace</TableHead>
+              <TableHead scope="col">Run by</TableHead>
+              <TableHead scope="col">Status</TableHead>
+              <TableHead scope="col">Restarts</TableHead>
+              <TableHead scope="col">CPU</TableHead>
+              <TableHead scope="col">Memory</TableHead>
+              <TableHead scope="col">Started</TableHead>
+            </TableRow>
+          </DataTableHeader>
+          <DataTableBody>
+            {data.pods.map((p) => (
+              <DataTableRow key={`${p.namespace}/${p.name}`}>
+                <DataTableRowHeader className="wrap-anywhere">{p.name}</DataTableRowHeader>
+                <DataTableCell label="Namespace" className="wrap-anywhere">
+                  {p.namespace}
+                </DataTableCell>
+                <DataTableCell label="Run by" className="wrap-anywhere">
+                  {p.workloadKind ? `${p.workloadKind} ${p.workloadName}` : 'Itself'}
+                </DataTableCell>
+                <DataTableCell label="Status">
+                  <PodStatus pod={p} />
+                </DataTableCell>
+                <DataTableCell label="Restarts" className="tabular-nums">
+                  {p.restarts}
+                </DataTableCell>
+                <DataTableCell label="CPU">
+                  <Trend
+                    values={stepValues(data, p.points, (point) => point.cpuCores)}
+                    text={p.cpuCores === undefined ? 'No reading' : `${formatCores(p.cpuCores)} cores`}
+                  />
+                </DataTableCell>
+                <DataTableCell label="Memory">
+                  <Trend values={stepValues(data, p.points, (point) => point.memory)} text={p.memory === undefined ? 'No reading' : formatBytes(p.memory)} />
+                </DataTableCell>
+                <DataTableCell label="Started">
+                  {p.startedAt ? (
+                    <time dateTime={p.startedAt} title={finishedFormat.format(new Date(p.startedAt))}>
+                      {ago(p.startedAt)}
+                    </time>
+                  ) : (
+                    'Not yet'
+                  )}
+                </DataTableCell>
+              </DataTableRow>
+            ))}
+          </DataTableBody>
+        </DataTable>
+      )}
+    </section>
+  )
+}
+
+// Running and ready, or what keeps it from being: a container's reason, such as CrashLoopBackOff, or its phase
+function PodStatus({ pod }: { pod: Pod }) {
+  if (pod.phase === 'Running' && pod.ready) {
+    return (
+      <span className="flex items-center gap-1.5 @max-xl:justify-end">
+        <CircleCheckIcon aria-hidden="true" className="size-4 shrink-0 text-success" />
+        Running
+      </span>
+    )
+  }
+  if (pod.phase === 'Succeeded') return <span>Completed</span>
+  const why = pod.reason ?? (pod.phase === 'Running' ? `${pod.readyContainers} of ${pod.containers} containers ready` : pod.phase)
+  return (
+    <span className="flex items-center gap-1.5 @max-xl:justify-end">
+      <TriangleAlertIcon aria-hidden="true" className="size-4 shrink-0 text-warning" />
+      {why}
+    </span>
   )
 }
 

@@ -1,670 +1,406 @@
-import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
+import { Link, createFileRoute, redirect } from '@tanstack/react-router'
 import { CircleCheckIcon, CircleXIcon, ClockIcon, LoaderCircleIcon, TriangleAlertIcon } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import {
-  getCluster,
   getGetClusterSuspenseQueryOptions,
-  useStartPrecheck,
   type Cluster,
-  type PrecheckRun,
-  type Rollback,
-  type SetupRun,
-  type UpgradeRun,
+  type ClusterMetrics,
+  type ClusterState,
+  type MetricsRange,
+  type UsagePoint,
+  type Workload,
+  type WorkloadMetrics,
 } from '@/api/api.gen'
-import { ApiError, successData } from '@/api/fetch'
-import { Announcement } from '@/components/announcement'
-import { FormErrors } from '@/components/form-field'
-import { LogPanel } from '@/components/log-panel'
-import { NodeLinks } from '@/components/node-links'
-import { Operate } from '@/components/operate'
-import { RequestedBy } from '@/components/requested-by'
-import { ResolveIssues } from '@/components/resolve-issues'
-import { RollBackChecks } from '@/components/rollback-checks'
-import { SetupStatus } from '@/components/setup-status'
-import { StatusRow } from '@/components/status-row'
-import { UpgradeStatus } from '@/components/upgrade-status'
-import { Button, buttonVariants } from '@/components/ui/button'
-import { useAllowed } from '@/hooks/use-allowed'
-import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
-import { useRunViews } from '@/hooks/use-run-views'
-import { clusterSummary, cniLabels, plural, runtimeLabels } from '@/lib/clusters'
-import { duration, finishedFormat, nameList } from '@/lib/format'
-import { validateLogSearch } from '@/lib/logs'
-import { isFinished, issuesByNode, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
-import { clusterScope } from '@/lib/run-scope'
-import { latestRollbackQuery } from '@/lib/rollbacks'
-import { busyStatuses } from '@/lib/nodes'
-import { latestSetupQuery } from '@/lib/setups'
-import { latestUpgradeQuery, upgradePlanQuery } from '@/lib/upgrades'
+import { successData } from '@/api/fetch'
+import {
+  DataTable,
+  DataTableBody,
+  DataTableCell,
+  DataTableHeader,
+  DataTableRow,
+  DataTableRowHeader,
+} from '@/components/data-table'
+import { RangePicker } from '@/components/range-picker'
+import { Trend } from '@/components/sparkline'
+import { TableHead, TableRow } from '@/components/ui/table'
+import { finishedFormat, nameList } from '@/lib/format'
+import {
+  ago,
+  clusterMetricsQuery,
+  clusterStateQuery,
+  formatBytes,
+  formatCores,
+  isMetricsRange,
+  rangeWords,
+  readsCluster,
+  stepValues,
+  workloadMetricsQuery,
+} from '@/lib/metrics'
+import { cn } from '@/lib/utils'
 
+// What Velrod reads of the cluster: once a minute its control plane, workloads and warnings, and every 15 seconds
+// each node's usage, over a range
 export const Route = createFileRoute('/_signed-in/clusters/$clusterId/')({
   staticData: { fill: true },
-  validateSearch: validateLogSearch,
-  // The cluster page's own loader read the cluster
-  loader: ({ context: { queryClient }, params: { clusterId } }) =>
-    Promise.all([
-      queryClient.query(latestPrecheckQuery(clusterId)),
-      queryClient.query(latestSetupQuery(clusterId)),
-      queryClient.query(latestRollbackQuery(clusterId)),
-      queryClient.query(latestUpgradeQuery(clusterId)),
-    ]),
-  component: ClusterPage,
+  validateSearch: (search: Record<string, unknown>): { range?: MetricsRange } => ({
+    range: isMetricsRange(search.range) ? search.range : undefined,
+  }),
+  loaderDeps: ({ search }) => ({ range: search.range ?? '1h' }),
+  loader: async ({ context: { queryClient }, params: { clusterId }, deps: { range } }) => {
+    // Until Velrod reads the cluster, its checks and setup are all there is
+    if (!readsCluster(await queryClient.query(clusterStateQuery(clusterId)))) {
+      throw redirect({ to: '/clusters/$clusterId/operations', params: { clusterId }, replace: true })
+    }
+    // Not waited for, so a new range shows the last one's lines until its own arrive
+    void queryClient.prefetchQuery(clusterMetricsQuery(clusterId, range))
+    void queryClient.prefetchQuery(workloadMetricsQuery(clusterId, range))
+  },
+  component: Overview,
 })
 
-// Which run's status takes focus, when the person starts one and the button they used goes away
-type Started = 'checks' | 'setup' | 'upgrade'
-
-function ClusterPage() {
+function Overview() {
   const { clusterId } = Route.useParams()
   const { data: cluster } = useSuspenseQuery({ ...getGetClusterSuspenseQueryOptions(clusterId), select: successData })
-  const { data: run } = useSuspenseQuery(latestPrecheckQuery(clusterId))
-  const { data: setup } = useSuspenseQuery(latestSetupQuery(clusterId))
-  const { data: rollback } = useSuspenseQuery(latestRollbackQuery(clusterId))
-  const { data: upgrade } = useSuspenseQuery(latestUpgradeQuery(clusterId))
-  const [started, setStarted] = useState<Started>()
-  // Which step a rollback just removed, to say so: the checks' takes their row with it
-  const [rolledBack, setRolledBack] = useState<Rollback['step']>()
-
-  // The log takes whatever height the settings and the rows above it leave
+  const { data: state } = useSuspenseQuery(clusterStateQuery(clusterId))
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <Settings cluster={cluster} />
-      {cluster.connected ? (
-        <ConnectedCluster
-          key={cluster.id}
-          cluster={cluster}
-          upgrade={upgrade}
-          rollback={rollback}
-          started={started}
-          onStarted={setStarted}
-          onRolledBack={setRolledBack}
-        />
-      ) : run ? (
-        <Runs
-          key={cluster.id}
-          cluster={cluster}
-          run={run}
-          setup={setup}
-          upgrade={upgrade}
-          rollback={rollback}
-          started={started}
-          onStarted={setStarted}
-          onRolledBack={setRolledBack}
-        />
-      ) : (
-        <section aria-labelledby="checks-heading">
-          <h2 id="checks-heading" className="px-4 pt-3 text-sm font-medium">
-            Node checks
-          </h2>
-          <NotChecked cluster={cluster} onStarted={() => setStarted('checks')} />
-        </section>
-      )}
-      {rolledBack ? (
-        <Announcement message={rolledBackMessages[rolledBack]} />
-      ) : null}
+    <div className="flex flex-col">
+      <Health cluster={cluster} state={state} />
+      <Usage cluster={cluster} state={state} />
+      {state.events ? <Warnings events={state.events} /> : null}
     </div>
   )
 }
 
-function Settings({ cluster }: { cluster: Cluster }) {
-  const controlPlanes = cluster.nodes.filter((n) => n.role === 'control-plane')
-  const workers = cluster.nodes.filter((n) => n.role === 'worker')
-  const rows: { term: string; value: ReactNode }[] = [
-    { term: 'Kubernetes', value: cluster.kubernetesVersion },
-    { term: 'Container runtime', value: runtimeLabels[cluster.containerRuntime] },
-    { term: 'Pod network add-on', value: cniLabels[cluster.cni] },
-    { term: controlPlanes.length > 1 ? 'Control planes' : 'Control plane', value: <NodeLinks nodes={controlPlanes} /> },
-    { term: 'Workers', value: workers.length > 0 ? <NodeLinks nodes={workers} /> : 'None' },
-    { term: 'Pod network', value: <Mono>{cluster.podNetworkCidr}</Mono> },
-    { term: 'Service network', value: <Mono>{cluster.serviceCidr}</Mono> },
-    { term: 'DNS domain', value: <Mono>{cluster.dnsDomain}</Mono> },
-    {
-      term: 'Workloads',
-      value: cluster.scheduleOnControlPlane ? 'Allowed on the control plane' : 'Kept off the control plane',
-    },
-    // Velrod gives kubectl access only on a cluster it sets up
-    ...(cluster.connected ? [] : [{ term: 'kubectl', value: kubectlUsers(cluster) }]),
-  ]
-  // Closed to one line, so the log keeps the room
-  return (
-    <StatusRow label="Settings" title={<span className="min-w-0 truncate text-muted-foreground">{clusterSummary(cluster)}</span>}>
-      <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 pt-1 text-sm">
-        {rows.map(({ term, value }) => (
-          <div key={term} className="flex min-w-0 flex-col gap-0.5">
-            <dt className="text-muted-foreground">{term}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </StatusRow>
-  )
+const componentTitles: Record<string, string> = {
+  etcd: 'etcd',
+  'kube-apiserver': 'API server',
+  'kube-controller-manager': 'controller manager',
+  'kube-scheduler': 'scheduler',
 }
 
-// Who can run kubectl on the control plane: root, and its SSH user if the cluster lets it
-function kubectlUsers(cluster: Cluster) {
-  const user = cluster.nodes.find((n) => n.role === 'control-plane')?.sshUser
-  return cluster.kubectlForSshUser && user && user !== 'root' ? `Root and ${user}` : 'Root only'
-}
+// How the cluster is: whether Velrod can read it, and whether its control plane and nodes are ready
+function Health({ cluster, state }: { cluster: Cluster; state: ClusterState }) {
+  const lastRead = state.readAt ? (
+    <time dateTime={state.readAt} title={finishedFormat.format(new Date(state.readAt))}>
+      {ago(state.readAt)}
+    </time>
+  ) : null
+  const cp = state.controlPlane
+  const notReady = (state.nodes ?? 0) - (state.nodesReady ?? 0)
+  const down = cp?.components.filter((c) => !c.ready) ?? []
 
-const Mono = ({ children }: { children: ReactNode }) => (
-  <span className="font-mono text-[0.8125rem] wrap-anywhere">{children}</span>
-)
-
-// Starting a run, or noticing one already started, both end on the run the API is working
-function useCheckNodes(clusterId: string, onStarted: () => void) {
-  const queryClient = useQueryClient()
-  const start = useStartPrecheck()
-  const [error, setError] = useState<string>()
-  const { queryKey } = latestPrecheckQuery(clusterId)
-
-  const checkNodes = () => {
-    setError(undefined)
-    start.mutate(
-      { clusterId },
-      {
-        onSuccess: (res) => {
-          onStarted()
-          queryClient.setQueryData(queryKey, successData(res))
-        },
-        onError: (err) => {
-          if (err instanceof ApiError && err.status === 409) {
-            onStarted()
-            void queryClient.invalidateQueries({ queryKey })
-            void queryClient.invalidateQueries({ queryKey: latestSetupQuery(clusterId).queryKey })
-            return
-          }
-          setError(err.message)
-        },
-      },
-    )
-  }
-  return { checkNodes, pending: start.isPending, error }
-}
-
-function NotChecked({ cluster, onStarted }: { cluster: Cluster; onStarted: () => void }) {
-  const { checkNodes, pending, error } = useCheckNodes(cluster.id, onStarted)
-  return (
-    <div className="flex flex-col items-start gap-3 border-b px-4 pt-1 pb-4">
-      <p className="text-sm text-muted-foreground">
-        These nodes haven't been checked yet. Velrod logs in to each node over SSH and checks everything setup needs.
-        The checks only read: they change nothing on the nodes.
-      </p>
-      <Operate>
-        <Button type="button" onClick={checkNodes} disabled={pending}>
-          {pending ? 'Starting…' : 'Check nodes'}
-        </Button>
-      </Operate>
-      <FormErrors title="Couldn't start the checks." errors={error ? [error] : []} />
-    </div>
-  )
-}
-
-type Step = Rollback['step']
-
-const rolledBackMessages: Record<Step, string> = {
-  checks: 'Rollback finished: the node checks are removed, as if they never ran.',
-  setup: 'Rollback finished: every node is as it was before setup, and the setup is removed.',
-  upgrade: 'Rollback finished: every node is as it was right before the upgrade, which is removed.',
-}
-
-// Whether nothing of the cluster's waits or runs, its nodes' own runs included, so an upgrade or its rollback can start
-const nodesIdle = (cluster: Cluster) => !cluster.nodes.some((n) => busyStatuses.has(n.status) || n.removing)
-
-// What a rollback's end changes: what's left of its step, or, on the way to deleting the cluster, the cluster itself
-function useRollbackEnd(cluster: Cluster, onRolledBack: (step: Rollback['step']) => void) {
-  const queryClient = useQueryClient()
-  const navigate = useNavigate()
-  // Whichever step it rolled back, the upgrade and the cluster's version may have gone back with it
-  const onUpgradeEnd = useUpgradeEnd(cluster)
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
-    void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
-    void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
-    onUpgradeEnd()
-  }
-  return (end: 'done' | 'failed', rollback: Rollback) => {
-    // Done, it removed its step; either way, what's left of the step changed
-    if (end === 'done') onRolledBack(rollback.step)
-    if (end !== 'done' || !rollback.thenDelete) return refresh()
-    // The last rollback takes the cluster with it, and one before that queues the next
-    getCluster(cluster.id).then(refresh, (err: unknown) => {
-      if (err instanceof ApiError && err.status === 404) void navigate({ to: '/clusters', search: { deleted: cluster.name } })
-      else refresh()
-    })
-  }
-}
-
-const noop = () => {}
-
-// What an upgrade's end changes: the cluster's version and its nodes' statuses, and what comes next
-function useUpgradeEnd(cluster: Cluster) {
-  const queryClient = useQueryClient()
-  return () => {
-    void queryClient.invalidateQueries({ queryKey: latestUpgradeQuery(cluster.id).queryKey })
-    void queryClient.invalidateQueries({ queryKey: upgradePlanQuery(cluster.id).queryKey })
-    void queryClient.invalidateQueries({ queryKey: getGetClusterSuspenseQueryOptions(cluster.id).queryKey })
-  }
-}
-
-/**
- * A cluster someone else set up, which Velrod connected. It has no checks or setup of its own. Its runs are its
- * upgrades and their rollbacks, and the one that removes the workers Velrod set up when it's deleted with them rolled
- * back, which shows here with its log while it waits, runs or has failed.
- */
-function ConnectedCluster({
-  cluster,
-  upgrade,
-  rollback: latestRollback,
-  started,
-  onStarted,
-  onRolledBack,
-}: {
-  cluster: Cluster
-  upgrade: UpgradeRun | null
-  rollback: Rollback | null
-  started: Started | undefined
-  onStarted: (started: Started) => void
-  onRolledBack: (step: Rollback['step']) => void
-}) {
-  const search = Route.useSearch()
-  const onRollbackEnd = useRollbackEnd(cluster, onRolledBack)
-  const onUpgradeEnd = useUpgradeEnd(cluster)
-  const { rollback, logs, upgrading, rollingBack, following } = useRunViews({
-    checks: null,
-    setup: null,
-    upgrade,
-    rollback: latestRollback,
-    search,
-    onEnd: { checks: noop, setup: noop, upgrade: onUpgradeEnd, rollback: onRollbackEnd },
-  })
-  const [open, setOpen] = useState(true)
-  const [upgradeOpen, setUpgradeOpen] = useState(true)
-  const status = rollback ? displayStatus(rollback.status, logs.rollback.status) : undefined
-  // Removing the workers Velrod set up is a rollback of their setup, on the way to deleting the cluster
-  const removing = rollback?.step === 'setup' && status ? removalState(cluster, rollback, status) : null
-
-  return (
-    <>
-      {removing ? (
-        <StatusRow label="Connected" icon={removing.icon} title={removing.title} open={open} onOpenChange={setOpen}>
-          <p className="text-sm text-muted-foreground">{removing.text}</p>
-        </StatusRow>
-      ) : (
-        <ConnectedNotice cluster={cluster} />
-      )}
-      {removing || cluster.deleting ? null : (
-        <UpgradeStatus
-          cluster={cluster}
-          run={upgrade}
-          logStatus={logs.upgrade.status}
-          rollback={rollback}
-          rollbackStatus={status}
-          idle={!upgrading && !rollingBack && nodesIdle(cluster)}
-          focus={started === 'upgrade'}
-          onStarted={() => onStarted('upgrade')}
-          open={upgradeOpen}
-          onOpenChange={setUpgradeOpen}
-        />
-      )}
-      {rollback && status ? <Announcement message={rollbackMessage(cluster, rollback, status)} /> : null}
-      {following ? (
-        <LogPanel
-          {...following.panel}
-          names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
-          fileName={`${cluster.name}-${following.view === 'rollback' ? `${rollback?.step === 'upgrade' ? 'upgrade-rollback' : 'removing-workers'}` : following.view}-${following.id.slice(0, 8)}.log`}
-        />
-      ) : null}
-    </>
-  )
-}
-
-// Where removing the workers Velrod set up is, on the way to deleting a connected cluster
-function removalState(cluster: Cluster, rollback: Rollback, status: RunStatus) {
-  if (status === 'queued') {
-    return {
-      icon: <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />,
-      title: 'Waiting for the worker',
-      text: "Removing the workers starts once Velrod's worker picks it up. If it doesn't, make sure velrod worker is running.",
-    }
-  }
-  if (status === 'failed') {
-    return {
+  let status: { icon: ReactNode; title: string; text?: ReactNode }
+  if (state.problem) {
+    status = {
       icon: <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />,
-      title: "The workers Velrod set up aren't all removed",
-      text: `${rollback.error ?? 'Something went wrong.'} The log says why it stopped. Fix that, then delete ${cluster.name} again from the clusters list, which picks up where it stopped.`,
+      title: `Velrod can't read ${cluster.name}`,
+      text: (
+        <>
+          {state.problem} {state.problemSince ? <>It has tried since {finishedFormat.format(new Date(state.problemSince))}.</> : null}{' '}
+          {lastRead ? <>Below is what it last read, {lastRead}.</> : null}
+        </>
+      ),
+    }
+  } else if (!state.collected) {
+    status = {
+      icon: <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />,
+      title: `Velrod isn't reading ${cluster.name} now`,
+      text: <>It reads a cluster while it's set up. Below is what it last read{lastRead ? <>, {lastRead}</> : null}.</>,
+    }
+  } else if (!cp) {
+    status = {
+      icon: <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />,
+      title: `Reading ${cluster.name}`,
+      text: 'Velrod reads it once a minute. What it finds shows here shortly.',
+    }
+  } else if (!cp.ready) {
+    status = {
+      icon: <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />,
+      title: 'Control plane not ready',
+      text:
+        cp.failedChecks.length > 0
+          ? `The API server says these of its checks failed: ${nameList(cp.failedChecks)}.`
+          : "The API server says it isn't ready.",
+    }
+  } else if (notReady > 0) {
+    status = {
+      icon: <TriangleAlertIcon aria-hidden="true" className="size-4 text-warning" />,
+      title: notReady === 1 ? `1 of ${state.nodes} nodes isn't ready` : `${notReady} of ${state.nodes} nodes aren't ready`,
+      text: lastRead ? <>Read {lastRead}.</> : undefined,
+    }
+  } else {
+    status = {
+      icon: <CircleCheckIcon aria-hidden="true" className="size-4 text-success" />,
+      title: 'Ready',
+      text: lastRead ? <>Its control plane and every node are ready. Read {lastRead}.</> : undefined,
     }
   }
-  if (status === 'done') return null
-  return {
-    icon: <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />,
-    title: 'Removing the workers Velrod set up',
-    text: `Velrod drains each worker it set up, undoes what setup changed on it and deletes its Node, then deletes ${cluster.name} from its records. The nodes the cluster came with stay as they are, and the cluster keeps running on them.`,
-  }
-}
 
-const connectedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
-
-function ConnectedNotice({ cluster }: { cluster: Cluster }) {
+  const workloads = state.workloads ?? []
+  const readyWorkloads = workloads.filter((w) => w.ready >= w.desired).length
   return (
-    <section aria-labelledby="connected-heading" className="flex flex-col items-start gap-3 border-b px-4 pt-3 pb-4">
-      <h2 id="connected-heading" className="text-sm font-medium">
-        Connected
+    <section aria-labelledby="health-heading" className="flex flex-col gap-3 border-b px-4 py-3">
+      <h2 id="health-heading" className="sr-only">
+        Health
       </h2>
-      <p className="text-sm text-muted-foreground">
-        Someone else set {cluster.name} up, and Velrod connected it on{' '}
-        <time dateTime={cluster.createdAt}>{connectedFormat.format(new Date(cluster.createdAt))}</time>. Velrod doesn't
-        check or set up the nodes it came with, and changes nothing on them. Workers you add are checked and set up,
-        then join the cluster.
-      </p>
-      <Operate>
-        <Link to="/nodes/new" search={{ clusterId: cluster.id }} className={buttonVariants()}>
-          Add worker
-        </Link>
-      </Operate>
+      <div className="flex items-start gap-1.5 text-sm">
+        <span className="mt-0.5 shrink-0">{status.icon}</span>
+        <div className="min-w-0">
+          <p className="font-medium">{status.title}</p>
+          {status.text ? <p className="text-muted-foreground">{status.text}</p> : null}
+        </div>
+      </div>
+      {cp ? (
+        <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 text-sm">
+          <Fact term="Nodes">
+            {state.nodesReady} of {state.nodes} ready
+          </Fact>
+          <Fact term="Control plane">
+            {down.length > 0
+              ? `${nameList(down.map((c) => `${componentTitles[c.name] ?? c.name} on ${c.node}`))} not ready`
+              : cp.components.length > 0
+                ? `All ${cp.components.length} components ready`
+                : 'Ready'}
+          </Fact>
+          <Fact term="Workloads">
+            {workloads.length === 0 ? 'None' : `${readyWorkloads} of ${workloads.length} ready`}
+          </Fact>
+          <Fact term="Warnings">{state.events?.length ? `${state.events.length} in the last hour` : 'None in the last hour'}</Fact>
+        </dl>
+      ) : null}
     </section>
   )
 }
 
-// The latest check, setup and upgrade, each with its row, and the log of whichever the person follows
-function Runs({
-  cluster,
-  run,
-  setup,
-  upgrade,
-  rollback: latestRollback,
-  started,
-  onStarted,
-  onRolledBack,
-}: {
-  cluster: Cluster
-  run: PrecheckRun
-  setup: SetupRun | null
-  upgrade: UpgradeRun | null
-  rollback: Rollback | null
-  started: Started | undefined
-  onStarted: (started: Started) => void
-  onRolledBack: (step: Rollback['step']) => void
-}) {
-  const queryClient = useQueryClient()
-  const search = Route.useSearch()
-  const onRollbackEnd = useRollbackEnd(cluster, onRolledBack)
-  const onUpgradeEnd = useUpgradeEnd(cluster)
-  const { rollback, logs, settingUp, upgrading, rollingBack, latest, following } = useRunViews({
-    checks: run,
-    setup,
-    upgrade,
-    rollback: latestRollback,
-    search,
-    onEnd: {
-      checks: () => void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey }),
-      setup: () => void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey }),
-      upgrade: onUpgradeEnd,
-      rollback: onRollbackEnd,
-    },
-  })
-  const status = displayStatus(run.status, logs.checks.status)
-  const setupStatus = setup ? displayStatus(setup.status, logs.setup.status) : undefined
-  const rollbackStatus = rollback ? displayStatus(rollback.status, logs.rollback.status) : undefined
-  const totals = tally(run.nodes.flatMap((n) => n.results))
-  const checked = new Set(run.nodes.map((n) => n.nodeId))
-  // What the server asks of a setup and a rollback, so their buttons only show when they would start one
-  const canSetUp =
-    status === 'done' && totals.failed === 0 && cluster.nodes.every((n) => checked.has(n.id)) && !settingUp && !rollingBack
-  const canRollBackSetup = !!setup && isFinished(setupStatus) && isFinished(status) && !rollingBack && !upgrading
-  // The checks once nothing rests on them: a setup is rolled back first
-  const canRollBackChecks = !setup && isFinished(status) && !rollingBack
-
-  // The latest step's row starts open and the other folded, until the step changes; a rollback shows in its step's row
-  const step: Step = latest === 'rollback' ? (rollback?.step ?? 'checks') : (latest ?? 'checks')
-  const [toggled, setToggled] = useState<{ step: Step } & Partial<Record<Step, boolean>>>({ step })
-  const mine = toggled.step === step ? toggled : undefined
-  const checksOpen = mine?.checks ?? step === 'checks'
-  const setupOpen = mine?.setup ?? (step === 'setup' || !setup)
-  const upgradeOpen = mine?.upgrade ?? step === 'upgrade'
-  const toggle = (row: Step) => (open: boolean) =>
-    setToggled((t) => ({ ...(t.step === step ? t : undefined), step, [row]: open }))
-
+function Fact({ term, children }: { term: string; children: ReactNode }) {
   return (
-    <>
-      <RunStatus
-        key={run.id}
-        cluster={cluster}
-        run={run}
-        status={status}
-        totals={totals}
-        locked={
-          settingUp
-            ? "The nodes aren't checked or fixed while they're being set up."
-            : upgrading
-              ? "The nodes aren't checked or fixed while the cluster is upgraded."
-              : rollingBack
-              ? "The nodes aren't checked or fixed while the cluster is rolled back."
-              : setup
-                ? 'The checks ran before setup, which changed the nodes. Roll the setup back to check or fix them again.'
-                : undefined
-        }
-        rollback={rollback?.step === 'checks' ? rollback : null}
-        rollbackStatus={rollback?.step === 'checks' ? rollbackStatus : undefined}
-        canRollBack={canRollBackChecks}
-        focus={started === 'checks'}
-        onStarted={() => onStarted('checks')}
-        open={checksOpen}
-        onOpenChange={toggle('checks')}
-      />
-      {setup || canSetUp ? (
-        <SetupStatus
-          key={setup?.id ?? 'none'}
-          cluster={cluster}
-          run={setup}
-          status={setupStatus}
-          rollback={rollback?.step === 'setup' ? rollback : null}
-          rollbackStatus={rollback?.step === 'setup' ? rollbackStatus : undefined}
-          canSetUp={canSetUp}
-          canRollBack={canRollBackSetup}
-          focus={started === 'setup'}
-          onStarted={() => onStarted('setup')}
-          open={setupOpen}
-          onOpenChange={toggle('setup')}
-        />
-      ) : null}
-      {setup && (cluster.setUp || upgrade || rollback?.step === 'upgrade') ? (
-        <UpgradeStatus
-          cluster={cluster}
-          run={upgrade}
-          logStatus={logs.upgrade.status}
-          rollback={rollback}
-          rollbackStatus={rollbackStatus}
-          idle={!settingUp && !upgrading && !rollingBack && nodesIdle(cluster)}
-          focus={started === 'upgrade'}
-          onStarted={() => onStarted('upgrade')}
-          open={upgradeOpen}
-          onOpenChange={toggle('upgrade')}
-        />
-      ) : null}
-      <Announcement message={checksMessage(cluster, run, status, totals)} />
-      {setup && setupStatus ? <Announcement message={setupMessage(cluster, setup, setupStatus)} /> : null}
-      {rollback && rollbackStatus ? <Announcement message={rollbackMessage(cluster, rollback, rollbackStatus)} /> : null}
-      {following ? (
-        <LogPanel
-          {...following.panel}
-          names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
-          fileName={`${cluster.name}-${{ setup: 'setup', upgrade: 'upgrade', rollback: `${rollback?.step ?? 'setup'}-rollback`, checks: 'node-checks' }[following.view]}-${following.id.slice(0, 8)}.log`}
-        />
-      ) : null}
-    </>
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <dt className="text-muted-foreground">{term}</dt>
+      <dd className="tabular-nums">{children}</dd>
+    </div>
   )
 }
 
-function RunStatus({
-  cluster,
-  run,
-  status,
-  totals,
-  locked,
-  rollback,
-  rollbackStatus,
-  canRollBack,
-  focus,
-  onStarted,
-  open,
-  onOpenChange,
-}: {
-  cluster: Cluster
-  run: PrecheckRun
-  status: RunStatus
-  totals: Tally
-  // Why the nodes aren't checked or fixed now, while a setup or a rollback runs
-  locked: string | undefined
-  // A rollback of the checks waiting, running or failed; one that's done removed the checks with it
-  rollback: Rollback | null
-  rollbackStatus: RunStatus | undefined
-  // Nothing rests on the checks, nor runs, so they can be rolled back
-  canRollBack: boolean
-  focus: boolean
-  onStarted: () => void
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  const { checkNodes, pending, error } = useCheckNodes(cluster.id, onStarted)
-  const operate = useAllowed('operate')
-  // Takes focus when a run starts from the button, which then goes away
-  const summaryRef = useRef<HTMLElement>(null)
-  useEffect(() => {
-    if (focus) summaryRef.current?.focus()
-  }, [focus])
-
-  const failedIDs = new Set(run.nodes.filter((n) => n.results.some((r) => r.status === 'failed')).map((n) => n.nodeId))
-  const failedNodes = cluster.nodes.filter((n) => failedIDs.has(n.id)).map((n) => n.name)
-  const nodes = plural(cluster.nodes.length, 'node', 'nodes')
-  let icon: ReactNode
-  let title: string
-  let text: string
-  if (rollback && rollbackStatus === 'queued') {
-    icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-    title = 'Waiting for the worker'
-    text = "The rollback starts once Velrod's worker picks it up. If it doesn't, make sure velrod worker is running."
-  } else if (rollback && rollbackStatus === 'running') {
-    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
-    title = rollback.undoFixes ? `Undoing the fixes on ${nodes}` : 'Rolling the checks back'
-    text = rollback.thenDelete
-      ? `Velrod undoes the fixes it ran, newest first, and the log shows each one. Once they are, it deletes ${cluster.name}.`
-      : rollback.undoFixes
-        ? 'Velrod undoes the fixes it ran, newest first, and the log shows each one. Once they are, the checks are removed, as if they never ran.'
-        : 'Velrod removes the checks, as if they never ran, and keeps the fixes it ran.'
-  } else if (rollback && rollbackStatus === 'failed') {
-    icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
-    title = "The checks aren't rolled back"
-    text = `${rollback.error ?? 'Something went wrong.'} The log says which fix couldn't be undone, and why. Fix that, then ${rollback.thenDelete ? `delete ${cluster.name} again from the clusters list, which` : 'roll back again: it'} picks up where it stopped.`
-  } else if (status === 'queued') {
-    icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-    title = 'Waiting for the worker'
-    text = "The checks start once Velrod's worker picks them up. If they don't, make sure velrod worker is running."
-  } else if (status === 'running' && run.fixes.length > 0) {
-    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
-    title = `Running ${plural(run.fixes.length, 'fix', 'fixes')}, then checking ${nodes}`
-    text = 'Velrod runs the fixes you allowed as root, waits for any node it restarts to come back, then checks every node again. A restart takes a minute or so.'
-  } else if (status === 'running') {
-    icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
-    title = `Checking ${nodes}`
-    text = 'Each node is checked at the same time. A node that doesn\'t answer takes up to 15 seconds to give up on.'
-  } else if (status === 'failed') {
-    icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
-    title = "The checks couldn't run"
-    text = run.error ?? 'Something went wrong before any node was checked.'
-  } else if (failedNodes.length > 0) {
-    icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
-    title = `${nameList(failedNodes)} ${failedNodes.length === 1 ? 'needs' : 'need'} fixing`
-    // A viewer has no Resolve issues, so the log is where they read what failed
-    text = operate
-      ? 'Resolve issues lists what to fix on each node, and runs the fixes Velrod has once you allow them, then checks again.'
-      : 'The log says what failed on each node. An operator or admin can fix it, then check again.'
-  } else if (totals.warnings > 0) {
-    icon = <TriangleAlertIcon aria-hidden="true" className="size-4 text-warning" />
-    title = 'Ready, with warnings'
-    text = `Nothing blocks setup, but read the warnings in ${operate ? 'Resolve issues' : 'the log'}: they say what to look at, or what setup will change.`
-  } else {
-    icon = <CircleCheckIcon aria-hidden="true" className="size-4 text-success" />
-    title = 'All checks passed'
-    text = 'Every node is ready for setup.'
-  }
-
-  const issues = status === 'done' ? issuesByNode(cluster, run) : []
-  const scope = clusterScope(cluster)
-  const actions = isFinished(status) && !locked
-  const rollBack = canRollBack ? (rollbackStatus === 'failed' ? 'Roll back again' : 'Roll back') : null
-
+// What the nodes and workloads used over the range the URL names, each as a small line beside where it ends, held
+// faded while another range loads
+function Usage({ cluster, state }: { cluster: Cluster; state: ClusterState }) {
+  const { range = '1h' } = Route.useSearch()
+  const navigate = Route.useNavigate()
+  const nodes = useQuery(clusterMetricsQuery(cluster.id, range))
+  const workloads = useQuery(workloadMetricsQuery(cluster.id, range))
+  const loading = nodes.isPlaceholderData || workloads.isPlaceholderData
   return (
-    <StatusRow
-      label="Node checks"
-      icon={icon}
-      title={title}
-      open={open}
-      onOpenChange={onOpenChange}
-      summaryRef={summaryRef}
-      actions={
-        actions ? (
-          <>
-            {rollBack ? <RollBackChecks cluster={cluster} scope={scope} label={rollBack} onStarted={onStarted} /> : null}
-            {issues.length > 0 ? <ResolveIssues scope={scope} run={run} nodes={issues} onStarted={onStarted} /> : null}
-            <Operate>
-              <Button type="button" size="sm" variant="outline" onClick={checkNodes} disabled={pending}>
-                {pending ? 'Starting…' : 'Check again'}
-              </Button>
-            </Operate>
-          </>
-        ) : undefined
-      }
-      error={error ? <FormErrors title="Couldn't start the checks." errors={[error]} /> : undefined}
-    >
-      <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
-      <p>{text}</p>
-      {status === 'done' && run.startedAt && run.finishedAt ? (
-        <p>
-          {run.fixes.length > 0 ? `Ran ${plural(run.fixes.length, 'fix', 'fixes')}, then checked ` : 'Checked '}
-          <time dateTime={run.finishedAt}>{finishedFormat.format(new Date(run.finishedAt))}</time>, in{' '}
-          {duration(run.startedAt, run.finishedAt)}.
-        </p>
-      ) : null}
-      <RequestedBy run={run} rollback={rollback} />
-      {locked ? <p>{locked}</p> : null}
+    <section aria-labelledby="usage-heading" className="flex flex-col gap-3 border-b px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <h2 id="usage-heading" className="text-sm font-medium">
+          Usage
+        </h2>
+        <RangePicker value={range} onChange={(r) => void navigate({ search: { range: r }, replace: true })} />
       </div>
-    </StatusRow>
+      {nodes.data ? (
+        <div aria-busy={loading} className={cn('flex flex-col gap-3 motion-safe:transition-opacity', loading && 'opacity-60')}>
+          <h3 className="text-sm font-medium">Nodes</h3>
+          <NodesTable cluster={cluster} metrics={nodes.data} />
+          {state.workloads ? (
+            <>
+              <h3 className="pt-2 text-sm font-medium">Workloads</h3>
+              <WorkloadsTable workloads={state.workloads} metrics={workloads.data} range={range} />
+            </>
+          ) : null}
+        </div>
+      ) : nodes.isError ? (
+        <p className="text-sm text-muted-foreground">Velrod couldn't load the readings. It tries again in a few seconds.</p>
+      ) : (
+        <p className="text-sm text-muted-foreground">Loading the readings…</p>
+      )}
+    </section>
   )
 }
 
-function checksMessage(cluster: Cluster, run: PrecheckRun, status: RunStatus, totals: Tally) {
-  const nodes = plural(cluster.nodes.length, 'node', 'nodes')
-  if (status === 'queued') return "Waiting for Velrod's worker to start the checks."
-  if (status === 'running' && run.fixes.length > 0) return `Running ${plural(run.fixes.length, 'fix', 'fixes')}, then checking ${nodes}.`
-  if (status === 'running') return `Checking ${nodes}.`
-  if (status === 'failed') return `The checks couldn't run. ${run.error ?? ''}`
-  return `Checks finished: ${totals.passed} passed, ${plural(totals.warnings, 'warning', 'warnings')} and ${totals.failed} failed.`
+// A reading of a total, as "0.08 of 2 cores", or the reading alone when the total isn't known
+function ofTotal(value: number | undefined, total: number | undefined, format: (n: number) => string, unit = '') {
+  if (value === undefined) return 'No reading'
+  return total === undefined ? `${format(value)}${unit}` : `${format(value)} of ${format(total)}${unit}`
 }
 
-function setupMessage(cluster: Cluster, setup: SetupRun, status: RunStatus) {
-  if (status === 'queued') return "Waiting for Velrod's worker to start the setup."
-  if (status === 'running') return `Setting up ${plural(cluster.nodes.length, 'node', 'nodes')}.`
-  if (status === 'failed') return `Setup failed. ${setup.error ?? ''}`
-  return 'Setup finished: every node is ready for kubeadm.'
+function NodesTable({ cluster, metrics }: { cluster: Cluster; metrics: ClusterMetrics }) {
+  const byId = new Map(metrics.nodes.map((n) => [n.nodeId, n]))
+  return (
+    <DataTable caption={`Each node's CPU and memory over the last ${rangeWords[metrics.range]}`}>
+      <DataTableHeader>
+        <TableRow>
+          <TableHead scope="col" className="px-4">
+            Node
+          </TableHead>
+          <TableHead scope="col">Status</TableHead>
+          <TableHead scope="col">CPU</TableHead>
+          <TableHead scope="col">Memory</TableHead>
+        </TableRow>
+      </DataTableHeader>
+      <DataTableBody>
+        {cluster.nodes.map((node) => {
+          const m = byId.get(node.id)
+          const points = m?.points ?? []
+          const last = points.at(-1)
+          const memoryTotal =
+            m?.memoryCapacity ??
+            (last?.memoryWorkingSet !== undefined && last.memoryAvailable !== undefined ? last.memoryWorkingSet + last.memoryAvailable : undefined)
+          return (
+            <DataTableRow key={node.id}>
+              <DataTableRowHeader>
+                <Link to="/nodes/$nodeId" params={{ nodeId: node.id }} className="underline-offset-4 hover:underline">
+                  {node.name}
+                </Link>
+              </DataTableRowHeader>
+              <DataTableCell label="Status">
+                <NodeStatus problem={m?.problem} ready={m?.ready} />
+              </DataTableCell>
+              <DataTableCell label="CPU">
+                <Trend
+                  values={stepValues(metrics, points, (p) => p.cpuCores)}
+                  max={m?.cpuCapacity}
+                  text={ofTotal(last?.cpuCores, m?.cpuCapacity, formatCores, ' cores')}
+                />
+              </DataTableCell>
+              <DataTableCell label="Memory">
+                <Trend
+                  values={stepValues(metrics, points, (p) => p.memoryWorkingSet)}
+                  max={memoryTotal}
+                  text={ofTotal(last?.memoryWorkingSet, memoryTotal, formatBytes)}
+                />
+              </DataTableCell>
+            </DataTableRow>
+          )
+        })}
+      </DataTableBody>
+    </DataTable>
+  )
 }
 
-function rollbackMessage(cluster: Cluster, rollback: Rollback, status: RunStatus) {
-  if (status === 'queued') return "Waiting for Velrod's worker to start the rollback."
-  if (rollback.step === 'upgrade') {
-    if (status === 'running') return 'Rolling the upgrade back, from the backup taken right before it.'
-    if (status === 'failed') return `Rollback failed. ${rollback.error ?? ''}`
-    return rolledBackMessages.upgrade
+function NodeStatus({ problem, ready }: { problem?: string; ready?: boolean }) {
+  if (problem) {
+    return (
+      <span className="flex items-center gap-1.5">
+        <CircleXIcon aria-hidden="true" className="size-4 shrink-0 text-destructive" />
+        Can't read it
+      </span>
+    )
   }
-  if (status === 'running' && cluster.connected) return `Removing the workers Velrod set up, to delete ${cluster.name}.`
-  if (status === 'running') {
-    const then = rollback.thenDelete ? `, to delete ${cluster.name}` : ''
-    return rollback.step === 'checks'
-      ? `Rolling the node checks back${then}.`
-      : `Rolling setup back${then}.`
+  if (ready === undefined) return <span className="text-muted-foreground">Not read yet</span>
+  return ready ? (
+    <span className="flex items-center gap-1.5">
+      <CircleCheckIcon aria-hidden="true" className="size-4 shrink-0 text-success" />
+      Ready
+    </span>
+  ) : (
+    <span className="flex items-center gap-1.5">
+      <CircleXIcon aria-hidden="true" className="size-4 shrink-0 text-destructive" />
+      Not ready
+    </span>
+  )
+}
+
+// The cluster's Deployments, StatefulSets and DaemonSets: what their Pods use now, and used together over the range
+function WorkloadsTable({ workloads, metrics, range }: { workloads: Workload[]; metrics?: WorkloadMetrics; range: MetricsRange }) {
+  if (workloads.length === 0) {
+    return <p className="text-sm text-muted-foreground">The cluster has no Deployments, StatefulSets or DaemonSets.</p>
   }
-  if (status === 'failed') return `Rollback failed. ${rollback.error ?? ''}`
-  return rollback.step === 'checks'
-    ? 'Rollback finished: the node checks are removed, as if they never ran.'
-    : 'Rollback finished: every node is as it was before setup, and the setup is removed.'
+  const history = new Map(metrics?.workloads.map((w) => [`${w.kind}/${w.namespace}/${w.name}`, w.points]))
+  const trend = (w: Workload, value: (p: UsagePoint) => number | undefined) =>
+    metrics ? stepValues(metrics, history.get(`${w.kind}/${w.namespace}/${w.name}`) ?? [], value) : []
+  return (
+    <DataTable caption={`Each Deployment, StatefulSet and DaemonSet, with what its Pods use now and used over the last ${rangeWords[range]}`}>
+      <DataTableHeader>
+        <TableRow>
+          <TableHead scope="col" className="px-4">
+            Name
+          </TableHead>
+          <TableHead scope="col">Namespace</TableHead>
+          <TableHead scope="col">Kind</TableHead>
+          <TableHead scope="col">Ready</TableHead>
+          <TableHead scope="col">Restarts</TableHead>
+          <TableHead scope="col">CPU</TableHead>
+          <TableHead scope="col">Memory</TableHead>
+        </TableRow>
+      </DataTableHeader>
+      <DataTableBody>
+        {workloads.map((w) => (
+          <DataTableRow key={`${w.kind}/${w.namespace}/${w.name}`}>
+            <DataTableRowHeader>{w.name}</DataTableRowHeader>
+            <DataTableCell label="Namespace">{w.namespace}</DataTableCell>
+            <DataTableCell label="Kind">{w.kind}</DataTableCell>
+            <DataTableCell label="Ready" className="tabular-nums">
+              {w.ready >= w.desired ? (
+                `${w.ready} of ${w.desired}`
+              ) : (
+                <span className="flex items-center gap-1.5 @max-xl:justify-end">
+                  <TriangleAlertIcon aria-hidden="true" className="size-4 shrink-0 text-warning" />
+                  {w.ready} of {w.desired}, not all ready
+                </span>
+              )}
+            </DataTableCell>
+            <DataTableCell label="Restarts" className="tabular-nums">
+              {w.restarts}
+            </DataTableCell>
+            <DataTableCell label="CPU">
+              <Trend values={trend(w, (p) => p.cpuCores)} text={w.cpuCores === undefined ? 'No reading' : `${formatCores(w.cpuCores)} cores`} />
+            </DataTableCell>
+            <DataTableCell label="Memory">
+              <Trend values={trend(w, (p) => p.memory)} text={w.memory === undefined ? 'No reading' : formatBytes(w.memory)} />
+            </DataTableCell>
+          </DataTableRow>
+        ))}
+      </DataTableBody>
+    </DataTable>
+  )
+}
+
+// What Kubernetes warned of in the last hour, newest first
+function Warnings({ events }: { events: NonNullable<ClusterState['events']> }) {
+  return (
+    <section aria-labelledby="warnings-heading" className="flex flex-col gap-3 px-4 py-3">
+      <h2 id="warnings-heading" className="text-sm font-medium">
+        Warnings in the last hour
+      </h2>
+      {events.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Kubernetes warned of nothing in the last hour.</p>
+      ) : (
+        <DataTable caption="Kubernetes's warnings of the last hour, newest first">
+          <DataTableHeader>
+            <TableRow>
+              <TableHead scope="col" className="px-4">
+                Last seen
+              </TableHead>
+              <TableHead scope="col">About</TableHead>
+              <TableHead scope="col">Reason</TableHead>
+              <TableHead scope="col">Message</TableHead>
+              <TableHead scope="col">Times</TableHead>
+            </TableRow>
+          </DataTableHeader>
+          <DataTableBody>
+            {events.map((e, i) => (
+              <DataTableRow key={`${e.at}/${e.kind}/${e.name}/${e.reason}/${i}`}>
+                <DataTableRowHeader>
+                  <time dateTime={e.at} title={finishedFormat.format(new Date(e.at))}>
+                    {ago(e.at)}
+                  </time>
+                </DataTableRowHeader>
+                <DataTableCell label="About" className="wrap-anywhere">
+                  {e.kind} {e.namespace ? `${e.namespace}/${e.name}` : e.name}
+                </DataTableCell>
+                <DataTableCell label="Reason">{e.reason}</DataTableCell>
+                <DataTableCell label="Message" className="whitespace-normal wrap-anywhere @xl:min-w-64">
+                  {e.message}
+                </DataTableCell>
+                <DataTableCell label="Times" className="tabular-nums">
+                  {e.count}
+                </DataTableCell>
+              </DataTableRow>
+            ))}
+          </DataTableBody>
+        </DataTable>
+      )}
+    </section>
+  )
 }

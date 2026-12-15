@@ -45,12 +45,12 @@ export function DataTableRow({ className, ...props }: ComponentProps<typeof Tabl
   return <TableRow className={cn('@max-xl:block @max-xl:px-4 @max-xl:py-3', className)} {...props} />
 }
 
-// The first cell of a row, naming it; a card's title when stacked
+// The first cell of a row, naming it; a card's title when stacked, which wraps a long name rather than overflow
 export function DataTableRowHeader({ className, ...props }: ComponentProps<typeof TableHead>) {
   return (
     <TableHead
       scope="row"
-      className={cn('px-4 @max-xl:block @max-xl:h-auto @max-xl:px-0 @max-xl:pb-1', className)}
+      className={cn('px-4 @max-xl:block @max-xl:h-auto @max-xl:px-0 @max-xl:pb-1 @max-xl:whitespace-normal @max-xl:wrap-anywhere', className)}
       {...props}
     />
   )
@@ -61,7 +61,8 @@ export function DataTableCell({ label, className, ...props }: ComponentProps<typ
     <TableCell
       data-label={label}
       className={cn(
-        '@max-xl:flex @max-xl:justify-between @max-xl:gap-4 @max-xl:px-0 @max-xl:py-1 @max-xl:before:shrink-0 @max-xl:before:font-medium @max-xl:before:text-muted-foreground @max-xl:before:content-[attr(data-label)]',
+        // Stacked, a value wraps beside its label rather than run past the card's edge
+        '@max-xl:flex @max-xl:justify-between @max-xl:gap-4 @max-xl:px-0 @max-xl:py-1 @max-xl:text-end @max-xl:whitespace-normal @max-xl:wrap-anywhere @max-xl:before:shrink-0 @max-xl:before:text-start @max-xl:before:font-medium @max-xl:before:text-muted-foreground @max-xl:before:content-[attr(data-label)]',
         className,
       )}
       {...props}

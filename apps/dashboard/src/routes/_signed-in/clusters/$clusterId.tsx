@@ -1,8 +1,11 @@
-import { Outlet, createFileRoute, notFound } from '@tanstack/react-router'
+import { useSuspenseQuery } from '@tanstack/react-query'
+import { Link, Outlet, createFileRoute, notFound } from '@tanstack/react-router'
 import { getGetClusterSuspenseQueryOptions } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { LoadError } from '@/components/load-error'
 import { PageBody } from '@/components/page-body'
+import { PageTabs, tabClass } from '@/components/page-tabs'
+import { clusterStateQuery, readsCluster } from '@/lib/metrics'
 import { NotFound } from '@/routes/_signed-in'
 
 export const Route = createFileRoute('/_signed-in/clusters/$clusterId')({
@@ -14,7 +17,7 @@ export const Route = createFileRoute('/_signed-in/clusters/$clusterId')({
     })
   },
   loader: async ({ context: { queryClient }, params: { clusterId } }) => {
-    const res = await queryClient.query(getGetClusterSuspenseQueryOptions(clusterId))
+    const [res] = await Promise.all([queryClient.query(getGetClusterSuspenseQueryOptions(clusterId)), queryClient.query(clusterStateQuery(clusterId))])
     // The page's h1, which the root layout reads
     return { title: successData(res).name }
   },
@@ -27,5 +30,31 @@ export const Route = createFileRoute('/_signed-in/clusters/$clusterId')({
       <LoadError title="Couldn't load the cluster." error={error} />
     </PageBody>
   ),
-  component: Outlet,
+  component: ClusterLayout,
 })
+
+// The cluster's pages, as links: Overview once Velrod has read the cluster, and Operations, its checks, setup, upgrades
+// and removal
+function ClusterLayout() {
+  const { clusterId } = Route.useParams()
+  const { data: state } = useSuspenseQuery(clusterStateQuery(clusterId))
+  return (
+    <>
+      {readsCluster(state) ? (
+        <PageTabs label="Cluster">
+          <li>
+            <Link to="/clusters/$clusterId" params={{ clusterId }} activeOptions={{ exact: true, includeSearch: false }} className={tabClass}>
+              Overview
+            </Link>
+          </li>
+          <li>
+            <Link to="/clusters/$clusterId/operations" params={{ clusterId }} activeOptions={{ includeSearch: false }} className={tabClass}>
+              Operations
+            </Link>
+          </li>
+        </PageTabs>
+      ) : null}
+      <Outlet />
+    </>
+  )
+}

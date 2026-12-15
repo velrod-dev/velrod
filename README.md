@@ -21,7 +21,7 @@
 - **Full rollback**: Undo setup and any upgrades since, or the checks and their fixes, until every node is as it was.
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
 - **Nodes by cluster**: Every node under its cluster with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release; any worker can be removed, rolled back first or left as it is.
-- **Node metrics**: Each node's health and its CPU, memory, disk, network and pressure, read from its kubelet every 15 seconds, over SSH, as a read-only account.
+- **Node metrics**: Each node's health, its filesystems, and charts of its CPU, load, memory, disk space and I/O, network and pressure, read every 15 seconds over SSH: from its kubelet, as a read-only account, and from the node itself, without sudo.
 - **Its own SSH key**: An Ed25519 key, stored encrypted and authorized on a server with one command.
 - **Sign-in and roles**: Accounts by invitation link, each an admin, operator or viewer, with reset links for forgotten passwords and a record of who asked for each run.
 - **HTTPS built in**: A certificate Velrod makes and keeps for itself, or yours, read again whenever it's renewed.

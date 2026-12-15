@@ -41,8 +41,9 @@ func later(s summary, d time.Duration, cpuNanos, rx, tx, cpuStall, ioStall uint6
 	return l
 }
 
+// near is whether got is want, but for rounding, relative to want's size.
 func near(got *float64, want float64) bool {
-	return got != nil && math.Abs(*got-want) < 1e-9
+	return got != nil && math.Abs(*got-want) < 1e-9*max(1, math.Abs(want))
 }
 
 func TestSampleFirstReadHasNoRates(t *testing.T) {

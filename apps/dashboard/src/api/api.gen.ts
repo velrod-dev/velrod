@@ -184,6 +184,21 @@ export interface KubernetesNode {
   architecture: string;
 }
 
+/**
+ * One of the node's local filesystems, where it's mounted.
+ */
+export interface NodeFilesystem {
+  path: string;
+  device: string;
+  type: string;
+  /** Bytes. */
+  size: number;
+  used: number;
+  /** How many files it can hold; absent for a filesystem without inodes, such as vfat. */
+  inodes?: number;
+  inodesUsed?: number;
+}
+
 export interface NodeHealth {
   /** Whether Velrod reads the node now: it does every 15 seconds while the node's cluster is set up, until the cluster or the node is being deleted. */
   collected: boolean;
@@ -196,6 +211,10 @@ export interface NodeHealth {
   kubernetes?: KubernetesNode;
   /** When Velrod last read the node's Node. */
   kubernetesReadAt?: string;
+  /** When the node last started, as Velrod last read it from the node. */
+  bootedAt?: string;
+  /** The node's local filesystems, by path, as Velrod last read them; absent until it has. Those of containers and Pods are left out. */
+  filesystems?: NodeFilesystem[];
 }
 
 /**
@@ -249,6 +268,26 @@ export interface NodeMetricsPoint {
   memoryPressure?: number;
   /** The share of the time some tasks waited for I/O, from 0 to 1. */
   ioPressure?: number;
+  /** The 1-minute load average: how many tasks ran or waited to. This and the rest Velrod reads from the node itself, over SSH, as the login's own user. */
+  load?: number;
+  /** How many cores' worth of time sat idle waiting for I/O. */
+  cpuIOWait?: number;
+  /** How many cores' worth of time went to other virtual machines on the node's host. */
+  cpuSteal?: number;
+  /** The share of the time the busiest core was busy, from 0 to 1. */
+  cpuBusiestCore?: number;
+  /** Bytes a second read from the node's disks. */
+  diskRead?: number;
+  /** Bytes a second written to them. */
+  diskWritten?: number;
+  /** Read operations a second. */
+  diskReads?: number;
+  /** Write operations a second. */
+  diskWrites?: number;
+  /** The share of the time the busiest disk had I/O under way, from 0 to 1. */
+  diskBusy?: number;
+  /** Packets a second the node's physical network interfaces dropped, received and sent. */
+  networkDrops?: number;
 }
 
 export interface NodeMetrics {

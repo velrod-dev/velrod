@@ -8,7 +8,7 @@
 
 </div>
 
-**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, upgrades them, and rolls any of it back, for the people you invite, each with a role.
+**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, upgrades them, rolls any of it back, and charts each node's usage, for the people you invite, each with a role.
 
 ## Features
 
@@ -21,6 +21,7 @@
 - **Full rollback**: Undo setup and any upgrades since, or the checks and their fixes, until every node is as it was.
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
 - **Nodes by cluster**: Every node under its cluster with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release; any worker can be removed, rolled back first or left as it is.
+- **Node metrics**: Each node's health and its CPU, memory, disk, network and pressure, read from its kubelet every 15 seconds, over SSH, as a read-only account.
 - **Its own SSH key**: An Ed25519 key, stored encrypted and authorized on a server with one command.
 - **Sign-in and roles**: Accounts by invitation link, each an admin, operator or viewer, with reset links for forgotten passwords and a record of who asked for each run.
 - **HTTPS built in**: A certificate Velrod makes and keeps for itself, or yours, read again whenever it's renewed.
@@ -65,7 +66,7 @@ Put changes of your own in `compose.override.yaml`, which Compose reads too: the
 
 Keep a copy of `VELROD_ENCRYPTION_KEY` somewhere safe, and back up the database: the key encrypts the SSH key Velrod logs in to your nodes with, and without it Velrod can't read that key. To upgrade by hand, change `VELROD_VERSION`, then run `docker compose pull && docker compose up -d`. An edge build is deleted a week after a newer one replaces it, so pin a release, not an edge digest, to keep running the same image.
 
-Before each upgrade, the installer backs the database up to `backups/` beside `compose.yaml`, keeping the last three. To go back to one, run these there, then set `VELROD_VERSION` in `.env` to the version in the backup's name and run `docker compose up -d`:
+Before each upgrade, the installer backs the database up to `backups/` beside `compose.yaml`, keeping the last three. The backups leave out the nodes' metrics. To go back to one, run these there, then set `VELROD_VERSION` in `.env` to the version in the backup's name and run `docker compose up -d`:
 
 ```sh
 docker compose stop api worker

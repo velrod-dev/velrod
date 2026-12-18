@@ -46,8 +46,8 @@ To set it up by hand instead:
 1. On the server, put [`compose.yaml`](./deploy/compose.yaml) in a directory of its own, with a `.env` beside it that only you can read (`chmod 600 .env`):
 
    ```sh
-   # A release, like 0.5.0, or edge for the latest commit on main
-   VELROD_VERSION=0.5.0
+   # A release, like 0.6.0, or edge for the latest commit on main
+   VELROD_VERSION=0.6.0
    # Generate with: openssl rand -hex 24
    POSTGRES_PASSWORD=
    # Generate with: openssl rand -base64 32
@@ -79,7 +79,7 @@ docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTG
 Each image is built by this repository's CI and comes with build provenance, an SBOM and a signed attestation. To check where an image came from:
 
 ```sh
-gh attestation verify oci://ghcr.io/velrod-dev/velrod:0.5.0 --owner velrod-dev
+gh attestation verify oci://ghcr.io/velrod-dev/velrod:0.6.0 --owner velrod-dev
 ```
 
 To build the image yourself, run `docker buildx build -t velrod .` in this repository.

@@ -5,7 +5,7 @@ import { ApiError, successData } from '@/api/fetch'
 import { LoadError } from '@/components/load-error'
 import { PageBody } from '@/components/page-body'
 import { PageTabs, tabClass } from '@/components/page-tabs'
-import { clusterStateQuery, readsCluster, useReadInterval } from '@/lib/metrics'
+import { clusterStateQuery, reads, useReadInterval } from '@/lib/metrics'
 import { NotFound } from '@/routes/_signed-in'
 
 export const Route = createFileRoute('/_signed-in/clusters/$clusterId')({
@@ -40,7 +40,7 @@ function ClusterLayout() {
   const { data: state } = useSuspenseQuery({ ...clusterStateQuery(clusterId), refetchInterval: useReadInterval() })
   return (
     <>
-      {readsCluster(state) ? (
+      {reads(state) ? (
         <PageTabs label="Cluster">
           <li>
             <Link to="/clusters/$clusterId" params={{ clusterId }} activeOptions={{ exact: true, includeSearch: false }} className={tabClass}>

@@ -1,7 +1,6 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import { CircleCheckIcon, CircleXIcon, ClockIcon, LoaderCircleIcon, TriangleAlertIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { CircleCheckIcon, CircleXIcon, LoaderCircleIcon, TriangleAlertIcon } from 'lucide-react'
 import {
   getGetNodeSuspenseQueryOptions,
   type KubernetesNode,
@@ -22,28 +21,24 @@ import {
   DataTableRowHeader,
 } from '@/components/data-table'
 import { Fold } from '@/components/fold'
-import { finishedFormat } from '@/lib/format'
 import { MetricChart, type Series } from '@/components/metric-chart'
 import { RangePicker } from '@/components/range-picker'
 import { Trend } from '@/components/sparkline'
+import { Facts, StatusLine, readingStatus, type Status } from '@/components/status'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { When } from '@/components/when'
+import { finishedFormat, formatBytes, formatCores, formatPerSecond, formatRate, formatShare, stepFormat } from '@/lib/format'
 import {
-  formatBytes,
-  formatCores,
-  formatPerSecond,
-  formatRate,
-  formatShare,
   isMetricsRange,
   metricsRows,
   nodeHealthQuery,
   nodeMetricsQuery,
   nodePodsQuery,
   rangeWords,
-  readsNode,
-  stepFormat,
+  reads,
   stepValues,
   useReadInterval,
+  latestOf,
   type MetricsRow,
 } from '@/lib/metrics'
 import { cn } from '@/lib/utils'
@@ -57,7 +52,7 @@ export const Route = createFileRoute('/_signed-in/nodes/$nodeId/')({
   loaderDeps: ({ search }) => ({ range: search.range ?? '1h' }),
   loader: async ({ context: { queryClient }, params: { nodeId }, deps: { range } }) => {
     // Until Velrod reads the node, its checks and setup are all there is
-    if (!readsNode(await queryClient.query(nodeHealthQuery(nodeId)))) {
+    if (!reads(await queryClient.query(nodeHealthQuery(nodeId)))) {
       throw redirect({ to: '/nodes/$nodeId/operations', params: { nodeId }, replace: true })
     }
     // Not waited for, so a new range shows the last one's charts until its own arrive
@@ -87,32 +82,23 @@ const conditionTitles: Record<string, string> = {
   NetworkUnavailable: 'Network unavailable',
 }
 
+const warningIcon = <TriangleAlertIcon aria-hidden="true" className="size-4 text-warning" />
+
 // How the node is: whether Velrod can read it, whether Kubernetes counts it ready, and what's wrong with it if anything
 function Health({ node, health }: { node: Node; health: NodeHealth }) {
   const k = health.kubernetes
   const ready = k?.conditions.find((c) => c.type === 'Ready')
-  // Conditions that only show while something's wrong
-  const troubles = k?.conditions.filter((c) => c.type !== 'Ready' && c.status === 'True') ?? []
+  // Conditions that only show while something's wrong, and being cordoned
+  const warnings: Status[] = (k?.conditions ?? [])
+    .filter((c) => c.type !== 'Ready' && c.status === 'True')
+    .map((c) => ({ icon: warningIcon, title: conditionTitles[c.type] ?? c.type, text: c.message }))
+  if (k?.unschedulable) warnings.push({ icon: warningIcon, title: 'Cordoned', text: 'No new Pods go to it.' })
   const lastRead = health.readAt ? <When time={health.readAt} /> : null
 
-  let status: { icon: ReactNode; title: string; text?: ReactNode }
-  if (health.problem) {
-    status = {
-      icon: <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />,
-      title: `Velrod can't read ${node.name}`,
-      text: (
-        <>
-          {health.problem} {health.problemSince ? <>It has tried since {finishedFormat.format(new Date(health.problemSince))}.</> : null}{' '}
-          {lastRead ? <>Below is what it last read, {lastRead}.</> : null}
-        </>
-      ),
-    }
-  } else if (!health.collected) {
-    status = {
-      icon: <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />,
-      title: `Velrod isn't reading ${node.name} now`,
-      text: <>It reads a node while its cluster is set up. Below is what it last read{lastRead ? <>, {lastRead}</> : null}.</>,
-    }
+  let status: Status
+  const reading = readingStatus(node.name, health, 'a node while its cluster is set up')
+  if (reading) {
+    status = reading
   } else if (!k) {
     status = {
       icon: <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />,
@@ -138,43 +124,24 @@ function Health({ node, health }: { node: Node; health: NodeHealth }) {
       <h2 id="health-heading" className="sr-only">
         Health
       </h2>
-      <div className="flex items-start gap-1.5 text-sm">
-        <span className="mt-0.5 shrink-0">{status.icon}</span>
-        <div className="min-w-0">
-          <p className="font-medium">{status.title}</p>
-          {status.text ? <p className="text-muted-foreground">{status.text}</p> : null}
-        </div>
-      </div>
-      {troubles.length > 0 || k?.unschedulable ? (
-        <ul className="flex flex-col gap-2 text-sm">
-          {troubles.map((c) => (
-            <li key={c.type} className="flex items-start gap-1.5">
-              <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
-              <div className="min-w-0">
-                <p className="font-medium">{conditionTitles[c.type] ?? c.type}</p>
-                {c.message ? <p className="text-muted-foreground">{c.message}</p> : null}
-              </div>
+      <StatusLine status={status} />
+      {warnings.length > 0 ? (
+        <ul className="flex flex-col gap-2">
+          {warnings.map((w) => (
+            <li key={w.title}>
+              <StatusLine status={w} />
             </li>
           ))}
-          {k?.unschedulable ? (
-            <li className="flex items-start gap-1.5">
-              <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
-              <div className="min-w-0">
-                <p className="font-medium">Cordoned</p>
-                <p className="text-muted-foreground">No new Pods go to it.</p>
-              </div>
-            </li>
-          ) : null}
         </ul>
       ) : null}
-      {k ? <Facts k={k} bootedAt={health.bootedAt} /> : null}
+      {k ? <Facts facts={facts(k, health.bootedAt)} /> : null}
     </section>
   )
 }
 
 // What the node has, and what runs it
-function Facts({ k, bootedAt }: { k: KubernetesNode; bootedAt?: string }) {
-  const rows: { term: string; value: ReactNode }[] = [
+function facts(k: KubernetesNode, bootedAt?: string) {
+  const rows = [
     { term: 'CPU', value: `${formatCores(k.capacity.cpuCores)} cores, ${formatCores(k.allocatable.cpuCores)} for Pods` },
     { term: 'Memory', value: `${formatBytes(k.capacity.memory)}, ${formatBytes(k.allocatable.memory)} for Pods` },
     {
@@ -192,16 +159,7 @@ function Facts({ k, bootedAt }: { k: KubernetesNode; bootedAt?: string }) {
   if (bootedAt) {
     rows.push({ term: 'Up since', value: <time dateTime={bootedAt}>{finishedFormat.format(new Date(bootedAt))}</time> })
   }
-  return (
-    <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 text-sm">
-      {rows.map(({ term, value }) => (
-        <div key={term} className="flex min-w-0 flex-col gap-0.5">
-          <dt className="text-muted-foreground">{term}</dt>
-          <dd className="tabular-nums">{value}</dd>
-        </div>
-      ))}
-    </dl>
-  )
+  return rows
 }
 
 // Kubernetes starts evicting Pods when a node's filesystem has less than 10% free, by default
@@ -398,15 +356,6 @@ function Usage({ node, health }: { node: Node; health: NodeHealth }) {
   )
 }
 
-// The latest reading of key in the range, from the newest step that has one
-function latestOf(rows: MetricsRow[], key: keyof Omit<MetricsRow, 't'>) {
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const v = rows[i][key]
-    if (v !== undefined) return v
-  }
-  return undefined
-}
-
 function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; health: NodeHealth }) {
   if (metrics.points.length === 0) {
     // While Velrod can't read the node, the health above says why
@@ -420,20 +369,18 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
   }
   const kubernetes = health.kubernetes
   const rows = metricsRows(metrics)
-  const latest = (key: keyof Omit<MetricsRow, 't'>) => latestOf(rows, key)
-  const shown = (key: keyof Omit<MetricsRow, 't'>, format: (n: number) => string) => {
-    const v = latest(key)
-    return v === undefined ? 'No reading' : format(v)
-  }
-  const workingSet = latest('memoryWorkingSet')
-  const available = latest('memoryAvailable')
+  const workingSet = latestOf(rows, 'memoryWorkingSet')
+  const available = latestOf(rows, 'memoryAvailable')
   const memoryTotal = workingSet !== undefined && available !== undefined ? workingSet + available : kubernetes?.capacity.memory
-  const filesystemCapacity = latest('filesystemCapacity')
+  const filesystemCapacity = latestOf(rows, 'filesystemCapacity')
   const cores = kubernetes?.capacity.cpuCores
   const common = { rows, range: metrics.range, from: Date.parse(metrics.from), to: Date.parse(metrics.to) }
-  const series = (key: Series['key'], label: string, n: 1 | 2 | 3): Series => ({ key, label, color: `var(--chart-${n})` })
-  const of = (value: string, total: number | undefined, format: (n: number) => string) =>
-    total === undefined ? value : `${value} of ${format(total)}`
+  const series = (key: Series['key'], label: string, n: 1 | 2 | 3, of?: Pick<Series, 'total' | 'unit'>): Series => ({
+    key,
+    label,
+    color: `var(--chart-${n})`,
+    ...of,
+  })
 
   return (
     <div className="flex flex-col gap-6">
@@ -442,10 +389,9 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
           {...common}
           title="CPU"
           description="I/O wait is time the CPU sat idle waiting for disks; steal is time the node's host gave other virtual machines."
-          series={[series('cpuCores', 'Used', 1), series('cpuIOWait', 'I/O wait', 2), series('cpuSteal', 'Steal', 3)]}
+          series={[series('cpuCores', 'Used', 1, { total: cores, unit: ' cores' }), series('cpuIOWait', 'I/O wait', 2), series('cpuSteal', 'Steal', 3)]}
           scale={{ max: cores, least: 1, base: 1000 }}
           format={formatCores}
-          latest={(key) => (key === 'cpuCores' ? of(shown(key, formatCores), cores, (n) => `${formatCores(n)} cores`) : shown(key, formatCores))}
         />
         <MetricChart
           {...common}
@@ -454,25 +400,22 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
           series={[series('load', 'Load', 1)]}
           scale={{ least: cores ?? 1, base: 1000 }}
           format={formatCores}
-          latest={(key) => shown(key, formatCores)}
         />
         <MetricChart
           {...common}
           title="Memory"
           description="The memory in use that the node can't free, which Kubernetes evicts Pods by."
-          series={[series('memoryWorkingSet', 'Working set', 1)]}
+          series={[series('memoryWorkingSet', 'Working set', 1, { total: memoryTotal })]}
           scale={{ max: memoryTotal, base: 1024 }}
           format={formatBytes}
-          latest={(key) => of(shown(key, formatBytes), memoryTotal, formatBytes)}
         />
         <MetricChart
           {...common}
           title="Disk space"
           description="The root filesystem, and the container runtime's images, which may be on it."
-          series={[series('filesystemUsed', 'Root filesystem', 1), series('imageFilesystemUsed', 'Images', 2)]}
+          series={[series('filesystemUsed', 'Root filesystem', 1, { total: filesystemCapacity }), series('imageFilesystemUsed', 'Images', 2)]}
           scale={{ max: filesystemCapacity, base: 1024 }}
           format={formatBytes}
-          latest={(key) => (key === 'filesystemUsed' ? of(shown(key, formatBytes), filesystemCapacity, formatBytes) : shown(key, formatBytes))}
         />
         <MetricChart
           {...common}
@@ -480,7 +423,6 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
           series={[series('diskRead', 'Read', 1), series('diskWritten', 'Written', 2)]}
           scale={{ least: 1024, base: 1024 }}
           format={formatRate}
-          latest={(key) => shown(key, formatRate)}
         />
         <MetricChart
           {...common}
@@ -488,7 +430,6 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
           series={[series('networkReceive', 'Received', 1), series('networkTransmit', 'Sent', 2)]}
           scale={{ least: 1024, base: 1024 }}
           format={formatRate}
-          latest={(key) => shown(key, formatRate)}
         />
         <MetricChart
           {...common}
@@ -497,7 +438,6 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
           series={[series('cpuBusiestCore', 'Core', 1), series('diskBusy', 'Disk', 2)]}
           scale={{ max: 1, base: 1000 }}
           format={formatShare}
-          latest={(key) => shown(key, formatShare)}
         />
         <MetricChart
           {...common}
@@ -506,7 +446,6 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
           series={[series('cpuPressure', 'CPU', 1), series('memoryPressure', 'Memory', 2), series('ioPressure', 'I/O', 3)]}
           scale={{ least: 0.01, base: 1000 }}
           format={formatShare}
-          latest={(key) => shown(key, formatShare)}
         />
       </div>
       <ReadingsTable metrics={metrics} rows={rows} />

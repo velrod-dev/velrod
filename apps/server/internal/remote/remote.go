@@ -153,6 +153,18 @@ func (c *Client) DialContext(ctx context.Context, network, addr string) (net.Con
 	return c.conn.DialContext(ctx, network, addr)
 }
 
+// Quote single-quotes s for a POSIX shell.
+func Quote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// LastLine is the last line of out that isn't blank, where a command such as kubectl or sudo says what went wrong
+// after what it tried.
+func LastLine(out string) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
 // Close ends the connection.
 func (c *Client) Close() error {
 	return c.conn.Close()

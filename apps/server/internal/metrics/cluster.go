@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // StateInterval is how often Velrod reads each cluster as a whole.
@@ -199,44 +201,50 @@ type clusterObjects struct {
 	failedChecks                          []string
 }
 
-// podKey names a Pod by its namespace and name.
-type podKey struct{ namespace, name string }
-
 // podUsage is what a Pod uses now, as its kubelet reported it.
 type podUsage struct {
 	cpuCores *float64
 	memory   *int64
 }
 
-// readCluster lists the cluster's Pods, workloads and warnings, and asks the API server whether it's ready.
-func (a *access) readCluster(ctx context.Context, nodes []kubeNode) (clusterObjects, error) {
+// readCluster lists the cluster's Pods, workloads and warnings, and asks the API server whether it's ready, all at once.
+func (api kubeAPI) readCluster(ctx context.Context, nodes []kubeNode) (clusterObjects, error) {
 	o := clusterObjects{nodes: nodes}
-	var err error
-	if o.pods, err = listAll[kubePod](ctx, a, "/api/v1/pods", nil); err != nil {
-		return o, err
-	}
-	for path, list := range map[string]*[]kubeWorkload{"/apis/apps/v1/deployments": &o.deployments, "/apis/apps/v1/statefulsets": &o.statefulSets,
-		"/apis/apps/v1/daemonsets": &o.daemonSets, "/apis/apps/v1/replicasets": &o.replicaSets} {
-		if *list, err = listAll[kubeWorkload](ctx, a, path, nil); err != nil {
-			return o, err
-		}
-	}
-	if o.events, err = listAll[kubeEvent](ctx, a, "/api/v1/events", url.Values{"fieldSelector": {"type=Warning"}}); err != nil {
-		return o, err
-	}
-	o.ready, o.failedChecks, err = a.readyz(ctx)
-	return o, err
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) { o.pods, err = listAll[kubePod](ctx, api, "/api/v1/pods", nil); return err })
+	g.Go(func() (err error) {
+		o.deployments, err = listAll[kubeWorkload](ctx, api, "/apis/apps/v1/deployments", nil)
+		return err
+	})
+	g.Go(func() (err error) {
+		o.statefulSets, err = listAll[kubeWorkload](ctx, api, "/apis/apps/v1/statefulsets", nil)
+		return err
+	})
+	g.Go(func() (err error) {
+		o.daemonSets, err = listAll[kubeWorkload](ctx, api, "/apis/apps/v1/daemonsets", nil)
+		return err
+	})
+	g.Go(func() (err error) {
+		o.replicaSets, err = listAll[kubeWorkload](ctx, api, "/apis/apps/v1/replicasets", nil)
+		return err
+	})
+	g.Go(func() (err error) {
+		o.events, err = listAll[kubeEvent](ctx, api, "/api/v1/events", url.Values{"fieldSelector": {"type=Warning"}})
+		return err
+	})
+	g.Go(func() (err error) { o.ready, o.failedChecks, err = api.readyz(ctx); return err })
+	return o, g.Wait()
 }
 
 // listAll lists every object at path, a page at a time.
-func listAll[T any](ctx context.Context, a *access, path string, query url.Values) ([]T, error) {
+func listAll[T any](ctx context.Context, api kubeAPI, path string, query url.Values) ([]T, error) {
 	var all []T
 	q := url.Values{"limit": {strconv.Itoa(listPage)}}
 	for k, v := range query {
 		q[k] = v
 	}
 	for {
-		u := a.server.JoinPath(path)
+		u := api.server.JoinPath(path)
 		u.RawQuery = q.Encode()
 		var page struct {
 			Metadata struct {
@@ -244,7 +252,7 @@ func listAll[T any](ctx context.Context, a *access, path string, query url.Value
 			} `json:"metadata"`
 			Items []T `json:"items"`
 		}
-		if err := getJSON(ctx, a.api, u.String(), a.token, &page); err != nil {
+		if err := getJSON(ctx, api.client, u.String(), api.token, &page); err != nil {
 			return nil, err
 		}
 		all = append(all, page.Items...)
@@ -256,23 +264,14 @@ func listAll[T any](ctx context.Context, a *access, path string, query url.Value
 }
 
 // readyz asks the API server whether it's ready, and which of its readiness checks failed. It answers 500 when one has.
-func (a *access) readyz(ctx context.Context) (bool, []string, error) {
-	u := a.server.JoinPath("/readyz")
+func (api kubeAPI) readyz(ctx context.Context) (bool, []string, error) {
+	u := api.server.JoinPath("/readyz")
 	u.RawQuery = "verbose"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return false, nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
-	res, err := a.api.Do(req)
+	res, err := get(ctx, api.client, u.String(), api.token, http.StatusOK, http.StatusInternalServerError)
 	if err != nil {
 		return false, nil, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusInternalServerError {
-		text, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
-		return false, nil, &statusError{code: res.StatusCode, message: strings.TrimSpace(string(text))}
-	}
 	return res.StatusCode == http.StatusOK, failedChecks(io.LimitReader(res.Body, 1<<20)), nil
 }
 
@@ -291,78 +290,31 @@ func failedChecks(body io.Reader) []string {
 }
 
 // snapshot puts together what Velrod read of the cluster at now, with what each Pod uses from its kubelet.
-func (o clusterObjects) snapshot(usage map[podKey]podUsage, now time.Time) *Snapshot {
+func (o clusterObjects) snapshot(usage map[PodKey]podUsage, now time.Time) *Snapshot {
 	s := &Snapshot{Nodes: len(o.nodes), ControlPlane: ControlPlane{Ready: o.ready, FailedChecks: o.failedChecks, Components: []Component{}},
-		Workloads: []Workload{}, Pods: []Pod{}, Events: []Event{}}
+		Workloads: o.workloads(), Pods: []Pod{}, Events: o.warnings(now)}
 	if s.ControlPlane.FailedChecks == nil {
 		s.ControlPlane.FailedChecks = []string{}
 	}
 	for _, n := range o.nodes {
-		if n.ready() {
+		if n.kubernetes().Ready() {
 			s.NodesReady++
 		}
 	}
-
+	workloads := make(map[WorkloadKey]*Workload, len(s.Workloads))
+	for i := range s.Workloads {
+		workloads[s.Workloads[i].key()] = &s.Workloads[i]
+	}
 	// A ReplicaSet's Pods belong to the Deployment that made it
-	deploymentOf := map[podKey]string{}
+	deploymentOf := map[PodKey]string{}
 	for _, rs := range o.replicaSets {
 		if kind, name := controller(rs.Metadata); kind == "Deployment" {
-			deploymentOf[podKey{rs.Metadata.Namespace, rs.Metadata.Name}] = name
+			deploymentOf[PodKey{rs.Metadata.Namespace, rs.Metadata.Name}] = name
 		}
 	}
-	workloads := map[string]*Workload{}
-	add := func(kind string, list []kubeWorkload, desired, ready func(kubeWorkload) int32) {
-		for _, w := range list {
-			s.Workloads = append(s.Workloads, Workload{Kind: kind, Namespace: w.Metadata.Namespace, Name: w.Metadata.Name, Desired: desired(w), Ready: ready(w)})
-		}
-	}
-	replicas := func(w kubeWorkload) int32 {
-		if w.Spec.Replicas == nil {
-			return 1
-		}
-		return *w.Spec.Replicas
-	}
-	readyReplicas := func(w kubeWorkload) int32 { return w.Status.ReadyReplicas }
-	add("Deployment", o.deployments, replicas, readyReplicas)
-	add("StatefulSet", o.statefulSets, replicas, readyReplicas)
-	add("DaemonSet", o.daemonSets, func(w kubeWorkload) int32 { return w.Status.DesiredNumberScheduled }, func(w kubeWorkload) int32 { return w.Status.NumberReady })
-	for i := range s.Workloads {
-		w := &s.Workloads[i]
-		workloads[w.Kind+"/"+w.Namespace+"/"+w.Name] = w
-	}
-
 	for _, kp := range o.pods {
-		p := Pod{Namespace: kp.Metadata.Namespace, Name: kp.Metadata.Name, Node: kp.Spec.NodeName, Phase: kp.Status.Phase,
-			Containers: len(kp.Status.ContainerStatuses)}
-		if kp.Status.StartTime != nil {
-			p.StartedAt = *kp.Status.StartTime
-		}
-		for _, c := range kp.Status.Conditions {
-			if c.Type == "Ready" {
-				p.Ready = c.Status == "True"
-			}
-		}
-		for _, c := range kp.Status.ContainerStatuses {
-			p.Restarts += c.RestartCount
-			if c.Ready {
-				p.ReadyContainers++
-			}
-			if w := c.State.Waiting; w != nil && w.Reason != "" && p.Reason == "" {
-				p.Reason = w.Reason
-			} else if t := c.State.Terminated; t != nil && t.Reason != "" && p.Reason == "" && kp.Status.Phase == "Running" {
-				p.Reason = t.Reason
-			}
-		}
-		p.WorkloadKind, p.WorkloadName = controller(kp.Metadata)
-		if p.WorkloadKind == "ReplicaSet" {
-			if d, ok := deploymentOf[podKey{p.Namespace, p.WorkloadName}]; ok {
-				p.WorkloadKind, p.WorkloadName = "Deployment", d
-			}
-		}
-		if u, ok := usage[podKey{p.Namespace, p.Name}]; ok {
-			p.CPUCores, p.Memory = u.cpuCores, u.memory
-		}
-		if w := workloads[p.WorkloadKind+"/"+p.Namespace+"/"+p.WorkloadName]; w != nil {
+		p := kp.pod(deploymentOf, usage)
+		if w := workloads[p.workload()]; w != nil {
 			w.Pods++
 			w.Restarts += p.Restarts
 			w.CPUCores, w.Memory = sum(w.CPUCores, p.CPUCores), sum(w.Memory, p.Memory)
@@ -372,7 +324,85 @@ func (o clusterObjects) snapshot(usage map[podKey]podUsage, now time.Time) *Snap
 		}
 		s.Pods = append(s.Pods, p)
 	}
+	slices.SortFunc(s.Pods, func(a, b Pod) int { return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name)) })
+	slices.SortFunc(s.ControlPlane.Components, func(a, b Component) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Node, b.Node)) })
+	return s
+}
 
+// workloads are the cluster's Deployments, StatefulSets and DaemonSets, each with how many Pods it wants and has ready,
+// sorted by namespace and name.
+func (o clusterObjects) workloads() []Workload {
+	list := []Workload{}
+	add := func(kind string, w kubeWorkload, desired, ready int32) {
+		list = append(list, Workload{Kind: kind, Namespace: w.Metadata.Namespace, Name: w.Metadata.Name, Desired: desired, Ready: ready})
+	}
+	for _, w := range o.deployments {
+		add("Deployment", w, w.replicas(), w.Status.ReadyReplicas)
+	}
+	for _, w := range o.statefulSets {
+		add("StatefulSet", w, w.replicas(), w.Status.ReadyReplicas)
+	}
+	for _, w := range o.daemonSets {
+		add("DaemonSet", w, w.Status.DesiredNumberScheduled, w.Status.NumberReady)
+	}
+	slices.SortFunc(list, func(a, b Workload) int {
+		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Kind, b.Kind))
+	})
+	return list
+}
+
+// replicas is how many Pods a Deployment or StatefulSet wants, 1 unless it says.
+func (w kubeWorkload) replicas() int32 {
+	if w.Spec.Replicas == nil {
+		return 1
+	}
+	return *w.Spec.Replicas
+}
+
+func (w Workload) key() WorkloadKey { return WorkloadKey{w.Kind, w.Namespace, w.Name} }
+
+// workload names what runs the Pod, a workload or not.
+func (p Pod) workload() WorkloadKey { return WorkloadKey{p.WorkloadKind, p.Namespace, p.WorkloadName} }
+
+// pod is what Velrod keeps of the Pod: run by the Deployment that made its ReplicaSet, as deploymentOf names them, with
+// what it uses now.
+func (kp kubePod) pod(deploymentOf map[PodKey]string, usage map[PodKey]podUsage) Pod {
+	p := Pod{Namespace: kp.Metadata.Namespace, Name: kp.Metadata.Name, Node: kp.Spec.NodeName, Phase: kp.Status.Phase,
+		Containers: len(kp.Status.ContainerStatuses)}
+	if kp.Status.StartTime != nil {
+		p.StartedAt = *kp.Status.StartTime
+	}
+	for _, c := range kp.Status.Conditions {
+		if c.Type == "Ready" {
+			p.Ready = c.Status == "True"
+		}
+	}
+	for _, c := range kp.Status.ContainerStatuses {
+		p.Restarts += c.RestartCount
+		if c.Ready {
+			p.ReadyContainers++
+		}
+		if w := c.State.Waiting; w != nil && w.Reason != "" && p.Reason == "" {
+			p.Reason = w.Reason
+		} else if t := c.State.Terminated; t != nil && t.Reason != "" && p.Reason == "" && kp.Status.Phase == "Running" {
+			p.Reason = t.Reason
+		}
+	}
+	p.WorkloadKind, p.WorkloadName = controller(kp.Metadata)
+	if p.WorkloadKind == "ReplicaSet" {
+		if d, ok := deploymentOf[PodKey{p.Namespace, p.WorkloadName}]; ok {
+			p.WorkloadKind, p.WorkloadName = "Deployment", d
+		}
+	}
+	if u, ok := usage[PodKey{p.Namespace, p.Name}]; ok {
+		p.CPUCores, p.Memory = u.cpuCores, u.memory
+	}
+	return p
+}
+
+// warnings are the cluster's warnings of the last eventWindow, newest first, at most maxEvents.
+func (o clusterObjects) warnings(now time.Time) []Event {
+	events := []Event{}
 	for _, ke := range o.events {
 		e := Event{At: ke.Metadata.CreationTimestamp, Count: max(ke.Count, 1), Namespace: ke.InvolvedObject.Namespace,
 			Kind: ke.InvolvedObject.Kind, Name: ke.InvolvedObject.Name, Reason: ke.Reason, Message: strings.TrimSpace(ke.Message)}
@@ -385,18 +415,11 @@ func (o clusterObjects) snapshot(usage map[podKey]podUsage, now time.Time) *Snap
 			e.At = *ke.EventTime
 		}
 		if now.Sub(e.At) <= eventWindow {
-			s.Events = append(s.Events, e)
+			events = append(events, e)
 		}
 	}
-	slices.SortFunc(s.Events, func(a, b Event) int { return b.At.Compare(a.At) })
-	s.Events = s.Events[:min(len(s.Events), maxEvents)]
-
-	slices.SortFunc(s.Workloads, func(a, b Workload) int {
-		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Kind, b.Kind))
-	})
-	slices.SortFunc(s.Pods, func(a, b Pod) int { return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name)) })
-	slices.SortFunc(s.ControlPlane.Components, func(a, b Component) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Node, b.Node)) })
-	return s
+	slices.SortFunc(events, func(a, b Event) int { return b.At.Compare(a.At) })
+	return events[:min(len(events), maxEvents)]
 }
 
 // controller is the kind and name of the object that controls one, empty when none does, or when it's a static Pod,
@@ -416,7 +439,7 @@ func sum[T int64 | float64](total, v *T) *T {
 		return total
 	}
 	if total == nil {
-		return ptrTo(*v)
+		return new(*v)
 	}
-	return ptrTo(*total + *v)
+	return new(*total + *v)
 }

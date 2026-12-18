@@ -14,6 +14,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
 
 // Status is how a check came out.
@@ -413,7 +414,7 @@ func (n node) checkSwap() Result {
 		`sed -E -i '/^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/ s/^/`+swapMark+`/' /etc/fstab`)
 	undo := []string{`sed -i 's/^` + swapMark + `//' /etc/fstab`}
 	for _, s := range n.f.swaps {
-		undo = append(undo, fmt.Sprintf("grep -q '^%s ' /proc/swaps || swapon %s", s, shellQuote(s)))
+		undo = append(undo, fmt.Sprintf("grep -q '^%s ' /proc/swaps || swapon %s", s, remote.Quote(s)))
 	}
 	return r.undoneBy(false, undo...)
 }

@@ -2,7 +2,8 @@
 # Prints a token for Velrod's account that lasts an hour, the API server's address, and the certificate of the CA that
 # signs the API server's, each under a line "=== name". Setting the cluster up or connecting it gave the account its
 # access; when it's missing, or not at $revision, as in a cluster from an older Velrod, this gives it the access the
-# manifest on stdin describes first. Runs as root on the control plane, as kubectl with kubeadm's admin.conf.
+# manifest on stdin describes first, with apply, which Velrod defines. Runs as root on the control plane, as kubectl
+# with kubeadm's admin.conf.
 set -eo pipefail
 export LC_ALL=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -12,7 +13,7 @@ manifest=$(cat)
 # kubectl get fails when any of the objects is missing
 if ! have=$(printf '%s\n' "$manifest" | k get -f - -o 'jsonpath={range .items[*]}{.metadata.annotations.velrod\.dev/revision}{"\n"}{end}' 2>/dev/null | sort -u) ||
   [ "$have" != "$revision" ]; then
-  printf '%s\n' "$manifest" | k apply --server-side --field-manager velrod --force-conflicts -f - >/dev/null
+  printf '%s\n' "$manifest" | apply >/dev/null
 fi
 echo '=== token'
 # kubectl ends neither the token nor the server with a newline

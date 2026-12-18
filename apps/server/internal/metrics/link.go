@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -49,7 +50,8 @@ const (
 // leaves it, or one the cluster's CA signs once serverTLSBootstrap is on
 var kubeletCertFiles = []string{"/var/lib/kubelet/pki/kubelet.crt", "/var/lib/kubelet/pki/kubelet-server-current.pem"}
 
-// link is Velrod's login to one node, kept open between reads, with an HTTPS client that reaches through it.
+// link is Velrod's login to one node, kept open between reads, with the HTTPS clients that reach through it: to the
+// node's kubelet, and from a control plane to the cluster's API server.
 type link struct {
 	login login
 	root  bool
@@ -58,6 +60,9 @@ type link struct {
 	// clusterCA, once Velrod has read it, is the cluster's CA, which a kubelet's certificate may chain to instead
 	clusterCA atomic.Pointer[x509.CertPool]
 	kubelet   *http.Client
+	// api reaches the API server trusting apiCA, made on the first read of it through the login
+	api   *http.Client
+	apiCA *x509.CertPool
 }
 
 // openLink logs in to the node and reads the certificate its kubelet serves, to trust no other.
@@ -87,7 +92,7 @@ func openLink(ctx context.Context, dial dialFunc, t remote.Target, signer ssh.Si
 
 // asRoot runs script under bash as root, through sudo unless the login is root's, with stdin as its input.
 func (l *link) asRoot(ctx context.Context, script string, stdin io.Reader) (remote.Output, error) {
-	cmd := "bash -c " + shellQuote(script)
+	cmd := "bash -c " + remote.Quote(script)
 	if !l.root {
 		cmd = "sudo -n " + cmd
 	}
@@ -139,7 +144,8 @@ func (l *link) verifyKubelet(cs tls.ConnectionState) error {
 // when it renewed its own since Velrod read them.
 var errKubeletCert = errors.New("the kubelet served a certificate Velrod didn't find in " + strings.Join(kubeletCertFiles, " or ") + ", and the cluster's CA didn't sign")
 
-// transport makes HTTPS connections through the login, keeping one open between reads.
+// transport makes HTTPS connections through the login, keeping one open between reads, which HTTP/2 carries requests
+// made at once over.
 func (l *link) transport(cfg *tls.Config) *http.Transport {
 	return &http.Transport{
 		DialContext:         l.login.DialContext,
@@ -147,12 +153,27 @@ func (l *link) transport(cfg *tls.Config) *http.Transport {
 		TLSHandshakeTimeout: requestTimeout,
 		MaxIdleConnsPerHost: 1,
 		IdleConnTimeout:     2 * Interval,
+		ForceAttemptHTTP2:   true,
 	}
+}
+
+// apiServer is the cluster's API server, as a reads it through the login, a control plane's.
+func (l *link) apiServer(a *access) kubeAPI {
+	if l.api == nil || !l.apiCA.Equal(a.ca) {
+		if l.api != nil {
+			l.api.CloseIdleConnections()
+		}
+		l.api, l.apiCA = &http.Client{Timeout: requestTimeout, Transport: l.transport(&tls.Config{RootCAs: a.ca})}, a.ca
+	}
+	return kubeAPI{access: a, client: l.api}
 }
 
 // close logs out of the node, closing the connections through the login first.
 func (l *link) close() {
 	l.kubelet.CloseIdleConnections()
+	if l.api != nil {
+		l.api.CloseIdleConnections()
+	}
 	l.login.Close()
 }
 
@@ -162,10 +183,11 @@ func (l *link) alive(ctx context.Context) bool {
 	return err == nil && out.ExitCode == 0
 }
 
-// summary reads the Summary API of the kubelet at addr, as the account token authenticates.
-func (l *link) summary(ctx context.Context, addr, token string) (summary, error) {
+// summary reads the Summary API of the kubelet at addr, as the account a, trusting a certificate the cluster's CA signs.
+func (l *link) summary(ctx context.Context, addr string, a *access) (summary, error) {
 	var s summary
-	err := getJSON(ctx, l.kubelet, "https://"+addr+"/stats/summary", token, &s)
+	l.clusterCA.Store(a.ca)
+	err := getJSON(ctx, l.kubelet, "https://"+addr+"/stats/summary", a.token, &s)
 	if errors.Is(err, errKubeletCert) {
 		// The kubelet may have renewed its certificate: read it again for the next try
 		if readErr := l.readKubeletCerts(ctx); readErr != nil {
@@ -194,51 +216,47 @@ func unauthorized(err error) bool {
 	return ok && status.code == http.StatusUnauthorized
 }
 
-// getJSON GETs url with token as a bearer token, and decodes the JSON it answers into v.
-func getJSON(ctx context.Context, client *http.Client, url, token string, v any) error {
+// get GETs url with token as a bearer token, and returns the response when its status is one of want, or else a
+// *statusError saying why not.
+func get(ctx context.Context, client *http.Client, url, token string, want ...int) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	res, err := client.Do(req)
+	if err != nil || slices.Contains(want, res.StatusCode) {
+		return res, err
+	}
+	defer res.Body.Close()
+	// A Kubernetes Status says why; a kubelet may answer plain text
+	var status struct {
+		Message string `json:"message"`
+	}
+	text, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+	if json.Unmarshal(text, &status) != nil || status.Message == "" {
+		status.Message = strings.TrimSpace(string(text))
+	}
+	return nil, &statusError{code: res.StatusCode, message: status.Message}
+}
+
+// getJSON GETs url with token as a bearer token, and decodes the JSON it answers into v.
+func getJSON(ctx context.Context, client *http.Client, url, token string, v any) error {
+	res, err := get(ctx, client, url, token, http.StatusOK)
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
-	body := io.LimitReader(res.Body, maxResponse)
-	if res.StatusCode != http.StatusOK {
-		// A Kubernetes Status says why; a kubelet may answer plain text
-		var status struct {
-			Message string `json:"message"`
-		}
-		text, _ := io.ReadAll(io.LimitReader(body, 4096))
-		if json.Unmarshal(text, &status) != nil || status.Message == "" {
-			status.Message = strings.TrimSpace(string(text))
-		}
-		return &statusError{code: res.StatusCode, message: status.Message}
-	}
-	return json.NewDecoder(body).Decode(v)
+	return json.NewDecoder(io.LimitReader(res.Body, maxResponse)).Decode(v)
 }
 
 func outputErr(err error, out remote.Output) error {
 	if err != nil {
 		return err
 	}
-	if line := lastLine(out.Stderr); line != "" {
+	if line := remote.LastLine(string(out.Stderr)); line != "" {
 		return errors.New(line)
 	}
 	return fmt.Errorf("exit status %d", out.ExitCode)
-}
-
-// lastLine is the last line of out that isn't blank, where kubectl says what went wrong after what it tried.
-func lastLine(out []byte) string {
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	return strings.TrimSpace(lines[len(lines)-1])
-}
-
-// shellQuote single-quotes s for a POSIX shell.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

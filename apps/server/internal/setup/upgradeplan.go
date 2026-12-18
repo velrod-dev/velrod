@@ -18,6 +18,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -329,7 +330,7 @@ func (n *node) readJSON(ctx context.Context, cmd string, v any) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%s failed: %s", strings.Fields(cmd)[0], lastLine(out))
+		return fmt.Errorf("%s failed: %s", strings.Fields(cmd)[0], remote.LastLine(out))
 	}
 	if err := json.Unmarshal([]byte(out), v); err != nil {
 		return fmt.Errorf("couldn't read what %s printed as JSON: %w", strings.Fields(cmd)[0], err)
@@ -393,7 +394,7 @@ func upgradeTarget(ctx context.Context, cp *node, release string) (string, error
 // on the node, without changing its apt sources. It returns an error when the node couldn't read the index, as when
 // the repository doesn't exist.
 func (n *node) newestInRepo(ctx context.Context, minor string) (string, error) {
-	out, ok, err := n.read(ctx, "set -o pipefail; "+curl+" "+shellQuote(kubernetesRepo(minor)+"Packages")+
+	out, ok, err := n.read(ctx, "set -o pipefail; "+curl+" "+remote.Quote(kubernetesRepo(minor)+"Packages")+
 		` | awk '/^Package: kubeadm$/ {k = 1} k && /^Version:/ {print $2; k = 0}'`)
 	if err != nil {
 		return "", err

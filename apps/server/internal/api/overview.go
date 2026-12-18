@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -57,7 +56,11 @@ func (s *server) summarize(ctx context.Context, c clusters.Cluster, now time.Tim
 	}
 
 	// The nodes Velrod reads, whose capacity counts once it knows every one's
-	read := map[uuid.UUID]bool{}
+	health, err := s.Metrics.NodesHealth(ctx, c.ID)
+	if err != nil {
+		return sum, err
+	}
+	var read []uuid.UUID
 	var cpu float64
 	var memory int64
 	known := true
@@ -65,58 +68,17 @@ func (s *server) summarize(ctx context.Context, c clusters.Cluster, now time.Tim
 		if !metrics.Collects(c, n) {
 			continue
 		}
-		read[n.ID] = true
-		h, err := s.Metrics.Health(ctx, n.ID)
-		if err != nil {
-			return sum, err
-		}
-		if h.Kubernetes == nil {
+		read = append(read, n.ID)
+		if k := health[n.ID].Kubernetes; k != nil {
+			cpu, memory = cpu+k.Capacity.CPUCores, memory+k.Capacity.Memory
+		} else {
 			known = false
-			continue
 		}
-		cpu += h.Kubernetes.Capacity.CPUCores
-		memory += h.Kubernetes.Capacity.Memory
 	}
 	if known && len(read) > 0 {
 		sum.CPUCapacity, sum.MemoryCapacity = &cpu, &memory
 	}
-
-	// Together only at the steps every node Velrod reads has a sample, so a node missing doesn't read as a dip
-	_, series, err := s.Metrics.ClusterSeries(ctx, c.ID, metrics.RangeHour, now)
-	if err != nil {
-		return sum, err
-	}
-	type total struct {
-		cpu    float64
-		memory int64
-		nodes  int
-	}
-	totals := map[time.Time]*total{}
-	var times []time.Time
-	for _, n := range series {
-		if !read[n.NodeID] {
-			continue
-		}
-		for _, p := range n.Points {
-			if p.CPUCores == nil || p.MemoryWorkingSet == nil {
-				continue
-			}
-			t := totals[p.At]
-			if t == nil {
-				t = &total{}
-				totals[p.At] = t
-				times = append(times, p.At)
-			}
-			t.cpu += *p.CPUCores
-			t.memory += *p.MemoryWorkingSet
-			t.nodes++
-		}
-	}
-	slices.SortFunc(times, func(a, b time.Time) int { return a.Compare(b) })
-	for _, at := range times {
-		if t := totals[at]; t.nodes == len(read) {
-			sum.Points = append(sum.Points, UsagePoint{Time: at, CPUCores: new(t.cpu), Memory: new(t.memory)})
-		}
-	}
-	return sum, nil
+	_, totals, err := s.Metrics.Totals(ctx, read, metrics.RangeHour, now)
+	sum.Points = toAPIUsage(totals)
+	return sum, err
 }

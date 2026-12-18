@@ -101,17 +101,13 @@ func (c *Connector) Connect(ctx context.Context, n clusters.New) (clusters.New, 
 func giveObserver(ctx context.Context, l *login) error {
 	ctx, cancel := context.WithTimeout(ctx, grantTimeout)
 	defer cancel()
-	out, err := l.asRoot(ctx, observerScript)
+	out, err := l.asRoot(ctx, observer.Script)
 	if err != nil || out.ExitCode != 0 {
 		return &NotConnectedError{Reason: fmt.Sprintf("Velrod couldn't give its read-only account, %s, which reads the nodes' usage, access to the cluster: %s",
 			observer.Name, prose.EndSentence(failure(err, out)))}
 	}
 	return nil
 }
-
-// observerScript applies the account's manifest as root, with kubectl on the control plane
-var observerScript = "kubectl --kubeconfig /etc/kubernetes/admin.conf --cache-dir /dev/null --request-timeout 10s " + observer.Apply +
-	" <<'VELROD'\n" + observer.Manifest + "VELROD\n"
 
 // match finds the Node each login names, in the order given, or says how the cluster's Nodes differ from the ones
 // named, as when a Node joined or left since the cluster was read.

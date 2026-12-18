@@ -22,16 +22,10 @@ func TestGetOverview(t *testing.T) {
 
 	read := time.Date(2026, 12, 15, 13, 14, 0, 0, time.UTC)
 	t0 := read.Add(-time.Minute)
-	point := func(at time.Time, cpu float64, memory int64) metrics.Point {
-		return metrics.Point{Sample: metrics.Sample{At: at, CPUCores: &cpu, MemoryWorkingSet: &memory}}
-	}
-	// The worker missed the second step, which so has no total
+	health := metrics.Health{Kubernetes: &metrics.KubernetesNode{Capacity: metrics.Resources{CPUCores: 2, Memory: 2 << 30}}}
 	m := &fakeMetrics{states: map[uuid.UUID]metrics.ClusterState{labID: labState(read)},
-		health: metrics.Health{Kubernetes: &metrics.KubernetesNode{Capacity: metrics.Resources{CPUCores: 2, Memory: 2 << 30}}},
-		nodes: []metrics.NodeSeries{
-			{NodeID: cp.ID, Points: []metrics.Point{point(t0, 0.25, 1<<30), point(t0.Add(15*time.Second), 0.5, 1<<30)}},
-			{NodeID: worker.ID, Points: []metrics.Point{point(t0, 0.125, 512<<20)}},
-		}}
+		nodesHealth: map[uuid.UUID]metrics.Health{cp.ID: health, worker.ID: health},
+		totals:      []metrics.UsagePoint{{At: t0, CPUCores: new(0.375), Memory: new(int64(1536 << 20))}}}
 	h := handler(Stores{Clusters: &fakeClusters{list: []clusters.Cluster{lab, staging}}, Metrics: m})
 
 	rec := do(t, h, http.MethodGet, "/api/v1/overview", "")
@@ -47,8 +41,10 @@ func TestGetOverview(t *testing.T) {
 		*l.Warnings != 1 || *l.CPUCapacity != 4 || *l.MemoryCapacity != 4<<30 || !l.ReadAt.Equal(read) {
 		t.Errorf("lab %+v", l)
 	}
-	if len(l.Points) != 1 || !l.Points[0].Time.Equal(t0) || *l.Points[0].CPUCores != 0.375 || *l.Points[0].Memory != 1536<<20 {
-		t.Errorf("lab's points %+v", l.Points)
+	// Its nodes' usage together, as the store totals the nodes Velrod reads
+	if len(l.Points) != 1 || !l.Points[0].Time.Equal(t0) || *l.Points[0].CPUCores != 0.375 || *l.Points[0].Memory != 1536<<20 ||
+		len(m.totalsOf) != 2 || m.totalsOf[0] != cp.ID || m.totalsOf[1] != worker.ID {
+		t.Errorf("lab's points %+v, totalled over %v", l.Points, m.totalsOf)
 	}
 	// A cluster Velrod never read has its nodes and nothing more
 	if s := got.Clusters[1]; s.Name != "staging" || s.Collected || s.SetUp || s.Nodes != 1 || s.ReadAt != nil || s.CPUCapacity != nil || len(s.Points) != 0 {

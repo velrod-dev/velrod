@@ -35,7 +35,7 @@ func readCluster(ctx context.Context, l *login) (Found, error) {
 		return Found{}, err
 	}
 	if out.ExitCode != 0 {
-		return Found{}, fmt.Errorf("couldn't run commands as root: %s", lastLine(string(out.Stderr)))
+		return Found{}, fmt.Errorf("couldn't run commands as root: %s", remote.LastLine(string(out.Stderr)))
 	}
 	c, err := parse(string(out.Stdout))
 	if err != nil {
@@ -93,7 +93,7 @@ func parse(out string) (cluster, error) {
 	}
 	// The other reads need the API server, which this one finds answering
 	if v := s["version"]; v.status != 0 {
-		return cluster{}, fmt.Errorf("Velrod couldn't read the cluster with kubectl: %s", lastLine(v.out))
+		return cluster{}, fmt.Errorf("Velrod couldn't read the cluster with kubectl: %s", remote.LastLine(v.out))
 	}
 	c := cluster{apt: s["apt"].status == 0}
 	var version struct {
@@ -111,12 +111,12 @@ func parse(out string) (cluster, error) {
 			return cluster{}, fmt.Errorf("kubeadm's ClusterConfiguration didn't read as YAML: %w", err)
 		}
 	case !strings.Contains(cfg.out, "NotFound"):
-		return cluster{}, fmt.Errorf("Velrod couldn't read kubeadm's config: %s", lastLine(cfg.out))
+		return cluster{}, fmt.Errorf("Velrod couldn't read kubeadm's config: %s", remote.LastLine(cfg.out))
 	}
 
 	n := s["nodes"]
 	if n.status != 0 {
-		return cluster{}, fmt.Errorf("Velrod couldn't read the cluster's Nodes: %s", lastLine(n.out))
+		return cluster{}, fmt.Errorf("Velrod couldn't read the cluster's Nodes: %s", remote.LastLine(n.out))
 	}
 	var list struct {
 		Items []kubeNode `json:"items"`
@@ -128,13 +128,13 @@ func parse(out string) (cluster, error) {
 
 	ds := s["daemonsets"]
 	if ds.status != 0 {
-		return cluster{}, fmt.Errorf("Velrod couldn't read the cluster's DaemonSets: %s", lastLine(ds.out))
+		return cluster{}, fmt.Errorf("Velrod couldn't read the cluster's DaemonSets: %s", remote.LastLine(ds.out))
 	}
 	c.daemonSets = strings.Fields(ds.out)
 
 	cc := s["cilium-config"]
 	if cc.status != 0 {
-		return cluster{}, fmt.Errorf("Velrod couldn't read Cilium's config: %s", lastLine(cc.out))
+		return cluster{}, fmt.Errorf("Velrod couldn't read Cilium's config: %s", remote.LastLine(cc.out))
 	}
 	if strings.TrimSpace(cc.out) != "" {
 		var cm struct {
@@ -146,10 +146,4 @@ func parse(out string) (cluster, error) {
 		c.cilium = cm.Data
 	}
 	return c, nil
-}
-
-// lastLine is the last line of out that isn't blank, where kubectl and sudo say what went wrong.
-func lastLine(out string) string {
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	return strings.TrimSpace(lines[len(lines)-1])
 }

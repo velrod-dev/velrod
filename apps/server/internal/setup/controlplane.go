@@ -16,6 +16,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/observer"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -128,13 +129,13 @@ func (s *stageChanges) createControlPlane(ctx context.Context, c clusters.Cluste
 func (s *stageChanges) giveObserver(ctx context.Context) error {
 	s.log(runlog.Info, fmt.Sprintf("Giving Velrod's read-only account, %s, access to read the cluster's Nodes and their usage.", observer.Name))
 	s.changes = append(s.changes, Change{Kind: ChangeObserver, Name: observer.Name})
-	return s.change(ctx, kubectl+" "+observer.Apply, observer.Manifest)
+	return s.change(ctx, observer.Apply, observer.Manifest)
 }
 
 // giveKubeconfig copies the cluster's admin kubeconfig to user's ~/.kube/config, as kubeadm's guide does, so it can run
 // kubectl without sudo. One it had there is kept beside it, and one from an earlier try that's still the same stays.
 func (s *stageChanges) giveKubeconfig(ctx context.Context, user string) error {
-	out, ok, err := s.read(ctx, "getent passwd "+shellQuote(user)+" | cut -d: -f6 && id -gn "+shellQuote(user))
+	out, ok, err := s.read(ctx, "getent passwd "+remote.Quote(user)+" | cut -d: -f6 && id -gn "+remote.Quote(user))
 	if err != nil {
 		return err
 	}
@@ -151,19 +152,19 @@ func (s *stageChanges) giveKubeconfig(ctx context.Context, user string) error {
 		return err
 	}
 	if slices.Contains(existing, change.Path) {
-		if _, same, err := s.read(ctx, "cmp -s "+adminConf+" "+shellQuote(change.Path)); err != nil || same {
+		if _, same, err := s.read(ctx, "cmp -s "+adminConf+" "+remote.Quote(change.Path)); err != nil || same {
 			return err
 		}
 		change.Backup = change.Path + s.suffix
-		if err := s.change(ctx, "cp -p "+shellQuote(change.Path)+" "+shellQuote(change.Backup), ""); err != nil {
+		if err := s.change(ctx, "cp -p "+remote.Quote(change.Path)+" "+remote.Quote(change.Backup), ""); err != nil {
 			return err
 		}
 	}
-	owner := "-o " + shellQuote(user) + " -g " + shellQuote(group)
-	cmd := "install -m 0600 " + owner + " " + adminConf + " " + shellQuote(change.Path)
+	owner := "-o " + remote.Quote(user) + " -g " + remote.Quote(group)
+	cmd := "install -m 0600 " + owner + " " + adminConf + " " + remote.Quote(change.Path)
 	if !slices.Contains(existing, dir) {
 		change.Files = []string{dir}
-		cmd = "install -d -m 0700 " + owner + " " + shellQuote(dir) + " && " + cmd
+		cmd = "install -d -m 0700 " + owner + " " + remote.Quote(dir) + " && " + cmd
 	}
 	s.log(runlog.Info, fmt.Sprintf("Giving %s a copy of the cluster's admin kubeconfig, as %s, so it can run kubectl.", user, change.Path))
 	if change.Backup != "" {
@@ -384,7 +385,7 @@ func waitFor(ctx context.Context, timeout time.Duration, check func() (string, e
 
 // notReady says which of the control plane's components aren't running ready on the node yet, or nothing once they all are.
 func (s *stageChanges) notReady(ctx context.Context, name string) (string, error) {
-	out, ok, err := s.read(ctx, kubectl+" get --raw "+shellQuote("/api/v1/namespaces/kube-system/pods?labelSelector=tier%3Dcontrol-plane"))
+	out, ok, err := s.read(ctx, kubectl+" get --raw "+remote.Quote("/api/v1/namespaces/kube-system/pods?labelSelector=tier%3Dcontrol-plane"))
 	if err != nil {
 		return "", err
 	}

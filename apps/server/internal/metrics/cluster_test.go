@@ -48,9 +48,9 @@ func labCluster(t *testing.T) clusterObjects {
 }
 
 // labUsage is what the lab's kubelets reported of their Pods.
-func labUsage(t *testing.T) map[podKey]podUsage {
+func labUsage(t *testing.T) map[PodKey]podUsage {
 	t.Helper()
-	usage := map[podKey]podUsage{}
+	usage := map[PodKey]podUsage{}
 	for _, name := range []string{"cp-1", "worker-1"} {
 		for k, u := range readSummary(t, "summary-pods-"+name+".json").pods() {
 			usage[k] = u

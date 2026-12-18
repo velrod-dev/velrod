@@ -149,7 +149,7 @@ func (l *login) asRoot(ctx context.Context, script string) (remote.Output, error
 
 // failure says why a command didn't print what it should have: the login's error, or the last thing it said on stderr.
 func failure(err error, out remote.Output) string {
-	switch line := lastLine(string(out.Stderr)); {
+	switch line := remote.LastLine(string(out.Stderr)); {
 	case err != nil:
 		return err.Error()
 	case line != "":

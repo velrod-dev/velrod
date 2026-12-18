@@ -7,6 +7,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -57,7 +58,7 @@ func (s *stageChanges) installKubernetes(ctx context.Context, want string) error
 func (s *stageChanges) useKubernetesRepo(ctx context.Context, want string) (string, error) {
 	version := minorOf(want)
 	repo := kubernetesRepo(version)
-	if _, configured, err := s.read(ctx, "grep -rqs "+shellQuote("pkgs.k8s.io/core:/stable:/v"+version+"/deb")+" /etc/apt/sources.list /etc/apt/sources.list.d"); err != nil {
+	if _, configured, err := s.read(ctx, "grep -rqs "+remote.Quote("pkgs.k8s.io/core:/stable:/v"+version+"/deb")+" /etc/apt/sources.list /etc/apt/sources.list.d"); err != nil {
 		return "", err
 	} else if configured {
 		s.log(runlog.Info, fmt.Sprintf("The Kubernetes %s apt repository is set up already.", version))

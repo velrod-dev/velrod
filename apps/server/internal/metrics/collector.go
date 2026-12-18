@@ -177,8 +177,6 @@ type clusterState struct {
 	c      *Collector
 	links  map[uuid.UUID]*nodeLink
 	access *access
-	// apiVia is the control plane login the access reaches the API server through
-	apiVia *link
 	// nextState is when Velrod reads the cluster as a whole next: at once, then on each minute
 	nextState time.Time
 }
@@ -196,7 +194,7 @@ type clusterRead struct {
 type nodeRead struct {
 	sample  *Sample
 	host    *host
-	pods    map[podKey]podUsage
+	pods    map[PodKey]podUsage
 	problem string
 }
 
@@ -268,29 +266,15 @@ func (st *clusterState) read(ctx context.Context, cl clusters.Cluster, mark time
 		return failAll(fmt.Sprintf("Velrod couldn't log in to the control plane, %s: %s", cp.Name, prose.EndSentence(err.Error())))
 	}
 	if !st.access.fresh(mark) {
-		st.access.close()
 		if st.access, err = readAccess(ctx, cpLink.link); err != nil {
 			st.drop(ctx, cpLink)
 			return failAll(fmt.Sprintf("Velrod couldn't get a token for its account in the cluster on %s: %s", cp.Name, prose.EndSentence(err.Error())))
 		}
-		st.apiVia = cpLink.link
-		// Logins made before Velrod read the cluster's CA trust kubelet certificates it signs too
-		for _, nl := range st.links {
-			if nl.link != nil {
-				nl.clusterCA.Store(st.access.ca)
-			}
-		}
-	} else if st.apiVia != cpLink.link {
-		st.access.through(cpLink.link)
-		st.apiVia = cpLink.link
 	}
-	kubeNodes, err := st.access.nodes(ctx)
+	api := cpLink.apiServer(st.access)
+	kubeNodes, err := api.nodes(ctx)
 	if err != nil {
-		if unauthorized(err) {
-			// The token was revoked or the account deleted: get another next time, giving the account its access again
-			st.access.close()
-			st.access = nil
-		}
+		st.forget(err)
 		st.drop(ctx, cpLink)
 		return failAll(fmt.Sprintf("Velrod couldn't read the cluster's Nodes from its API server: %s", prose.EndSentence(err.Error())))
 	}
@@ -312,7 +296,7 @@ func (st *clusterState) read(ctx context.Context, cl clusters.Cluster, mark time
 	}
 	wg.Wait()
 	r := clusterRead{health: make([]healthUpdate, len(read))}
-	usage := map[podKey]podUsage{}
+	usage := map[PodKey]podUsage{}
 	for i, n := range read {
 		nr := reads[i]
 		r.health[i] = healthUpdate{nodeID: n.ID, at: mark, read: nr.sample != nil, problem: nr.problem, host: nr.host}
@@ -325,19 +309,25 @@ func (st *clusterState) read(ctx context.Context, cl clusters.Cluster, mark time
 		maps.Copy(usage, nr.pods)
 	}
 	if readState {
-		r.state = st.readState(ctx, cl, kubeNodes, usage, mark)
+		r.state = st.readState(ctx, api, cl, kubeNodes, usage, mark)
 	}
 	return r
 }
 
+// forget lets the account's token go when the API server refused it, as when it was revoked or the account deleted,
+// so the next read gets another, giving the account its access again.
+func (st *clusterState) forget(err error) {
+	if unauthorized(err) {
+		st.access = nil
+	}
+}
+
 // readState reads the cluster as a whole, with what its Pods use from their kubelets.
-func (st *clusterState) readState(ctx context.Context, cl clusters.Cluster, kubeNodes []kubeNode, usage map[podKey]podUsage, mark time.Time) *stateUpdate {
-	objects, err := st.access.readCluster(ctx, kubeNodes)
+func (st *clusterState) readState(ctx context.Context, api kubeAPI, cl clusters.Cluster, kubeNodes []kubeNode, usage map[PodKey]podUsage,
+	mark time.Time) *stateUpdate {
+	objects, err := api.readCluster(ctx, kubeNodes)
 	if err != nil {
-		if unauthorized(err) {
-			st.access.close()
-			st.access = nil
-		}
+		st.forget(err)
 		return &stateUpdate{clusterID: cl.ID, at: mark, problem: fmt.Sprintf("Velrod couldn't read the cluster's Pods and workloads from its API server: %s",
 			prose.EndSentence(err.Error()))}
 	}
@@ -354,7 +344,7 @@ func (st *clusterState) readNode(ctx context.Context, nl *nodeLink, n nodes.Node
 	if err := st.open(ctx, nl, n, hostKey, mark); err != nil {
 		return nodeRead{problem: fmt.Sprintf("Velrod couldn't log in to %s: %s", n.Name, prose.EndSentence(err.Error()))}
 	}
-	s, err := nl.summary(ctx, kn.kubeletAddress(), st.access.token)
+	s, err := nl.summary(ctx, kn.kubeletAddress(), st.access)
 	if err != nil {
 		st.drop(ctx, nl)
 		return nodeRead{problem: fmt.Sprintf("Velrod couldn't read the kubelet on %s at %s: %s", n.Name, kn.kubeletAddress(), prose.EndSentence(err.Error()))}
@@ -391,9 +381,6 @@ func (st *clusterState) open(ctx context.Context, nl *nodeLink, n nodes.Node, ho
 		return err
 	}
 	nl.link, nl.failures, nl.retryAt, nl.lastErr = l, 0, time.Time{}, nil
-	if st.access != nil {
-		l.clusterCA.Store(st.access.ca)
-	}
 	return nil
 }
 
@@ -422,7 +409,6 @@ func (st *clusterState) drop(ctx context.Context, nl *nodeLink) {
 }
 
 func (st *clusterState) close() {
-	st.access.close()
 	for _, nl := range st.links {
 		if nl.link != nil {
 			nl.close()

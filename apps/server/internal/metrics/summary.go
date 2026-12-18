@@ -64,17 +64,17 @@ type summary struct {
 
 // pods is what each of the node's Pods uses now: the CPU the kubelet saw over its last stats window, and the memory it
 // can't free.
-func (s summary) pods() map[podKey]podUsage {
-	usage := make(map[podKey]podUsage, len(s.Pods))
+func (s summary) pods() map[PodKey]podUsage {
+	usage := make(map[PodKey]podUsage, len(s.Pods))
 	for _, p := range s.Pods {
 		var u podUsage
 		if p.CPU != nil && p.CPU.UsageNanoCores != nil {
-			u.cpuCores = ptrTo(float64(*p.CPU.UsageNanoCores) / 1e9)
+			u.cpuCores = new(float64(*p.CPU.UsageNanoCores) / 1e9)
 		}
 		if p.Memory != nil {
 			u.memory = p.Memory.WorkingSetBytes
 		}
-		usage[podKey{p.PodRef.Namespace, p.PodRef.Name}] = u
+		usage[PodKey{p.PodRef.Namespace, p.PodRef.Name}] = u
 	}
 	return usage
 }

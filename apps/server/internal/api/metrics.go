@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +17,9 @@ import (
 // MetricsStore reads what Velrod read of nodes and clusters.
 type MetricsStore interface {
 	Health(ctx context.Context, nodeID uuid.UUID) (metrics.Health, error)
+	NodesHealth(ctx context.Context, clusterID uuid.UUID) (map[uuid.UUID]metrics.Health, error)
 	Series(ctx context.Context, nodeID uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, error)
+	Totals(ctx context.Context, nodeIDs []uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, []metrics.UsagePoint, error)
 	ClusterState(ctx context.Context, clusterID uuid.UUID) (metrics.ClusterState, error)
 	ClusterSeries(ctx context.Context, clusterID uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, []metrics.NodeSeries, error)
 	PodSeries(ctx context.Context, nodeID uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, []metrics.PodSeries, error)
@@ -214,9 +215,13 @@ func (s *server) GetClusterMetrics(ctx context.Context, req GetClusterMetricsReq
 	if err != nil {
 		return nil, err
 	}
+	health, err := s.Metrics.NodesHealth(ctx, c.ID)
+	if err != nil {
+		return nil, err
+	}
 	byNode := make(map[uuid.UUID][]metrics.Point, len(series))
 	for _, n := range series {
-		byNode[n.NodeID] = n.Points
+		byNode[n.Key] = n.Points
 	}
 	out := ClusterMetrics{Range: r, Step: int(bounds.Step / time.Second), From: bounds.From, To: bounds.To, Nodes: make([]ClusterNodeMetrics, len(c.Nodes))}
 	for i, n := range c.Nodes {
@@ -224,15 +229,9 @@ func (s *server) GetClusterMetrics(ctx context.Context, req GetClusterMetricsReq
 		for j, p := range byNode[n.ID] {
 			points[j] = ClusterNodePoint{Time: p.At, CPUCores: p.CPUCores, MemoryWorkingSet: p.MemoryWorkingSet, MemoryAvailable: p.MemoryAvailable}
 		}
-		out.Nodes[i] = ClusterNodeMetrics{NodeID: n.ID, Points: points}
-		h, err := s.Metrics.Health(ctx, n.ID)
-		if err != nil {
-			return nil, err
-		}
-		out.Nodes[i].Problem = stringOrNil(h.Problem)
-		if k := h.Kubernetes; k != nil {
-			ready := slices.ContainsFunc(k.Conditions, func(c metrics.Condition) bool { return c.Type == "Ready" && c.Status == "True" })
-			out.Nodes[i].Ready, out.Nodes[i].CPUCapacity, out.Nodes[i].MemoryCapacity = &ready, &k.Capacity.CPUCores, &k.Capacity.Memory
+		out.Nodes[i] = ClusterNodeMetrics{NodeID: n.ID, Points: points, Problem: stringOrNil(health[n.ID].Problem)}
+		if k := health[n.ID].Kubernetes; k != nil {
+			out.Nodes[i].Ready, out.Nodes[i].CPUCapacity, out.Nodes[i].MemoryCapacity = new(k.Ready()), &k.Capacity.CPUCores, &k.Capacity.Memory
 		}
 	}
 	return GetClusterMetrics200JSONResponse(out), nil
@@ -259,9 +258,9 @@ func (s *server) GetNodePods(ctx context.Context, req GetNodePodsRequestObject) 
 	if err != nil {
 		return nil, err
 	}
-	history := make(map[string][]metrics.UsagePoint, len(series))
+	history := make(map[metrics.PodKey][]metrics.UsagePoint, len(series))
 	for _, ps := range series {
-		history[ps.Namespace+"/"+ps.Name] = ps.Points
+		history[ps.Key] = ps.Points
 	}
 	out := NodePods{ReadAt: timeOrNil(st.ReadAt), Range: r, Step: int(bounds.Step / time.Second), From: bounds.From, To: bounds.To, Pods: []Pod{}}
 	if st.Snapshot != nil {
@@ -270,7 +269,7 @@ func (s *server) GetNodePods(ctx context.Context, req GetNodePodsRequestObject) 
 				out.Pods = append(out.Pods, Pod{Namespace: p.Namespace, Name: p.Name, WorkloadKind: stringOrNil(p.WorkloadKind),
 					WorkloadName: stringOrNil(p.WorkloadName), Phase: p.Phase, Ready: p.Ready, Containers: p.Containers,
 					ReadyContainers: p.ReadyContainers, Restarts: p.Restarts, Reason: stringOrNil(p.Reason), StartedAt: timeOrNil(p.StartedAt),
-					CPUCores: p.CPUCores, Memory: p.Memory, Points: toAPIUsage(history[p.Namespace+"/"+p.Name])})
+					CPUCores: p.CPUCores, Memory: p.Memory, Points: toAPIUsage(history[metrics.PodKey{Namespace: p.Namespace, Name: p.Name}])})
 			}
 		}
 	}
@@ -297,8 +296,8 @@ func (s *server) GetWorkloadMetrics(ctx context.Context, req GetWorkloadMetricsR
 	out := WorkloadMetrics{Range: r, Step: int(bounds.Step / time.Second), From: bounds.From, To: bounds.To, Workloads: make([]WorkloadSeries, 0, len(series))}
 	for _, w := range series {
 		// The kinds Velrod reads as workloads; a Pod's own controller, such as a Job, isn't one
-		if kind := WorkloadKind(w.Kind); kind.Valid() {
-			out.Workloads = append(out.Workloads, WorkloadSeries{Kind: kind, Namespace: w.Namespace, Name: w.Name, Points: toAPIUsage(w.Points)})
+		if kind := WorkloadKind(w.Key.Kind); kind.Valid() {
+			out.Workloads = append(out.Workloads, WorkloadSeries{Kind: kind, Namespace: w.Key.Namespace, Name: w.Key.Name, Points: toAPIUsage(w.Points)})
 		}
 	}
 	return GetWorkloadMetrics200JSONResponse(out), nil

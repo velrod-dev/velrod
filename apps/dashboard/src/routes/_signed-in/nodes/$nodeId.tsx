@@ -5,8 +5,8 @@ import { ApiError, successData } from '@/api/fetch'
 import { LoadError } from '@/components/load-error'
 import { PageBody } from '@/components/page-body'
 import { PageTabs, tabClass } from '@/components/page-tabs'
+import { nodeHealthQuery, reads, useReadInterval } from '@/lib/metrics'
 import { NotFound } from '@/routes/_signed-in'
-import { nodeHealthQuery, readsNode, useReadInterval } from '@/lib/metrics'
 
 export const Route = createFileRoute('/_signed-in/nodes/$nodeId')({
   // Before any of its pages loads, so a node that isn't there shows as not found at once
@@ -17,8 +17,7 @@ export const Route = createFileRoute('/_signed-in/nodes/$nodeId')({
     })
   },
   loader: async ({ context: { queryClient }, params: { nodeId } }) => {
-    const res = await queryClient.query(getGetNodeSuspenseQueryOptions(nodeId))
-    await queryClient.query(nodeHealthQuery(nodeId))
+    const [res] = await Promise.all([queryClient.query(getGetNodeSuspenseQueryOptions(nodeId)), queryClient.query(nodeHealthQuery(nodeId))])
     // The page's h1, which the root layout reads
     return { title: successData(res).name }
   },
@@ -40,7 +39,7 @@ function NodeLayout() {
   const { data: health } = useSuspenseQuery({ ...nodeHealthQuery(nodeId), refetchInterval: useReadInterval() })
   return (
     <>
-      {readsNode(health) ? (
+      {reads(health) ? (
         <PageTabs label="Node">
           <li>
             <Link to="/nodes/$nodeId" params={{ nodeId }} activeOptions={{ exact: true, includeSearch: false }} className={tabClass}>

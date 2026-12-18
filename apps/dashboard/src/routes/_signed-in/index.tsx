@@ -14,7 +14,8 @@ import {
 import { LoadError } from '@/components/load-error'
 import { Trend } from '@/components/sparkline'
 import { TableHead, TableRow } from '@/components/ui/table'
-import { formatBytes, formatCores, ofTotal, overviewQuery, stepValues, useReadInterval } from '@/lib/metrics'
+import { formatBytes, formatCores, notReady, ofTotal } from '@/lib/format'
+import { overviewQuery, stepValues, useReadInterval } from '@/lib/metrics'
 import { EmptyClusters } from '@/routes/_signed-in/clusters'
 
 // The home page: every cluster at a glance, with what needs attention first
@@ -49,15 +50,11 @@ function troubles(c: ClusterSummary): Trouble[] {
   if (c.controlPlaneReady === false) list.push({ cluster: c, severe: true, text: "Its control plane isn't ready." })
   const nodesDown = c.nodesReady === undefined ? 0 : c.nodes - c.nodesReady
   if (nodesDown > 0) {
-    list.push({ cluster: c, severe: true, text: nodesDown === 1 ? `1 of ${c.nodes} nodes isn't ready.` : `${nodesDown} of ${c.nodes} nodes aren't ready.` })
+    list.push({ cluster: c, severe: true, text: `${notReady(nodesDown, c.nodes, 'nodes')}.` })
   }
   const workloadsDown = (c.workloads ?? 0) - (c.workloadsReady ?? 0)
   if (workloadsDown > 0) {
-    list.push({
-      cluster: c,
-      severe: false,
-      text: workloadsDown === 1 ? `1 of ${c.workloads} workloads isn't ready.` : `${workloadsDown} of ${c.workloads} workloads aren't ready.`,
-    })
+    list.push({ cluster: c, severe: false, text: `${notReady(workloadsDown, c.workloads ?? 0, 'workloads')}.` })
   }
   return list
 }

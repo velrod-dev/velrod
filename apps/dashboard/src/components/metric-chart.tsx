@@ -1,14 +1,18 @@
-import { useId, type ReactNode } from 'react'
+import { useId } from 'react'
 import { Area, AreaChart, CartesianGrid, Line, LineChart, XAxis, YAxis, type TooltipContentProps } from 'recharts'
 import type { MetricsRange } from '@/api/api.gen'
 import { ChartContainer, ChartTooltip, type ChartConfig } from '@/components/ui/chart'
-import { niceTicks, stepFormat, tickFormat, timeTicks, type MetricsRow } from '@/lib/metrics'
+import { ofTotal, stepFormat } from '@/lib/format'
+import { latestOf, type MetricsRow } from '@/lib/metrics'
 
 export type Series = {
   key: keyof Omit<MetricsRow, 't'>
   label: string
   // A theme chart color, such as var(--chart-1)
   color: string
+  // What the latest value is of, such as the node's capacity, and the unit after both, as in "0.5 of 2 cores"
+  total?: number
+  unit?: string
 }
 
 // One measure over time: an area for a single series, lines for several, on one axis from zero. Its heading names
@@ -23,7 +27,6 @@ export function MetricChart({
   to,
   scale,
   format,
-  latest,
 }: {
   title: string
   description?: string
@@ -35,8 +38,6 @@ export function MetricChart({
   // The axis's top, such as the node's capacity, or else the least it fits the data to; and its units' base
   scale: { max?: number; least?: number; base: 1000 | 1024 }
   format: (value: number) => string
-  // The latest value of each series, as the heading says it
-  latest: (key: Series['key']) => ReactNode
 }) {
   const headingId = useId()
   const peak = Math.max(scale.least ?? 0, ...rows.flatMap((r) => series.map((s) => r[s.key] ?? 0)))
@@ -95,7 +96,7 @@ export function MetricChart({
             <li key={s.key} className="flex items-center gap-1.5">
               <span aria-hidden="true" className="h-0.5 w-3 rounded-full" style={{ backgroundColor: s.color }} />
               <span className="text-muted-foreground">{s.label}</span>
-              <span className="font-medium tabular-nums">{latest(s.key)}</span>
+              <span className="font-medium tabular-nums">{ofTotal(latestOf(rows, s.key), s.total, format, s.unit)}</span>
             </li>
           ))}
         </ul>
@@ -171,4 +172,37 @@ function Tooltip({
       </ul>
     </div>
   )
+}
+
+// About five evenly spaced axis ticks from zero, at round values in the unit the axis shows: base 1024 for bytes, in
+// KiB, MiB or GiB, base 1000 for the rest. With cover, the last tick reaches past max, to top an axis that fits the data.
+function niceTicks(max: number, base: 1000 | 1024, cover = false) {
+  if (!(max > 0)) return [0, 1]
+  let unit = 1
+  if (base === 1024) while (max / unit >= 1024) unit *= 1024
+  const raw = max / unit / 5
+  const magnitude = 10 ** Math.floor(Math.log10(raw))
+  const step = ([1, 2, 2.5, 5, 10].map((m) => m * magnitude).find((s) => s >= raw) ?? raw) * unit
+  const ticks: number[] = []
+  for (let i = 0; i * step <= max * (1 + 1e-9); i++) ticks.push(i * step)
+  if (cover && ticks.at(-1)! < max) ticks.push(ticks.length * step)
+  return ticks
+}
+
+// Axis ticks: times of day over a day or less, dates over longer
+const timeOfDay = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
+const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
+const tickFormat = (range: MetricsRange) => (t: number) => (range === '7d' || range === '30d' ? date : timeOfDay).format(t)
+
+// Time ticks at round local times, the same on every chart of a range: every 10 minutes over an hour, hourly over 6
+// hours, every 4 hours over a day, daily over 7 days and every 5 days over 30
+const tickHours: Record<MetricsRange, number> = { '1h': 1 / 6, '6h': 1, '24h': 4, '7d': 24, '30d': 120 }
+function timeTicks(range: MetricsRange, from: number, to: number) {
+  const hours = tickHours[range]
+  const start = new Date(from)
+  if (hours >= 24) start.setHours(0, 0, 0, 0)
+  else start.setHours(hours >= 1 ? start.getHours() - (start.getHours() % hours) : start.getHours(), 0, 0, 0)
+  const ticks: number[] = []
+  for (let t = start.getTime(); t < to; t += hours * 3600_000) if (t >= from) ticks.push(t)
+  return ticks
 }

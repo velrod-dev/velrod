@@ -1,5 +1,5 @@
-import { finishedFormat } from '@/lib/format'
-import { ago, usePaused } from '@/lib/metrics'
+import { ago, finishedFormat } from '@/lib/format'
+import { usePaused } from '@/lib/metrics'
 
 // When something happened: "12 seconds ago" while the page updates, and the date and time while it's paused, since
 // nothing then keeps "ago" true

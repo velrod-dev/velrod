@@ -1,7 +1,6 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
 import { Link, createFileRoute, redirect } from '@tanstack/react-router'
-import { CircleCheckIcon, CircleXIcon, ClockIcon, LoaderCircleIcon, TriangleAlertIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { CircleCheckIcon, CircleXIcon, LoaderCircleIcon, TriangleAlertIcon } from 'lucide-react'
 import {
   getGetClusterSuspenseQueryOptions,
   type Cluster,
@@ -23,21 +22,20 @@ import {
 } from '@/components/data-table'
 import { RangePicker } from '@/components/range-picker'
 import { Trend } from '@/components/sparkline'
+import { Facts, StatusLine, readingStatus, type Status } from '@/components/status'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { When } from '@/components/when'
-import { finishedFormat, nameList } from '@/lib/format'
+import { formatBytes, formatCores, nameList, notReady, ofTotal } from '@/lib/format'
 import {
   clusterMetricsQuery,
   clusterStateQuery,
-  formatBytes,
-  formatCores,
   isMetricsRange,
-  ofTotal,
   rangeWords,
-  readsCluster,
+  reads,
   stepValues,
   useReadInterval,
   workloadMetricsQuery,
+  workloadReady,
 } from '@/lib/metrics'
 import { cn } from '@/lib/utils'
 
@@ -51,7 +49,7 @@ export const Route = createFileRoute('/_signed-in/clusters/$clusterId/')({
   loaderDeps: ({ search }) => ({ range: search.range ?? '1h' }),
   loader: async ({ context: { queryClient }, params: { clusterId }, deps: { range } }) => {
     // Until Velrod reads the cluster, its checks and setup are all there is
-    if (!readsCluster(await queryClient.query(clusterStateQuery(clusterId)))) {
+    if (!reads(await queryClient.query(clusterStateQuery(clusterId)))) {
       throw redirect({ to: '/clusters/$clusterId/operations', params: { clusterId }, replace: true })
     }
     // Not waited for, so a new range shows the last one's lines until its own arrive
@@ -85,27 +83,13 @@ const componentTitles: Record<string, string> = {
 function Health({ cluster, state }: { cluster: Cluster; state: ClusterState }) {
   const lastRead = state.readAt ? <When time={state.readAt} /> : null
   const cp = state.controlPlane
-  const notReady = (state.nodes ?? 0) - (state.nodesReady ?? 0)
+  const nodesDown = (state.nodes ?? 0) - (state.nodesReady ?? 0)
   const down = cp?.components.filter((c) => !c.ready) ?? []
 
-  let status: { icon: ReactNode; title: string; text?: ReactNode }
-  if (state.problem) {
-    status = {
-      icon: <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />,
-      title: `Velrod can't read ${cluster.name}`,
-      text: (
-        <>
-          {state.problem} {state.problemSince ? <>It has tried since {finishedFormat.format(new Date(state.problemSince))}.</> : null}{' '}
-          {lastRead ? <>Below is what it last read, {lastRead}.</> : null}
-        </>
-      ),
-    }
-  } else if (!state.collected) {
-    status = {
-      icon: <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />,
-      title: `Velrod isn't reading ${cluster.name} now`,
-      text: <>It reads a cluster while it's set up. Below is what it last read{lastRead ? <>, {lastRead}</> : null}.</>,
-    }
+  let status: Status
+  const reading = readingStatus(cluster.name, state, "a cluster while it's set up")
+  if (reading) {
+    status = reading
   } else if (!cp) {
     status = {
       icon: <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />,
@@ -121,10 +105,10 @@ function Health({ cluster, state }: { cluster: Cluster; state: ClusterState }) {
           ? `The API server says these of its checks failed: ${nameList(cp.failedChecks)}.`
           : "The API server says it isn't ready.",
     }
-  } else if (notReady > 0) {
+  } else if (nodesDown > 0) {
     status = {
       icon: <TriangleAlertIcon aria-hidden="true" className="size-4 text-warning" />,
-      title: notReady === 1 ? `1 of ${state.nodes} nodes isn't ready` : `${notReady} of ${state.nodes} nodes aren't ready`,
+      title: notReady(nodesDown, state.nodes ?? 0, 'nodes'),
       text: lastRead ? <>Read {lastRead}.</> : undefined,
     }
   } else {
@@ -136,47 +120,32 @@ function Health({ cluster, state }: { cluster: Cluster; state: ClusterState }) {
   }
 
   const workloads = state.workloads ?? []
-  const readyWorkloads = workloads.filter((w) => w.ready >= w.desired).length
+  const readyWorkloads = workloads.filter(workloadReady).length
   return (
     <section aria-labelledby="health-heading" className="flex flex-col gap-3 border-b px-4 py-3">
       <h2 id="health-heading" className="sr-only">
         Health
       </h2>
-      <div className="flex items-start gap-1.5 text-sm">
-        <span className="mt-0.5 shrink-0">{status.icon}</span>
-        <div className="min-w-0">
-          <p className="font-medium">{status.title}</p>
-          {status.text ? <p className="text-muted-foreground">{status.text}</p> : null}
-        </div>
-      </div>
+      <StatusLine status={status} />
       {cp ? (
-        <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 text-sm">
-          <Fact term="Nodes">
-            {state.nodesReady} of {state.nodes} ready
-          </Fact>
-          <Fact term="Control plane">
-            {down.length > 0
-              ? `${nameList(down.map((c) => `${componentTitles[c.name] ?? c.name} on ${c.node}`))} not ready`
-              : cp.components.length > 0
-                ? `All ${cp.components.length} components ready`
-                : 'Ready'}
-          </Fact>
-          <Fact term="Workloads">
-            {workloads.length === 0 ? 'None' : `${readyWorkloads} of ${workloads.length} ready`}
-          </Fact>
-          <Fact term="Warnings">{state.events?.length ? `${state.events.length} in the last hour` : 'None in the last hour'}</Fact>
-        </dl>
+        <Facts
+          facts={[
+            { term: 'Nodes', value: `${state.nodesReady} of ${state.nodes} ready` },
+            {
+              term: 'Control plane',
+              value:
+                down.length > 0
+                  ? `${nameList(down.map((c) => `${componentTitles[c.name] ?? c.name} on ${c.node}`))} not ready`
+                  : cp.components.length > 0
+                    ? `All ${cp.components.length} components ready`
+                    : 'Ready',
+            },
+            { term: 'Workloads', value: workloads.length === 0 ? 'None' : `${readyWorkloads} of ${workloads.length} ready` },
+            { term: 'Warnings', value: state.events?.length ? `${state.events.length} in the last hour` : 'None in the last hour' },
+          ]}
+        />
       ) : null}
     </section>
-  )
-}
-
-function Fact({ term, children }: { term: string; children: ReactNode }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <dt className="text-muted-foreground">{term}</dt>
-      <dd className="tabular-nums">{children}</dd>
-    </div>
   )
 }
 
@@ -324,7 +293,7 @@ function WorkloadsTable({ workloads, metrics, range }: { workloads: Workload[]; 
             <DataTableCell label="Namespace">{w.namespace}</DataTableCell>
             <DataTableCell label="Kind">{w.kind}</DataTableCell>
             <DataTableCell label="Ready" className="tabular-nums">
-              {w.ready >= w.desired ? (
+              {workloadReady(w) ? (
                 `${w.ready} of ${w.desired}`
               ) : (
                 <span className="flex items-center gap-1.5 @max-xl:justify-end">

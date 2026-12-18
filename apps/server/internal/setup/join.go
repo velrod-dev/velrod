@@ -15,6 +15,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -133,7 +134,7 @@ func (cp *controlPlane) serverVersion(ctx context.Context) (string, error) {
 		GitVersion string `json:"gitVersion"`
 	}
 	if !ok || json.Unmarshal([]byte(out), &v) != nil || !releaseVersionRe.MatchString(v.GitVersion) {
-		return "", fmt.Errorf("couldn't read the API server's version on %s: %s", cp.node.Name, lastLine(out))
+		return "", fmt.Errorf("couldn't read the API server's version on %s: %s", cp.node.Name, remote.LastLine(out))
 	}
 	return strings.TrimPrefix(v.GitVersion, "v"), nil
 }
@@ -238,7 +239,7 @@ func (n *node) rebalanceCoreDNS(ctx context.Context, nodes int) error {
 		}
 		crowded := slices.MaxFunc(names, func(a, b string) int { return cmp.Compare(len(on[a]), len(on[b])) })
 		n.log(runlog.Info, fmt.Sprintf("Moving one of the %d CoreDNS Pods on %s to a node without one.", len(on[crowded]), crowded))
-		if err := n.change(ctx, kubectl+" -n kube-system delete pod "+shellQuote(slices.Min(on[crowded]))+" --wait=false", ""); err != nil {
+		if err := n.change(ctx, kubectl+" -n kube-system delete pod "+remote.Quote(slices.Min(on[crowded]))+" --wait=false", ""); err != nil {
 			return err
 		}
 	}
@@ -313,7 +314,7 @@ func (s *stageChanges) joinCluster(ctx context.Context, c clusters.Cluster, n no
 // nodeIdentity reads which server runs the node's Node, as the API server reports it to the node's own kubelet; it's
 // empty when that can't be read.
 func (s *stageChanges) nodeIdentity(ctx context.Context, name string) (nodes.Identity, error) {
-	out, ok, err := s.read(ctx, "kubectl --kubeconfig "+kubeletConf+" --cache-dir /dev/null --request-timeout 10s get --raw "+shellQuote("/api/v1/nodes/"+name))
+	out, ok, err := s.read(ctx, "kubectl --kubeconfig "+kubeletConf+" --cache-dir /dev/null --request-timeout 10s get --raw "+remote.Quote("/api/v1/nodes/"+name))
 	if err != nil || !ok {
 		return nodes.Identity{}, err
 	}
@@ -342,7 +343,7 @@ func joinConfig(n nodes.Node, socket string, join joinCommand) string {
 // not being Ready, then a taint that keeps Pods off it, such as Cilium's until its agent on the node is ready, which
 // would leave CoreDNS's Pods where they are when it's rebalanced.
 func (s *stageChanges) nodeNotReady(ctx context.Context, name string) (string, error) {
-	out, ok, err := s.read(ctx, "kubectl --kubeconfig "+kubeletConf+" --cache-dir /dev/null --request-timeout 10s get --raw "+shellQuote("/api/v1/nodes/"+name))
+	out, ok, err := s.read(ctx, "kubectl --kubeconfig "+kubeletConf+" --cache-dir /dev/null --request-timeout 10s get --raw "+remote.Quote("/api/v1/nodes/"+name))
 	if err != nil {
 		return "", err
 	}

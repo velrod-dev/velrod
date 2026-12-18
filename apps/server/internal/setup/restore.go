@@ -21,6 +21,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
@@ -234,7 +235,7 @@ func (w *RollbackWorker) restoreNodes(ctx context.Context, c clusters.Cluster, u
 		cp.log(runlog.Warning, "The API server didn't list the cluster's Nodes, so a Node the snapshot brings back of a node removed since stays.")
 	}
 	if bug := each(workers, func(i int, n nodes.Node) error {
-		return conns[i].change(ctx, "if [ ! -e "+shellQuote(backupOf(byNode[n.ID])+"/restored")+" ]; then systemctl stop kubelet; fi", "")
+		return conns[i].change(ctx, "if [ ! -e "+remote.Quote(backupOf(byNode[n.ID])+"/restored")+" ]; then systemctl stop kubelet; fi", "")
 	}); bug != nil {
 		return "", bug
 	}
@@ -280,7 +281,7 @@ func (w *RollbackWorker) restoreNodes(ctx context.Context, c clusters.Cluster, u
 	for name := range strings.FieldsSeq(after) {
 		if !slices.Contains(strings.Fields(before), name) {
 			cp.log(runlog.Info, fmt.Sprintf("The snapshot brought back the Node %s, which the cluster didn't have before the rollback, so it goes again.", name))
-			if err := cp.change(ctx, kubectl+" delete node "+shellQuote(name)+" --ignore-not-found", ""); err != nil {
+			if err := cp.change(ctx, kubectl+" delete node "+remote.Quote(name)+" --ignore-not-found", ""); err != nil {
 				return fmt.Sprintf("Velrod couldn't delete the Node %s, which the snapshot brought back.", name), nil
 			}
 		}
@@ -301,12 +302,12 @@ func (n *node) checkBackup(ctx context.Context, dir string, controlPlane bool) (
 	}
 	cmd := ""
 	for _, f := range files {
-		cmd += "test -s " + shellQuote(dir+"/"+f) + " && "
+		cmd += "test -s " + remote.Quote(dir+"/"+f) + " && "
 	}
 	// Truncated, an archive or a snapshot is still there, but reading it through fails, saying why
-	cmd += "tar -tzf " + shellQuote(dir+"/files.tar.gz") + " 2>&1 > /dev/null"
+	cmd += "tar -tzf " + remote.Quote(dir+"/files.tar.gz") + " 2>&1 > /dev/null"
 	if controlPlane {
-		cmd += " && " + shellQuote(dir+"/etcdutl") + " snapshot status " + shellQuote(dir+"/etcd.db") + " 2>&1 > /dev/null"
+		cmd += " && " + remote.Quote(dir+"/etcdutl") + " snapshot status " + remote.Quote(dir+"/etcd.db") + " 2>&1 > /dev/null"
 	}
 	if out, ok, err := n.read(ctx, cmd); err != nil {
 		return "", err
@@ -315,7 +316,7 @@ func (n *node) checkBackup(ctx context.Context, dir string, controlPlane bool) (
 		why, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
 		return "", fmt.Errorf("the backup in %s is gone, or damaged: %s", dir, cmp.Or(why, "part of it is missing"))
 	}
-	out, _, err := n.read(ctx, "cat "+shellQuote(dir+"/packages"))
+	out, _, err := n.read(ctx, "cat "+remote.Quote(dir+"/packages"))
 	if err != nil {
 		return "", err
 	}
@@ -336,16 +337,16 @@ var etcdFlag = regexp.MustCompile(`--(name|initial-cluster|initial-advertise-pee
 // config and the apt sources, then CRI-O and the Kubernetes packages at their versions, and the kubelet restarted.
 // What it replaces is kept in the backup, until the rollback is done.
 func (n *node) restoreNode(ctx context.Context, c clusters.Cluster, dir string, controlPlane bool) error {
-	if _, done, err := n.read(ctx, "test -e "+shellQuote(dir+"/restored")); err != nil || done {
+	if _, done, err := n.read(ctx, "test -e "+remote.Quote(dir+"/restored")); err != nil || done {
 		return err
 	}
 	replaced := dir + "/replaced"
-	if err := n.change(ctx, "install -d -m 0700 "+shellQuote(replaced+"/manifests"), ""); err != nil {
+	if err := n.change(ctx, "install -d -m 0700 "+remote.Quote(replaced+"/manifests"), ""); err != nil {
 		return err
 	}
 	if controlPlane {
 		n.log(runlog.Info, "Stopping the control plane: the kubelet stops its static Pods once their manifests are moved out.")
-		if err := n.change(ctx, `for f in /etc/kubernetes/manifests/*.yaml; do if [ -e "$f" ]; then mv -f "$f" `+shellQuote(replaced+"/manifests/")+`; fi; done`, ""); err != nil {
+		if err := n.change(ctx, `for f in /etc/kubernetes/manifests/*.yaml; do if [ -e "$f" ]; then mv -f "$f" `+remote.Quote(replaced+"/manifests/")+`; fi; done`, ""); err != nil {
 			return err
 		}
 		running := crictl(criSocket(c)) + " ps -q --name '^(etcd|kube-apiserver|kube-controller-manager|kube-scheduler)$'"
@@ -363,7 +364,7 @@ func (n *node) restoreNode(ctx context.Context, c clusters.Cluster, dir string, 
 		return err
 	}
 	if controlPlane {
-		manifest, ok, err := n.read(ctx, "tar -xzOf "+shellQuote(dir+"/files.tar.gz")+" etc/kubernetes/manifests/etcd.yaml")
+		manifest, ok, err := n.read(ctx, "tar -xzOf "+remote.Quote(dir+"/files.tar.gz")+" etc/kubernetes/manifests/etcd.yaml")
 		if err != nil {
 			return err
 		}
@@ -375,22 +376,22 @@ func (n *node) restoreNode(ctx context.Context, c clusters.Cluster, dir string, 
 			return errors.New("the backup's etcd manifest doesn't say which member etcd is")
 		}
 		n.log(runlog.Info, "Restoring etcd from the snapshot, as the same member, with the etcdutl of the etcd that took it.")
-		data := shellQuote(flags["data-dir"])
-		if err := n.change(ctx, "if [ -e "+shellQuote(replaced+"/etcd")+" ]; then rm -rf "+data+"; else mv "+data+" "+shellQuote(replaced+"/etcd")+"; fi && "+
-			shellQuote(dir+"/etcdutl")+" snapshot restore "+shellQuote(dir+"/etcd.db")+" --data-dir "+data+" --name "+shellQuote(flags["name"])+
-			" --initial-cluster "+shellQuote(flags["initial-cluster"])+" --initial-advertise-peer-urls "+shellQuote(flags["initial-advertise-peer-urls"]), ""); err != nil {
+		data := remote.Quote(flags["data-dir"])
+		if err := n.change(ctx, "if [ -e "+remote.Quote(replaced+"/etcd")+" ]; then rm -rf "+data+"; else mv "+data+" "+remote.Quote(replaced+"/etcd")+"; fi && "+
+			remote.Quote(dir+"/etcdutl")+" snapshot restore "+remote.Quote(dir+"/etcd.db")+" --data-dir "+data+" --name "+remote.Quote(flags["name"])+
+			" --initial-cluster "+remote.Quote(flags["initial-cluster"])+" --initial-advertise-peer-urls "+remote.Quote(flags["initial-advertise-peer-urls"]), ""); err != nil {
 			return err
 		}
 	}
 	n.log(runlog.Info, "Putting back /etc/kubernetes, the kubelet's config and the apt sources from the backup.")
-	if err := n.change(ctx, "if [ -e "+shellQuote(replaced+"/etc-kubernetes")+" ]; then rm -rf /etc/kubernetes; else mv /etc/kubernetes "+
-		shellQuote(replaced+"/etc-kubernetes")+"; fi && tar -xzf "+shellQuote(dir+"/files.tar.gz")+" -C /", ""); err != nil {
+	if err := n.change(ctx, "if [ -e "+remote.Quote(replaced+"/etc-kubernetes")+" ]; then rm -rf /etc/kubernetes; else mv /etc/kubernetes "+
+		remote.Quote(replaced+"/etc-kubernetes")+"; fi && tar -xzf "+remote.Quote(dir+"/files.tar.gz")+" -C /", ""); err != nil {
 		return err
 	}
 	if err := n.restorePackages(ctx, dir); err != nil {
 		return err
 	}
-	if err := n.change(ctx, "systemctl daemon-reload && systemctl restart kubelet && touch "+shellQuote(dir+"/restored"), ""); err != nil {
+	if err := n.change(ctx, "systemctl daemon-reload && systemctl restart kubelet && touch "+remote.Quote(dir+"/restored"), ""); err != nil {
 		return err
 	}
 	if controlPlane {
@@ -410,7 +411,7 @@ func (n *node) restoreNode(ctx context.Context, c clusters.Cluster, dir string, 
 // restorePackages installs CRI-O and the Kubernetes packages at the versions the backup lists, from the apt sources
 // it put back, holding those that were held.
 func (n *node) restorePackages(ctx context.Context, dir string) error {
-	out, _, err := n.read(ctx, "cat "+shellQuote(dir+"/packages"))
+	out, _, err := n.read(ctx, "cat "+remote.Quote(dir+"/packages"))
 	if err != nil {
 		return err
 	}

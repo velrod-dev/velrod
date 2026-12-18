@@ -16,6 +16,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -233,7 +234,7 @@ func (s *stageChanges) ensure(ctx context.Context, names ...string) error {
 
 // fetch downloads url on the node, as text, for a key that's then written like any other file.
 func (s *stageChanges) fetch(ctx context.Context, url string) (string, error) {
-	out, ok, err := s.read(ctx, curl+" "+shellQuote(url))
+	out, ok, err := s.read(ctx, curl+" "+remote.Quote(url))
 	if err != nil {
 		return "", err
 	}
@@ -298,10 +299,10 @@ func (s *stageChanges) installContainerd(ctx context.Context) error {
 
 	// The downloads go in a directory named for the run, removed however the stage ends
 	dir := "/var/tmp/" + strings.TrimPrefix(s.suffix, ".")
-	if err := s.change(ctx, "install -d -m 0700 "+shellQuote(dir), ""); err != nil {
+	if err := s.change(ctx, "install -d -m 0700 "+remote.Quote(dir), ""); err != nil {
 		return err
 	}
-	defer func() { _ = s.change(context.WithoutCancel(ctx), "rm -rf "+shellQuote(dir), "") }()
+	defer func() { _ = s.change(context.WithoutCancel(ctx), "rm -rf "+remote.Quote(dir), "") }()
 
 	before := len(s.changes)
 	version, err := s.installContainerdRelease(ctx, dir, arch)
@@ -313,7 +314,7 @@ func (s *stageChanges) installContainerd(ctx context.Context) error {
 	}
 
 	// The unit from the same release, which the guide takes from containerd's repository
-	unit, ok, err := s.read(ctx, curl+" "+shellQuote("https://raw.githubusercontent.com/containerd/containerd/v"+version+"/containerd.service"))
+	unit, ok, err := s.read(ctx, curl+" "+remote.Quote("https://raw.githubusercontent.com/containerd/containerd/v"+version+"/containerd.service"))
 	if err != nil {
 		return err
 	}
@@ -411,10 +412,10 @@ func (s *stageChanges) installContainerdRelease(ctx context.Context, dir, arch s
 	if _, err := s.download(ctx, dir, url+".sha256sum"); err != nil {
 		return "", err
 	}
-	if err := s.change(ctx, "cd "+shellQuote(dir)+" && sha256sum -c --strict "+shellQuote(name+".sha256sum"), ""); err != nil {
+	if err := s.change(ctx, "cd "+remote.Quote(dir)+" && sha256sum -c --strict "+remote.Quote(name+".sha256sum"), ""); err != nil {
 		return "", err
 	}
-	list, ok, err := s.read(ctx, "tar -tzf "+shellQuote(archive))
+	list, ok, err := s.read(ctx, "tar -tzf "+remote.Quote(archive))
 	if err != nil {
 		return "", err
 	}
@@ -428,7 +429,7 @@ func (s *stageChanges) installContainerdRelease(ctx context.Context, dir, arch s
 		return "", fmt.Errorf("couldn't read what %s holds", name)
 	}
 	return latest, s.installRelease(ctx, Change{Kind: ChangeRelease, Name: "containerd", Value: latest, Previous: current, Files: files},
-		"tar Cxzvf /usr/local "+shellQuote(archive))
+		"tar Cxzvf /usr/local "+remote.Quote(archive))
 }
 
 // installRunc installs runc's latest release as /usr/local/sbin/runc, unless it's there already.
@@ -455,11 +456,11 @@ func (s *stageChanges) installRunc(ctx context.Context, dir, arch string) error 
 		return err
 	}
 	// The sums file is signed, and has every architecture's: the line for this one is the one checked
-	if err := s.change(ctx, "cd "+shellQuote(dir)+" && grep "+shellQuote(" runc."+arch+"$")+" runc.sha256sum | sha256sum -c --strict -", ""); err != nil {
+	if err := s.change(ctx, "cd "+remote.Quote(dir)+" && grep "+remote.Quote(" runc."+arch+"$")+" runc.sha256sum | sha256sum -c --strict -", ""); err != nil {
 		return err
 	}
 	return s.installRelease(ctx, Change{Kind: ChangeRelease, Name: "runc", Value: latest, Previous: current, Files: []string{runcBin}},
-		"install -m 755 "+shellQuote(binary)+" "+runcBin)
+		"install -m 755 "+remote.Quote(binary)+" "+runcBin)
 }
 
 // installRelease runs install, which puts change's files in place, keeping those it replaces, and records change.
@@ -469,7 +470,7 @@ func (s *stageChanges) installRelease(ctx context.Context, change Change, instal
 		return err
 	}
 	for _, f := range existing {
-		if err := s.change(ctx, "cp -p "+shellQuote(f)+" "+shellQuote(f+s.suffix), ""); err != nil {
+		if err := s.change(ctx, "cp -p "+remote.Quote(f)+" "+remote.Quote(f+s.suffix), ""); err != nil {
 			return err
 		}
 		change.Backup = s.suffix
@@ -543,7 +544,7 @@ func (n *node) existing(ctx context.Context, paths []string) ([]string, error) {
 // latestRelease reads the version of a GitHub project's latest release, without its v, from where github.com sends its
 // latest release page. Unlike GitHub's API, that doesn't limit nodes to 60 lookups an hour.
 func (s *stageChanges) latestRelease(ctx context.Context, repo string) (string, error) {
-	out, ok, err := s.read(ctx, curl+" -I -o /dev/null -w '%{url_effective}' "+shellQuote("https://github.com/"+repo+"/releases/latest"))
+	out, ok, err := s.read(ctx, curl+" -I -o /dev/null -w '%{url_effective}' "+remote.Quote("https://github.com/"+repo+"/releases/latest"))
 	if err != nil {
 		return "", err
 	}
@@ -557,7 +558,7 @@ func (s *stageChanges) latestRelease(ctx context.Context, repo string) (string, 
 // download downloads url into dir on the node, keeping its name, and returns where it put it.
 func (s *stageChanges) download(ctx context.Context, dir, url string) (string, error) {
 	file := dir + "/" + path.Base(url)
-	return file, s.change(ctx, curl+" -o "+shellQuote(file)+" "+shellQuote(url), "")
+	return file, s.change(ctx, curl+" -o "+remote.Quote(file)+" "+remote.Quote(url), "")
 }
 
 // installedVersion is the version a release's binary reports with cmd, without its v, or empty if it isn't there.
@@ -591,7 +592,7 @@ func releaseVersion(word string) string {
 func (s *stageChanges) installCRIO(ctx context.Context, kubernetesVersion string) error {
 	// CRI-O's minor versions follow Kubernetes', one repository each
 	repo := "https://download.opensuse.org/repositories/isv:/cri-o:/stable:/v" + kubernetesVersion + "/deb/"
-	if _, configured, err := s.read(ctx, "grep -rqs "+shellQuote("isv:/cri-o:/stable:/v"+kubernetesVersion+"/")+" /etc/apt/sources.list /etc/apt/sources.list.d"); err != nil {
+	if _, configured, err := s.read(ctx, "grep -rqs "+remote.Quote("isv:/cri-o:/stable:/v"+kubernetesVersion+"/")+" /etc/apt/sources.list /etc/apt/sources.list.d"); err != nil {
 		return err
 	} else if configured {
 		s.log(runlog.Info, "CRI-O's apt repository is set up already.")

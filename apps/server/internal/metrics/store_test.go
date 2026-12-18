@@ -355,7 +355,7 @@ func TestStoreClusterSeries(t *testing.T) {
 	}
 	for _, n := range nodes {
 		last := n.Points[len(n.Points)-1]
-		switch n.NodeID {
+		switch n.Key {
 		case cp:
 			if len(n.Points) != 8 || *last.CPUCores != 7 || *last.MemoryWorkingSet != 1<<30 || *last.MemoryAvailable != 3<<30 {
 				t.Errorf("cp: %d points, last %+v", len(n.Points), last)
@@ -368,5 +368,75 @@ func TestStoreClusterSeries(t *testing.T) {
 	}
 	if _, _, err := store.ClusterSeries(ctx, clusterID, "2h", now); err != ErrUnknownRange {
 		t.Errorf("unknown range: %v", err)
+	}
+}
+
+func TestStoreTotals(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, worker := newNodes(t, pool)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 14, 12, 0, 7, 0, time.UTC)
+	step := func(i int) time.Time { return now.Truncate(Interval).Add(-time.Duration(3-i) * Interval) }
+	var samples []Sample
+	for i := range 4 {
+		samples = append(samples, Sample{NodeID: cp, At: step(i), CPUCores: ptr(float64(i)), MemoryWorkingSet: ptr[int64](1 << 30)})
+		// The worker missed the third read, and had no memory reading at the second
+		switch i {
+		case 0, 3:
+			samples = append(samples, Sample{NodeID: worker, At: step(i), CPUCores: ptr(0.5), MemoryWorkingSet: ptr[int64](512 << 20)})
+		case 1:
+			samples = append(samples, Sample{NodeID: worker, At: step(i), CPUCores: ptr(0.5)})
+		}
+	}
+	if err := store.write(ctx, samples, nil); err != nil {
+		t.Fatal(err)
+	}
+	bounds, points, err := store.Totals(ctx, []uuid.UUID{cp, worker}, RangeHour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only where both nodes have both readings
+	if bounds.Step != Interval || len(points) != 2 || !points[0].At.Equal(step(0)) || *points[0].CPUCores != 0.5 || *points[0].Memory != 1536<<20 ||
+		!points[1].At.Equal(step(3)) || *points[1].CPUCores != 3.5 {
+		t.Errorf("bounds %+v, points %+v", bounds, points)
+	}
+	if _, points, err := store.Totals(ctx, []uuid.UUID{cp}, RangeHour, now); err != nil || len(points) != 4 {
+		t.Errorf("the control plane alone: %d points, %v", len(points), err)
+	}
+	if _, points, err := store.Totals(ctx, nil, RangeHour, now); err != nil || len(points) != 0 {
+		t.Errorf("no nodes: %+v, %v", points, err)
+	}
+	if _, _, err := store.Totals(ctx, []uuid.UUID{cp}, "2h", now); err != ErrUnknownRange {
+		t.Errorf("unknown range: %v", err)
+	}
+}
+
+func TestStoreNodesHealth(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, worker := newNodes(t, pool)
+	ctx := t.Context()
+	var clusterID uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT cluster_id FROM nodes WHERE id = $1`, cp).Scan(&clusterID); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	k := &KubernetesNode{Capacity: Resources{CPUCores: 2, Memory: 4 << 30}, Conditions: []Condition{{Type: "Ready", Status: "True", Since: at}}}
+	if err := store.write(ctx, nil, []healthUpdate{{nodeID: cp, at: at, read: true, kubernetes: k}, {nodeID: worker, at: at, problem: "Velrod couldn't log in."}}); err != nil {
+		t.Fatal(err)
+	}
+	health, err := store.NodesHealth(ctx, clusterID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := health[cp]; len(health) != 2 || !h.ReadAt.Equal(at) || !h.Kubernetes.Ready() || h.Kubernetes.Capacity.CPUCores != 2 || h.Problem != "" {
+		t.Errorf("control plane %+v, of %d", health[cp], len(health))
+	}
+	if h := health[worker]; h.Kubernetes != nil || !h.ReadAt.IsZero() || h.Problem != "Velrod couldn't log in." || !h.ProblemSince.Equal(at) {
+		t.Errorf("worker %+v", h)
+	}
+	if health, err := store.NodesHealth(ctx, uuid.New()); err != nil || len(health) != 0 {
+		t.Errorf("another cluster: %+v, %v", health, err)
 	}
 }

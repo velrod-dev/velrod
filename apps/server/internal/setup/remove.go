@@ -15,6 +15,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -110,7 +111,7 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 			cpLog(runlog.Warning, fmt.Sprintf("The Node named %s runs on another server, by the machine ID and system UUID it reports. Velrod leaves it, and undoes setup on %s alone.", n.Name, n.Name))
 		} else {
 			cpLog(runlog.Info, fmt.Sprintf("Draining %s: no new Pods go to it, and its Pods move to other nodes, all but those DaemonSets run there.", n.Name))
-			drain := fmt.Sprintf("%s drain %s --ignore-daemonsets --delete-emptydir-data --force --timeout=%s", kubectl, shellQuote(n.Name), drainTimeout)
+			drain := fmt.Sprintf("%s drain %s --ignore-daemonsets --delete-emptydir-data --force --timeout=%s", kubectl, remote.Quote(n.Name), drainTimeout)
 			if err := conn.change(ctx, drain, ""); err != nil {
 				cpLog(runlog.Error, prose.Sentence(err))
 				return fmt.Sprintf("Velrod couldn't drain %s, so it's left as it is, set up. The log says which Pods wouldn't leave; once they can, roll back again.", n.Name), nil
@@ -154,7 +155,7 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 	}
 	if found {
 		cpLog(runlog.Info, fmt.Sprintf("Deleting %s's Node from the cluster.", n.Name))
-		if err := conn.change(ctx, kubectl+" delete node "+shellQuote(n.Name)+" --ignore-not-found", ""); err != nil {
+		if err := conn.change(ctx, kubectl+" delete node "+remote.Quote(n.Name)+" --ignore-not-found", ""); err != nil {
 			cpLog(runlog.Error, prose.Sentence(err))
 			return fmt.Sprintf("%s is as it was before setup, but Velrod couldn't delete its Node from %s. Roll back again to delete it.", n.Name, c.Name), nil
 		}
@@ -165,12 +166,12 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 // readNode reads the Node with n's name from the control plane, and which server runs it. It returns why it failed, if
 // the API server didn't answer, and an error only when it couldn't record how it went.
 func readNode(ctx context.Context, conn *node, c clusters.Cluster, controlPlane, n nodes.Node, cpLog func(runlog.Level, string)) (nodes.Identity, bool, string, error) {
-	out, ok, err := conn.read(ctx, kubectl+" get node "+shellQuote(n.Name)+" -o json --ignore-not-found 2>&1")
+	out, ok, err := conn.read(ctx, kubectl+" get node "+remote.Quote(n.Name)+" -o json --ignore-not-found 2>&1")
 	if err != nil {
 		return nodes.Identity{}, false, "", err
 	}
 	if !ok {
-		cpLog(runlog.Error, "kubectl couldn't read the cluster's nodes: "+lastLine(out))
+		cpLog(runlog.Error, "kubectl couldn't read the cluster's nodes: "+remote.LastLine(out))
 		return nodes.Identity{}, false, fmt.Sprintf("Velrod couldn't tell whether %s is in %s: the API server didn't answer on %s.", n.Name, c.Name, controlPlane.Name), nil
 	}
 	if strings.TrimSpace(out) == "" {

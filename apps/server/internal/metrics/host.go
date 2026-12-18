@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
 
 //go:embed host.sh
@@ -51,7 +53,7 @@ type diskTotals struct {
 
 // readHost runs host.sh as the login's own user.
 func (l *link) readHost(ctx context.Context) (host, error) {
-	out, err := l.login.Run(ctx, "bash -c "+shellQuote(hostScript), nil)
+	out, err := l.login.Run(ctx, "bash -c "+remote.Quote(hostScript), nil)
 	if err != nil || out.ExitCode != 0 {
 		return host{}, outputErr(err, out)
 	}
@@ -195,8 +197,8 @@ func (h host) addTo(s *Sample, prev host) {
 	}
 	if d, ok := h.cpu.since(prev.cpu); ok {
 		cores := float64(len(h.cores))
-		s.CPUIOWait = ptrTo(float64(d.iowait) / float64(d.total) * cores)
-		s.CPUSteal = ptrTo(float64(d.steal) / float64(d.total) * cores)
+		s.CPUIOWait = new(float64(d.iowait) / float64(d.total) * cores)
+		s.CPUSteal = new(float64(d.steal) / float64(d.total) * cores)
 	}
 	if len(h.cores) == len(prev.cores) {
 		busiest, ok := 0.0, true
@@ -223,13 +225,13 @@ func (h host) addTo(s *Sample, prev host) {
 			busiest = max(busiest, min(float64(d.busyMs)/1000/elapsed, 1))
 		}
 		if ok {
-			s.DiskRead, s.DiskWritten = ptrTo(float64(sum.sectorsRead)*512/elapsed), ptrTo(float64(sum.sectorsWritten)*512/elapsed)
-			s.DiskReads, s.DiskWrites = ptrTo(float64(sum.reads)/elapsed), ptrTo(float64(sum.writes)/elapsed)
+			s.DiskRead, s.DiskWritten = new(float64(sum.sectorsRead)*512/elapsed), new(float64(sum.sectorsWritten)*512/elapsed)
+			s.DiskReads, s.DiskWrites = new(float64(sum.reads)/elapsed), new(float64(sum.writes)/elapsed)
 			s.DiskBusy = &busiest
 		}
 	}
 	if h.drops != nil && prev.drops != nil && *h.drops >= *prev.drops {
-		s.NetworkDrops = ptrTo(float64(*h.drops-*prev.drops) / elapsed)
+		s.NetworkDrops = new(float64(*h.drops-*prev.drops) / elapsed)
 	}
 }
 
@@ -248,5 +250,3 @@ func (t diskTotals) since(prev diskTotals) (diskTotals, bool) {
 	}
 	return diskTotals{t.reads - prev.reads, t.sectorsRead - prev.sectorsRead, t.writes - prev.writes, t.sectorsWritten - prev.sectorsWritten, t.busyMs - prev.busyMs}, true
 }
-
-func ptrTo[T any](v T) *T { return &v }

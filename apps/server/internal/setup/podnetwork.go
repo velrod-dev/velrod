@@ -13,6 +13,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -56,7 +57,7 @@ func (s *stageChanges) installFlannel(ctx context.Context, c clusters.Cluster, n
 		return err
 	}
 	url := fmt.Sprintf("https://github.com/%s/releases/download/v%s/kube-flannel.yml", flannelRepo, version)
-	manifest, ok, err := s.read(ctx, curl+" "+shellQuote(url))
+	manifest, ok, err := s.read(ctx, curl+" "+remote.Quote(url))
 	if err != nil {
 		return err
 	}
@@ -125,10 +126,10 @@ func (s *stageChanges) installCilium(ctx context.Context, c clusters.Cluster, n 
 
 	// Helm goes in a directory named for the run, removed however the stage ends, with its cache and config in it
 	dir := "/var/tmp/" + strings.TrimPrefix(s.suffix, ".")
-	if err := s.change(ctx, "install -d -m 0700 "+shellQuote(dir), ""); err != nil {
+	if err := s.change(ctx, "install -d -m 0700 "+remote.Quote(dir), ""); err != nil {
 		return err
 	}
-	defer func() { _ = s.change(context.WithoutCancel(ctx), "rm -rf "+shellQuote(dir), "") }()
+	defer func() { _ = s.change(context.WithoutCancel(ctx), "rm -rf "+remote.Quote(dir), "") }()
 	s.log(runlog.Info, fmt.Sprintf("Downloading Helm %s, its latest release, to render Cilium's chart.", helmVersion))
 	name := fmt.Sprintf("helm-v%s-linux-%s.tar.gz", helmVersion, arch)
 	archive, err := s.download(ctx, dir, "https://get.helm.sh/"+name)
@@ -138,10 +139,10 @@ func (s *stageChanges) installCilium(ctx context.Context, c clusters.Cluster, n 
 	if _, err := s.download(ctx, dir, "https://get.helm.sh/"+name+".sha256sum"); err != nil {
 		return err
 	}
-	if err := s.change(ctx, "cd "+shellQuote(dir)+" && sha256sum -c --strict "+shellQuote(name+".sha256sum"), ""); err != nil {
+	if err := s.change(ctx, "cd "+remote.Quote(dir)+" && sha256sum -c --strict "+remote.Quote(name+".sha256sum"), ""); err != nil {
 		return err
 	}
-	if err := s.change(ctx, "tar -xzf "+shellQuote(archive)+" -C "+shellQuote(dir)+" linux-"+arch+"/helm", ""); err != nil {
+	if err := s.change(ctx, "tar -xzf "+remote.Quote(archive)+" -C "+remote.Quote(dir)+" linux-"+arch+"/helm", ""); err != nil {
 		return err
 	}
 
@@ -149,16 +150,16 @@ func (s *stageChanges) installCilium(ctx context.Context, c clusters.Cluster, n 
 	s.log(runlog.Info, fmt.Sprintf("Installing Cilium %s, its latest release, from its chart, with %s.", version, prose.JoinAnd(values)))
 	var sets []string
 	for _, v := range values {
-		sets = append(sets, "--set "+shellQuote(v))
+		sets = append(sets, "--set "+remote.Quote(v))
 	}
 	helm := fmt.Sprintf("HELM_CACHE_HOME=%[1]s/cache HELM_CONFIG_HOME=%[1]s/config HELM_DATA_HOME=%[1]s/data %[1]s/linux-%[2]s/helm", dir, arch)
 	manifest, ok, err := s.read(ctx, fmt.Sprintf("%s template cilium cilium --repo %s --version %s --namespace kube-system --kube-version %s %s 2>%s",
-		helm, ciliumChart, version, kubernetes, strings.Join(sets, " "), shellQuote(dir+"/helm.log")))
+		helm, ciliumChart, version, kubernetes, strings.Join(sets, " "), remote.Quote(dir+"/helm.log")))
 	if err != nil {
 		return err
 	}
 	if !ok || !strings.Contains(manifest, "kind: DaemonSet") {
-		why, _, _ := s.read(ctx, "tail -n 1 "+shellQuote(dir+"/helm.log"))
+		why, _, _ := s.read(ctx, "tail -n 1 "+remote.Quote(dir+"/helm.log"))
 		return fmt.Errorf("Helm couldn't render Cilium %s's chart: %s", version, strings.TrimSpace(why))
 	}
 	if strings.Contains(manifest, "PRIVATE KEY") {
@@ -181,7 +182,7 @@ func ciliumValues(c clusters.Cluster) []string {
 
 // networkNotReady says what isn't ready on the Pod network yet: the node, then CoreDNS, or nothing once both are.
 func (s *stageChanges) networkNotReady(ctx context.Context, name string) (string, error) {
-	out, ok, err := s.read(ctx, kubectl+" get --raw "+shellQuote("/api/v1/nodes/"+name))
+	out, ok, err := s.read(ctx, kubectl+" get --raw "+remote.Quote("/api/v1/nodes/"+name))
 	if err != nil {
 		return "", err
 	}
@@ -213,7 +214,7 @@ type coreDNSPod struct {
 
 // coreDNSPods are CoreDNS's Pods, but for those stopping, or nothing when the API server doesn't answer.
 func (n *node) coreDNSPods(ctx context.Context) ([]coreDNSPod, bool, error) {
-	out, ok, err := n.read(ctx, kubectl+" get --raw "+shellQuote("/api/v1/namespaces/kube-system/pods?labelSelector=k8s-app%3Dkube-dns"))
+	out, ok, err := n.read(ctx, kubectl+" get --raw "+remote.Quote("/api/v1/namespaces/kube-system/pods?labelSelector=k8s-app%3Dkube-dns"))
 	if err != nil || !ok {
 		return nil, false, err
 	}

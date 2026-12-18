@@ -27,6 +27,20 @@ type fakeMetrics struct {
 	nodes     []metrics.NodeSeries
 	pods      []metrics.PodSeries
 	workloads []metrics.WorkloadSeries
+	// nodesHealth is each node's health, as NodesHealth gives it; totals are what Totals gives, and totalsOf the nodes it
+	// was last asked for
+	nodesHealth map[uuid.UUID]metrics.Health
+	totals      []metrics.UsagePoint
+	totalsOf    []uuid.UUID
+}
+
+func (f *fakeMetrics) NodesHealth(context.Context, uuid.UUID) (map[uuid.UUID]metrics.Health, error) {
+	return f.nodesHealth, nil
+}
+
+func (f *fakeMetrics) Totals(_ context.Context, nodeIDs []uuid.UUID, r metrics.Range, _ time.Time) (metrics.Series, []metrics.UsagePoint, error) {
+	f.asked, f.totalsOf = r, nodeIDs
+	return f.series, f.totals, nil
 }
 
 func (f *fakeMetrics) PodSeries(_ context.Context, _ uuid.UUID, r metrics.Range, _ time.Time) (metrics.Series, []metrics.PodSeries, error) {
@@ -240,7 +254,7 @@ func TestGetNodePods(t *testing.T) {
 	read := time.Date(2026, 12, 15, 13, 14, 0, 0, time.UTC)
 	cpu := 0.004
 	m := &fakeMetrics{state: labState(read), series: metrics.Series{Range: metrics.Range6h, Step: 2 * time.Minute, From: read.Add(-6 * time.Hour), To: read},
-		pods: []metrics.PodSeries{{Namespace: "kube-system", Name: "coredns-2", Points: []metrics.UsagePoint{{At: read.Add(-time.Hour), CPUCores: &cpu}}}}}
+		pods: []metrics.PodSeries{{Key: metrics.PodKey{Namespace: "kube-system", Name: "coredns-2"}, Points: []metrics.UsagePoint{{At: read.Add(-time.Hour), CPUCores: &cpu}}}}}
 	h := handler(Stores{Nodes: &fakeNodes{list: []nodes.Node{worker}}, Metrics: m})
 
 	rec := do(t, h, http.MethodGet, "/api/v1/nodes/"+worker.ID.String()+"/pods?range=6h", "")
@@ -278,8 +292,8 @@ func TestGetWorkloadMetrics(t *testing.T) {
 	cpu := 0.75
 	m := &fakeMetrics{series: metrics.Series{Range: metrics.RangeHour, Step: time.Minute, From: from, To: from.Add(time.Hour)},
 		workloads: []metrics.WorkloadSeries{
-			{Kind: "Job", Namespace: "default", Name: "backup-29340000", Points: []metrics.UsagePoint{{At: from, CPUCores: &cpu}}},
-			{Kind: "Deployment", Namespace: "kube-system", Name: "coredns", Points: []metrics.UsagePoint{{At: from, CPUCores: &cpu}}},
+			{Key: metrics.WorkloadKey{Kind: "Job", Namespace: "default", Name: "backup-29340000"}, Points: []metrics.UsagePoint{{At: from, CPUCores: &cpu}}},
+			{Key: metrics.WorkloadKey{Kind: "Deployment", Namespace: "kube-system", Name: "coredns"}, Points: []metrics.UsagePoint{{At: from, CPUCores: &cpu}}},
 		}}
 	h := handler(Stores{Clusters: clusterOf(cp), Metrics: m})
 
@@ -304,9 +318,9 @@ func TestGetClusterMetrics(t *testing.T) {
 	from := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	cpu := 0.5
 	m := &fakeMetrics{series: metrics.Series{Range: metrics.Range6h, Step: time.Minute, From: from, To: from.Add(6 * time.Hour)},
-		nodes: []metrics.NodeSeries{{NodeID: worker.ID, Points: []metrics.Point{{Sample: metrics.Sample{At: from, CPUCores: &cpu}}}}},
-		health: metrics.Health{Problem: "Velrod couldn't log in to worker-1.", Kubernetes: &metrics.KubernetesNode{
-			Capacity: metrics.Resources{CPUCores: 2, Memory: 4 << 30}, Conditions: []metrics.Condition{{Type: "Ready", Status: "False"}}}}}
+		nodes: []metrics.NodeSeries{{Key: worker.ID, Points: []metrics.Point{{Sample: metrics.Sample{At: from, CPUCores: &cpu}}}}},
+		nodesHealth: map[uuid.UUID]metrics.Health{worker.ID: {Problem: "Velrod couldn't log in to worker-1.", Kubernetes: &metrics.KubernetesNode{
+			Capacity: metrics.Resources{CPUCores: 2, Memory: 4 << 30}, Conditions: []metrics.Condition{{Type: "Ready", Status: "False"}}}}}}
 	cl := &fakeClusters{list: []clusters.Cluster{{ID: cp.ClusterID, SetUp: true, Nodes: []nodes.Node{cp, worker}}}}
 	h := handler(Stores{Clusters: cl, Metrics: m})
 

@@ -94,6 +94,16 @@ type KubernetesNode struct {
 	Architecture     string `json:"architecture"`
 }
 
+// Ready reports whether the Node's Ready condition is True.
+func (k *KubernetesNode) Ready() bool {
+	for _, c := range k.Conditions {
+		if c.Type == "Ready" {
+			return c.Status == "True"
+		}
+	}
+	return false
+}
+
 // Condition is one of a Node's conditions, such as Ready or MemoryPressure.
 type Condition struct {
 	Type string `json:"type"`
@@ -104,6 +114,26 @@ type Condition struct {
 	// Since is when the status last changed
 	Since time.Time `json:"since"`
 }
+
+// PodKey names a Pod by its namespace and name.
+type PodKey struct{ Namespace, Name string }
+
+// WorkloadKey names a workload by its kind, namespace and name.
+type WorkloadKey struct{ Kind, Namespace, Name string }
+
+// Keyed is one thing's points over a range, by the key that names it: a node's, a Pod's or a workload's.
+type Keyed[K comparable, P any] struct {
+	Key    K
+	Points []P
+}
+
+// The series Velrod reads over a range: a node's CPU and memory, for its cluster's page, a Pod's usage, and a
+// workload's Pods' usage together.
+type (
+	NodeSeries     = Keyed[uuid.UUID, Point]
+	PodSeries      = Keyed[PodKey, UsagePoint]
+	WorkloadSeries = Keyed[WorkloadKey, UsagePoint]
+)
 
 // Resources are a node's resources, all of them or those Pods may have.
 type Resources struct {

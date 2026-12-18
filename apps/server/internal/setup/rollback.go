@@ -26,6 +26,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
@@ -552,21 +553,21 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 		return u.change(ctx, "systemctl disable --now "+c.Name, "")
 	case ChangeDirectory:
 		// What setup wrote in it went first, being newer, so anything left is someone else's, and stays
-		out, exists, err := u.read(ctx, "find "+shellQuote(c.Path)+" -mindepth 1 -maxdepth 1 -print -quit")
+		out, exists, err := u.read(ctx, "find "+remote.Quote(c.Path)+" -mindepth 1 -maxdepth 1 -print -quit")
 		if err != nil || !exists {
 			return err
 		}
 		if left := strings.TrimSpace(out); left != "" {
 			return fmt.Errorf("%s isn't empty: setup made it, and %s has been put in it since; move that out, then roll back again", c.Path, left)
 		}
-		return u.change(ctx, "rmdir "+shellQuote(c.Path), "")
+		return u.change(ctx, "rmdir "+remote.Quote(c.Path), "")
 	case ChangeKubeconfig:
 		if err := u.removeOrPutBack(ctx, c.Path, c.Backup); err != nil {
 			return err
 		}
 		// kubectl caches what it learns of the cluster there; anything else is someone else's, and keeps the directory
 		for _, dir := range c.Files {
-			cmd := "rm -rf " + shellQuote(dir+"/cache") + " && if [ -d " + shellQuote(dir) + " ]; then rmdir --ignore-fail-on-non-empty " + shellQuote(dir) + "; fi"
+			cmd := "rm -rf " + remote.Quote(dir+"/cache") + " && if [ -d " + remote.Quote(dir) + " ]; then rmdir --ignore-fail-on-non-empty " + remote.Quote(dir) + "; fi"
 			if err := u.change(ctx, cmd, ""); err != nil {
 				return err
 			}
@@ -576,9 +577,9 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 		return u.removeRuntimeData(ctx, c)
 	case ChangeBackup:
 		// The directories made for it go too, once nothing else is in them
-		cmd := "rm -rf " + shellQuote(c.Path)
+		cmd := "rm -rf " + remote.Quote(c.Path)
 		for _, dir := range slices.Backward(c.Files) {
-			cmd += " && if [ -d " + shellQuote(dir) + " ]; then rmdir --ignore-fail-on-non-empty " + shellQuote(dir) + "; fi"
+			cmd += " && if [ -d " + remote.Quote(dir) + " ]; then rmdir --ignore-fail-on-non-empty " + remote.Quote(dir) + "; fi"
 		}
 		return u.change(ctx, cmd, "")
 	case ChangeUpgrade, ChangeObserver:
@@ -694,7 +695,7 @@ func (u *undoer) leave(ctx context.Context, fallback string) error {
 // kubeadmReset runs kubeadm reset with the runtime at socket, then removes the iptables rules kube-proxy, the kubelet
 // and the Pod network added, which reset leaves
 func (u *undoer) kubeadmReset(ctx context.Context, socket string) error {
-	if err := u.change(ctx, "kubeadm reset --force --cri-socket "+shellQuote(socket)+" --cleanup-tmp-dir", ""); err != nil {
+	if err := u.change(ctx, "kubeadm reset --force --cri-socket "+remote.Quote(socket)+" --cleanup-tmp-dir", ""); err != nil {
 		return err
 	}
 	// Their chains are named KUBE-, FLANNEL-, CNI- and CILIUM_, as are the rules that lead to them; the rest stay
@@ -760,7 +761,7 @@ func (u *undoer) restoreNetwork(ctx context.Context, c Change) error {
 	var added []string
 	for _, f := range without(now, c.CNI) {
 		if kept, ok := strings.CutSuffix(f, ".cilium_bak"); ok && slices.Contains(c.CNI, kept) && !slices.Contains(now, kept) {
-			if err := u.change(ctx, "mv -f "+shellQuote(f)+" "+shellQuote(kept), ""); err != nil {
+			if err := u.change(ctx, "mv -f "+remote.Quote(f)+" "+remote.Quote(kept), ""); err != nil {
 				return err
 			}
 			continue
@@ -833,14 +834,14 @@ func splitRule(r string) (family, priority, spec, table string) {
 // removeOrPutBack removes the file setup wrote at path, or puts back the one it replaced, kept at backup.
 func (u *undoer) removeOrPutBack(ctx context.Context, path, backup string) error {
 	if backup == "" {
-		return u.change(ctx, "rm -f "+shellQuote(path), "")
+		return u.change(ctx, "rm -f "+remote.Quote(path), "")
 	}
-	if _, kept, err := u.read(ctx, "test -e "+shellQuote(backup)); err != nil {
+	if _, kept, err := u.read(ctx, "test -e "+remote.Quote(backup)); err != nil {
 		return err
 	} else if !kept {
 		return fmt.Errorf("the copy of %s setup kept, %s, is gone, so it can't be put back", path, backup)
 	}
-	return u.change(ctx, "mv -f "+shellQuote(backup)+" "+shellQuote(path), "")
+	return u.change(ctx, "mv -f "+remote.Quote(backup)+" "+remote.Quote(path), "")
 }
 
 // removePaths removes what the cluster made at paths, none of which were there before it, after unmounting whatever it
@@ -883,7 +884,7 @@ func (u *undoer) purge(ctx context.Context, names, kept []string) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("apt can't purge %s: %s", prose.JoinAnd(names), lastLine(out))
+		return fmt.Errorf("apt can't purge %s: %s", prose.JoinAnd(names), remote.LastLine(out))
 	}
 	ours := map[string]bool{}
 	for _, name := range names {
@@ -917,11 +918,6 @@ func (u *undoer) purge(ctx context.Context, names, kept []string) error {
 func baseName(name string) string {
 	base, _, _ := strings.Cut(name, ":")
 	return base
-}
-
-func lastLine(out string) string {
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 // Undone says what undoing the change did, in a sentence.

@@ -45,7 +45,7 @@ type fakeServer struct {
 
 // wrapped is how the fixer runs cmd as root
 func (s *fakeServer) wrapped(cmd string) string {
-	wrapped := "bash -c " + shellQuote("exec 2>&1\n"+cmd)
+	wrapped := "bash -c " + remote.Quote("exec 2>&1\n"+cmd)
 	if s.root {
 		return wrapped
 	}

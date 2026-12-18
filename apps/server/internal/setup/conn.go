@@ -69,7 +69,7 @@ func (n *node) close() { n.s.Close() }
 
 // asRoot wraps cmd to run as root under bash.
 func (n *node) asRoot(cmd string) string {
-	cmd = "bash -c " + shellQuote(cmd)
+	cmd = "bash -c " + remote.Quote(cmd)
 	if n.sudo {
 		return "sudo -n " + cmd
 	}
@@ -116,7 +116,7 @@ func (n *node) change(ctx context.Context, cmd, stdin string) error {
 // writeFile makes path hold content, keeping a file it replaces as path+suffix, and logs what it writes when show is
 // set, as it isn't for keys. It returns the change, or nil when the file held that already.
 func (n *node) writeFile(ctx context.Context, path, content, suffix string, show bool) (*Change, error) {
-	current, exists, err := n.read(ctx, "cat "+shellQuote(path))
+	current, exists, err := n.read(ctx, "cat "+remote.Quote(path))
 	if err != nil {
 		return nil, err
 	}
@@ -126,11 +126,11 @@ func (n *node) writeFile(ctx context.Context, path, content, suffix string, show
 	change := &Change{Kind: ChangeFile, Path: path}
 	if exists {
 		change.Backup = path + suffix
-		if err := n.change(ctx, "cp -p "+shellQuote(path)+" "+shellQuote(change.Backup), ""); err != nil {
+		if err := n.change(ctx, "cp -p "+remote.Quote(path)+" "+remote.Quote(change.Backup), ""); err != nil {
 			return nil, err
 		}
 	}
-	if err := n.change(ctx, "cat > "+shellQuote(path)+" && chmod 0644 "+shellQuote(path), content); err != nil {
+	if err := n.change(ctx, "cat > "+remote.Quote(path)+" && chmod 0644 "+remote.Quote(path), content); err != nil {
 		// It may have been written in part, so it counts as changed, for undoing
 		return change, err
 	}
@@ -163,16 +163,11 @@ func cmpErr(err error, out remote.Output) error {
 	return fmt.Errorf("exit status %d", out.ExitCode)
 }
 
-// shellQuote single-quotes s for a POSIX shell.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 // quoteAll quotes each of words, and joins them with spaces.
 func quoteAll(words []string) string {
 	quoted := make([]string, len(words))
 	for i, w := range words {
-		quoted[i] = shellQuote(w)
+		quoted[i] = remote.Quote(w)
 	}
 	return strings.Join(quoted, " ")
 }

@@ -40,8 +40,8 @@ func TestStorePodHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if bounds.Step != time.Minute || !bounds.To.Equal(time.Date(2026, 12, 15, 12, 1, 0, 0, time.UTC)) || len(pods) != 2 ||
-		pods[0].Name != "coredns-a" || len(pods[0].Points) != 60 || *pods[0].Points[59].CPUCores != 0.25 || *pods[0].Points[59].Memory != 20<<20 ||
-		pods[1].Name != "etcd-cp-1" || pods[1].Points[0].Memory != nil {
+		pods[0].Key.Name != "coredns-a" || len(pods[0].Points) != 60 || *pods[0].Points[59].CPUCores != 0.25 || *pods[0].Points[59].Memory != 20<<20 ||
+		pods[1].Key.Name != "etcd-cp-1" || pods[1].Points[0].Memory != nil {
 		t.Fatalf("bounds %+v, pods %+v", bounds, pods)
 	}
 
@@ -50,7 +50,7 @@ func TestStorePodHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(workloads) != 1 || workloads[0].Kind != "Deployment" || workloads[0].Name != "coredns" || len(workloads[0].Points) != 180 {
+	if len(workloads) != 1 || workloads[0].Key.Kind != "Deployment" || workloads[0].Key.Name != "coredns" || len(workloads[0].Points) != 180 {
 		t.Fatalf("workloads %+v", workloads)
 	}
 	if last := workloads[0].Points[179]; *last.CPUCores != 0.75 || *last.Memory != 50<<20 {

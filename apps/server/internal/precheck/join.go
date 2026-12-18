@@ -45,15 +45,9 @@ func readCluster(ctx context.Context, client runner, root bool) (clusterView, er
 		return clusterView{}, err
 	}
 	if out.ExitCode != 0 {
-		return clusterView{}, fmt.Errorf("kubectl exited with status %d: %s", out.ExitCode, lastLine(out.Stderr))
+		return clusterView{}, fmt.Errorf("kubectl exited with status %d: %s", out.ExitCode, remote.LastLine(string(out.Stderr)))
 	}
 	return parseCluster(out.Stdout)
-}
-
-// lastLine is the last line of out that isn't blank, where kubectl says what went wrong after logging what it tried.
-func lastLine(out []byte) string {
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 func parseCluster(out []byte) (clusterView, error) {
@@ -114,7 +108,7 @@ func reach(ctx context.Context, client runner, endpoint string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	out, err := client.Run(ctx, "timeout "+reachTimeout+" bash -c "+shellQuote(`exec 3<>"/dev/tcp/$1/$2"`)+" _ "+shellQuote(host)+" "+shellQuote(port), nil)
+	out, err := client.Run(ctx, "timeout "+reachTimeout+" bash -c "+remote.Quote(`exec 3<>"/dev/tcp/$1/$2"`)+" _ "+remote.Quote(host)+" "+remote.Quote(port), nil)
 	switch {
 	case err != nil:
 		return "", err

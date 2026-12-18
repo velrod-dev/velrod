@@ -220,9 +220,9 @@ func peerOf(ctx context.Context, signer ssh.Signer, n nodes.Node, known ssh.Publ
 
 // probe runs probe.sh on the node as root, asking it to reach hosts, and reads what it found.
 func probe(ctx context.Context, client runner, root bool, hosts []string) (facts, error) {
-	cmd := "bash -s -- " + shellQuote(kernelOptionsPattern())
+	cmd := "bash -s -- " + remote.Quote(kernelOptionsPattern())
 	for _, h := range hosts {
-		cmd += " " + shellQuote(h)
+		cmd += " " + remote.Quote(h)
 	}
 	if !root {
 		cmd = "sudo -n " + cmd
@@ -327,7 +327,7 @@ type runner interface {
 // with sudo, without a password. client is the login, as a *remote.Client.
 func CheckSudo(ctx context.Context, client runner, user string) (bool, Result) {
 	const id, title = "sudo", "Root access"
-	out, err := client.Run(ctx, "sh -c "+shellQuote(`if [ "$(id -u)" = 0 ]; then echo root; `+
+	out, err := client.Run(ctx, "sh -c "+remote.Quote(`if [ "$(id -u)" = 0 ]; then echo root; `+
 		`elif ! command -v sudo >/dev/null 2>&1; then echo no-sudo; `+
 		`elif sudo -n true 2>/dev/null; then echo sudo; else echo password; fi`), nil)
 	if err != nil {
@@ -467,14 +467,14 @@ func identityFix(r Result, name string, me *facts, newMachineID, rename bool) Re
 	if newMachineID {
 		commands = append(commands, "rm -f /etc/machine-id /run/machine-id /var/lib/dbus/machine-id", "systemd-machine-id-setup",
 			"ln -sf /etc/machine-id /var/lib/dbus/machine-id")
-		undo = append(undo, "printf '%s\\n' "+shellQuote(me.machineID)+" > /etc/machine-id")
+		undo = append(undo, "printf '%s\\n' "+remote.Quote(me.machineID)+" > /etc/machine-id")
 		does = append(does, "gives this server a new machine ID")
 	}
 	if rename {
 		// The name /etc/hosts gives 127.0.1.1, as Debian's installer writes it, changes too, keeping the file from before the first rename
-		commands = append(commands, "[ -e "+oldHosts+" ] || cp -p /etc/hosts "+oldHosts, "hostnamectl set-hostname "+shellQuote(name),
-			"sed -i -E "+shellQuote(`s/^(127\.0\.1\.1[[:space:]]+).*/\1`+name+"/")+" /etc/hosts")
-		undo = append(undo, "hostnamectl set-hostname "+shellQuote(me.hostname), "if [ -e "+oldHosts+" ]; then mv -f "+oldHosts+" /etc/hosts; fi")
+		commands = append(commands, "[ -e "+oldHosts+" ] || cp -p /etc/hosts "+oldHosts, "hostnamectl set-hostname "+remote.Quote(name),
+			"sed -i -E "+remote.Quote(`s/^(127\.0\.1\.1[[:space:]]+).*/\1`+name+"/")+" /etc/hosts")
+		undo = append(undo, "hostnamectl set-hostname "+remote.Quote(me.hostname), "if [ -e "+oldHosts+" ]; then mv -f "+oldHosts+" /etc/hosts; fi")
 		does = append(does, "renames it "+name+", its node name")
 	}
 	if len(commands) == 0 {
@@ -491,8 +491,3 @@ func identityFix(r Result, name string, me *facts, newMachineID, rename bool) Re
 
 // Where the identity fix keeps /etc/hosts from before it renames the server
 const oldHosts = "/etc/hosts.velrod-bak"
-
-// shellQuote single-quotes s for a POSIX shell.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}

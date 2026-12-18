@@ -592,7 +592,7 @@ func TestKernelOptionsPatternIsPlain(t *testing.T) {
 }
 
 func TestShellQuote(t *testing.T) {
-	if got, want := shellQuote(`it's "x" $HOME`), `'it'\''s "x" $HOME'`; got != want {
+	if got, want := remote.Quote(`it's "x" $HOME`), `'it'\''s "x" $HOME'`; got != want {
 		t.Errorf("shellQuote = %s, want %s", got, want)
 	}
 }

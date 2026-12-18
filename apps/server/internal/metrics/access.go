@@ -3,7 +3,6 @@ package metrics
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	_ "embed"
 	"encoding/base64"
@@ -24,7 +23,8 @@ var accessScript string
 // renewBefore is how long before its token expires Velrod gets another
 const renewBefore = 15 * time.Minute
 
-// access is how Velrod reaches a cluster's API server as its read-only account.
+// access is Velrod's read-only account in a cluster: its token, and where its API server is, with the CA that signs
+// the API server's certificate, which kubelets' may chain to too.
 type access struct {
 	token   string
 	expires time.Time
@@ -32,22 +32,23 @@ type access struct {
 	// control plane, as kubectl there does
 	server *url.URL
 	ca     *x509.CertPool
-	api    *http.Client
+}
+
+// kubeAPI is the cluster's API server, as the account reaches it through a control plane's login.
+type kubeAPI struct {
+	*access
+	client *http.Client
 }
 
 // readAccess gets a new token for Velrod's account, through the control plane's login, with how to reach the API
 // server. It gives the account its access first when the cluster's is missing or another Velrod's.
 func readAccess(ctx context.Context, cp *link) (*access, error) {
-	out, err := cp.asRoot(ctx, "revision="+observer.Revision+"\n"+accessScript, strings.NewReader(observer.Manifest))
+	script := "revision=" + observer.Revision + "\napply() { " + observer.Apply + "; }\n" + accessScript
+	out, err := cp.asRoot(ctx, script, strings.NewReader(observer.Manifest))
 	if err != nil || out.ExitCode != 0 {
 		return nil, outputErr(err, out)
 	}
-	a, err := parseAccess(string(out.Stdout))
-	if err != nil {
-		return nil, err
-	}
-	a.through(cp)
-	return a, nil
+	return parseAccess(string(out.Stdout))
 }
 
 func parseAccess(out string) (*access, error) {
@@ -66,12 +67,6 @@ func parseAccess(out string) (*access, error) {
 		return nil, errors.New("admin.conf holds no CA certificate Velrod can read")
 	}
 	return a, nil
-}
-
-// through reaches the API server through the control plane's login, as it is now.
-func (a *access) through(cp *link) {
-	a.close()
-	a.api = &http.Client{Timeout: requestTimeout, Transport: cp.transport(&tls.Config{RootCAs: a.ca})}
 }
 
 // sections splits what access.sh printed into its parts, by the name on the line "=== name" before each.
@@ -121,17 +116,10 @@ func (a *access) fresh(now time.Time) bool {
 }
 
 // nodes lists the cluster's Nodes.
-func (a *access) nodes(ctx context.Context) ([]kubeNode, error) {
+func (api kubeAPI) nodes(ctx context.Context) ([]kubeNode, error) {
 	var list struct {
 		Items []kubeNode `json:"items"`
 	}
-	err := getJSON(ctx, a.api, a.server.JoinPath("/api/v1/nodes").String(), a.token, &list)
+	err := getJSON(ctx, api.client, api.server.JoinPath("/api/v1/nodes").String(), api.token, &list)
 	return list.Items, err
-}
-
-// close closes the connections to the API server.
-func (a *access) close() {
-	if a != nil && a.api != nil {
-		a.api.CloseIdleConnections()
-	}
 }

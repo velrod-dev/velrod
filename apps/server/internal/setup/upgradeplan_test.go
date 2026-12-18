@@ -62,7 +62,7 @@ const (
 )
 
 func readIndex(minor string) string {
-	return "set -o pipefail; " + curl + " " + shellQuote(kubernetesRepo(minor)+"Packages") +
+	return "set -o pipefail; " + curl + " " + remote.Quote(kubernetesRepo(minor)+"Packages") +
 		` | awk '/^Package: kubeadm$/ {k = 1} k && /^Version:/ {print $2; k = 0}'`
 }
 

@@ -68,7 +68,7 @@ func (f *fakeLogin) Run(_ context.Context, cmd string, stdin io.Reader) (remote.
 		return remote.Output{Stdout: []byte("0\n")}, nil
 	case cmd == "true":
 		return remote.Output{}, nil
-	case cmd == "bash -c "+shellQuote(hostScript):
+	case cmd == "bash -c "+remote.Quote(hostScript):
 		if f.lab.hostDown.Load() {
 			return remote.Output{ExitCode: 1, Stderr: []byte("bash: line 1: /proc/uptime: Permission denied\n")}, nil
 		}
@@ -122,8 +122,10 @@ type lab struct {
 	summaries sync.Map
 	// nodes are the Nodes the API server lists
 	nodeNames []string
-	// tokens counts the tokens access.sh printed; apiStatus, when set, is what the API server answers
+	// tokens counts the tokens access.sh printed, and issued is the latest; apiStatus, when set, is what the API server
+	// answers
 	tokens    atomic.Int32
+	issued    atomic.Value
 	apiStatus atomic.Int32
 	// hostDown makes host.sh fail on every node
 	hostDown atomic.Bool
@@ -201,9 +203,10 @@ func token(n int32) string {
 }
 
 func (l *lab) accessOutput() string {
-	n := l.tokens.Add(1)
+	tok := token(l.tokens.Add(1))
+	l.issued.Store(tok)
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: l.api.Certificate().Raw})
-	return fmt.Sprintf("=== token\n%s\n=== server\n%s\n=== ca\n%s", token(n), l.api.URL, ca)
+	return fmt.Sprintf("=== token\n%s\n=== server\n%s\n=== ca\n%s", tok, l.api.URL, ca)
 }
 
 func (l *lab) kubeletCertPEM() []byte {
@@ -215,7 +218,8 @@ func (l *lab) kubeletCertPEM() []byte {
 }
 
 func (l *lab) authorized(r *http.Request) bool {
-	return r.Header.Get("Authorization") == "Bearer "+token(l.tokens.Load())
+	tok, _ := l.issued.Load().(string)
+	return tok != "" && r.Header.Get("Authorization") == "Bearer "+tok
 }
 
 func (l *lab) serveAPI(w http.ResponseWriter, r *http.Request) {

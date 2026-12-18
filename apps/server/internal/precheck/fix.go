@@ -181,7 +181,7 @@ func (f fixer) fixNode(ctx context.Context, n nodes.Node, known ssh.PublicKey, f
 	}
 	asRoot := func(cmd string) string {
 		// Output and errors in one stream, in the order they came
-		cmd = "bash -c " + shellQuote("exec 2>&1\n"+cmd)
+		cmd = "bash -c " + remote.Quote("exec 2>&1\n"+cmd)
 		if root {
 			return cmd
 		}

@@ -47,7 +47,7 @@ type repoSource struct {
 // files lists the apt source files that name the repository, of those apt reads, which leaves out the backups of them
 // Velrod keeps beside them.
 func (r repoSource) files(ctx context.Context, n *node) ([]string, error) {
-	out, _, err := n.read(ctx, "grep -rlsE "+shellQuote(r.grep)+" --include='*.list' --include='*.sources' /etc/apt/sources.list /etc/apt/sources.list.d")
+	out, _, err := n.read(ctx, "grep -rlsE "+remote.Quote(r.grep)+" --include='*.list' --include='*.sources' /etc/apt/sources.list /etc/apt/sources.list.d")
 	return strings.Fields(out), err
 }
 
@@ -86,20 +86,20 @@ func (u *upgrade) backUp(ctx context.Context, s *stageChanges, r stageRun) error
 	// Recorded first, so a backup stopped part way is removed with the rest
 	s.changes = append(s.changes, Change{Kind: ChangeBackup, Path: dir, Files: without(parents, existing)})
 	if err := s.change(ctx, "install -d -m 0700 "+quoteAll(parents)+" && find "+backupsDir+" -mindepth 1 -maxdepth 1 ! -name "+name+
-		" -exec rm -rf {} + && rm -rf "+shellQuote(dir)+" && install -d -m 0700 "+shellQuote(dir), ""); err != nil {
+		" -exec rm -rf {} + && rm -rf "+remote.Quote(dir)+" && install -d -m 0700 "+remote.Quote(dir), ""); err != nil {
 		return err
 	}
 	if r.node.Role == nodes.RoleControlPlane {
 		s.log(runlog.Info, "Taking a snapshot of etcd, with the etcdctl and etcdutl of the etcd that runs, which restoring it needs.")
 		bin := "/proc/$(pgrep -xo etcd)/root/usr/local/bin/"
-		if err := s.change(ctx, "cp "+bin+"etcdctl "+bin+"etcdutl "+shellQuote(dir), ""); err != nil {
+		if err := s.change(ctx, "cp "+bin+"etcdctl "+bin+"etcdutl "+remote.Quote(dir), ""); err != nil {
 			return err
 		}
-		snapshot := shellQuote(dir + "/etcd.db")
-		if err := s.change(ctx, shellQuote(dir+"/etcdctl")+" "+etcdctlTLS+" snapshot save "+snapshot+" && chmod 0600 "+snapshot, ""); err != nil {
+		snapshot := remote.Quote(dir + "/etcd.db")
+		if err := s.change(ctx, remote.Quote(dir+"/etcdctl")+" "+etcdctlTLS+" snapshot save "+snapshot+" && chmod 0600 "+snapshot, ""); err != nil {
 			return err
 		}
-		if err := s.change(ctx, shellQuote(dir+"/etcdutl")+" --write-out=table snapshot status "+snapshot, ""); err != nil {
+		if err := s.change(ctx, remote.Quote(dir+"/etcdutl")+" --write-out=table snapshot status "+snapshot, ""); err != nil {
 			return err
 		}
 	}
@@ -113,12 +113,12 @@ func (u *upgrade) backUp(ctx context.Context, s *stageChanges, r stageRun) error
 	}
 	// kubeadm's own leftovers in /etc/kubernetes/tmp aren't the node's state
 	files := slices.Concat([]string{"/etc/kubernetes", kubeletConfig, kubeletFlags}, sources, crio)
-	if err := s.change(ctx, "umask 077 && cd / && tar -czf "+shellQuote(dir+"/files.tar.gz")+" --exclude=etc/kubernetes/tmp $(for f in "+
+	if err := s.change(ctx, "umask 077 && cd / && tar -czf "+remote.Quote(dir+"/files.tar.gz")+" --exclude=etc/kubernetes/tmp $(for f in "+
 		quoteAll(files)+`; do [ -e "$f" ] && echo "${f#/}"; done)`, ""); err != nil {
 		return err
 	}
-	if err := s.change(ctx, listPackages(slices.Concat(kubernetesPackages, []string{"cri-o"}))+" > "+shellQuote(dir+"/packages")+
-		"; cat "+shellQuote(dir+"/packages"), ""); err != nil {
+	if err := s.change(ctx, listPackages(slices.Concat(kubernetesPackages, []string{"cri-o"}))+" > "+remote.Quote(dir+"/packages")+
+		"; cat "+remote.Quote(dir+"/packages"), ""); err != nil {
 		return err
 	}
 	s.log(runlog.Info, fmt.Sprintf("Backed up %s, which rolling the upgrade back restores.", prose.JoinAnd(files)))
@@ -195,13 +195,13 @@ func (u *upgrade) upgradeKubelet(ctx context.Context, s *stageChanges, r stageRu
 	if err != nil {
 		return err
 	}
-	uncordon := kubectl + " uncordon " + shellQuote(name) + " && " + kubectl + " annotate node " + shellQuote(name) + " " + cordonMark + "-"
+	uncordon := kubectl + " uncordon " + remote.Quote(name) + " && " + kubectl + " annotate node " + remote.Quote(name) + " " + cordonMark + "-"
 	if !kept {
-		if err := cp.change(ctx, kubectl+" annotate node "+shellQuote(name)+" "+cordonMark+"=true --overwrite", ""); err != nil {
+		if err := cp.change(ctx, kubectl+" annotate node "+remote.Quote(name)+" "+cordonMark+"=true --overwrite", ""); err != nil {
 			return err
 		}
 	}
-	drain := kubectl + " drain " + shellQuote(name) + " --ignore-daemonsets --delete-emptydir-data --timeout=" + drainTimeout.String()
+	drain := kubectl + " drain " + remote.Quote(name) + " --ignore-daemonsets --delete-emptydir-data --timeout=" + drainTimeout.String()
 	if u.Mode == UpgradeAllAtOnce {
 		drain += " --disable-eviction"
 	}
@@ -297,7 +297,7 @@ func (s *stageChanges) moveRepo(ctx context.Context, r repoSource, minor string)
 		return err
 	}
 	for _, f := range files {
-		content, _, err := s.read(ctx, "cat "+shellQuote(f))
+		content, _, err := s.read(ctx, "cat "+remote.Quote(f))
 		if err != nil {
 			return err
 		}
@@ -332,11 +332,11 @@ func (s *stageChanges) upgradeHeld(ctx context.Context, release string, names ..
 
 // sameAsAdminConf is whether user's kubeconfig is still the copy of the admin kubeconfig setup gave it.
 func (s *stageChanges) sameAsAdminConf(ctx context.Context, user string) (bool, error) {
-	out, ok, err := s.read(ctx, "getent passwd "+shellQuote(user)+" | cut -d: -f6")
+	out, ok, err := s.read(ctx, "getent passwd "+remote.Quote(user)+" | cut -d: -f6")
 	if err != nil || !ok || strings.TrimSpace(out) == "" {
 		return false, err
 	}
-	_, same, err := s.read(ctx, "cmp -s "+adminConf+" "+shellQuote(path.Join(strings.TrimSpace(out), ".kube", "config")))
+	_, same, err := s.read(ctx, "cmp -s "+adminConf+" "+remote.Quote(path.Join(strings.TrimSpace(out), ".kube", "config")))
 	return same, err
 }
 
@@ -370,13 +370,13 @@ func (l limited) Run(ctx context.Context, cmd string, stdin io.Reader) (remote.O
 // cordonedBefore is whether someone cordoned the node before the upgrade: cordoned, so the scheduler puts no new Pods on
 // it, without the upgrade's mark.
 func (n *node) cordonedBefore(ctx context.Context, name string) (bool, error) {
-	out, ok, err := n.read(ctx, kubectl+" get node "+shellQuote(name)+` -o jsonpath='{.spec.unschedulable}|{.metadata.annotations.`+
+	out, ok, err := n.read(ctx, kubectl+" get node "+remote.Quote(name)+` -o jsonpath='{.spec.unschedulable}|{.metadata.annotations.`+
 		strings.ReplaceAll(cordonMark, ".", `\.`)+"}' 2>&1")
 	if err != nil {
 		return false, err
 	}
 	if !ok {
-		return false, fmt.Errorf("couldn't read %s's Node: %s", name, lastLine(out))
+		return false, fmt.Errorf("couldn't read %s's Node: %s", name, remote.LastLine(out))
 	}
 	cordoned, marked, _ := strings.Cut(strings.TrimSpace(out), "|")
 	return cordoned == "true" && marked == "", nil
@@ -385,7 +385,7 @@ func (n *node) cordonedBefore(ctx context.Context, name string) (bool, error) {
 // notAt says what keeps the node from being Ready at the release, or nothing once it is.
 func (n *node) notAt(ctx context.Context, name, release string) (string, error) {
 	var k kubeNode
-	if err := n.readJSON(ctx, kubectl+" get node "+shellQuote(name)+" -o json", &k); err != nil {
+	if err := n.readJSON(ctx, kubectl+" get node "+remote.Quote(name)+" -o json", &k); err != nil {
 		return err.Error(), nil
 	}
 	switch kubelet := k.Status.NodeInfo.KubeletVersion; {

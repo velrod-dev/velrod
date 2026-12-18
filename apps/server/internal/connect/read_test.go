@@ -14,6 +14,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/observer"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
 
@@ -59,7 +60,7 @@ func (f *fakeServer) Run(_ context.Context, cmd string, stdin io.Reader) (remote
 	case readScript:
 		f.ran = append(f.ran, cmd+" with read.sh")
 		return f.read, nil
-	case observerScript:
+	case observer.Script:
 		f.ran = append(f.ran, cmd+" with the account")
 		return f.grant, nil
 	}

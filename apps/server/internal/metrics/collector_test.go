@@ -81,6 +81,10 @@ func (f *fakeLogin) Run(_ context.Context, cmd string, stdin io.Reader) (remote.
 		f.mu.Unlock()
 		out, err := os.ReadFile("testdata/host-worker-1-" + read + ".txt")
 		return remote.Output{Stdout: out}, err
+	case strings.Contains(cmd, "=== configPath"):
+		// A kubelet as kubeadm runs it, whose config names no certificate
+		return remote.Output{Stdout: []byte("=== args\n/usr/bin/kubelet\n--config=/var/lib/kubelet/config.yaml\n=== configPath\n" +
+			"/var/lib/kubelet/config.yaml\n=== config\napiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n")}, nil
 	case strings.Contains(cmd, "BEGIN CERTIFICATE"):
 		return remote.Output{Stdout: f.lab.kubeletCertPEM()}, nil
 	case strings.Contains(cmd, "create token"):

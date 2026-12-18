@@ -91,8 +91,8 @@ type Pod struct {
 	WorkloadName string `json:"workloadName,omitempty"`
 	Phase        string `json:"phase"`
 	Ready        bool   `json:"ready"`
-	// Containers and ReadyContainers count its containers, and Restarts their restarts, or its init containers' while
-	// they haven't all run
+	// Containers and ReadyContainers count its containers, and Restarts their restarts and its sidecars', or its init
+	// containers' while they haven't all run
 	Containers      int   `json:"containers"`
 	ReadyContainers int   `json:"readyContainers"`
 	Restarts        int32 `json:"restarts"`
@@ -117,7 +117,8 @@ type Event struct {
 	Message   string    `json:"message"`
 }
 
-// The parts of Kubernetes objects Velrod reads; it keeps no spec but a Pod's Node and a workload's replicas.
+// The parts of Kubernetes objects Velrod reads; it keeps no spec but a Pod's Node and a workload's replicas, and reads
+// only which of a Pod's init containers are sidecars.
 type (
 	kubeMeta struct {
 		Name            string            `json:"name"`
@@ -135,6 +136,11 @@ type (
 		Metadata kubeMeta `json:"metadata"`
 		Spec     struct {
 			NodeName string `json:"nodeName"`
+			// An init container whose restartPolicy is Always is a sidecar, which keeps running beside the others
+			InitContainers []struct {
+				Name          string `json:"name"`
+				RestartPolicy string `json:"restartPolicy"`
+			} `json:"initContainers"`
 		} `json:"spec"`
 		Status struct {
 			Phase      string     `json:"phase"`
@@ -149,8 +155,10 @@ type (
 	}
 
 	kubeContainerStatus struct {
-		Ready        bool  `json:"ready"`
-		RestartCount int32 `json:"restartCount"`
+		Name         string `json:"name"`
+		Ready        bool   `json:"ready"`
+		Started      *bool  `json:"started"`
+		RestartCount int32  `json:"restartCount"`
 		State        struct {
 			Waiting *struct {
 				Reason string `json:"reason"`
@@ -378,20 +386,36 @@ func (kp kubePod) pod(deploymentOf map[PodKey]string, usage map[PodKey]podUsage)
 	if kp.Status.StartTime != nil {
 		p.StartedAt = *kp.Status.StartTime
 	}
+	initialized := false
 	for _, c := range kp.Status.Conditions {
-		if c.Type == "Ready" {
+		switch c.Type {
+		case "Ready":
 			p.Ready = c.Status == "True"
+		case "Initialized":
+			initialized = c.Status == "True"
 		}
 	}
-	// Until each init container has run, the Pod is initializing, as kubectl has it: its restarts are theirs, and the
-	// first that hasn't run says why, as Init:ImagePullBackOff, Init:CrashLoopBackOff or Init:Error
-	initializing, initRestarts := false, int32(0)
+	// As kubectl has it, a Pod is initializing until each init container has run, or, for a sidecar, has started. While
+	// it is, its restarts are its init containers', and the first that hasn't run says why, as Init:ImagePullBackOff,
+	// Init:CrashLoopBackOff or Init:Error. After, they're its containers' and its sidecars'.
+	sidecars := map[string]bool{}
+	for _, c := range kp.Spec.InitContainers {
+		sidecars[c.Name] = c.RestartPolicy == "Always"
+	}
+	initializing := false
+	var initRestarts, sidecarRestarts, restarts int32
 	for _, c := range kp.Status.InitContainerStatuses {
 		initRestarts += c.RestartCount
-		if t := c.State.Terminated; t != nil && t.ExitCode == 0 {
+		if sidecars[c.Name] {
+			sidecarRestarts += c.RestartCount
+		}
+		if t := c.State.Terminated; (t != nil && t.ExitCode == 0) || (sidecars[c.Name] && c.Started != nil && *c.Started) {
 			continue
 		}
-		initializing = true
+		initializing = !initialized
+		if !initializing {
+			break
+		}
 		if w := c.State.Waiting; w != nil && w.Reason != "" && w.Reason != "PodInitializing" {
 			p.Reason = "Init:" + w.Reason
 		} else if t := c.State.Terminated; t != nil {
@@ -400,7 +424,7 @@ func (kp kubePod) pod(deploymentOf map[PodKey]string, usage map[PodKey]podUsage)
 		break
 	}
 	for _, c := range kp.Status.ContainerStatuses {
-		p.Restarts += c.RestartCount
+		restarts += c.RestartCount
 		if c.Ready {
 			p.ReadyContainers++
 		}
@@ -410,6 +434,7 @@ func (kp kubePod) pod(deploymentOf map[PodKey]string, usage map[PodKey]podUsage)
 			p.Reason = t.Reason
 		}
 	}
+	p.Restarts = sidecarRestarts + restarts
 	if initializing {
 		p.Restarts = initRestarts
 	}

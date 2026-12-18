@@ -13,12 +13,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"sigs.k8s.io/yaml"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
@@ -47,8 +49,12 @@ const (
 	maxResponse = 16 << 20
 )
 
-//go:embed kubelet-certs.sh
-var kubeletCertsScript string
+//go:embed kubelet-tls.sh
+var kubeletTLSScript string
+
+// The files a kubelet serves its certificate from, unless its flags or config name another: one it signs itself, as
+// kubeadm leaves it, or one the cluster's CA signs once serverTLSBootstrap is on
+var defaultKubeletCerts = []string{"/var/lib/kubelet/pki/kubelet.crt", "/var/lib/kubelet/pki/kubelet-server-current.pem"}
 
 // link is Velrod's login to one node, kept open between reads, with the HTTPS clients that reach through it: to the
 // node's kubelet, and from a control plane to the cluster's API server.
@@ -99,9 +105,18 @@ func (l *link) asRoot(ctx context.Context, script string, stdin io.Reader) (remo
 	return l.login.Run(ctx, cmd, stdin)
 }
 
-// readKubeletCerts reads the certificates the kubelet may serve, from the node's files.
+// readKubeletCerts reads the certificates the kubelet may serve, from the node's files: the one its flags or config
+// name, as kubeadm's name none, then those it serves from otherwise. It leaves out the private key one of them holds.
 func (l *link) readKubeletCerts(ctx context.Context) error {
-	out, err := l.asRoot(ctx, kubeletCertsScript, nil)
+	out, err := l.asRoot(ctx, kubeletTLSScript, nil)
+	if err != nil || out.ExitCode != 0 {
+		return fmt.Errorf("couldn't read the kubelet's config: %w", outputErr(err, out))
+	}
+	files := append(kubeletCertFile(sections(string(out.Stdout))), defaultKubeletCerts...)
+	for i, f := range files {
+		files[i] = remote.Quote(f)
+	}
+	out, err = l.asRoot(ctx, "sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' "+strings.Join(files, " ")+" 2>/dev/null; true", nil)
 	if err != nil || out.ExitCode != 0 {
 		return fmt.Errorf("couldn't read the kubelet's certificate: %w", outputErr(err, out))
 	}
@@ -114,6 +129,34 @@ func (l *link) readKubeletCerts(ctx context.Context) error {
 		l.kubeletCerts = append(l.kubeletCerts, block.Bytes)
 	}
 	return nil
+}
+
+// kubeletCertFile is the certificate file the kubelet's flags or config name, as kubelet-tls.sh printed them, a
+// relative path in the config being from the config's directory; none when neither names one.
+func kubeletCertFile(s map[string]string) []string {
+	args := strings.Split(strings.TrimSpace(s["args"]), "\n")
+	cert := ""
+	// The last given wins, as --name=value or --name value
+	for i, a := range args {
+		if v, ok := strings.CutPrefix(a, "--tls-cert-file="); ok {
+			cert = v
+		} else if a == "--tls-cert-file" && i+1 < len(args) {
+			cert = args[i+1]
+		}
+	}
+	if cert != "" {
+		return []string{cert}
+	}
+	var config struct {
+		TLSCertFile string `json:"tlsCertFile"`
+	}
+	if yaml.Unmarshal([]byte(s["config"]), &config) != nil || config.TLSCertFile == "" {
+		return nil
+	}
+	if path.IsAbs(config.TLSCertFile) {
+		return []string{config.TLSCertFile}
+	}
+	return []string{path.Join(path.Dir(strings.TrimSpace(s["configPath"])), config.TLSCertFile)}
 }
 
 // verifyKubelet trusts the certificate a kubelet serves when it's one of the node's own, or the cluster's CA signs it.

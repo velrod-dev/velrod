@@ -88,12 +88,12 @@ To build the image yourself, run `docker buildx build -t velrod .` in this repos
 
 <div align="center">
   <h3> Overview </h3>
-  <img src="./.github/images/overview.png" alt="The home page: a cluster Velrod can't read under Needs attention, above every cluster's status, nodes, workloads, warnings, and CPU and memory over the last hour" width="100%"/>
+  <img src="./.github/images/overview.png" alt="The home page: two clusters, each ready, with its status, nodes, workloads and warnings, and its nodes' CPU and memory together over the last hour" width="100%"/>
 </div>
 
 <div align="center">
   <h3> Cluster </h3>
-  <img src="./.github/images/cluster-overview.png" alt="A cluster's Overview: its control plane and nodes ready, each node's and workload's CPU and memory over the last hour, and Kubernetes's warnings of the last hour" width="100%"/>
+  <img src="./.github/images/cluster-overview.png" alt="A cluster's Overview: its control plane, nodes and workloads ready, each node's and workload's CPU and memory over the last hour, and no warnings from Kubernetes in that hour" width="100%"/>
 </div>
 
 <div align="center">

@@ -159,6 +159,9 @@ func TestSnapshotOfAPodsInitContainers(t *testing.T) {
 		// A sidecar keeps running once it has started, which leaves the app's own restarts and reason to show, with its own
 		{"beside a crashing app", true, "proxy", `[{"name": "proxy", "restartCount": 1, "started": true, "state": {"running": {}}}]`,
 			crashing, "CrashLoopBackOff", 6},
+		// A sidecar that crashed after the Pod started says so, beside an app that runs
+		{"crashing sidecar", true, "proxy", `[{"name": "proxy", "restartCount": 3, "started": false, "state": {"waiting": {"reason": "CrashLoopBackOff"}}}]`,
+			`[{"name": "app", "ready": true, "restartCount": 0, "state": {"running": {}}}]`, "Init:CrashLoopBackOff", 3},
 		// An init container that failed before it ran keeps no restarts once the Pod has started
 		{"retried before", true, "", `[{"name": "a", "restartCount": 4, "state": {"terminated": {"reason": "Completed", "exitCode": 0}}}]`,
 			crashing, "CrashLoopBackOff", 5},

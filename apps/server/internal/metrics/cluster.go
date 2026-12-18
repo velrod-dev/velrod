@@ -395,14 +395,15 @@ func (kp kubePod) pod(deploymentOf map[PodKey]string, usage map[PodKey]podUsage)
 			initialized = c.Status == "True"
 		}
 	}
-	// As kubectl has it, a Pod is initializing until each init container has run, or, for a sidecar, has started. While
-	// it is, its restarts are its init containers', and the first that hasn't run says why, as Init:ImagePullBackOff,
-	// Init:CrashLoopBackOff or Init:Error. After, they're its containers' and its sidecars'.
+	// As kubectl has it, a Pod is initializing until each init container has run, or, for a sidecar, has started. The
+	// first that hasn't says why, as Init:ImagePullBackOff, Init:CrashLoopBackOff or Init:Error: while the Pod
+	// initializes, and after, for a sidecar that crashed, unless a container says more. While it initializes, its
+	// restarts are its init containers'; after, they're its containers' and its sidecars'.
 	sidecars := map[string]bool{}
 	for _, c := range kp.Spec.InitContainers {
 		sidecars[c.Name] = c.RestartPolicy == "Always"
 	}
-	initializing := false
+	initializing, initReason := false, ""
 	var initRestarts, sidecarRestarts, restarts int32
 	for _, c := range kp.Status.InitContainerStatuses {
 		initRestarts += c.RestartCount
@@ -412,15 +413,12 @@ func (kp kubePod) pod(deploymentOf map[PodKey]string, usage map[PodKey]podUsage)
 		if t := c.State.Terminated; (t != nil && t.ExitCode == 0) || (sidecars[c.Name] && c.Started != nil && *c.Started) {
 			continue
 		}
-		initializing = !initialized
-		if !initializing {
-			break
-		}
 		if w := c.State.Waiting; w != nil && w.Reason != "" && w.Reason != "PodInitializing" {
-			p.Reason = "Init:" + w.Reason
+			initReason = "Init:" + w.Reason
 		} else if t := c.State.Terminated; t != nil {
-			p.Reason = "Init:" + cmp.Or(t.Reason, "Error")
+			initReason = "Init:" + cmp.Or(t.Reason, "Error")
 		}
+		initializing = !initialized
 		break
 	}
 	for _, c := range kp.Status.ContainerStatuses {
@@ -436,7 +434,9 @@ func (kp kubePod) pod(deploymentOf map[PodKey]string, usage map[PodKey]podUsage)
 	}
 	p.Restarts = sidecarRestarts + restarts
 	if initializing {
-		p.Restarts = initRestarts
+		p.Restarts, p.Reason = initRestarts, cmp.Or(initReason, p.Reason)
+	} else if p.Reason == "" {
+		p.Reason = initReason
 	}
 	p.WorkloadKind, p.WorkloadName = controller(kp.Metadata)
 	if p.WorkloadKind == "ReplicaSet" {

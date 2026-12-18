@@ -92,3 +92,32 @@ func TestStorePodHistory(t *testing.T) {
 		t.Errorf("unknown range: %v", err)
 	}
 }
+
+// A Pod whose owner changed within 5 minutes, as when a ReplicaSet adopts it, averages under the latest, rather than
+// failing the averaging for good.
+func TestStoreAveragesAPodThatChangedOwner(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, _ := newNodes(t, pool)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 15, 12, 10, 0, 0, time.UTC)
+	at := now.Add(-10 * time.Minute)
+	samples := []podSample{
+		{nodeID: cp, at: at, namespace: "default", name: "web-1", cpuCores: ptr(0.25)},
+		{nodeID: cp, at: at.Add(time.Minute), namespace: "default", name: "web-1", workloadKind: "Deployment", workloadName: "web", cpuCores: ptr(0.75)},
+	}
+	if err := store.writePods(ctx, samples); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.averagePods(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	var kind, name string
+	var cpu float64
+	if err := pool.QueryRow(ctx, `SELECT workload_kind, workload_name, cpu_cores FROM pod_samples_5m WHERE name = 'web-1'`).Scan(&kind, &name, &cpu); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "Deployment" || name != "web" || cpu != 0.5 {
+		t.Errorf("average %s %s %v", kind, name, cpu)
+	}
+}

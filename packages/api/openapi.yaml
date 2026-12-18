@@ -1902,8 +1902,8 @@ components:
         problem:
           type: string
           description: >-
-            Why Velrod's latest try at reading the node failed, in a sentence or two; absent once a
-            try works.
+            Why Velrod's latest try at reading the node failed, in a sentence or two, or, while Velrod
+            reads it, that it hasn't lately, as when its worker stopped; absent once a try works.
         problemSince:
           type: string
           format: date-time
@@ -2165,7 +2165,7 @@ components:
           description: When Velrod last read the cluster; absent until it has.
         problem:
           type: string
-          description: Why Velrod's latest read of the cluster failed; absent once one works.
+          description: Why Velrod's latest read of the cluster failed, or, while Velrod reads it, that it hasn't lately, as when its worker stopped; absent once one works.
         problemSince:
           type: string
           format: date-time
@@ -2287,14 +2287,16 @@ components:
           type: boolean
         nodes:
           type: integer
-          description: How many nodes the cluster has in Velrod.
+          description: >-
+            How many nodes the cluster has: its Nodes, as Velrod last read them, which nodesReady counts the ready
+            of, or else the nodes Velrod knows of it.
         readAt:
           type: string
           format: date-time
           description: When Velrod last read the cluster as a whole; absent until it has.
         problem:
           type: string
-          description: Why Velrod's latest read of the cluster failed; absent once one works.
+          description: Why Velrod's latest read of the cluster failed, or, while Velrod reads it, that it hasn't lately, as when its worker stopped; absent once one works.
         nodesReady:
           type: integer
           description: How many of the cluster's Nodes are Ready, as Velrod last read them.
@@ -2511,7 +2513,7 @@ components:
           description: Whether the node's Node is Ready, as Velrod last read it; absent until it has.
         problem:
           type: string
-          description: Why Velrod's latest try at reading the node failed; absent once a try works.
+          description: Why Velrod's latest try at reading the node failed, or, while Velrod reads it, that it hasn't lately, as when its worker stopped; absent once a try works.
         cpuCapacity:
           type: number
           format: double

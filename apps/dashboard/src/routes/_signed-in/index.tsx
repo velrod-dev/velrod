@@ -15,7 +15,7 @@ import { LoadError } from '@/components/load-error'
 import { Trend } from '@/components/sparkline'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { formatBytes, formatCores, notReady, ofTotal } from '@/lib/format'
-import { overviewQuery, stepValues, useReadInterval } from '@/lib/metrics'
+import { overviewQuery, stepValues, useLiveUpdates } from '@/lib/metrics'
 import { EmptyClusters } from '@/routes/_signed-in/clusters'
 
 // The home page: every cluster at a glance, with what needs attention first
@@ -28,7 +28,7 @@ export const Route = createFileRoute('/_signed-in/')({
 })
 
 function Overview() {
-  const { data } = useSuspenseQuery({ ...overviewQuery(), refetchInterval: useReadInterval() })
+  const { data } = useSuspenseQuery({ ...overviewQuery(), ...useLiveUpdates() })
   if (data.clusters.length === 0) return <EmptyClusters />
   const attention = data.clusters.flatMap(troubles)
   return (

@@ -47,15 +47,12 @@ func (s *server) GetNodeHealth(ctx context.Context, req GetNodeHealthRequestObje
 	if err != nil {
 		return nil, err
 	}
-	return GetNodeHealth200JSONResponse(toAPINodeHealth(metrics.Collects(c, n), h)), nil
+	return GetNodeHealth200JSONResponse(toAPINodeHealth(metrics.Collects(c, n), h, time.Now())), nil
 }
 
-func toAPINodeHealth(collected bool, h metrics.Health) NodeHealth {
-	out := NodeHealth{Collected: collected, ReadAt: timeOrNil(h.ReadAt), ProblemSince: timeOrNil(h.ProblemSince),
-		KubernetesReadAt: timeOrNil(h.KubernetesReadAt), BootedAt: timeOrNil(h.BootedAt)}
-	if h.Problem != "" {
-		out.Problem = &h.Problem
-	}
+func toAPINodeHealth(collected bool, h metrics.Health, now time.Time) NodeHealth {
+	out := NodeHealth{Collected: collected, ReadAt: timeOrNil(h.ReadAt), Problem: stringOrNil(h.ProblemAt(collected, now)),
+		ProblemSince: timeOrNil(h.ProblemSince), KubernetesReadAt: timeOrNil(h.KubernetesReadAt), BootedAt: timeOrNil(h.BootedAt)}
 	if h.Filesystems != nil {
 		filesystems := make([]NodeFilesystem, len(h.Filesystems))
 		for i, f := range h.Filesystems {
@@ -173,7 +170,7 @@ func (s *server) GetClusterState(ctx context.Context, req GetClusterStateRequest
 		return nil, err
 	}
 	out := ClusterState{Collected: metrics.CollectsCluster(c), ReadAt: timeOrNil(st.ReadAt), ProblemSince: timeOrNil(st.ProblemSince),
-		Problem: stringOrNil(st.Problem)}
+		Problem: stringOrNil(st.ProblemAt(metrics.CollectsCluster(c), time.Now()))}
 	if snap := st.Snapshot; snap != nil {
 		out.Nodes, out.NodesReady = &snap.Nodes, &snap.NodesReady
 		cp := ClusterControlPlane{Ready: snap.ControlPlane.Ready, FailedChecks: snap.ControlPlane.FailedChecks,
@@ -211,7 +208,8 @@ func (s *server) GetClusterMetrics(ctx context.Context, req GetClusterMetricsReq
 	if err != nil {
 		return nil, err
 	}
-	bounds, series, err := s.Metrics.ClusterSeries(ctx, c.ID, metrics.Range(r), time.Now())
+	now := time.Now()
+	bounds, series, err := s.Metrics.ClusterSeries(ctx, c.ID, metrics.Range(r), now)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +227,7 @@ func (s *server) GetClusterMetrics(ctx context.Context, req GetClusterMetricsReq
 		for j, p := range byNode[n.ID] {
 			points[j] = ClusterNodePoint{Time: p.At, CPUCores: p.CPUCores, MemoryWorkingSet: p.MemoryWorkingSet, MemoryAvailable: p.MemoryAvailable}
 		}
-		out.Nodes[i] = ClusterNodeMetrics{NodeID: n.ID, Points: points, Problem: stringOrNil(health[n.ID].Problem)}
+		out.Nodes[i] = ClusterNodeMetrics{NodeID: n.ID, Points: points, Problem: stringOrNil(health[n.ID].ProblemAt(metrics.Collects(c, n), now))}
 		if k := health[n.ID].Kubernetes; k != nil {
 			out.Nodes[i].Ready, out.Nodes[i].CPUCapacity, out.Nodes[i].MemoryCapacity = new(k.Ready()), &k.Capacity.CPUCores, &k.Capacity.Memory
 		}

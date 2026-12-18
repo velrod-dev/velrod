@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -34,13 +35,8 @@ func NewMaintenanceWorker(pool *pgxpool.Pool) *MaintenanceWorker {
 	return &MaintenanceWorker{store: NewStore(pool)}
 }
 
+// Work runs each part even when one before it fails: dropping a day Velrod no longer keeps needs nothing averaged first.
 func (w *MaintenanceWorker) Work(ctx context.Context, _ *river.Job[MaintenanceArgs]) error {
 	now := time.Now()
-	if err := w.store.average(ctx, now); err != nil {
-		return err
-	}
-	if err := w.store.averagePods(ctx, now); err != nil {
-		return err
-	}
-	return w.store.dropOld(ctx, now)
+	return errors.Join(w.store.average(ctx, now), w.store.averagePods(ctx, now), w.store.dropOld(ctx, now))
 }

@@ -5,9 +5,12 @@
 package metrics
 
 import (
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 )
 
 // Interval is how often Velrod reads each node.
@@ -66,6 +69,31 @@ type Health struct {
 	// BootedAt is when the node last started, and Filesystems its local filesystems, as Velrod last read them
 	BootedAt    time.Time
 	Filesystems []Filesystem
+}
+
+// overdueReads is how many reads in a row Velrod may miss before what it last read counts as out of date.
+const overdueReads = 3
+
+// ProblemAt says why what Velrod has of the node isn't current at now: why its latest try failed, or, while Velrod
+// reads the node, as collected says, that it hasn't lately, as when its worker stopped. Empty while it's current.
+func (h Health) ProblemAt(collected bool, now time.Time) string {
+	return problemAt(h.Problem, h.ReadAt, Interval, collected, now)
+}
+
+// ProblemAt says why what Velrod has of the cluster isn't current at now, as Health's does of a node.
+func (st ClusterState) ProblemAt(collected bool, now time.Time) string {
+	return problemAt(st.Problem, st.ReadAt, StateInterval, collected, now)
+}
+
+func problemAt(problem string, readAt time.Time, every time.Duration, collected bool, now time.Time) string {
+	if problem != "" || !collected || readAt.IsZero() || now.Sub(readAt) <= overdueReads*every {
+		return problem
+	}
+	often := prose.Plural(int(every/time.Second), "second", "seconds")
+	if every%time.Minute == 0 {
+		often = prose.Plural(int(every/time.Minute), "minute", "minutes")
+	}
+	return "Velrod reads it every " + strings.TrimPrefix(often, "1 ") + ", but hasn't lately: its worker may have stopped."
 }
 
 // Filesystem is one of a node's local filesystems, where it's mounted.

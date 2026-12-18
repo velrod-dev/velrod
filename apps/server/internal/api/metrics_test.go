@@ -81,7 +81,8 @@ func clusterOf(n nodes.Node) *fakeClusters {
 
 func TestGetNodeHealth(t *testing.T) {
 	n := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleWorker, Name: "worker-1", Status: nodes.StatusSetUp}
-	read := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)
+	// Read just now, as the handler's clock has it
+	read := time.Now().UTC().Truncate(time.Second)
 	booted := time.Date(2026, 12, 14, 3, 38, 52, 0, time.UTC)
 	m := &fakeMetrics{health: metrics.Health{ReadAt: read, KubernetesReadAt: read, Kubernetes: &metrics.KubernetesNode{
 		KubeletVersion: "v1.37.4", Capacity: metrics.Resources{CPUCores: 2, Memory: 4 << 30, Pods: 110},
@@ -106,6 +107,14 @@ func TestGetNodeHealth(t *testing.T) {
 	if fs := *got.Filesystems; got.BootedAt == nil || !got.BootedAt.Equal(booted) || len(fs) != 2 || *fs[0].Inodes != 1302528 ||
 		*fs[0].InodesUsed != 33158 || fs[1].Path != "/boot/efi" || fs[1].Inodes != nil || fs[1].InodesUsed != nil {
 		t.Errorf("booted %v, filesystems %+v", got.BootedAt, fs)
+	}
+
+	// A read longer ago than a few reads is out of date, as when the worker stopped
+	m.health.ReadAt = read.Add(-time.Minute)
+	rec = do(t, h, http.MethodGet, "/api/v1/nodes/"+n.ID.String()+"/health", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.Problem == nil ||
+		*got.Problem != "Velrod reads it every 15 seconds, but hasn't lately: its worker may have stopped." {
+		t.Errorf("overdue: %+v", got)
 	}
 
 	// A node Velrod never read, in a cluster it doesn't read, has nothing to say
@@ -216,7 +225,7 @@ func labState(read time.Time) metrics.ClusterState {
 
 func TestGetClusterState(t *testing.T) {
 	cp := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleControlPlane, Name: "cp-1"}
-	read := time.Date(2026, 12, 15, 13, 14, 0, 0, time.UTC)
+	read := time.Now().UTC().Truncate(time.Second)
 	m := &fakeMetrics{state: labState(read)}
 	h := handler(Stores{Clusters: clusterOf(cp), Metrics: m})
 
@@ -226,7 +235,7 @@ func TestGetClusterState(t *testing.T) {
 		t.Fatalf("status %d, %v: %s", rec.Code, err, rec.Body)
 	}
 	w, e := (*got.Workloads)[0], (*got.Events)[0]
-	if !got.Collected || !got.ReadAt.Equal(read) || *got.Nodes != 2 || *got.NodesReady != 1 || !got.ControlPlane.Ready ||
+	if !got.Collected || !got.ReadAt.Equal(read) || got.Problem != nil || *got.Nodes != 2 || *got.NodesReady != 1 || !got.ControlPlane.Ready ||
 		got.ControlPlane.Components[0].Name != "etcd" || w.Kind != Deployment || w.Ready != 1 || *w.CPUCores != 0.002 || w.Memory != nil ||
 		e.Reason != "BackOff" || e.Count != 3 || *e.Namespace != "kube-system" {
 		t.Errorf("state %+v", got)
@@ -234,6 +243,14 @@ func TestGetClusterState(t *testing.T) {
 	// Pods are each node's to list
 	if strings.Contains(rec.Body.String(), "coredns-1") {
 		t.Errorf("body %s", rec.Body)
+	}
+
+	// It reads a cluster once a minute, so a read 4 minutes ago is out of date
+	m.state = labState(read.Add(-4 * time.Minute))
+	rec = do(t, h, http.MethodGet, "/api/v1/clusters/"+cp.ClusterID.String()+"/state", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.Problem == nil ||
+		*got.Problem != "Velrod reads it every minute, but hasn't lately: its worker may have stopped." {
+		t.Errorf("overdue: %+v", got)
 	}
 
 	// A cluster Velrod never read, and doesn't read, has nothing to say

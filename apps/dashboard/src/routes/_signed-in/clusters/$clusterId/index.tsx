@@ -22,7 +22,7 @@ import {
 } from '@/components/data-table'
 import { RangePicker } from '@/components/range-picker'
 import { Trend } from '@/components/sparkline'
-import { Facts, StatusLine, readingStatus, type Status } from '@/components/status'
+import { Facts, StatusLine } from '@/components/status'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { When } from '@/components/when'
 import { formatBytes, formatCores, nameList, notReady, ofTotal } from '@/lib/format'
@@ -33,10 +33,12 @@ import {
   rangeWords,
   reads,
   stepValues,
-  useReadInterval,
+  useLiveUpdates,
+  usePausable,
   workloadMetricsQuery,
   workloadReady,
 } from '@/lib/metrics'
+import { readingStatus, type Status } from '@/lib/reading-status'
 import { cn } from '@/lib/utils'
 
 // What Velrod reads of the cluster: once a minute its control plane, workloads and warnings, and every 15 seconds
@@ -61,8 +63,8 @@ export const Route = createFileRoute('/_signed-in/clusters/$clusterId/')({
 
 function Overview() {
   const { clusterId } = Route.useParams()
-  const { data: cluster } = useSuspenseQuery({ ...getGetClusterSuspenseQueryOptions(clusterId), select: successData })
-  const { data: state } = useSuspenseQuery({ ...clusterStateQuery(clusterId), refetchInterval: useReadInterval() })
+  const { data: cluster } = useSuspenseQuery({ ...getGetClusterSuspenseQueryOptions(clusterId), select: successData, ...usePausable() })
+  const { data: state } = useSuspenseQuery({ ...clusterStateQuery(clusterId), ...useLiveUpdates() })
   return (
     <div className="flex flex-col">
       <Health cluster={cluster} state={state} />
@@ -154,9 +156,9 @@ function Health({ cluster, state }: { cluster: Cluster; state: ClusterState }) {
 function Usage({ cluster, state }: { cluster: Cluster; state: ClusterState }) {
   const { range = '1h' } = Route.useSearch()
   const navigate = Route.useNavigate()
-  const every = useReadInterval()
-  const nodes = useQuery({ ...clusterMetricsQuery(cluster.id, range), refetchInterval: every })
-  const workloads = useQuery({ ...workloadMetricsQuery(cluster.id, range), refetchInterval: every })
+  const live = useLiveUpdates()
+  const nodes = useQuery({ ...clusterMetricsQuery(cluster.id, range), ...live })
+  const workloads = useQuery({ ...workloadMetricsQuery(cluster.id, range), ...live })
   const loading = nodes.isPlaceholderData || workloads.isPlaceholderData
   return (
     <section aria-labelledby="usage-heading" className="flex flex-col gap-3 border-b px-4 py-3">

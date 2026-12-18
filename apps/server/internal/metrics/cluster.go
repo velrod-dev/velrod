@@ -91,11 +91,13 @@ type Pod struct {
 	WorkloadName string `json:"workloadName,omitempty"`
 	Phase        string `json:"phase"`
 	Ready        bool   `json:"ready"`
-	// Containers and ReadyContainers count its containers, and Restarts their restarts
+	// Containers and ReadyContainers count its containers, and Restarts their restarts, or its init containers' while
+	// they haven't all run
 	Containers      int   `json:"containers"`
 	ReadyContainers int   `json:"readyContainers"`
 	Restarts        int32 `json:"restarts"`
-	// Reason says why a container isn't running, as the kubelet gives it, such as CrashLoopBackOff
+	// Reason says why a container isn't running, as the kubelet gives it, such as CrashLoopBackOff, or Init:ImagePullBackOff
+	// for an init container
 	Reason    string    `json:"reason,omitempty"`
 	StartedAt time.Time `json:"startedAt"`
 	// CPUCores and Memory are what it uses now, its working set, as its kubelet reports it
@@ -141,19 +143,23 @@ type (
 				Type   string `json:"type"`
 				Status string `json:"status"`
 			} `json:"conditions"`
-			ContainerStatuses []struct {
-				Ready        bool  `json:"ready"`
-				RestartCount int32 `json:"restartCount"`
-				State        struct {
-					Waiting *struct {
-						Reason string `json:"reason"`
-					} `json:"waiting"`
-					Terminated *struct {
-						Reason string `json:"reason"`
-					} `json:"terminated"`
-				} `json:"state"`
-			} `json:"containerStatuses"`
+			InitContainerStatuses []kubeContainerStatus `json:"initContainerStatuses"`
+			ContainerStatuses     []kubeContainerStatus `json:"containerStatuses"`
 		} `json:"status"`
+	}
+
+	kubeContainerStatus struct {
+		Ready        bool  `json:"ready"`
+		RestartCount int32 `json:"restartCount"`
+		State        struct {
+			Waiting *struct {
+				Reason string `json:"reason"`
+			} `json:"waiting"`
+			Terminated *struct {
+				Reason   string `json:"reason"`
+				ExitCode int32  `json:"exitCode"`
+			} `json:"terminated"`
+		} `json:"state"`
 	}
 
 	// kubeWorkload is a Deployment, StatefulSet, DaemonSet or ReplicaSet, which say how many Pods they want and have
@@ -377,6 +383,22 @@ func (kp kubePod) pod(deploymentOf map[PodKey]string, usage map[PodKey]podUsage)
 			p.Ready = c.Status == "True"
 		}
 	}
+	// Until each init container has run, the Pod is initializing, as kubectl has it: its restarts are theirs, and the
+	// first that hasn't run says why, as Init:ImagePullBackOff, Init:CrashLoopBackOff or Init:Error
+	initializing, initRestarts := false, int32(0)
+	for _, c := range kp.Status.InitContainerStatuses {
+		initRestarts += c.RestartCount
+		if t := c.State.Terminated; t != nil && t.ExitCode == 0 {
+			continue
+		}
+		initializing = true
+		if w := c.State.Waiting; w != nil && w.Reason != "" && w.Reason != "PodInitializing" {
+			p.Reason = "Init:" + w.Reason
+		} else if t := c.State.Terminated; t != nil {
+			p.Reason = "Init:" + cmp.Or(t.Reason, "Error")
+		}
+		break
+	}
 	for _, c := range kp.Status.ContainerStatuses {
 		p.Restarts += c.RestartCount
 		if c.Ready {
@@ -387,6 +409,9 @@ func (kp kubePod) pod(deploymentOf map[PodKey]string, usage map[PodKey]podUsage)
 		} else if t := c.State.Terminated; t != nil && t.Reason != "" && p.Reason == "" && kp.Status.Phase == "Running" {
 			p.Reason = t.Reason
 		}
+	}
+	if initializing {
+		p.Restarts = initRestarts
 	}
 	p.WorkloadKind, p.WorkloadName = controller(kp.Metadata)
 	if p.WorkloadKind == "ReplicaSet" {

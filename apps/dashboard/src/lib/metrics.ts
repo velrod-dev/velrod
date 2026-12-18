@@ -29,8 +29,15 @@ const readInterval = 15_000
 export const PausedContext = createContext(false)
 export const usePaused = () => useContext(PausedContext)
 
-// How often a page's readings ask again: each component that shows them asks through this, so a pause holds them all
-export const useReadInterval = () => (usePaused() ? false : readInterval)
+// Holds a page's query still while the page is paused: it asks again neither when the reader comes back to the tab
+// nor when the network does, as it otherwise would. Each query a paused page shows takes this, so the pause holds all.
+export function usePausable() {
+  const live = !usePaused()
+  return { refetchOnWindowFocus: live, refetchOnReconnect: live }
+}
+
+// How a page's readings keep up: asked again every read as well, unless the page is paused
+export const useLiveUpdates = () => ({ ...usePausable(), refetchInterval: usePaused() ? (false as const) : readInterval })
 
 export const nodeHealthQuery = (nodeId: string) =>
   queryOptions({

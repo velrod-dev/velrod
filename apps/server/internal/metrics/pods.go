@@ -44,13 +44,15 @@ func (s *Store) writePods(ctx context.Context, samples []podSample) error {
 		[]string{"node_id", "at", "namespace", "name", "workload_kind", "workload_name", "cpu_cores", "memory_working_set"}, rows)
 }
 
-// averagePods averages Pods' samples into pod_samples_5m, as average does nodes'.
+// averagePods averages Pods' samples into pod_samples_5m, as average does nodes'. A Pod whose owner changed within the
+// 5 minutes, as when a ReplicaSet adopts it, keeps the latest.
 func (s *Store) averagePods(ctx context.Context, now time.Time) error {
 	_, err := s.pool.Exec(ctx, `INSERT INTO pod_samples_5m (node_id, bucket, namespace, name, workload_kind, workload_name, cpu_cores, memory_working_set)
-		SELECT node_id, date_bin($3, at, 'epoch'), namespace, name, workload_kind, workload_name, avg(cpu_cores)::real, round(avg(memory_working_set))::bigint
+		SELECT node_id, date_bin($3, at, 'epoch'), namespace, name, (array_agg(workload_kind ORDER BY at DESC))[1],
+			(array_agg(workload_name ORDER BY at DESC))[1], avg(cpu_cores)::real, round(avg(memory_working_set))::bigint
 		FROM pod_samples
 		WHERE at >= greatest(coalesce((SELECT max(bucket) FROM pod_samples_5m), $1), $1) AND at < $2
-		GROUP BY 1, 2, 3, 4, 5, 6
+		GROUP BY 1, 2, 3, 4
 		ON CONFLICT (node_id, namespace, name, bucket) DO UPDATE SET
 			workload_kind = EXCLUDED.workload_kind, workload_name = EXCLUDED.workload_name,
 			cpu_cores = EXCLUDED.cpu_cores, memory_working_set = EXCLUDED.memory_working_set`,

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	_ "embed"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -46,9 +47,8 @@ const (
 	maxResponse = 16 << 20
 )
 
-// The files a kubelet serves its certificate from, unless its config names others: one it signs itself, as kubeadm
-// leaves it, or one the cluster's CA signs once serverTLSBootstrap is on
-var kubeletCertFiles = []string{"/var/lib/kubelet/pki/kubelet.crt", "/var/lib/kubelet/pki/kubelet-server-current.pem"}
+//go:embed kubelet-certs.sh
+var kubeletCertsScript string
 
 // link is Velrod's login to one node, kept open between reads, with the HTTPS clients that reach through it: to the
 // node's kubelet, and from a control plane to the cluster's API server.
@@ -99,10 +99,9 @@ func (l *link) asRoot(ctx context.Context, script string, stdin io.Reader) (remo
 	return l.login.Run(ctx, cmd, stdin)
 }
 
-// readKubeletCerts reads the certificates in the kubelet's certificate files, leaving out the private key that one of
-// them holds too.
+// readKubeletCerts reads the certificates the kubelet may serve, from the node's files.
 func (l *link) readKubeletCerts(ctx context.Context) error {
-	out, err := l.asRoot(ctx, "sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' "+strings.Join(kubeletCertFiles, " ")+" 2>/dev/null; true", nil)
+	out, err := l.asRoot(ctx, kubeletCertsScript, nil)
 	if err != nil || out.ExitCode != 0 {
 		return fmt.Errorf("couldn't read the kubelet's certificate: %w", outputErr(err, out))
 	}
@@ -142,7 +141,7 @@ func (l *link) verifyKubelet(cs tls.ConnectionState) error {
 
 // errKubeletCert means the kubelet served a certificate that's neither in its files nor signed by the cluster's CA, as
 // when it renewed its own since Velrod read them.
-var errKubeletCert = errors.New("the kubelet served a certificate Velrod didn't find in " + strings.Join(kubeletCertFiles, " or ") + ", and the cluster's CA didn't sign")
+var errKubeletCert = errors.New("the kubelet served a certificate that isn't in the files its flags, its config or kubeadm name, and the cluster's CA didn't sign")
 
 // transport makes HTTPS connections through the login, keeping one open between reads, which HTTP/2 carries requests
 // made at once over.

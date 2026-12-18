@@ -135,7 +135,7 @@ func TestSnapshotOfAPodThatCantRun(t *testing.T) {
 	}
 }
 
-func TestSnapshotOfAPodStuckInInit(t *testing.T) {
+func TestSnapshotOfAPodsInitContainers(t *testing.T) {
 	statuses := func(t *testing.T, js string) []kubeContainerStatus {
 		var list []kubeContainerStatus
 		if err := json.Unmarshal([]byte(js), &list); err != nil {
@@ -143,21 +143,43 @@ func TestSnapshotOfAPodStuckInInit(t *testing.T) {
 		}
 		return list
 	}
+	const waiting = `[{"name": "app", "restartCount": 0, "state": {"waiting": {"reason": "PodInitializing"}}}]`
+	const crashing = `[{"name": "app", "restartCount": 5, "state": {"waiting": {"reason": "CrashLoopBackOff"}}}]`
 	for _, tt := range []struct {
-		name, init, want string
-		restarts         int32
+		name        string
+		initialized bool
+		// sidecar names the init container whose restartPolicy is Always, if any
+		sidecar, init, containers, want string
+		restarts                        int32
 	}{
-		{"pulling", `[{"restartCount": 0, "state": {"terminated": {"reason": "Completed", "exitCode": 0}}},
-			{"restartCount": 2, "state": {"waiting": {"reason": "ImagePullBackOff"}}}]`, "Init:ImagePullBackOff", 2},
-		{"failing", `[{"restartCount": 3, "state": {"terminated": {"exitCode": 1}}}]`, "Init:Error", 3},
-		{"running", `[{"restartCount": 0, "state": {"running": {}}}]`, "PodInitializing", 0},
+		{"pulling", false, "", `[{"name": "a", "restartCount": 0, "state": {"terminated": {"reason": "Completed", "exitCode": 0}}},
+			{"name": "b", "restartCount": 2, "state": {"waiting": {"reason": "ImagePullBackOff"}}}]`, waiting, "Init:ImagePullBackOff", 2},
+		{"failing", false, "", `[{"name": "a", "restartCount": 3, "state": {"terminated": {"exitCode": 1}}}]`, waiting, "Init:Error", 3},
+		{"running", false, "", `[{"name": "a", "restartCount": 0, "state": {"running": {}}}]`, waiting, "PodInitializing", 0},
+		// A sidecar keeps running once it has started, which leaves the app's own restarts and reason to show, with its own
+		{"beside a crashing app", true, "proxy", `[{"name": "proxy", "restartCount": 1, "started": true, "state": {"running": {}}}]`,
+			crashing, "CrashLoopBackOff", 6},
+		// An init container that failed before it ran keeps no restarts once the Pod has started
+		{"retried before", true, "", `[{"name": "a", "restartCount": 4, "state": {"terminated": {"reason": "Completed", "exitCode": 0}}}]`,
+			crashing, "CrashLoopBackOff", 5},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := labCluster(t)
 			p := &o.pods[2]
 			p.Status.Phase = "Pending"
+			for i, c := range p.Status.Conditions {
+				if c.Type == "Initialized" {
+					p.Status.Conditions[i].Status = map[bool]string{true: "True", false: "False"}[tt.initialized]
+				}
+			}
+			if tt.sidecar != "" {
+				p.Spec.InitContainers = append(p.Spec.InitContainers, struct {
+					Name          string `json:"name"`
+					RestartPolicy string `json:"restartPolicy"`
+				}{tt.sidecar, "Always"})
+			}
 			p.Status.InitContainerStatuses = statuses(t, tt.init)
-			p.Status.ContainerStatuses = statuses(t, `[{"restartCount": 0, "state": {"waiting": {"reason": "PodInitializing"}}}]`)
+			p.Status.ContainerStatuses = statuses(t, tt.containers)
 			for _, got := range o.snapshot(nil, time.Now()).Pods {
 				if got.Name == p.Metadata.Name && (got.Reason != tt.want || got.Restarts != tt.restarts) {
 					t.Errorf("pod %+v, want reason %s and %d restarts", got, tt.want, tt.restarts)

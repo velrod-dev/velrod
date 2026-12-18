@@ -5,7 +5,7 @@ import { ApiError, successData } from '@/api/fetch'
 import { LoadError } from '@/components/load-error'
 import { PageBody } from '@/components/page-body'
 import { PageTabs, tabClass } from '@/components/page-tabs'
-import { nodeHealthQuery, reads, useReadInterval } from '@/lib/metrics'
+import { nodeHealthQuery, reads, useLiveUpdates } from '@/lib/metrics'
 import { NotFound } from '@/routes/_signed-in'
 
 export const Route = createFileRoute('/_signed-in/nodes/$nodeId')({
@@ -36,7 +36,7 @@ export const Route = createFileRoute('/_signed-in/nodes/$nodeId')({
 // The node's pages, as links: Overview once Velrod has read the node, and Operations, its checks, setup and removal
 function NodeLayout() {
   const { nodeId } = Route.useParams()
-  const { data: health } = useSuspenseQuery({ ...nodeHealthQuery(nodeId), refetchInterval: useReadInterval() })
+  const { data: health } = useSuspenseQuery({ ...nodeHealthQuery(nodeId), ...useLiveUpdates() })
   return (
     <>
       {reads(health) ? (

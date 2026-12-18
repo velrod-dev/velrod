@@ -39,7 +39,7 @@ func (s *server) summarize(ctx context.Context, c clusters.Cluster, now time.Tim
 	if err != nil {
 		return sum, err
 	}
-	sum.ReadAt, sum.Problem = timeOrNil(st.ReadAt), stringOrNil(st.Problem)
+	sum.ReadAt, sum.Problem = timeOrNil(st.ReadAt), stringOrNil(st.ProblemAt(sum.Collected, now))
 	if snap := st.Snapshot; snap != nil {
 		ready := 0
 		for _, w := range snap.Workloads {
@@ -48,8 +48,9 @@ func (s *server) summarize(ctx context.Context, c clusters.Cluster, now time.Tim
 			}
 		}
 		warnings := len(snap.Events)
-		sum.NodesReady, sum.ControlPlaneReady, sum.Workloads, sum.WorkloadsReady, sum.Warnings =
-			&snap.NodesReady, &snap.ControlPlane.Ready, new(len(snap.Workloads)), &ready, &warnings
+		// The cluster's Nodes, which count those it ready from, rather than the nodes Velrod knows, which may differ
+		sum.Nodes, sum.NodesReady, sum.ControlPlaneReady, sum.Workloads, sum.WorkloadsReady, sum.Warnings =
+			snap.Nodes, &snap.NodesReady, &snap.ControlPlane.Ready, new(len(snap.Workloads)), &ready, &warnings
 	}
 	if st.ReadAt.IsZero() && !sum.Collected {
 		return sum, nil

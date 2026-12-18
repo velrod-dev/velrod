@@ -135,6 +135,38 @@ func TestSnapshotOfAPodThatCantRun(t *testing.T) {
 	}
 }
 
+func TestSnapshotOfAPodStuckInInit(t *testing.T) {
+	statuses := func(t *testing.T, js string) []kubeContainerStatus {
+		var list []kubeContainerStatus
+		if err := json.Unmarshal([]byte(js), &list); err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	for _, tt := range []struct {
+		name, init, want string
+		restarts         int32
+	}{
+		{"pulling", `[{"restartCount": 0, "state": {"terminated": {"reason": "Completed", "exitCode": 0}}},
+			{"restartCount": 2, "state": {"waiting": {"reason": "ImagePullBackOff"}}}]`, "Init:ImagePullBackOff", 2},
+		{"failing", `[{"restartCount": 3, "state": {"terminated": {"exitCode": 1}}}]`, "Init:Error", 3},
+		{"running", `[{"restartCount": 0, "state": {"running": {}}}]`, "PodInitializing", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := labCluster(t)
+			p := &o.pods[2]
+			p.Status.Phase = "Pending"
+			p.Status.InitContainerStatuses = statuses(t, tt.init)
+			p.Status.ContainerStatuses = statuses(t, `[{"restartCount": 0, "state": {"waiting": {"reason": "PodInitializing"}}}]`)
+			for _, got := range o.snapshot(nil, time.Now()).Pods {
+				if got.Name == p.Metadata.Name && (got.Reason != tt.want || got.Restarts != tt.restarts) {
+					t.Errorf("pod %+v, want reason %s and %d restarts", got, tt.want, tt.restarts)
+				}
+			}
+		})
+	}
+}
+
 func TestFailedChecks(t *testing.T) {
 	body := "[+]ping ok\n[-]etcd failed: reason withheld\n[+]log ok\n[-]informer-sync failed: reason withheld\nreadyz check failed\n"
 	if got := failedChecks(strings.NewReader(body)); !reflect.DeepEqual(got, []string{"etcd", "informer-sync"}) {

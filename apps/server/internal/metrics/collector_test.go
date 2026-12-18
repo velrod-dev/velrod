@@ -567,7 +567,7 @@ func TestTrustsOnlyTheKubeletsOwnCertificate(t *testing.T) {
 	l.filesCert = newCert(t, nil, false).Leaf.Raw
 	mark := time.Now().Truncate(Interval)
 	_, health := readOnce(c, cl, mark)
-	if p := health["worker-1"].problem; !strings.Contains(p, "certificate Velrod didn't find") {
+	if p := health["worker-1"].problem; !strings.Contains(p, "certificate that isn't in the files its flags, its config or kubeadm name") {
 		t.Errorf("problem %q", p)
 	}
 	// Once the files hold it, as after the kubelet renewed it, Velrod reads them again and trusts it
@@ -612,4 +612,40 @@ func TestDoesntReadClustersBeingDeleted(t *testing.T) {
 			t.Errorf("reads %+v of %+v", c.n, c.cl)
 		}
 	}
+}
+
+// A node that stays out of reach waits maxBackoff between logins however long it lasts, rather than the wait overflowing.
+func TestBackoffStaysCappedThroughALongOutage(t *testing.T) {
+	l := newLab(t)
+	c, cl := l.collector()
+	l.refused["worker-1"] = true
+	st := &clusterState{c: c, links: map[uuid.UUID]*nodeLink{}}
+	nl := &nodeLink{}
+	now := time.Now()
+	// Past 64 failures the shift of the old wait gave 0, and before it some went negative
+	for range 70 {
+		now = nl.retryAt
+		if now.IsZero() {
+			now = time.Now()
+		}
+		if err := st.open(t.Context(), nl, cl.Nodes[1], ed25519PublicKey(t), now); err == nil {
+			t.Fatal("logged in to a refused node")
+		}
+	}
+	if wait := nl.retryAt.Sub(now); nl.failures != 70 || wait != maxBackoff {
+		t.Errorf("after %d failures, waits %v", nl.failures, wait)
+	}
+}
+
+func ed25519PublicKey(t *testing.T) ssh.PublicKey {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
 }

@@ -20,10 +20,13 @@ func TestGetOverview(t *testing.T) {
 	staging := clusters.Cluster{ID: uuid.New(), Name: "staging", Nodes: []nodes.Node{{ID: uuid.New(), Name: "cp-9"}}}
 	lab := clusters.Cluster{ID: labID, Name: "lab", SetUp: true, Nodes: []nodes.Node{cp, worker}}
 
-	read := time.Date(2026, 12, 15, 13, 14, 0, 0, time.UTC)
+	read := time.Now().UTC().Truncate(time.Second)
 	t0 := read.Add(-time.Minute)
 	health := metrics.Health{Kubernetes: &metrics.KubernetesNode{Capacity: metrics.Resources{CPUCores: 2, Memory: 2 << 30}}}
-	m := &fakeMetrics{states: map[uuid.UUID]metrics.ClusterState{labID: labState(read)},
+	// The cluster runs a Node Velrod doesn't know, which its counts take in
+	state := labState(read)
+	state.Snapshot.Nodes, state.Snapshot.NodesReady = 3, 2
+	m := &fakeMetrics{states: map[uuid.UUID]metrics.ClusterState{labID: state},
 		nodesHealth: map[uuid.UUID]metrics.Health{cp.ID: health, worker.ID: health},
 		totals:      []metrics.UsagePoint{{At: t0, CPUCores: new(0.375), Memory: new(int64(1536 << 20))}}}
 	h := handler(Stores{Clusters: &fakeClusters{list: []clusters.Cluster{lab, staging}}, Metrics: m})
@@ -37,7 +40,7 @@ func TestGetOverview(t *testing.T) {
 		t.Fatalf("overview %+v", got)
 	}
 	l := got.Clusters[0]
-	if l.Name != "lab" || !l.Collected || l.Nodes != 2 || *l.NodesReady != 1 || !*l.ControlPlaneReady || *l.Workloads != 1 || *l.WorkloadsReady != 0 ||
+	if l.Name != "lab" || !l.Collected || l.Problem != nil || l.Nodes != 3 || *l.NodesReady != 2 || !*l.ControlPlaneReady || *l.Workloads != 1 || *l.WorkloadsReady != 0 ||
 		*l.Warnings != 1 || *l.CPUCapacity != 4 || *l.MemoryCapacity != 4<<30 || !l.ReadAt.Equal(read) {
 		t.Errorf("lab %+v", l)
 	}

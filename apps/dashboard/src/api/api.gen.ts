@@ -204,7 +204,7 @@ export interface NodeHealth {
   collected: boolean;
   /** When Velrod last read the node's kubelet; absent until it has. */
   readAt?: string;
-  /** Why Velrod's latest try at reading the node failed, in a sentence or two; absent once a try works. */
+  /** Why Velrod's latest try at reading the node failed, in a sentence or two, or, while Velrod reads it, that it hasn't lately, as when its worker stopped; absent once a try works. */
   problem?: string;
   /** When the tries that failed began. */
   problemSince?: string;
@@ -362,7 +362,7 @@ export interface ClusterState {
   collected: boolean;
   /** When Velrod last read the cluster; absent until it has. */
   readAt?: string;
-  /** Why Velrod's latest read of the cluster failed; absent once one works. */
+  /** Why Velrod's latest read of the cluster failed, or, while Velrod reads it, that it hasn't lately, as when its worker stopped; absent once one works. */
   problem?: string;
   problemSince?: string;
   /** How many Nodes the cluster has, as the API server lists them. */
@@ -390,11 +390,11 @@ export interface ClusterSummary {
   /** Whether Velrod reads the cluster now, as it does while it's set up and not being deleted. */
   collected: boolean;
   deleting: boolean;
-  /** How many nodes the cluster has in Velrod. */
+  /** How many nodes the cluster has: its Nodes, as Velrod last read them, which nodesReady counts the ready of, or else the nodes Velrod knows of it. */
   nodes: number;
   /** When Velrod last read the cluster as a whole; absent until it has. */
   readAt?: string;
-  /** Why Velrod's latest read of the cluster failed; absent once one works. */
+  /** Why Velrod's latest read of the cluster failed, or, while Velrod reads it, that it hasn't lately, as when its worker stopped; absent once one works. */
   problem?: string;
   /** How many of the cluster's Nodes are Ready, as Velrod last read them. */
   nodesReady?: number;
@@ -483,7 +483,7 @@ export interface ClusterNodeMetrics {
   nodeId: string;
   /** Whether the node's Node is Ready, as Velrod last read it; absent until it has. */
   ready?: boolean;
-  /** Why Velrod's latest try at reading the node failed; absent once a try works. */
+  /** Why Velrod's latest try at reading the node failed, or, while Velrod reads it, that it hasn't lately, as when its worker stopped; absent once a try works. */
   problem?: string;
   /** The node's cores, as its Node gives them. */
   cpuCapacity?: number;

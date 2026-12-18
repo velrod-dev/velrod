@@ -47,6 +47,8 @@ const (
 	leaderRetry = 30 * time.Second
 	// maxBackoff is the longest Velrod waits before logging in again to a node it couldn't log in to
 	maxBackoff = 5 * time.Minute
+	// writeTimeout bounds storing what a read found, which goes on past the read's own deadline, and as the worker stops
+	writeTimeout = 10 * time.Second
 )
 
 // Collector reads every set-up cluster's nodes every Interval, and stores what it reads.
@@ -145,13 +147,15 @@ func (c *Collector) read(ctx context.Context, mark time.Time) {
 		reading[cl.ID] = true
 		wg.Go(func() {
 			r := st.read(ctx, cl, mark)
-			if err := c.store.write(context.WithoutCancel(ctx), r.samples, r.health); err != nil {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+			defer cancel()
+			if err := c.store.write(writeCtx, r.samples, r.health); err != nil {
 				slog.Warn("couldn't store what Velrod read of a cluster's nodes", "cluster", cl.Name, "err", err)
 			}
 			if r.state == nil {
 				return
 			}
-			if err := c.store.writeState(context.WithoutCancel(ctx), *r.state); err != nil {
+			if err := c.store.writeState(writeCtx, *r.state); err != nil {
 				slog.Warn("couldn't store what Velrod read of a cluster", "cluster", cl.Name, "err", err)
 			}
 		})
@@ -377,7 +381,8 @@ func (st *clusterState) open(ctx context.Context, nl *nodeLink, n nodes.Node, ho
 	l, err := st.login(ctx, remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}, hostKey)
 	if err != nil {
 		nl.failures++
-		nl.retryAt, nl.lastErr = now.Add(min(Interval<<(nl.failures-1), maxBackoff)), err
+		// The shift stops at 5, 8 minutes, past maxBackoff, so a long outage can't overflow it
+		nl.retryAt, nl.lastErr = now.Add(min(Interval<<min(nl.failures-1, 5), maxBackoff)), err
 		return err
 	}
 	nl.link, nl.failures, nl.retryAt, nl.lastErr = l, 0, time.Time{}, nil

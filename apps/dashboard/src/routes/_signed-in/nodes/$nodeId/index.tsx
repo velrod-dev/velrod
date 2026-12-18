@@ -24,7 +24,7 @@ import { Fold } from '@/components/fold'
 import { MetricChart, type Series } from '@/components/metric-chart'
 import { RangePicker } from '@/components/range-picker'
 import { Trend } from '@/components/sparkline'
-import { Facts, StatusLine, readingStatus, type Status } from '@/components/status'
+import { Facts, StatusLine } from '@/components/status'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { When } from '@/components/when'
 import { finishedFormat, formatBytes, formatCores, formatPerSecond, formatRate, formatShare, stepFormat } from '@/lib/format'
@@ -37,10 +37,12 @@ import {
   rangeWords,
   reads,
   stepValues,
-  useReadInterval,
+  useLiveUpdates,
+  usePausable,
   latestOf,
   type MetricsRow,
 } from '@/lib/metrics'
+import { readingStatus, type Status } from '@/lib/reading-status'
 import { cn } from '@/lib/utils'
 
 // What Velrod reads of the node every 15 seconds: its health, and its usage over a range
@@ -63,8 +65,8 @@ export const Route = createFileRoute('/_signed-in/nodes/$nodeId/')({
 
 function Overview() {
   const { nodeId } = Route.useParams()
-  const { data: node } = useSuspenseQuery({ ...getGetNodeSuspenseQueryOptions(nodeId), select: successData })
-  const { data: health } = useSuspenseQuery({ ...nodeHealthQuery(nodeId), refetchInterval: useReadInterval() })
+  const { data: node } = useSuspenseQuery({ ...getGetNodeSuspenseQueryOptions(nodeId), select: successData, ...usePausable() })
+  const { data: health } = useSuspenseQuery({ ...nodeHealthQuery(nodeId), ...useLiveUpdates() })
   return (
     <div className="flex flex-col">
       <Health node={node} health={health} />
@@ -232,7 +234,7 @@ function Filesystems({ filesystems }: { filesystems: NodeFilesystem[] }) {
 // names, which the usage above it shows
 function Pods({ node }: { node: Node }) {
   const { range = '1h' } = Route.useSearch()
-  const { data, isPlaceholderData } = useQuery({ ...nodePodsQuery(node.id, range), refetchInterval: useReadInterval() })
+  const { data, isPlaceholderData } = useQuery({ ...nodePodsQuery(node.id, range), ...useLiveUpdates() })
   if (!data) return null
   return (
     <section
@@ -333,7 +335,7 @@ function PodStatus({ pod }: { pod: Pod }) {
 function Usage({ node, health }: { node: Node; health: NodeHealth }) {
   const { range = '1h' } = Route.useSearch()
   const navigate = Route.useNavigate()
-  const { data, isPlaceholderData, isError } = useQuery({ ...nodeMetricsQuery(node.id, range), refetchInterval: useReadInterval() })
+  const { data, isPlaceholderData, isError } = useQuery({ ...nodeMetricsQuery(node.id, range), ...useLiveUpdates() })
 
   return (
     <section aria-labelledby="usage-heading" className="@container flex flex-col gap-4 px-4 py-3">

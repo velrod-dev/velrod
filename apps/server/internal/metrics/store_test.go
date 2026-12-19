@@ -451,6 +451,48 @@ func TestStoreTotals(t *testing.T) {
 	}
 }
 
+func TestStoreTotalsCountANodeFromItsFirstReading(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, joined := newNodes(t, pool)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 14, 12, 0, 7, 0, time.UTC)
+	step := func(i int) time.Time { return now.Truncate(Interval).Add(-time.Duration(3-i) * Interval) }
+	var samples []Sample
+	for i := range 4 {
+		samples = append(samples, Sample{NodeID: cp, At: step(i), CPUCores: ptr(1.0), MemoryWorkingSet: ptr[int64](1 << 30)})
+	}
+	// The worker joined at the second step, whose read had no CPU yet, as a first read has none
+	samples = append(samples, Sample{NodeID: joined, At: step(1), MemoryWorkingSet: ptr[int64](512 << 20)},
+		Sample{NodeID: joined, At: step(2), CPUCores: ptr(0.5), MemoryWorkingSet: ptr[int64](512 << 20)},
+		Sample{NodeID: joined, At: step(3), CPUCores: ptr(0.5), MemoryWorkingSet: ptr[int64](512 << 20)})
+	if err := store.write(ctx, samples, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, points, err := store.Totals(ctx, []uuid.UUID{cp, joined}, RangeHour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The control plane alone until the worker's first full read, then both
+	want := []float64{1, 1, 1.5, 1.5}
+	if len(points) != len(want) {
+		t.Fatalf("points %+v, want %d", points, len(want))
+	}
+	for i, p := range points {
+		if !p.At.Equal(step(i)) || *p.CPUCores != want[i] {
+			t.Errorf("point %d: %v %v, want %v %v", i, p.At, *p.CPUCores, step(i), want[i])
+		}
+	}
+}
+
+func TestBoundsAreInUTC(t *testing.T) {
+	now := time.Date(2026, 12, 14, 15, 0, 7, 0, time.FixedZone("UTC+3", 3*60*60))
+	bounds, err := Bounds(RangeHour, now)
+	if err != nil || bounds.From.Location() != time.UTC || bounds.To.Location() != time.UTC || !bounds.To.Equal(now.Truncate(Interval).Add(Interval)) {
+		t.Errorf("bounds %+v, %v", bounds, err)
+	}
+}
+
 func TestStoreNodesHealth(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	store := NewStore(pool)

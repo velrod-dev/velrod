@@ -378,7 +378,7 @@ func TestFixes(t *testing.T) {
 		}},
 		{"no time sync service", "clock", func(f *facts, _ *time.Duration) { f.ntp, f.ntpOn, f.canNTP = "no", "no", "no" }, &Fix{
 			Summary:  "Installs systemd-timesyncd and turns time sync on.",
-			Commands: []string{apt.Get + " update", apt.Get + " install systemd-timesyncd", "timedatectl set-ntp true"},
+			Commands: []string{apt.Update, apt.Get + " install systemd-timesyncd", "timedatectl set-ntp true"},
 			Undo:     []string{"timedatectl set-ntp false", apt.Get + " purge systemd-timesyncd"},
 		}},
 		{"clock off with time sync off", "clock", func(f *facts, offset *time.Duration) { *offset, f.ntpOn = time.Hour, "no" }, &Fix{

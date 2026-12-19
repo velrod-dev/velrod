@@ -272,8 +272,8 @@ func (m *fakeNode) Run(_ context.Context, cmd string, stdin io.Reader) (remote.O
 	inner = unquote(inner)
 	if c, ok := strings.CutPrefix(inner, "exec 2>&1\n"); ok {
 		m.changed = append(m.changed, c)
-		// Nothing else holds the fake's dpkg lock, so a command waiting for it runs at once
-		c = strings.TrimPrefix(c, apt.WaitForLock(""))
+		// Nothing else holds the fake's apt locks, so a command waiting for one runs at once
+		c = strings.TrimPrefix(strings.TrimPrefix(c, apt.WaitForLock("")), apt.WaitForLists(""))
 		if out, fails := m.fail[c]; fails {
 			return remote.Output{Stdout: []byte(out), ExitCode: 100}, nil
 		}

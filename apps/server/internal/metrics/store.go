@@ -415,7 +415,8 @@ func (t tables) window(r Range, now time.Time) (Series, tier, error) {
 		return Series{}, tier{}, ErrUnknownRange
 	}
 	step := t.steps[r]
-	to := now.Truncate(step).Add(step)
+	// In UTC, as the times read from the database are, so a series' times never carry the process's own zone
+	to := now.UTC().Truncate(step).Add(step)
 	src := t.tiers[len(t.tiers)-1]
 	if i := slices.IndexFunc(t.tiers, func(tr tier) bool { return tr.keep >= span }); i >= 0 {
 		src = t.tiers[i]
@@ -543,15 +544,20 @@ func (s *Store) ClusterSeries(ctx context.Context, clusterID uuid.UUID, r Range,
 	})
 }
 
-// Totals reads the CPU and memory the nodes used together over r, up to now: only at the steps where each of them has
-// a reading of both, so a node missing doesn't read as a dip.
+// Totals reads the CPU and memory the nodes used together over r, up to now: only at the steps where each node Velrod
+// had read in full by then has a reading of both, so a node missing doesn't read as a dip, and one that joins later
+// counts from its first reading on, rather than taking the steps before it away.
 func (s *Store) Totals(ctx context.Context, nodeIDs []uuid.UUID, r Range, now time.Time) (Series, []UsagePoint, error) {
 	return readSeries(ctx, s, nodeTables, r, now, ofNodes, nodeIDs, func(w Series, src tier) ([]UsagePoint, time.Time, error) {
-		rows, err := s.pool.Query(ctx, `SELECT t, sum(cpu)::real, sum(memory)::bigint FROM (
+		rows, err := s.pool.Query(ctx, `WITH steps AS (
 				SELECT node_id, date_bin($4, `+src.at+`, 'epoch') AS t, avg(cpu_cores) AS cpu, round(avg(memory_working_set)) AS memory
 				FROM `+src.table+` WHERE node_id = ANY($1) AND `+src.at+` >= $2 AND `+src.at+` < $3
 				GROUP BY 1, 2 HAVING avg(cpu_cores) IS NOT NULL AND avg(memory_working_set) IS NOT NULL
-			) steps GROUP BY t HAVING count(*) = cardinality($1) ORDER BY t`, nodeIDs, w.From, w.To, w.Step)
+			), firsts AS (
+				SELECT date_bin($4, min(`+src.at+`), 'epoch') AS t FROM `+src.table+`
+				WHERE node_id = ANY($1) AND cpu_cores IS NOT NULL AND memory_working_set IS NOT NULL GROUP BY node_id
+			) SELECT t, sum(cpu)::real, sum(memory)::bigint FROM steps GROUP BY t
+			HAVING count(*) = (SELECT count(*) FROM firsts WHERE firsts.t <= steps.t) ORDER BY t`, nodeIDs, w.From, w.To, w.Step)
 		if err != nil {
 			return nil, time.Time{}, err
 		}

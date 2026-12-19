@@ -14,7 +14,8 @@ export function UsageCell({ usage }: { usage?: Usage }) {
       <UsageMeter share={share} warning={usage.warns && share >= nearlyFull}>
         <span className="tabular-nums">{formatShare(share)}</span>
       </UsageMeter>
-      <span className="text-xs text-muted-foreground tabular-nums">{usage.text}</span>
+      {/* Wraps around its "of" where the column is narrow, as a number never leaves its unit */}
+      <span className="text-xs whitespace-normal text-muted-foreground tabular-nums">{usage.text}</span>
     </span>
   )
 }

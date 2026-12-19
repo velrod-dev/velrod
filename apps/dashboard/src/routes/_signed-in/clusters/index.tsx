@@ -15,7 +15,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { When } from '@/components/when'
 import { useAllowed } from '@/hooks/use-allowed'
 import { activityText, cniLabels, runtimeLabels } from '@/lib/clusters'
-import { dayFormat, formatBytes, formatCores, nameList } from '@/lib/format'
+import { coresUnit, dayFormat, formatBytes, formatCores, nameList } from '@/lib/format'
 import { nodesQuery, overviewQuery, useLiveUpdates } from '@/lib/metrics'
 import { clusterViews, lifecycleState, nodeState, type ClusterView, type State } from '@/lib/states'
 import { cn } from '@/lib/utils'
@@ -174,7 +174,7 @@ function ClusterPanel({ cluster: c, view, handlers }: { cluster: Cluster; view?:
   const summary = view?.summary
   const capacity =
     summary?.cpuCapacity !== undefined && summary.memoryCapacity !== undefined
-      ? `${formatCores(summary.cpuCapacity)} cores, ${formatBytes(summary.memoryCapacity)}`
+      ? `${formatCores(summary.cpuCapacity)}${coresUnit}, ${formatBytes(summary.memoryCapacity)}`
       : undefined
   // How each node is once Velrod reads it, and until then where its checks and setup are
   const read = new Map(nodes.map((s) => [s.node.id, s]))

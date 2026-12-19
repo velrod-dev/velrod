@@ -28,7 +28,7 @@ import { Facts, StatusLine } from '@/components/status'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { UsageMeter } from '@/components/usage-meter'
 import { When } from '@/components/when'
-import { finishedFormat, formatBytes, formatCores, formatPerSecond, formatRate, formatShare, stepFormat } from '@/lib/format'
+import { coresUnit, finishedFormat, formatBytes, formatCores, formatPerSecond, formatRate, formatShare, stepFormat } from '@/lib/format'
 import {
   isMetricsRange,
   metricsRows,
@@ -139,7 +139,7 @@ function Health({ node, health }: { node: Node; health: NodeHealth }) {
 // What the node has, and what runs it
 function facts(k: KubernetesNode, bootedAt?: string) {
   const rows = [
-    { term: 'CPU', value: `${formatCores(k.capacity.cpuCores)} cores, ${formatCores(k.allocatable.cpuCores)} for Pods` },
+    { term: 'CPU', value: `${formatCores(k.capacity.cpuCores)}${coresUnit}, ${formatCores(k.allocatable.cpuCores)} for Pods` },
     { term: 'Memory', value: `${formatBytes(k.capacity.memory)}, ${formatBytes(k.allocatable.memory)} for Pods` },
     {
       term: 'Ephemeral storage',
@@ -273,7 +273,7 @@ function Pods({ node }: { node: Node }) {
                 <DataTableCell label="CPU">
                   <Trend
                     values={stepValues(data, p.points, (point) => point.cpuCores)}
-                    text={p.cpuCores === undefined ? 'No reading' : `${formatCores(p.cpuCores)} cores`}
+                    text={p.cpuCores === undefined ? 'No reading' : `${formatCores(p.cpuCores)}${coresUnit}`}
                   />
                 </DataTableCell>
                 <DataTableCell label="Memory">
@@ -375,7 +375,7 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
           {...common}
           title="CPU"
           description="I/O wait is time the CPU sat idle waiting for disks; steal is time the node's host gave other virtual machines."
-          series={[series('cpuCores', 'Used', 1, { total: cores, unit: ' cores' }), series('cpuIOWait', 'I/O wait', 2), series('cpuSteal', 'Steal', 3)]}
+          series={[series('cpuCores', 'Used', 1, { total: cores, unit: coresUnit }), series('cpuIOWait', 'I/O wait', 2), series('cpuSteal', 'Steal', 3)]}
           scale={{ max: cores, least: 1, base: 1000 }}
           format={formatCores}
         />

@@ -1,5 +1,5 @@
 import type { NodeSummary } from '@/api/api.gen'
-import { formatBytes, formatCores, ofTotal } from '@/lib/format'
+import { coresUnit, formatBytes, formatCores, ofTotal } from '@/lib/format'
 import { fullest } from '@/lib/states'
 
 // What a node uses now, as lists of nodes show it, each against its whole: a share to compare down the list, over the
@@ -12,7 +12,7 @@ export const usageShare = (u: Usage | undefined) => (u?.total ? u.used / u.total
 export function cpuUsage({ latest, health }: NodeSummary): Usage | undefined {
   if (latest?.cpuCores === undefined) return undefined
   const total = health.kubernetes?.capacity.cpuCores
-  return { used: latest.cpuCores, total, text: ofTotal(latest.cpuCores, total, formatCores, ' cores'), warns: false }
+  return { used: latest.cpuCores, total, text: ofTotal(latest.cpuCores, total, formatCores, coresUnit), warns: false }
 }
 
 // Its working set of all the memory it has: that with what's available, as the node page counts it, or else its capacity

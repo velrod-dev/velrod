@@ -247,7 +247,6 @@ function NodeList({ nodes, handlers }: { nodes: NodeSummary[]; handlers: Removal
               <SortableHead sorted={sorted('cluster')} onSort={() => sortBy('cluster')}>
                 {sorts.cluster}
               </SortableHead>
-              <TableHead scope="col">Role</TableHead>
               {(['status', 'cpu', 'memory', 'disk', 'pods', 'kubelet'] as const).map((sort) => (
                 <SortableHead key={sort} sorted={sorted(sort)} onSort={() => sortBy(sort)}>
                   {sorts[sort]}
@@ -281,16 +280,19 @@ function NodeRow({ summary: s, operate, handlers }: { summary: NodeSummary; oper
           <span className="font-mono text-xs font-normal text-muted-foreground">{s.node.address}</span>
         </span>
       </DataTableRowHeader>
+      {/* Its role under it, as the address is under the name, so the table fits a laptop beside another window */}
       <DataTableCell label="Cluster">
-        <Link
-          to="/clusters/$clusterId"
-          params={{ clusterId: s.node.clusterId }}
-          className="rounded-sm underline-offset-4 outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring"
-        >
-          {s.node.clusterName}
-        </Link>
+        <span className="flex flex-col gap-0.5 @max-xl:items-end">
+          <Link
+            to="/clusters/$clusterId"
+            params={{ clusterId: s.node.clusterId }}
+            className="rounded-sm underline-offset-4 outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring"
+          >
+            {s.node.clusterName}
+          </Link>
+          <span className="text-xs text-muted-foreground">{roleLabels[s.node.role]}</span>
+        </span>
       </DataTableCell>
-      <DataTableCell label="Role">{roleLabels[s.node.role]}</DataTableCell>
       <DataTableCell label="Status">
         <StateBadge state={nodeState(s.node, s.health)} />
       </DataTableCell>

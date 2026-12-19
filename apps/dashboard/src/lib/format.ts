@@ -26,18 +26,21 @@ const smallCores = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 
 const share = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 })
 const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB']
 
-// Bytes in binary units, as Kubernetes counts memory and storage: 1.5 GiB
+// Bytes in binary units, as Kubernetes counts memory and storage: 1.5 GiB, with a no-break space, so a line that wraps
+// never parts the number from its unit
 export function formatBytes(bytes: number) {
   let i = 0
   while (Math.abs(bytes) >= 1024 && i < units.length - 1) {
     bytes /= 1024
     i++
   }
-  return `${significant.format(bytes)} ${units[i]}`
+  return `${significant.format(bytes)}\u00a0${units[i]}`
 }
 
 export const formatRate = (bytesPerSecond: number) => `${formatBytes(bytesPerSecond)}/s`
 export const formatCores = (n: number) => (n !== 0 && Math.abs(n) < 0.1 ? smallCores : cores).format(n)
+// What follows a number of cores, kept on its line as formatBytes keeps its unit
+export const coresUnit = '\u00a0cores'
 export const formatShare = (n: number) => share.format(n)
 // Counts a second, such as disk operations or dropped packets
 export const formatPerSecond = (n: number) => `${cores.format(n)}/s`

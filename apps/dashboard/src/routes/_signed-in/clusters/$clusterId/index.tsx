@@ -26,7 +26,7 @@ import { Trend } from '@/components/sparkline'
 import { Facts, StatusLine } from '@/components/status'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { When } from '@/components/when'
-import { formatBytes, formatCores, nameList, notReady, ofTotal } from '@/lib/format'
+import { coresUnit, formatBytes, formatCores, nameList, notReady, ofTotal } from '@/lib/format'
 import {
   clusterMetricsQuery,
   clusterStateQuery,
@@ -232,7 +232,7 @@ function NodesTable({ cluster, metrics }: { cluster: Cluster; metrics: ClusterMe
                 <Trend
                   values={stepValues(metrics, points, (p) => p.cpuCores)}
                   max={m?.cpuCapacity}
-                  text={ofTotal(last?.cpuCores, m?.cpuCapacity, formatCores, ' cores')}
+                  text={ofTotal(last?.cpuCores, m?.cpuCapacity, formatCores, coresUnit)}
                 />
               </DataTableCell>
               <DataTableCell label="Memory">
@@ -293,7 +293,7 @@ function WorkloadsTable({ workloads, metrics, range }: { workloads: Workload[]; 
               {w.restarts}
             </DataTableCell>
             <DataTableCell label="CPU">
-              <Trend values={trend(w, (p) => p.cpuCores)} text={w.cpuCores === undefined ? 'No reading' : `${formatCores(w.cpuCores)} cores`} />
+              <Trend values={trend(w, (p) => p.cpuCores)} text={w.cpuCores === undefined ? 'No reading' : `${formatCores(w.cpuCores)}${coresUnit}`} />
             </DataTableCell>
             <DataTableCell label="Memory">
               <Trend values={trend(w, (p) => p.memory)} text={w.memory === undefined ? 'No reading' : formatBytes(w.memory)} />

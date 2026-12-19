@@ -20,7 +20,7 @@ import { StateBadge, ToneIcon } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { plural } from '@/lib/clusters'
-import { formatBytes, formatCores, ofTotal } from '@/lib/format'
+import { coresUnit, formatBytes, formatCores, ofTotal } from '@/lib/format'
 import { nodesQuery, overviewQuery, stepValues, useLiveUpdates } from '@/lib/metrics'
 import { roleLabels } from '@/lib/nodes'
 import { clusterViews, concerns, nodeState, type ClusterView, type Concern } from '@/lib/states'
@@ -235,7 +235,7 @@ function ClusterCard({
               stacked
               values={stepValues(bounds, c.points, (p) => p.cpuCores)}
               max={c.cpuCapacity}
-              text={ofTotal(last?.cpuCores, c.cpuCapacity, formatCores, ' cores')}
+              text={ofTotal(last?.cpuCores, c.cpuCapacity, formatCores, coresUnit)}
             />
           ) : (
             <Muted>Not read</Muted>

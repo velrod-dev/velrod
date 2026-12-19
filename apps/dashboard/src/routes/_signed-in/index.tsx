@@ -77,7 +77,7 @@ function Status({ views, concerns }: { views: ClusterView[]; concerns: Concern[]
       </span>
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex flex-col gap-0.5">
-          <h2 id="status-heading" className="font-medium">
+          <h2 id="status-heading" className="text-[0.9375rem] font-medium">
             {title}
           </h2>
           <p className="text-sm text-muted-foreground">{counts}</p>
@@ -232,6 +232,7 @@ function ClusterCard({
         <Fact label="CPU">
           {usage ? (
             <Trend
+              stacked
               values={stepValues(bounds, c.points, (p) => p.cpuCores)}
               max={c.cpuCapacity}
               text={ofTotal(last?.cpuCores, c.cpuCapacity, formatCores, ' cores')}
@@ -242,7 +243,12 @@ function ClusterCard({
         </Fact>
         <Fact label="Memory">
           {usage ? (
-            <Trend values={stepValues(bounds, c.points, (p) => p.memory)} max={c.memoryCapacity} text={ofTotal(last?.memory, c.memoryCapacity, formatBytes)} />
+            <Trend
+              stacked
+              values={stepValues(bounds, c.points, (p) => p.memory)}
+              max={c.memoryCapacity}
+              text={ofTotal(last?.memory, c.memoryCapacity, formatBytes)}
+            />
           ) : (
             <Muted>Not read</Muted>
           )}
@@ -253,13 +259,8 @@ function ClusterCard({
         hiddenUntilFound
         className="h-(--collapsible-panel-height) overflow-hidden ease-out data-ending-style:h-0 data-starting-style:h-0 motion-safe:transition-[height] motion-safe:duration-200 motion-safe:data-ending-style:duration-150 @3xl:col-span-full [&[hidden]:not([hidden=until-found])]:hidden"
       >
-        <div className="flex flex-col items-start gap-3 border-t bg-muted/30 px-4 py-3">
-          <div className="w-full">
-            <ClusterNodes cluster={c} nodes={nodes} />
-          </div>
-          <Link to="/nodes" search={{ cluster: c.id }} className={`text-sm ${linkClass} font-normal underline`}>
-            {c.name}'s nodes on the Nodes page
-          </Link>
+        <div className="border-t bg-muted/30 px-4 py-3">
+          <ClusterNodes cluster={c} nodes={nodes} />
         </div>
       </Collapsible.Panel>
     </Collapsible.Root>

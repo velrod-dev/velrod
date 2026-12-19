@@ -1,4 +1,4 @@
-import type { Cluster, Cni, ContainerRuntime } from '@/api/api.gen'
+import type { Cluster, ClusterActivity, Cni, ContainerRuntime } from '@/api/api.gen'
 
 export const runtimeLabels: Record<ContainerRuntime, string> = { containerd: 'containerd', 'cri-o': 'CRI-O' }
 
@@ -29,4 +29,30 @@ export function nextWorkerName(takenNames: Iterable<string>, workerCount: number
   let n = workerCount + 1
   while (taken.has(`worker-${n}`)) n++
   return `worker-${n}`
+}
+
+// Velrod's latest run on a cluster in words, as "Checking worker-2" or "Upgraded from 1.37.3 to 1.37.4", naming the
+// node it ran on alone. Checks that ran can still fail on a node, which its status says, as found does.
+export function activityText(a: ClusterActivity, node?: string, found = false) {
+  const busy = a.status === 'queued' || a.status === 'running'
+  const failed = a.status === 'failed'
+  switch (a.kind) {
+    case 'checks': {
+      const what = node ?? 'its nodes'
+      if (found) return node ? `${node}'s checks failed` : "Its nodes' checks failed"
+      return busy ? `Checking ${what}` : failed ? `Couldn't check ${what}` : `Checked ${what}`
+    }
+    case 'setup':
+      if (node) return busy ? `Setting up ${node}` : failed ? `${node}'s setup failed` : `Set up ${node}`
+      return busy ? 'Setting up' : failed ? 'Setup failed' : 'Set up'
+    case 'upgrade':
+      return busy ? `Upgrading to ${a.toRelease}` : failed ? `Upgrade to ${a.toRelease} failed` : `Upgraded from ${a.fromRelease} to ${a.toRelease}`
+    case 'rollback': {
+      // A rollback that deletes is how a node is removed, or the cluster deleted; once done, it's gone with them
+      if (a.thenDelete && node) return busy ? `Removing ${node}` : `Couldn't remove ${node}`
+      if (a.thenDelete) return busy ? 'Deleting' : "Couldn't delete it"
+      const what = a.step === 'upgrade' ? 'the upgrade' : `${node ? `${node}'s` : 'its'} ${a.step === 'checks' ? 'checks' : 'setup'}`
+      return busy ? `Rolling back ${what}` : failed ? `Couldn't roll back ${what}` : `Rolled back ${what}`
+    }
+  }
 }

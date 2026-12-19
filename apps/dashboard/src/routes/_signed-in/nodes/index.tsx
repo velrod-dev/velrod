@@ -17,7 +17,6 @@ import { NodeLink } from '@/components/node-links'
 import { PodsCell, UsageCell } from '@/components/node-usage'
 import { Notice } from '@/components/notice'
 import { Operate } from '@/components/operate'
-import { PageBody } from '@/components/page-body'
 import { NodeMenu, type RemovalHandlers } from '@/components/remove-node'
 import { StateBadge } from '@/components/state-badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -60,7 +59,7 @@ const oneOf = <K extends string>(keys: Record<K, unknown>, value: unknown) => (t
 
 // Every node of every cluster: how each is, what it uses now, and what runs it, to find one, or compare them
 export const Route = createFileRoute('/_signed-in/nodes/')({
-  staticData: { title: 'Nodes', fill: true, live: true },
+  staticData: { title: 'Nodes', live: true },
   head: () => ({ meta: [{ title: 'Nodes | Velrod' }] }),
   validateSearch: (search: Record<string, unknown>): NodesSearch => ({
     q: text(search.q),
@@ -73,12 +72,7 @@ export const Route = createFileRoute('/_signed-in/nodes/')({
     removed: text(search.removed),
   }),
   loader: ({ context }) => context.queryClient.query(nodesQuery()),
-  // The page fills the panel, so the error screen brings the padding other pages get from the layout
-  errorComponent: ({ error }) => (
-    <PageBody>
-      <LoadError title="Couldn't load the nodes." error={error} />
-    </PageBody>
-  ),
+  errorComponent: ({ error }) => <LoadError title="Couldn't load the nodes." error={error} />,
   component: NodesPage,
 })
 
@@ -126,7 +120,7 @@ function NodesPage() {
 
   // Every cluster has a control plane, so no nodes means no clusters
   return (
-    <div className="flex flex-col gap-4 px-4 py-5">
+    <div className="flex flex-col gap-4">
       <Notice message={notice} />
       {nodes.length === 0 ? <EmptyNodes /> : <NodeList nodes={nodes} handlers={handlers} />}
     </div>

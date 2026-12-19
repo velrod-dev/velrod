@@ -582,6 +582,62 @@ export interface NewCluster {
   nodes: NewClusterNode[];
 }
 
+export type ClusterActivityKind = typeof ClusterActivityKind[keyof typeof ClusterActivityKind];
+
+
+export const ClusterActivityKind = {
+  ActivityChecks: 'checks',
+  ActivitySetup: 'setup',
+  ActivityUpgrade: 'upgrade',
+  ActivityRollback: 'rollback',
+} as const;
+
+/**
+ * Where a setup, or a rollback of one, is. It fails when it fails on any node.
+ */
+export type SetupRunStatus = typeof SetupRunStatus[keyof typeof SetupRunStatus];
+
+
+export const SetupRunStatus = {
+  queued: 'queued',
+  running: 'running',
+  done: 'done',
+  failed: 'failed',
+} as const;
+
+/**
+ * The step a rollback undoes: the checks, setup, or the cluster's latest upgrade, which it restores from the backup taken right before it.
+ */
+export type RollbackStep = typeof RollbackStep[keyof typeof RollbackStep];
+
+
+export const RollbackStep = {
+  RollbackStepChecks: 'checks',
+  RollbackStepSetup: 'setup',
+  RollbackStepUpgrade: 'upgrade',
+} as const;
+
+/**
+ * One of Velrod's runs on a cluster or one of its nodes: its checks, with any fixes, a setup, an upgrade or a rollback.
+ */
+export interface ClusterActivity {
+  kind: ClusterActivityKind;
+  status: SetupRunStatus;
+  /** The node it ran on alone, as for a worker joining the cluster or one being removed; absent for a run of the whole cluster. */
+  nodeId?: string;
+  /** What a rollback undoes; absent for the other kinds. */
+  step?: RollbackStep;
+  /** Whether a rollback deletes what it rolls back once it's done: the cluster, or the node it ran on. */
+  thenDelete: boolean;
+  /** The release an upgrade goes from, as 1.37.3. */
+  fromRelease?: string;
+  /** The release an upgrade goes to. */
+  toRelease?: string;
+  createdAt: string;
+  /** When it ended, done or failed; absent while it waits or runs. */
+  finishedAt?: string;
+}
+
 export interface Cluster {
   id: string;
   name: string;
@@ -603,6 +659,8 @@ export interface Cluster {
   connected: boolean;
   /** Control planes first, then workers, each in the order they were added. */
   nodes: Node[];
+  /** The latest of Velrod's runs on the cluster or one of its nodes; absent before the first, as of a cluster Velrod connected. */
+  activity?: ClusterActivity;
 }
 
 /**
@@ -651,19 +709,6 @@ export const UpgradeMode = {
 export interface StartUpgradeRequest {
   mode: UpgradeMode;
 }
-
-/**
- * Where a setup, or a rollback of one, is. It fails when it fails on any node.
- */
-export type SetupRunStatus = typeof SetupRunStatus[keyof typeof SetupRunStatus];
-
-
-export const SetupRunStatus = {
-  queued: 'queued',
-  running: 'running',
-  done: 'done',
-  failed: 'failed',
-} as const;
 
 export type SetupStageStatus = typeof SetupStageStatus[keyof typeof SetupStageStatus];
 
@@ -975,24 +1020,11 @@ export interface AppliedFixList {
   fixes: AppliedFix[];
 }
 
-/**
- * The step it rolls back: the checks, setup, or the cluster's latest upgrade, which it restores from the backup taken right before it.
- */
-export type RollbackStep = typeof RollbackStep[keyof typeof RollbackStep];
-
-
-export const RollbackStep = {
-  RollbackStepChecks: 'checks',
-  RollbackStepSetup: 'setup',
-  RollbackStepUpgrade: 'upgrade',
-} as const;
-
 export interface Rollback {
   id: string;
   clusterId: string;
   /** The node whose own step it rolls back, as for a worker joining a cluster that's set up; missing for a rollback of the whole cluster. */
   nodeId?: string;
-  /** The step it rolls back: the checks, setup, or the cluster's latest upgrade, which it restores from the backup taken right before it. */
   step: RollbackStep;
   /** For a rollback of the checks, whether it undoes the fixes they ran too. */
   undoFixes?: boolean;

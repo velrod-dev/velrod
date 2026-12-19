@@ -2781,6 +2781,52 @@ components:
           description: Control planes first, then workers, each in the order they were added.
           items:
             $ref: '#/components/schemas/Node'
+        activity:
+          $ref: '#/components/schemas/ClusterActivity'
+          description: >-
+            The latest of Velrod's runs on the cluster or one of its nodes; absent before the first,
+            as of a cluster Velrod connected.
+
+    ClusterActivity:
+      type: object
+      description: >-
+        One of Velrod's runs on a cluster or one of its nodes: its checks, with any fixes, a setup,
+        an upgrade or a rollback.
+      required: [kind, status, thenDelete, createdAt]
+      properties:
+        kind:
+          type: string
+          enum: [checks, setup, upgrade, rollback]
+          x-enum-varnames: [ActivityChecks, ActivitySetup, ActivityUpgrade, ActivityRollback]
+        status:
+          $ref: '#/components/schemas/SetupRunStatus'
+        nodeId:
+          type: string
+          format: uuid
+          description: >-
+            The node it ran on alone, as for a worker joining the cluster or one being removed;
+            absent for a run of the whole cluster.
+        step:
+          $ref: '#/components/schemas/RollbackStep'
+          description: What a rollback undoes; absent for the other kinds.
+        thenDelete:
+          type: boolean
+          description: >-
+            Whether a rollback deletes what it rolls back once it's done: the cluster, or the node
+            it ran on.
+        fromRelease:
+          type: string
+          description: The release an upgrade goes from, as 1.37.3.
+        toRelease:
+          type: string
+          description: The release an upgrade goes to.
+        createdAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+          description: When it ended, done or failed; absent while it waits or runs.
 
     ControlPlaneLogin:
       type: object
@@ -3302,6 +3348,14 @@ components:
           type: string
           description: Why it can't be undone, when it can't.
 
+    RollbackStep:
+      type: string
+      description: >-
+        The step a rollback undoes: the checks, setup, or the cluster's latest upgrade, which it
+        restores from the backup taken right before it.
+      enum: [checks, setup, upgrade]
+      x-enum-varnames: [RollbackStepChecks, RollbackStepSetup, RollbackStepUpgrade]
+
     Rollback:
       type: object
       required: [id, clusterId, step, thenDelete, status, createdAt]
@@ -3319,12 +3373,7 @@ components:
             The node whose own step it rolls back, as for a worker joining a cluster that's set
             up; missing for a rollback of the whole cluster.
         step:
-          type: string
-          description: >-
-            The step it rolls back: the checks, setup, or the cluster's latest upgrade, which it
-            restores from the backup taken right before it.
-          enum: [checks, setup, upgrade]
-          x-enum-varnames: [RollbackStepChecks, RollbackStepSetup, RollbackStepUpgrade]
+          $ref: '#/components/schemas/RollbackStep'
         undoFixes:
           type: boolean
           description: For a rollback of the checks, whether it undoes the fixes they ran too.

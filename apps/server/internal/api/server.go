@@ -469,6 +469,16 @@ func toAPICluster(c clusters.Cluster) Cluster {
 	for i, n := range c.Nodes {
 		out.Nodes[i] = toAPINode(n)
 	}
+	if a := c.Activity; a != nil {
+		out.Activity = &ClusterActivity{Kind: ClusterActivityKind(a.Kind), Status: SetupRunStatus(a.Status), NodeID: a.NodeID, ThenDelete: a.ThenDelete,
+			FromRelease: stringOrNil(a.FromRelease), ToRelease: stringOrNil(a.ToRelease), CreatedAt: a.CreatedAt.UTC()}
+		if a.Step != "" {
+			out.Activity.Step = new(RollbackStep(a.Step))
+		}
+		if a.FinishedAt != nil {
+			out.Activity.FinishedAt = new(a.FinishedAt.UTC())
+		}
+	}
 	return out
 }
 

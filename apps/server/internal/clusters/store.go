@@ -41,16 +41,29 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool, nodes: nodes.NewStore(pool)}
 }
 
+// latestRun is the newest of the cluster's runs, its own or one of its nodes', of any kind, as an Activity in JSON, or
+// NULL before the first
+const latestRun = `(SELECT jsonb_build_object('kind', kind, 'status', status, 'nodeId', node_id, 'step', coalesce(step, ''),
+		'thenDelete', then_delete, 'fromRelease', coalesce(from_release, ''), 'toRelease', coalesce(to_release, ''),
+		'createdAt', created_at, 'finishedAt', finished_at)
+	FROM (SELECT 'checks' AS kind, status, node_id, NULL AS step, false AS then_delete, NULL AS from_release, NULL AS to_release,
+			created_at, finished_at FROM precheck_runs WHERE cluster_id = clusters.id
+		UNION ALL SELECT kind, status, node_id, NULL, false, from_release, to_release, created_at, finished_at
+			FROM setup_runs WHERE cluster_id = clusters.id
+		UNION ALL SELECT 'rollback', status, node_id, step, then_delete, NULL, NULL, created_at, finished_at
+			FROM rollbacks WHERE cluster_id = clusters.id) runs
+	ORDER BY created_at DESC LIMIT 1)`
+
 var clusterColumns = `id, name, kubernetes_version, container_runtime, cni, pod_network_cidr, service_cidr,
 	dns_domain, coalesce(control_plane_endpoint, ''), schedule_on_control_plane, kubectl_for_ssh_user, created_at,
 	EXISTS (SELECT 1 FROM rollbacks r WHERE r.cluster_id = clusters.id AND r.node_id IS NULL AND r.then_delete AND r.status IN ('queued', 'running')), ` +
-	nodes.ClusterSetUp("clusters.id") + `, ` + nodes.ClusterConnected("clusters.id")
+	nodes.ClusterSetUp("clusters.id") + `, ` + nodes.ClusterConnected("clusters.id") + `, ` + latestRun
 
 func scanCluster(row pgx.CollectableRow) (Cluster, error) {
 	var c Cluster
 	err := row.Scan(&c.ID, &c.Name, &c.KubernetesVersion, &c.ContainerRuntime, &c.CNI, &c.PodNetworkCIDR,
 		&c.ServiceCIDR, &c.DNSDomain, &c.ControlPlaneEndpoint, &c.ScheduleOnControlPlane, &c.KubectlForSSHUser, &c.CreatedAt, &c.Deleting, &c.SetUp,
-		&c.Connected)
+		&c.Connected, &c.Activity)
 	return c, err
 }
 

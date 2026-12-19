@@ -14,6 +14,7 @@ export function duration(from: string, to: string) {
 }
 
 export const finishedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+export const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 
 // "1 of 3 nodes isn't ready", or "2 of 3 workloads aren't ready"
 export const notReady = (down: number, total: number, things: string) => `${down} of ${total} ${things} ${down === 1 ? "isn't" : "aren't"} ready`

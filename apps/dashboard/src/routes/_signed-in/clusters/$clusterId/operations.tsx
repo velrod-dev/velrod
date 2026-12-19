@@ -29,7 +29,7 @@ import { useAllowed } from '@/hooks/use-allowed'
 import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
 import { useRunViews } from '@/hooks/use-run-views'
 import { clusterSummary, cniLabels, plural, runtimeLabels } from '@/lib/clusters'
-import { duration, finishedFormat, nameList } from '@/lib/format'
+import { dayFormat, duration, finishedFormat, nameList } from '@/lib/format'
 import { validateLogSearch } from '@/lib/logs'
 import { isFinished, issuesByNode, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
 import { clusterScope } from '@/lib/run-scope'
@@ -343,8 +343,6 @@ function removalState(cluster: Cluster, rollback: Rollback, status: RunStatus) {
   }
 }
 
-const connectedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
-
 function ConnectedNotice({ cluster }: { cluster: Cluster }) {
   return (
     <section aria-labelledby="connected-heading" className="flex flex-col items-start gap-3 border-b px-4 pt-3 pb-4">
@@ -353,7 +351,7 @@ function ConnectedNotice({ cluster }: { cluster: Cluster }) {
       </h2>
       <p className="text-sm text-muted-foreground">
         Someone else set {cluster.name} up, and Velrod connected it on{' '}
-        <time dateTime={cluster.createdAt}>{connectedFormat.format(new Date(cluster.createdAt))}</time>. Velrod doesn't
+        <time dateTime={cluster.createdAt}>{dayFormat.format(new Date(cluster.createdAt))}</time>. Velrod doesn't
         check or set up the nodes it came with, and changes nothing on them. Workers you add are checked and set up,
         then join the cluster.
       </p>

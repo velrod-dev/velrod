@@ -74,6 +74,26 @@ type Cluster struct {
 	Connected bool
 	// Nodes lists control planes first, then workers, each in the order they were added
 	Nodes []nodes.Node
+	// Activity is the latest of Velrod's runs on the cluster or one of its nodes, nil before the first
+	Activity *Activity
+}
+
+// Activity is one of Velrod's runs on a cluster or one of its nodes, of whichever kind: checks, a setup, an upgrade or a
+// rollback.
+type Activity struct {
+	// Kind is checks, setup, upgrade or rollback, and Status queued, running, done or failed
+	Kind   string `json:"kind"`
+	Status string `json:"status"`
+	// NodeID is the node it ran on alone, nil for a run of the whole cluster
+	NodeID *uuid.UUID `json:"nodeId"`
+	// Step is what a rollback undoes, and ThenDelete whether it deletes the cluster, or its node, once it's done
+	Step       string `json:"step"`
+	ThenDelete bool   `json:"thenDelete"`
+	// FromRelease and ToRelease are an upgrade's
+	FromRelease string     `json:"fromRelease"`
+	ToRelease   string     `json:"toRelease"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	FinishedAt  *time.Time `json:"finishedAt"`
 }
 
 // New is a cluster as submitted, before it is checked and stored. Every field is required except

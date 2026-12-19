@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -181,6 +182,62 @@ func TestStoreSaysWhenAClusterIsSetUp(t *testing.T) {
 	setUp("a worker's own setup and rollback failed", true)
 	exec(`INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'setup', 'failed')`)
 	setUp("the whole setup's rollback failed part way", false)
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestStoreGivesTheLatestRun(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	ctx := t.Context()
+	c, err := store.Create(ctx, validNew())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := c.Nodes[1].ID
+	latest := func(step string) *Activity {
+		t.Helper()
+		got, err := store.Get(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := store.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got.Activity, all[0].Activity) {
+			t.Errorf("%s: Get gives %+v and List %+v", step, got.Activity, all[0].Activity)
+		}
+		return got.Activity
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		// A moment apart, so each run is newer than the last
+		time.Sleep(2 * time.Millisecond)
+		if _, err := pool.Exec(ctx, query, append([]any{c.ID}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if a := latest("no runs"); a != nil {
+		t.Errorf("before any run: %+v", a)
+	}
+	exec(`INSERT INTO precheck_runs (cluster_id, status) VALUES ($1, 'running')`)
+	if a := latest("checking"); a == nil || a.Kind != "checks" || a.Status != "running" || a.NodeID != nil || a.FinishedAt != nil {
+		t.Errorf("checking: %+v", a)
+	}
+	// Whichever kind is newest, a node's own run as much as the cluster's
+	exec(`INSERT INTO setup_runs (cluster_id, node_id, status, finished_at) VALUES ($1, $2, 'failed', now())`, worker)
+	if a := latest("a worker's setup failed"); a == nil || a.Kind != "setup" || a.Status != "failed" || a.NodeID == nil || *a.NodeID != worker || a.FinishedAt == nil {
+		t.Errorf("a worker's setup failed: %+v", a)
+	}
+	exec(`INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode, status) VALUES ($1, 'upgrade', '1.37.3', '1.37.4', 'one-at-a-time', 'queued')`)
+	if a := latest("upgrading"); a == nil || a.Kind != "upgrade" || a.FromRelease != "1.37.3" || a.ToRelease != "1.37.4" || a.Step != "" {
+		t.Errorf("upgrading: %+v", a)
+	}
+	exec(`INSERT INTO rollbacks (cluster_id, node_id, step, then_delete, status) VALUES ($1, $2, 'setup', true, 'running')`, worker)
+	if a := latest("removing a worker"); a == nil || a.Kind != "rollback" || a.Step != "setup" || !a.ThenDelete || *a.NodeID != worker {
+		t.Errorf("removing a worker: %+v", a)
+	}
 }
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.

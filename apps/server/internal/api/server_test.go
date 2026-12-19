@@ -465,6 +465,7 @@ func TestListClusters(t *testing.T) {
 		DNSDomain: "cluster.local", CreatedAt: created,
 		Nodes: []nodes.Node{{ID: uuid.New(), ClusterID: id, ClusterName: "prod", Role: nodes.RoleControlPlane, Name: "cp-1",
 			Address: "10.0.0.1", SSHPort: 22, SSHUser: "root", CreatedAt: created}},
+		Activity: &clusters.Activity{Kind: "upgrade", Status: "running", FromRelease: "1.37.3", ToRelease: "1.37.4", CreatedAt: created},
 	}}}
 	rec := do(t, handler(Stores{Clusters: store}), http.MethodGet, "/api/v1/clusters", "")
 
@@ -488,6 +489,17 @@ func TestListClusters(t *testing.T) {
 	}
 	if nodes, ok := c["nodes"].([]any); !ok || len(nodes) != 1 {
 		t.Fatalf("nodes = %v, want one", c["nodes"])
+	}
+	// Its latest run, in UTC, with what an upgrade has and none of what a rollback or a node's own run would
+	a, _ := c["activity"].(map[string]any)
+	if a["kind"] != "upgrade" || a["status"] != "running" || a["fromRelease"] != "1.37.3" || a["toRelease"] != "1.37.4" ||
+		a["createdAt"] != "2026-12-03T07:00:00Z" || a["thenDelete"] != false {
+		t.Errorf("activity = %v", a)
+	}
+	for _, key := range []string{"step", "nodeId", "finishedAt"} {
+		if _, ok := a[key]; ok {
+			t.Errorf("activity has %s: %v", key, a)
+		}
 	}
 }
 

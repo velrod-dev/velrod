@@ -20,6 +20,7 @@
 - **Upgrades**: To the next release the version skew policy allows, one node at a time with drains or every worker at once, after a backup that rolls the whole upgrade back.
 - **Full rollback**: Undo setup and any upgrades since, or the checks and their fixes, until every node is as it was.
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
+- **Clusters**: Each cluster with what it runs and its capacity, its nodes by name with how each is, and Velrod's latest run on it, linking to that run's log.
 - **Nodes**: Every node of every cluster in one table, to search, filter and sort by how each is and what it uses now, each with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release; any worker can be removed, rolled back first or left as it is.
 - **Overview**: The home page says what needs attention, down to the node, then shows every cluster's status, workloads, warnings and CPU and memory over the last hour, each opening to its nodes and what each uses now.
 - **Node metrics**: Each node's health, its filesystems and Pods, and charts of its CPU, load, memory, disk space and I/O, network and pressure, read every 15 seconds over SSH: from its kubelet, as a read-only account, and from the node itself, without sudo.

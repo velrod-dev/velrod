@@ -6,7 +6,7 @@ import { finishedFormat } from '@/lib/format'
 export type Status = { icon: ReactNode; title: string; text?: ReactNode }
 
 // What Velrod's reading of a node or cluster, named name, says before how it is: that Velrod can't read it, and why,
-// or that it isn't reading it now, as it reads one only while of says, such as "a node while its cluster is set up";
+// or that it isn't reading it now, as it reads one only while of says, such as "a node once it is in its cluster";
 // undefined while it reads it
 export function readingStatus(
   name: string,

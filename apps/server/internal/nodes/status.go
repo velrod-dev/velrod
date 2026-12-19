@@ -18,6 +18,13 @@ const (
 	StatusRollbackFailed Status = "rollback-failed"
 )
 
+// InCluster reports whether a node with the status is in its cluster's Kubernetes: set up, by Velrod or by whoever set
+// up the cluster Velrod connected, or being upgraded, or not, with the rest of the cluster. One being checked, set up or
+// rolled back isn't, or not yet.
+func (s Status) InCluster() bool {
+	return s == StatusSetUp || s == StatusUpgrading || s == StatusUpgradeFailed
+}
+
 // progress is how far a node got in its cluster's latest rollback, setup and check; a status is empty without one.
 type progress struct {
 	// connected is whether the node was set up by someone else, and in its cluster when Velrod connected it

@@ -25,9 +25,10 @@ func CollectsCluster(c clusters.Cluster) bool {
 	return c.SetUp && !c.Deleting
 }
 
-// Collects reports whether Velrod reads the node: it does while its cluster does, until the node is being removed.
+// Collects reports whether Velrod reads the node: it does while its cluster does, once the node is in it, until the
+// node is being removed. A worker still joining has no Node to read.
 func Collects(c clusters.Cluster, n nodes.Node) bool {
-	return CollectsCluster(c) && !n.Removing
+	return CollectsCluster(c) && n.Status.InCluster() && !n.Removing
 }
 
 // ClusterLister lists the clusters Velrod knows, with their nodes.

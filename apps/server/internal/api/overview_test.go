@@ -17,10 +17,12 @@ import (
 
 func TestGetOverview(t *testing.T) {
 	labID := uuid.New()
-	cp := nodes.Node{ID: uuid.New(), ClusterID: labID, Role: nodes.RoleControlPlane, Name: "cp-1"}
-	worker := nodes.Node{ID: uuid.New(), ClusterID: labID, Role: nodes.RoleWorker, Name: "worker-1"}
+	cp := nodes.Node{ID: uuid.New(), ClusterID: labID, Role: nodes.RoleControlPlane, Status: nodes.StatusSetUp, Name: "cp-1"}
+	worker := nodes.Node{ID: uuid.New(), ClusterID: labID, Role: nodes.RoleWorker, Status: nodes.StatusSetUp, Name: "worker-1"}
 	staging := clusters.Cluster{ID: uuid.New(), Name: "staging", Nodes: []nodes.Node{{ID: uuid.New(), Name: "cp-9"}}}
-	lab := clusters.Cluster{ID: labID, Name: "lab", SetUp: true, Nodes: []nodes.Node{cp, worker}}
+	// A worker still joining, which has no Node to read, leaves the totals and capacity to the rest
+	joining := nodes.Node{ID: uuid.New(), ClusterID: labID, Role: nodes.RoleWorker, Status: nodes.StatusChecksFailed, Name: "worker-2"}
+	lab := clusters.Cluster{ID: labID, Name: "lab", SetUp: true, Nodes: []nodes.Node{cp, worker, joining}}
 
 	read := time.Now().UTC().Truncate(time.Second)
 	t0 := read.Add(-time.Minute)

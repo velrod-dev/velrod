@@ -196,7 +196,7 @@ export interface NodeFilesystem {
 }
 
 export interface NodeHealth {
-  /** Whether Velrod reads the node now: it does every 15 seconds while the node's cluster is set up, until the cluster or the node is being deleted. */
+  /** Whether Velrod reads the node now: it does every 15 seconds once the node is in its cluster, while the cluster is set up, until the cluster or the node is being deleted. */
   collected: boolean;
   /** When Velrod last read the node's kubelet; absent until it has. */
   readAt?: string;

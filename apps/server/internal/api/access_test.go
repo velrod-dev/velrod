@@ -55,7 +55,7 @@ func TestOnlyAdminsManagePeople(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signedInOrPublic := append([]string{"getfirstadmin", "createfirstadmin", "getsession", "signin", "signout", "findinvite", "acceptinvite",
+	signedInOrPublic := append([]string{"getfirstadmin", "checksetupcode", "createfirstadmin", "getsession", "signin", "signout", "findinvite", "acceptinvite",
 		"findpasswordreset", "resetpassword"}, ownAccount...)
 	for _, item := range spec.Paths.Map() {
 		for _, op := range item.Operations() {

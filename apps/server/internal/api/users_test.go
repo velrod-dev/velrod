@@ -23,6 +23,11 @@ type fakeFirstAdmin struct {
 
 func (f *fakeFirstAdmin) Needed(context.Context) (bool, error) { return f.needed, nil }
 
+func (f *fakeFirstAdmin) Check(_ context.Context, code string) error {
+	f.code = code
+	return f.err
+}
+
 func (f *fakeFirstAdmin) Create(_ context.Context, code string, n users.New) (users.Session, error) {
 	f.code, f.created = code, n
 	if f.err != nil {
@@ -40,6 +45,36 @@ func TestGetFirstAdmin(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != http.StatusOK || err != nil || got.Needed != needed {
 			t.Errorf("status %d, body %s, want 200 with needed %v", rec.Code, rec.Body.String(), needed)
 		}
+	}
+}
+
+func TestCheckSetupCode(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantFields []string
+	}{
+		{"right", nil, http.StatusNoContent, nil},
+		{"wrong", users.ErrWrongSetupCode, http.StatusForbidden, []string{"setupCode"}},
+		{"has an admin", users.ErrHasUsers, http.StatusConflict, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			first := &fakeFirstAdmin{err: c.err}
+			rec := doSignedOut(t, handler(Stores{FirstAdmin: first}), http.MethodPost, "/api/v1/first-admin/check", `{"setupCode":"CODE"}`)
+			if rec.Code != c.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, c.wantStatus, rec.Body.String())
+			}
+			if first.code != "CODE" {
+				t.Errorf("store got code %q, want CODE", first.code)
+			}
+			if c.err == nil {
+				return
+			}
+			if got := fieldNames(decodeProblem(t, rec)); strings.Join(got, ",") != strings.Join(c.wantFields, ",") {
+				t.Errorf("field errors = %v, want %v", got, c.wantFields)
+			}
+		})
 	}
 }
 

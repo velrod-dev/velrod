@@ -119,6 +119,29 @@ func TestStoreKeepsWhatEachTryFound(t *testing.T) {
 	}
 }
 
+func TestStoreLatestSamples(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, worker := newNodes(t, pool)
+	now := time.Date(2026, 12, 19, 12, 0, 7, 0, time.UTC)
+
+	// The control plane read every 15 seconds, the worker last read a minute ago, past the reads Velrod may miss
+	samples := []Sample{{NodeID: worker, At: now.Add(-time.Minute), CPUCores: ptr(1.0)}}
+	for i := range 3 {
+		samples = append(samples, Sample{NodeID: cp, At: now.Add(-time.Duration(i) * Interval), CPUCores: ptr(float64(i)), MemoryWorkingSet: ptr[int64](1 << 30)})
+	}
+	if err := store.write(t.Context(), samples, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.LatestSamples(t.Context(), []uuid.UUID{cp, worker}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := got[cp]; len(got) != 1 || !ok || !s.At.Equal(now) || *s.CPUCores != 0 || *s.MemoryWorkingSet != 1<<30 || s.Load != nil {
+		t.Errorf("latest samples %+v", got)
+	}
+}
+
 func TestStoreSeries(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	store := NewStore(pool)

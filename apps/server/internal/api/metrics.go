@@ -21,6 +21,7 @@ type MetricsStore interface {
 	Series(ctx context.Context, nodeID uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, error)
 	Totals(ctx context.Context, nodeIDs []uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, []metrics.UsagePoint, error)
 	ClusterState(ctx context.Context, clusterID uuid.UUID) (metrics.ClusterState, error)
+	LatestSamples(ctx context.Context, nodeIDs []uuid.UUID, now time.Time) (map[uuid.UUID]metrics.Sample, error)
 	ClusterSeries(ctx context.Context, clusterID uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, []metrics.NodeSeries, error)
 	PodSeries(ctx context.Context, nodeID uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, []metrics.PodSeries, error)
 	WorkloadSeries(ctx context.Context, clusterID uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, []metrics.WorkloadSeries, error)

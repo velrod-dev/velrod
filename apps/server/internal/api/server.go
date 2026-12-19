@@ -322,19 +322,6 @@ func clusterConflict(err error) (FieldError, bool) {
 	return FieldError{}, false
 }
 
-// ListNodes returns every node, grouped by cluster.
-func (s *server) ListNodes(ctx context.Context, _ ListNodesRequestObject) (ListNodesResponseObject, error) {
-	list, err := s.Nodes.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]Node, len(list))
-	for i, n := range list {
-		items[i] = toAPINode(n)
-	}
-	return ListNodes200JSONResponse{Items: items}, nil
-}
-
 // GetNode returns one node, with its status.
 func (s *server) GetNode(ctx context.Context, req GetNodeRequestObject) (GetNodeResponseObject, error) {
 	n, err := s.Nodes.Get(ctx, req.NodeID)

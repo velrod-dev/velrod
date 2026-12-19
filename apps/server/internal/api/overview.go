@@ -83,3 +83,60 @@ func (s *server) summarize(ctx context.Context, c clusters.Cluster, now, from ti
 	sum.From, sum.Points = usage.From, toAPIUsage(totals)
 	return sum, err
 }
+
+// ListNodes returns every node with what Velrod last read of it, grouped by cluster as the clusters list them.
+func (s *server) ListNodes(ctx context.Context, _ ListNodesRequestObject) (ListNodesResponseObject, error) {
+	list, err := s.Clusters.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []uuid.UUID
+	for _, c := range list {
+		for _, n := range c.Nodes {
+			ids = append(ids, n.ID)
+		}
+	}
+	now := time.Now()
+	latest, err := s.Metrics.LatestSamples(ctx, ids, now)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]NodeSummary, 0, len(ids))
+	for _, c := range list {
+		health, err := s.Metrics.NodesHealth(ctx, c.ID)
+		if err != nil {
+			return nil, err
+		}
+		st, err := s.Metrics.ClusterState(ctx, c.ID)
+		if err != nil {
+			return nil, err
+		}
+		pods := unfinishedPods(st.Snapshot)
+		for _, n := range c.Nodes {
+			sum := NodeSummary{Node: toAPINode(n), Health: toAPINodeHealth(metrics.Collects(c, n), health[n.ID], now)}
+			if p, ok := latest[n.ID]; ok {
+				sum.Latest = &ClusterNodePoint{Time: p.At, CPUCores: p.CPUCores, MemoryWorkingSet: p.MemoryWorkingSet, MemoryAvailable: p.MemoryAvailable}
+			}
+			if pods != nil {
+				sum.Pods = new(pods[n.Name])
+			}
+			items = append(items, sum)
+		}
+	}
+	return ListNodes200JSONResponse{Items: items}, nil
+}
+
+// unfinishedPods counts the Pods on each Node, by its name, that haven't succeeded or failed, which are those its
+// allocatable Pods bound; nil until Velrod has read the cluster.
+func unfinishedPods(snap *metrics.Snapshot) map[string]int {
+	if snap == nil {
+		return nil
+	}
+	count := map[string]int{}
+	for _, p := range snap.Pods {
+		if p.Node != "" && p.Phase != "Succeeded" && p.Phase != "Failed" {
+			count[p.Node]++
+		}
+	}
+	return count
+}

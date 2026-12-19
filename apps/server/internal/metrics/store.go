@@ -334,6 +334,26 @@ func (s *Store) NodesHealth(ctx context.Context, clusterID uuid.UUID) (map[uuid.
 	return health, rows.Err()
 }
 
+// LatestSamples reads the latest sample of each of the nodes, by node, if Velrod read it within the reads it may miss
+// before what it last read counts as out of date; a node it hasn't read since has none.
+func (s *Store) LatestSamples(ctx context.Context, nodeIDs []uuid.UUID, now time.Time) (map[uuid.UUID]Sample, error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT ON (node_id) node_id, at, `+strings.Join(sampleColumns, ", ")+`
+		FROM node_samples WHERE node_id = ANY($1) AND at > $2 ORDER BY node_id, at DESC`, nodeIDs, now.Add(-overdueReads*Interval))
+	if err != nil {
+		return nil, err
+	}
+	samples, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Sample, error) {
+		var sample Sample
+		err := row.Scan(append([]any{&sample.NodeID, &sample.At}, sample.fields()...)...)
+		return sample, err
+	})
+	latest := make(map[uuid.UUID]Sample, len(samples))
+	for _, sample := range samples {
+		latest[sample.NodeID] = sample
+	}
+	return latest, err
+}
+
 func valueOf[T any](p *T) T {
 	var zero T
 	if p == nil {

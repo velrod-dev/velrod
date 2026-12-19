@@ -343,9 +343,8 @@ func TestGetClusterMetrics(t *testing.T) {
 	from := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	cpu := 0.5
 	m := &fakeMetrics{series: metrics.Series{Range: metrics.Range6h, Step: time.Minute, From: from, To: from.Add(6 * time.Hour)},
-		nodes: []metrics.NodeSeries{{Key: worker.ID, Points: []metrics.Point{{Sample: metrics.Sample{At: from, CPUCores: &cpu}}}}},
-		nodesHealth: map[uuid.UUID]metrics.Health{worker.ID: {Problem: "Velrod couldn't log in to worker-1.", Kubernetes: &metrics.KubernetesNode{
-			Capacity: metrics.Resources{CPUCores: 2, Memory: 4 << 30}, Conditions: []metrics.Condition{{Type: "Ready", Status: "False"}}}}}}
+		nodes:       []metrics.NodeSeries{{Key: worker.ID, Points: []metrics.Point{{Sample: metrics.Sample{At: from, CPUCores: &cpu}}}}},
+		nodesHealth: map[uuid.UUID]metrics.Health{worker.ID: {Kubernetes: &metrics.KubernetesNode{Capacity: metrics.Resources{CPUCores: 2, Memory: 4 << 30}}}}}
 	cl := &fakeClusters{list: []clusters.Cluster{{ID: cp.ClusterID, SetUp: true, Nodes: []nodes.Node{cp, worker}}}}
 	h := handler(Stores{Clusters: cl, Metrics: m})
 
@@ -359,8 +358,8 @@ func TestGetClusterMetrics(t *testing.T) {
 		got.Nodes[1].NodeID != worker.ID || *got.Nodes[1].Points[0].CPUCores != 0.5 || got.Nodes[1].Points[0].MemoryWorkingSet != nil {
 		t.Errorf("metrics %+v", got)
 	}
-	// With what each node's health says of it
-	if n := got.Nodes[1]; *n.Ready || *n.CPUCapacity != 2 || *n.MemoryCapacity != 4<<30 || *n.Problem != "Velrod couldn't log in to worker-1." {
+	// With the capacity its Node gives
+	if n := got.Nodes[1]; *n.CPUCapacity != 2 || *n.MemoryCapacity != 4<<30 {
 		t.Errorf("node %+v", n)
 	}
 	rec = do(t, h, http.MethodGet, "/api/v1/clusters/"+cp.ClusterID.String()+"/metrics?range=2h", "")

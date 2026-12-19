@@ -26,6 +26,7 @@ import { RangePicker } from '@/components/range-picker'
 import { Trend } from '@/components/sparkline'
 import { Facts, StatusLine } from '@/components/status'
 import { TableHead, TableRow } from '@/components/ui/table'
+import { UsageMeter } from '@/components/usage-meter'
 import { When } from '@/components/when'
 import { finishedFormat, formatBytes, formatCores, formatPerSecond, formatRate, formatShare, stepFormat } from '@/lib/format'
 import {
@@ -43,6 +44,7 @@ import {
   type MetricsRow,
 } from '@/lib/metrics'
 import { readingStatus, type Status } from '@/lib/reading-status'
+import { conditionTitles, nearlyFull } from '@/lib/states'
 import { cn } from '@/lib/utils'
 
 // What Velrod reads of the node every 15 seconds: its health, and its usage over a range
@@ -75,13 +77,6 @@ function Overview() {
       <Pods node={node} />
     </div>
   )
-}
-
-const conditionTitles: Record<string, string> = {
-  MemoryPressure: 'Memory pressure',
-  DiskPressure: 'Disk pressure',
-  PIDPressure: 'Too many processes',
-  NetworkUnavailable: 'Network unavailable',
 }
 
 const warningIcon = <TriangleAlertIcon aria-hidden="true" className="size-4 text-warning" />
@@ -164,9 +159,6 @@ function facts(k: KubernetesNode, bootedAt?: string) {
   return rows
 }
 
-// Kubernetes starts evicting Pods when a node's filesystem has less than 10% free, by default
-const nearlyFull = 0.9
-
 // The node's local filesystems as Velrod last read them, each with how full it is
 function Filesystems({ filesystems }: { filesystems: NodeFilesystem[] }) {
   return (
@@ -198,15 +190,7 @@ function Filesystems({ filesystems }: { filesystems: NodeFilesystem[] }) {
                 </DataTableCell>
                 <DataTableCell label="Type">{f.type}</DataTableCell>
                 <DataTableCell label="Used">
-                  {/* As a card, the value wraps beside its label rather than run past the edge */}
-                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-xl:justify-end">
-                    {/* The text says the same; the bar is for scanning down the list */}
-                    <span aria-hidden="true" className="h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-muted">
-                      <span
-                        className={cn('block h-full rounded-full', full ? 'bg-warning' : 'bg-chart-1')}
-                        style={{ width: `${Math.min(used, 1) * 100}%` }}
-                      />
-                    </span>
+                  <UsageMeter share={used} warning={full}>
                     <span className="tabular-nums">
                       {formatShare(used)}, {formatBytes(f.used)} of {formatBytes(f.size)}
                     </span>
@@ -216,7 +200,7 @@ function Filesystems({ filesystems }: { filesystems: NodeFilesystem[] }) {
                         Nearly full
                       </span>
                     ) : null}
-                  </span>
+                  </UsageMeter>
                 </DataTableCell>
                 <DataTableCell label="Inodes used" className="tabular-nums">
                   {f.inodes ? `${formatShare((f.inodesUsed ?? 0) / f.inodes)} of ${f.inodes.toLocaleString()}` : `Not used by ${f.type}`}

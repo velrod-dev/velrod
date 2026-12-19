@@ -21,6 +21,7 @@ import {
   DataTableRowHeader,
 } from '@/components/data-table'
 import { RangePicker } from '@/components/range-picker'
+import { StateBadge } from '@/components/state-badge'
 import { Trend } from '@/components/sparkline'
 import { Facts, StatusLine } from '@/components/status'
 import { TableHead, TableRow } from '@/components/ui/table'
@@ -30,6 +31,7 @@ import {
   clusterMetricsQuery,
   clusterStateQuery,
   isMetricsRange,
+  nodesQuery,
   rangeWords,
   reads,
   stepValues,
@@ -39,6 +41,7 @@ import {
   workloadReady,
 } from '@/lib/metrics'
 import { readingStatus, type Status } from '@/lib/reading-status'
+import { nodeState } from '@/lib/states'
 import { cn } from '@/lib/utils'
 
 // What Velrod reads of the cluster: once a minute its control plane, workloads and warnings, and every 15 seconds
@@ -57,6 +60,7 @@ export const Route = createFileRoute('/_signed-in/clusters/$clusterId/')({
     // Not waited for, so a new range shows the last one's lines until its own arrive
     void queryClient.prefetchQuery(clusterMetricsQuery(clusterId, range))
     void queryClient.prefetchQuery(workloadMetricsQuery(clusterId, range))
+    void queryClient.prefetchQuery(nodesQuery())
   },
   component: Overview,
 })
@@ -188,8 +192,11 @@ function Usage({ cluster, state }: { cluster: Cluster; state: ClusterState }) {
   )
 }
 
+// Each node's state comes from the list every page of nodes shares, so it reads as it does there
 function NodesTable({ cluster, metrics }: { cluster: Cluster; metrics: ClusterMetrics }) {
   const byId = new Map(metrics.nodes.map((n) => [n.nodeId, n]))
+  const { data: summaries } = useQuery({ ...nodesQuery(), ...useLiveUpdates() })
+  const states = new Map(summaries?.map((s) => [s.node.id, nodeState(s.node, s.health)]))
   return (
     <DataTable caption={`Each node's CPU and memory over the last ${rangeWords[metrics.range]}`}>
       <DataTableHeader>
@@ -205,6 +212,7 @@ function NodesTable({ cluster, metrics }: { cluster: Cluster; metrics: ClusterMe
       <DataTableBody>
         {cluster.nodes.map((node) => {
           const m = byId.get(node.id)
+          const state = states.get(node.id)
           const points = m?.points ?? []
           const last = points.at(-1)
           const memoryTotal =
@@ -218,7 +226,7 @@ function NodesTable({ cluster, metrics }: { cluster: Cluster; metrics: ClusterMe
                 </Link>
               </DataTableRowHeader>
               <DataTableCell label="Status">
-                <NodeStatus problem={m?.problem} ready={m?.ready} />
+                {state ? <StateBadge state={state} /> : null}
               </DataTableCell>
               <DataTableCell label="CPU">
                 <Trend
@@ -239,29 +247,6 @@ function NodesTable({ cluster, metrics }: { cluster: Cluster; metrics: ClusterMe
         })}
       </DataTableBody>
     </DataTable>
-  )
-}
-
-function NodeStatus({ problem, ready }: { problem?: string; ready?: boolean }) {
-  if (problem) {
-    return (
-      <span className="flex items-center gap-1.5">
-        <CircleXIcon aria-hidden="true" className="size-4 shrink-0 text-destructive" />
-        Can't read it
-      </span>
-    )
-  }
-  if (ready === undefined) return <span className="text-muted-foreground">Not read yet</span>
-  return ready ? (
-    <span className="flex items-center gap-1.5">
-      <CircleCheckIcon aria-hidden="true" className="size-4 shrink-0 text-success" />
-      Ready
-    </span>
-  ) : (
-    <span className="flex items-center gap-1.5">
-      <CircleXIcon aria-hidden="true" className="size-4 shrink-0 text-destructive" />
-      Not ready
-    </span>
   )
 }
 

@@ -28,17 +28,27 @@ export const Route = createFileRoute('/_signed-in')({
   notFoundComponent: NotFound,
 })
 
-// A route names its page in staticData.title, or in its loader's title when the name is data; the deepest wins
-function usePageTitle() {
-  return useMatches({
+// What a route's loader may say of its page: its name, when the name is data, and the cluster it's in
+type PageData = { title?: string; cluster?: { id: string; name: string } } | undefined
+
+// A route names its page in staticData.title, or in its loader's title, with the cluster it's in when its loader says;
+// the deepest wins
+function usePageName() {
+  const title = useMatches({
     select: (matches) => {
       // A loader's notFound() ends up as the error of the route that shows it, which here is this layout
       if (matches.some((match) => match.status === 'notFound' || isNotFound(match.error))) return 'Page not found'
-      const titleOf = (match: (typeof matches)[number]) =>
-        match.staticData.title ?? (match.loaderData as { title?: string } | undefined)?.title
+      const titleOf = (match: (typeof matches)[number]) => match.staticData.title ?? (match.loaderData as PageData)?.title
       return matches.map(titleOf).findLast(Boolean) ?? 'Velrod'
     },
   })
+  const cluster = useMatches({
+    select: (matches) =>
+      matches.some((match) => match.status === 'notFound' || isNotFound(match.error))
+        ? undefined
+        : matches.map((match) => (match.loaderData as PageData)?.cluster).findLast(Boolean),
+  })
+  return { title, cluster }
 }
 
 // What the page asks of the layout: to fill the panel, and, naming its path, to offer pausing its updates. A filling
@@ -61,7 +71,7 @@ function usePause(livePath: string | undefined) {
 }
 
 function SignedInLayout() {
-  const title = usePageTitle()
+  const { title, cluster } = usePageName()
   const { fill, livePath } = usePageLayout()
   const [paused, setPaused] = usePause(livePath)
   const operate = useAllowed('operate')
@@ -83,6 +93,19 @@ function SignedInLayout() {
               {/* Focusable from script: the skip link and closing dialogs move focus here */}
               <h1 id={MAIN_CONTENT_ID} tabIndex={-1} className="truncate text-[0.9375rem] font-medium">
                 {title}
+                {cluster ? (
+                  <span className="font-normal text-muted-foreground">
+                    {' '}
+                    in{' '}
+                    <Link
+                      to="/clusters/$clusterId"
+                      params={{ clusterId: cluster.id }}
+                      className="rounded-sm underline-offset-4 outline-hidden hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring"
+                    >
+                      {cluster.name}
+                    </Link>
+                  </span>
+                ) : null}
               </h1>
               {/* Every page shows a viewer no action they can't take; this says why there are none */}
               {operate ? null : (

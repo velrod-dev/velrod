@@ -2574,12 +2574,6 @@ components:
         nodeId:
           type: string
           format: uuid
-        ready:
-          type: boolean
-          description: Whether the node's Node is Ready, as Velrod last read it; absent until it has.
-        problem:
-          type: string
-          description: Why Velrod's latest try at reading the node failed, or, while Velrod reads it, that it hasn't lately, as when its worker stopped; absent once a try works.
         cpuCapacity:
           type: number
           format: double

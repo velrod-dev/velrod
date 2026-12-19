@@ -10,11 +10,13 @@ import {
   getGetNodePodsQueryKey,
   getGetOverviewQueryKey,
   getGetWorkloadMetricsQueryKey,
+  getListNodesQueryKey,
   getNodeHealth,
   getNodeMetrics,
   getNodePods,
   getOverview,
   getWorkloadMetrics,
+  listNodes,
   type MetricsRange,
   type NodeMetrics,
   type NodeMetricsPoint,
@@ -107,6 +109,13 @@ export const overviewQuery = () =>
   queryOptions({
     queryKey: getGetOverviewQueryKey(),
     queryFn: async ({ signal }) => successData(await getOverview({ signal })),
+  })
+
+// Every node with what Velrod last read of it, which the home page, the Nodes page and each cluster's page share
+export const nodesQuery = () =>
+  queryOptions({
+    queryKey: getListNodesQueryKey(),
+    queryFn: async ({ signal }) => successData(await listNodes({ signal })).items,
   })
 
 export const metricsRanges: { value: MetricsRange; label: string }[] = [

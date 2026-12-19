@@ -152,7 +152,7 @@ function Settings({ node, cluster, remove }: { node: Node; cluster: Cluster; rem
   const rows: { term: string; value: ReactNode }[] = [
     { term: 'Cluster', value: <ClusterLink cluster={cluster} /> },
     { term: 'Role', value: roleLabels[node.role] },
-    { term: 'Status', value: <NodeStatusLabel status={node.status} removing={node.removing} /> },
+    { term: 'Status', value: <NodeStatusLabel node={node} /> },
     { term: 'Address', value: <Mono>{node.address}</Mono> },
     { term: 'SSH user', value: <Mono>{node.sshUser}</Mono> },
     { term: 'SSH port', value: <span className="tabular-nums">{node.sshPort}</span> },

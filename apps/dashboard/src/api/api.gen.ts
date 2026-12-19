@@ -497,10 +497,6 @@ export interface WorkloadMetrics {
 
 export interface ClusterNodeMetrics {
   nodeId: string;
-  /** Whether the node's Node is Ready, as Velrod last read it; absent until it has. */
-  ready?: boolean;
-  /** Why Velrod's latest try at reading the node failed, or, while Velrod reads it, that it hasn't lately, as when its worker stopped; absent once a try works. */
-  problem?: string;
   /** The node's cores, as its Node gives them. */
   cpuCapacity?: number;
   /** The node's memory, in bytes, as its Node gives it. */

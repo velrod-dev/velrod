@@ -43,7 +43,7 @@ function SignInPage() {
 
   return (
     <AuthLayout title="Sign in to Velrod">
-      <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-5">
+      <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-4">
         <FormErrors title="Couldn't sign in" errors={form.errors} />
         <TextField
           id="sign-in-email"
@@ -68,10 +68,6 @@ function SignInPage() {
         <Button type="submit" size="lg" aria-disabled={signIn.isPending} className="aria-disabled:opacity-50 pointer-coarse:h-12">
           {signIn.isPending ? 'Signing in…' : 'Sign in'}
         </Button>
-        <p className="text-center text-sm text-balance text-muted-foreground">
-          Forgot your password? Ask an admin for a reset link. As the only admin, run{' '}
-          <code className="font-mono whitespace-nowrap text-foreground">/velrod users reset-password</code> in the API's container.
-        </p>
       </form>
       <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
     </AuthLayout>

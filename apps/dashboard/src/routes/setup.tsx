@@ -44,24 +44,19 @@ function SetupPage() {
       title="Set up Velrod"
       intro="No one has an account yet. Create the first, an admin, who can then invite everyone else."
     >
-      <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-5">
+      <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-4">
         <FormErrors title="Couldn't create the admin" errors={form.errors} />
         <TextField
           id="setup-code"
           name="setupCode"
           label={labels.setupCode}
-          hint={
-            <>
-              Velrod prints it in its log each time it starts without an admin. On the server, run{' '}
-              <code className="font-mono text-foreground">docker compose logs api</code> to see it.
-            </>
-          }
+          hint="Velrod prints it in the API logs."
           autoComplete="off"
           spellCheck={false}
           autoCapitalize="characters"
           enterKeyHint="next"
           className="font-mono"
-          constraintMessage="Enter the setup code from Velrod's log."
+          constraintMessage="Enter the setup code from the API logs."
           {...form.field('setupCode')}
         />
         <TextField
@@ -89,7 +84,6 @@ function SetupPage() {
           id="setup-password"
           name="password"
           label={labels.password}
-          hint="At least 15 characters. A few random words make a strong one, or let your browser suggest one."
           type="password"
           autoComplete="new-password"
           minLength={15}

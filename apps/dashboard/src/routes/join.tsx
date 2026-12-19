@@ -74,7 +74,7 @@ function JoinForm({ token, invite }: { token: string; invite: Invite }) {
 
   return (
     <AuthLayout title="Join Velrod" intro={`${invite.invitedBy} invited you as ${roleInSentence[invite.role]}.`}>
-      <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-5">
+      <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-4">
         <FormErrors title="Couldn't create your account" errors={form.errors} />
         <UsernameField id="join-email" email={invite.email} hint="What you'll sign in with, as the admin who invited you set it." />
         <TextField
@@ -91,7 +91,6 @@ function JoinForm({ token, invite }: { token: string; invite: Invite }) {
           id="join-password"
           name="password"
           label={labels.password}
-          hint="At least 15 characters. A few random words make a strong one, or let your browser suggest one."
           type="password"
           autoComplete="new-password"
           minLength={15}

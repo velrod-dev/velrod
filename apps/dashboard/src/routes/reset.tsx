@@ -76,14 +76,13 @@ function ResetForm({ token, reset }: { token: string; reset: PasswordReset }) {
       title="Set a new password"
       intro={`For ${reset.user.name}. Setting it signs you out everywhere else, and signs you in here.`}
     >
-      <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-5">
+      <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-4">
         <FormErrors title="Couldn't set the password" errors={form.errors} />
         <UsernameField id="reset-email" email={reset.user.email} />
         <TextField
           id="reset-password"
           name="password"
           label={labels.password}
-          hint="At least 15 characters. A few random words make a strong one, or let your browser suggest one."
           type="password"
           autoComplete="new-password"
           minLength={15}

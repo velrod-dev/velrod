@@ -179,3 +179,51 @@
     font-size-adjust: 0.504;
   }
 }
+
+/* Every view transition moves on one curve, standing in for a spring with no bounce */
+::view-transition-group(*) {
+  animation-duration: 350ms;
+  animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Under reduced motion nothing travels: what moved cross-fades in its new place */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*) {
+    animation-name: none;
+  }
+}
+
+/* A form's steps swipe: the one it leaves goes out one side as the next comes in from the other, together. Under
+   reduced motion they keep the browser's cross-fade. */
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-old(.swipe-to-start) {
+    --swipe-to: -100%;
+    animation-name: swipe-out;
+  }
+  ::view-transition-old(.swipe-to-end) {
+    --swipe-to: 100%;
+    animation-name: swipe-out;
+  }
+  ::view-transition-new(.swipe-from-end) {
+    --swipe-from: 100%;
+    animation-name: swipe-in;
+  }
+  ::view-transition-new(.swipe-from-start) {
+    --swipe-from: -100%;
+    animation-name: swipe-in;
+  }
+}
+
+@keyframes swipe-out {
+  to {
+    translate: var(--swipe-to) 0;
+    opacity: 0;
+  }
+}
+
+@keyframes swipe-in {
+  from {
+    translate: var(--swipe-from) 0;
+    opacity: 0;
+  }
+}

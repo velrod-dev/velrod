@@ -70,48 +70,46 @@ type UsagePoint struct {
 	Memory   *int64
 }
 
+func usageAt(p UsagePoint) time.Time { return p.At }
+
 // PodSeries reads the usage of each Pod that ran on the node over r, up to now, oldest first.
 func (s *Store) PodSeries(ctx context.Context, nodeID uuid.UUID, r Range, now time.Time) (Series, []PodSeries, error) {
-	bounds, src, err := podTables.window(r, now)
-	if err != nil {
-		return Series{}, nil, err
-	}
-	rows, err := s.pool.Query(ctx, `SELECT namespace, name, date_bin($4, `+src.at+`, 'epoch') AS t, avg(cpu_cores)::real, round(avg(memory_working_set))::bigint
-		FROM `+src.table+` WHERE node_id = $1 AND `+src.at+` >= $2 AND `+src.at+` < $3 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, nodeID, bounds.From, bounds.To, bounds.Step)
-	if err != nil {
-		return Series{}, nil, err
-	}
-	list, err := collectKeyed(rows, func(row pgx.Rows) (PodKey, UsagePoint, error) {
-		var k PodKey
-		var p UsagePoint
-		err := row.Scan(&k.Namespace, &k.Name, &p.At, &p.CPUCores, &p.Memory)
-		return k, p, err
+	return readSeries(ctx, s, podTables, r, now, ofNode, nodeID, func(w Series, src source) ([]PodSeries, time.Time, error) {
+		rows, err := s.pool.Query(ctx, `SELECT namespace, name, date_bin($4, `+src.at+`, 'epoch') AS t, avg(cpu_cores)::real, round(avg(memory_working_set))::bigint
+			FROM `+src.table+` WHERE node_id = $1 AND `+src.at+` >= $2 AND `+src.at+` < $3 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, nodeID, w.From, w.To, w.Step)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		list, err := collectKeyed(rows, func(row pgx.Rows) (PodKey, UsagePoint, error) {
+			var k PodKey
+			var p UsagePoint
+			err := row.Scan(&k.Namespace, &k.Name, &p.At, &p.CPUCores, &p.Memory)
+			return k, p, err
+		})
+		return list, firstOf(list, usageAt), err
 	})
-	return bounds, list, err
 }
 
 // WorkloadSeries reads each of the cluster's workloads' usage over r, up to now: in each step, the sum of its Pods'
 // averages, wherever they ran.
 func (s *Store) WorkloadSeries(ctx context.Context, clusterID uuid.UUID, r Range, now time.Time) (Series, []WorkloadSeries, error) {
-	bounds, src, err := podTables.window(r, now)
-	if err != nil {
-		return Series{}, nil, err
-	}
-	rows, err := s.pool.Query(ctx, `SELECT workload_kind, namespace, workload_name, t, sum(cpu)::real, sum(memory)::bigint FROM (
-			SELECT p.workload_kind, p.namespace, p.workload_name, p.name, date_bin($4, p.`+src.at+`, 'epoch') AS t,
-				avg(p.cpu_cores) AS cpu, round(avg(p.memory_working_set)) AS memory
-			FROM `+src.table+` p JOIN nodes n ON n.id = p.node_id
-			WHERE n.cluster_id = $1 AND p.workload_kind <> '' AND p.`+src.at+` >= $2 AND p.`+src.at+` < $3
-			GROUP BY 1, 2, 3, 4, 5
-		) pods GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4`, clusterID, bounds.From, bounds.To, bounds.Step)
-	if err != nil {
-		return Series{}, nil, err
-	}
-	list, err := collectKeyed(rows, func(row pgx.Rows) (WorkloadKey, UsagePoint, error) {
-		var k WorkloadKey
-		var p UsagePoint
-		err := row.Scan(&k.Kind, &k.Namespace, &k.Name, &p.At, &p.CPUCores, &p.Memory)
-		return k, p, err
+	return readSeries(ctx, s, podTables, r, now, ofCluster, clusterID, func(w Series, src source) ([]WorkloadSeries, time.Time, error) {
+		rows, err := s.pool.Query(ctx, `SELECT workload_kind, namespace, workload_name, t, sum(cpu)::real, sum(memory)::bigint FROM (
+				SELECT p.workload_kind, p.namespace, p.workload_name, p.name, date_bin($4, p.`+src.at+`, 'epoch') AS t,
+					avg(p.cpu_cores) AS cpu, round(avg(p.memory_working_set)) AS memory
+				FROM `+src.table+` p JOIN nodes n ON n.id = p.node_id
+				WHERE n.cluster_id = $1 AND p.workload_kind <> '' AND p.`+src.at+` >= $2 AND p.`+src.at+` < $3
+				GROUP BY 1, 2, 3, 4, 5
+			) pods GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4`, clusterID, w.From, w.To, w.Step)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		list, err := collectKeyed(rows, func(row pgx.Rows) (WorkloadKey, UsagePoint, error) {
+			var k WorkloadKey
+			var p UsagePoint
+			err := row.Scan(&k.Kind, &k.Namespace, &k.Name, &p.At, &p.CPUCores, &p.Memory)
+			return k, p, err
+		})
+		return list, firstOf(list, usageAt), err
 	})
-	return bounds, list, err
 }

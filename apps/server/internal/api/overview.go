@@ -23,7 +23,7 @@ func (s *server) GetOverview(ctx context.Context, _ GetOverviewRequestObject) (G
 	}
 	out := Overview{Step: int(bounds.Step / time.Second), From: bounds.From, To: bounds.To, Clusters: make([]ClusterSummary, len(list))}
 	for i, c := range list {
-		if out.Clusters[i], err = s.summarize(ctx, c, now); err != nil {
+		if out.Clusters[i], err = s.summarize(ctx, c, now, bounds.From); err != nil {
 			return nil, err
 		}
 	}
@@ -31,10 +31,10 @@ func (s *server) GetOverview(ctx context.Context, _ GetOverviewRequestObject) (G
 }
 
 // summarize is a cluster at a glance: as Velrod last read it, its nodes' capacity, and their usage together over the
-// last hour.
-func (s *server) summarize(ctx context.Context, c clusters.Cluster, now time.Time) (ClusterSummary, error) {
+// last hour, which starts at from.
+func (s *server) summarize(ctx context.Context, c clusters.Cluster, now, from time.Time) (ClusterSummary, error) {
 	sum := ClusterSummary{ID: c.ID, Name: c.Name, SetUp: c.SetUp, Collected: metrics.CollectsCluster(c), Deleting: c.Deleting,
-		Nodes: len(c.Nodes), Points: []UsagePoint{}}
+		Nodes: len(c.Nodes), From: from, Points: []UsagePoint{}}
 	st, err := s.Metrics.ClusterState(ctx, c.ID)
 	if err != nil {
 		return sum, err
@@ -79,7 +79,7 @@ func (s *server) summarize(ctx context.Context, c clusters.Cluster, now time.Tim
 	if known && len(read) > 0 {
 		sum.CPUCapacity, sum.MemoryCapacity = &cpu, &memory
 	}
-	_, totals, err := s.Metrics.Totals(ctx, read, metrics.RangeHour, now)
-	sum.Points = toAPIUsage(totals)
+	usage, totals, err := s.Metrics.Totals(ctx, read, metrics.RangeHour, now)
+	sum.From, sum.Points = usage.From, toAPIUsage(totals)
 	return sum, err
 }

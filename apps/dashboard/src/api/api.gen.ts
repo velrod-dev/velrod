@@ -218,7 +218,7 @@ export interface NodeHealth {
 }
 
 /**
- * How far back a series goes. Each range averages over a step of its own: 15 seconds over an hour, a minute over 6 hours, 5 minutes over 24 hours, 30 minutes over 7 days and 2 hours over 30 days.
+ * How far back a series goes. Each range averages over a step of its own: 15 seconds over an hour, a minute over 6 hours, 5 minutes over 24 hours, 30 minutes over 7 days and 2 hours over 30 days. A series whose every reading falls within the range, as of a node Velrod just began to read, starts at its first reading instead, at the step of the shortest range that covers them.
  */
 export type MetricsRange = typeof MetricsRange[keyof typeof MetricsRange];
 
@@ -294,7 +294,7 @@ export interface NodeMetrics {
   range: MetricsRange;
   /** How many seconds each point averages. */
   step: number;
-  /** When the first step starts. */
+  /** When the first step starts: the range's start, or the first reading when Velrod has none from before it, as of a node or cluster it just began to read. */
   from: string;
   /** When the last step, which holds now, ends. */
   to: string;
@@ -409,6 +409,8 @@ export interface ClusterSummary {
   cpuCapacity?: number;
   /** Its nodes' memory together, in bytes, likewise. */
   memoryCapacity?: number;
+  /** When the first of its points' steps starts: the overview's from, or its nodes' first reading when Velrod has none of theirs from before then, as of a cluster just set up or connected. */
+  from: string;
   /** What its nodes used together over the last hour, oldest first, at the steps every node Velrod reads has a sample; none while it reads none. */
   points: UsagePoint[];
 }
@@ -448,6 +450,7 @@ export interface NodePods {
   range: MetricsRange;
   /** Seconds each of the Pods' points averages, a minute at least, as Velrod reads them. */
   step: number;
+  /** When the first step starts: the range's start, or the first reading when Velrod has none from before it, as of a node or cluster it just began to read. */
   from: string;
   to: string;
   /** The node's Pods, by namespace and name. */
@@ -466,6 +469,7 @@ export interface WorkloadMetrics {
   range: MetricsRange;
   /** Seconds each point averages. */
   step: number;
+  /** When the first step starts: the range's start, or the first reading when Velrod has none from before it, as of a node or cluster it just began to read. */
   from: string;
   to: string;
   /** Each workload that ran a Pod in the range, by kind, namespace and name. */
@@ -497,6 +501,7 @@ export interface ClusterMetrics {
   range: MetricsRange;
   /** Seconds each point averages. */
   step: number;
+  /** When the first step starts: the range's start, or the first reading when Velrod has none from before it, as of a node or cluster it just began to read. */
   from: string;
   to: string;
   /** Each of the cluster's nodes, as the cluster lists them. */

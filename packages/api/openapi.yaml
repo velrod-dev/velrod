@@ -2024,7 +2024,9 @@ components:
       description: >-
         How far back a series goes. Each range averages over a step of its own: 15 seconds over an
         hour, a minute over 6 hours, 5 minutes over 24 hours, 30 minutes over 7 days and 2 hours over
-        30 days.
+        30 days. A series whose every reading falls within the range, as of a node Velrod just began
+        to read, starts at its first reading instead, at the step of the shortest range that covers
+        them.
       enum: ['1h', '6h', '24h', '7d', '30d']
       default: '1h'
 
@@ -2040,7 +2042,9 @@ components:
         from:
           type: string
           format: date-time
-          description: When the first step starts.
+          description: >-
+            When the first step starts: the range's start, or the first reading when Velrod has none
+            from before it, as of a node or cluster it just began to read.
         to:
           type: string
           format: date-time
@@ -2295,7 +2299,7 @@ components:
 
     ClusterSummary:
       type: object
-      required: [id, name, setUp, collected, deleting, nodes, points]
+      required: [id, name, setUp, collected, deleting, nodes, from, points]
       properties:
         id:
           type: string
@@ -2343,6 +2347,13 @@ components:
           type: integer
           format: int64
           description: Its nodes' memory together, in bytes, likewise.
+        from:
+          type: string
+          format: date-time
+          description: >-
+            When the first of its points' steps starts: the overview's from, or its nodes' first
+            reading when Velrod has none of theirs from before then, as of a cluster just set up or
+            connected.
         points:
           type: array
           description: >-
@@ -2396,6 +2407,9 @@ components:
         from:
           type: string
           format: date-time
+          description: >-
+            When the first step starts: the range's start, or the first reading when Velrod has none
+            from before it, as of a node or cluster it just began to read.
         to:
           type: string
           format: date-time
@@ -2479,6 +2493,9 @@ components:
         from:
           type: string
           format: date-time
+          description: >-
+            When the first step starts: the range's start, or the first reading when Velrod has none
+            from before it, as of a node or cluster it just began to read.
         to:
           type: string
           format: date-time
@@ -2516,6 +2533,9 @@ components:
         from:
           type: string
           format: date-time
+          description: >-
+            When the first step starts: the range's start, or the first reading when Velrod has none
+            from before it, as of a node or cluster it just began to read.
         to:
           type: string
           format: date-time

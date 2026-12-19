@@ -352,7 +352,9 @@ var ErrUnknownRange = errors.New("unknown range")
 type Series struct {
 	Range Range
 	Step  time.Duration
-	// From and To bound the series: its first step starts at From, and its last, which holds now, ends at To
+	// From and To bound the series: its first step starts at From, and its last, which holds now, ends at To. From is
+	// the range's start, or the first reading when Velrod has none from before it, as of a node it just began to read,
+	// whose series then also takes the step of the shortest range that covers its readings.
 	From, To time.Time
 	// Points are the steps that have samples, oldest first; a step without one is a gap, as when Velrod couldn't read the node
 	Points []Point
@@ -394,76 +396,135 @@ func Bounds(r Range, now time.Time) (Series, error) {
 	return series, err
 }
 
+// Conditions on a table's rows naming what a series reads, with its ID or IDs as $1
+const (
+	ofNode    = "node_id = $1"
+	ofNodes   = "node_id = ANY($1)"
+	ofCluster = "node_id IN (SELECT id FROM nodes WHERE cluster_id = $1)"
+)
+
+// readSeries reads a series of t's samples of owner over r, up to now, with read, which gives its points and when the
+// first starts. When every sample Velrod has of owner falls within the range, as of a node or cluster it just began to
+// read, the series starts at its first reading and takes the step of the shortest range that covers them, so its chart
+// fills from the first readings with a line, rather than an empty range or, over a month, a single 2-hour dot. A
+// sample from before the range keeps it and its step, so a gap after Velrod had read the node still shows as one.
+func readSeries[P any](ctx context.Context, s *Store, t tables, r Range, now time.Time, owner string, id any,
+	read func(Series, source) (P, time.Time, error)) (Series, P, error) {
+	var none P
+	series, src, err := t.window(r, now)
+	if err != nil {
+		return Series{}, none, err
+	}
+	var earliest *time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT least((SELECT min(at) FROM `+t.raw+` WHERE `+owner+`),
+		(SELECT min(bucket) FROM `+t.averaged+` WHERE `+owner+`))`, id).Scan(&earliest); err != nil {
+		return Series{}, none, err
+	}
+	within := earliest != nil && earliest.After(series.From)
+	if within {
+		// Shortest first: r covers them, so the search ends there at the latest
+		for _, shorter := range Ranges() {
+			if w, wsrc, _ := t.window(shorter, now); !w.From.After(*earliest) {
+				series, src = w, wsrc
+				break
+			}
+		}
+		series.Range = r
+	}
+	points, first, err := read(series, src)
+	if err == nil && within && first.After(series.From) {
+		series.From = first
+	}
+	return series, points, err
+}
+
+// firstAt is when the first of points starts, which are oldest first, or the zero time when there are none.
+func firstAt[P any](points []P, at func(P) time.Time) time.Time {
+	if len(points) == 0 {
+		return time.Time{}
+	}
+	return at(points[0])
+}
+
+// firstOf is when the earliest point of any series in list starts, or the zero time when none has one.
+func firstOf[K comparable, P any](list []Keyed[K, P], at func(P) time.Time) time.Time {
+	var first time.Time
+	for _, k := range list {
+		if f := firstAt(k.Points, at); !f.IsZero() && (first.IsZero() || f.Before(first)) {
+			first = f
+		}
+	}
+	return first
+}
+
+func pointAt(p Point) time.Time { return p.At }
+
 // Series reads the node's samples over r, up to now.
 func (s *Store) Series(ctx context.Context, nodeID uuid.UUID, r Range, now time.Time) (Series, error) {
-	series, src, err := nodeTables.window(r, now)
-	if err != nil {
-		return Series{}, err
-	}
-	cpuPeak, memoryPeak := "cpu_cores", "memory_working_set"
-	if src.averaged {
-		cpuPeak, memoryPeak = "cpu_cores_peak", "memory_working_set_peak"
-	}
-	columns := (&Sample{}).columns()
-	selects := make([]string, len(columns))
-	for i, c := range columns {
-		selects[i] = c.average()
-	}
-	rows, err := s.pool.Query(ctx, `SELECT date_bin($4, `+src.at+`, 'epoch') AS t, `+strings.Join(selects, ", ")+`, max(`+cpuPeak+`), max(`+memoryPeak+`)
-		FROM `+src.table+` WHERE node_id = $1 AND `+src.at+` >= $2 AND `+src.at+` < $3 GROUP BY t ORDER BY t`, nodeID, series.From, series.To, series.Step)
-	if err != nil {
-		return Series{}, err
-	}
-	series.Points, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Point, error) {
-		p := Point{Sample: Sample{NodeID: nodeID}}
-		err := row.Scan(slices.Concat([]any{&p.At}, p.fields(), []any{&p.CPUCoresPeak, &p.MemoryWorkingSetPeak})...)
-		return p, err
+	series, points, err := readSeries(ctx, s, nodeTables, r, now, ofNode, nodeID, func(w Series, src source) ([]Point, time.Time, error) {
+		cpuPeak, memoryPeak := "cpu_cores", "memory_working_set"
+		if src.averaged {
+			cpuPeak, memoryPeak = "cpu_cores_peak", "memory_working_set_peak"
+		}
+		columns := (&Sample{}).columns()
+		selects := make([]string, len(columns))
+		for i, c := range columns {
+			selects[i] = c.average()
+		}
+		rows, err := s.pool.Query(ctx, `SELECT date_bin($4, `+src.at+`, 'epoch') AS t, `+strings.Join(selects, ", ")+`, max(`+cpuPeak+`), max(`+memoryPeak+`)
+			FROM `+src.table+` WHERE node_id = $1 AND `+src.at+` >= $2 AND `+src.at+` < $3 GROUP BY t ORDER BY t`, nodeID, w.From, w.To, w.Step)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		points, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Point, error) {
+			p := Point{Sample: Sample{NodeID: nodeID}}
+			err := row.Scan(slices.Concat([]any{&p.At}, p.fields(), []any{&p.CPUCoresPeak, &p.MemoryWorkingSetPeak})...)
+			return p, err
+		})
+		return points, firstAt(points, pointAt), err
 	})
+	series.Points = points
 	return series, err
 }
 
 // ClusterSeries reads the CPU and memory of each of the cluster's nodes over r, up to now, as Series does for one.
 // The series share one range, step and bounds, which the first return gives; nodes without samples have none.
 func (s *Store) ClusterSeries(ctx context.Context, clusterID uuid.UUID, r Range, now time.Time) (Series, []NodeSeries, error) {
-	bounds, src, err := nodeTables.window(r, now)
-	if err != nil {
-		return Series{}, nil, err
-	}
-	rows, err := s.pool.Query(ctx, `SELECT s.node_id, date_bin($4, s.`+src.at+`, 'epoch') AS t, avg(s.cpu_cores)::real,
-			round(avg(s.memory_working_set))::bigint, round(avg(s.memory_available))::bigint
-		FROM `+src.table+` s JOIN nodes n ON n.id = s.node_id
-		WHERE n.cluster_id = $1 AND s.`+src.at+` >= $2 AND s.`+src.at+` < $3 GROUP BY 1, 2 ORDER BY 1, 2`, clusterID, bounds.From, bounds.To, bounds.Step)
-	if err != nil {
-		return Series{}, nil, err
-	}
-	list, err := collectKeyed(rows, func(row pgx.Rows) (uuid.UUID, Point, error) {
-		var p Point
-		err := row.Scan(&p.NodeID, &p.At, &p.CPUCores, &p.MemoryWorkingSet, &p.MemoryAvailable)
-		return p.NodeID, p, err
+	return readSeries(ctx, s, nodeTables, r, now, ofCluster, clusterID, func(w Series, src source) ([]NodeSeries, time.Time, error) {
+		rows, err := s.pool.Query(ctx, `SELECT s.node_id, date_bin($4, s.`+src.at+`, 'epoch') AS t, avg(s.cpu_cores)::real,
+				round(avg(s.memory_working_set))::bigint, round(avg(s.memory_available))::bigint
+			FROM `+src.table+` s JOIN nodes n ON n.id = s.node_id
+			WHERE n.cluster_id = $1 AND s.`+src.at+` >= $2 AND s.`+src.at+` < $3 GROUP BY 1, 2 ORDER BY 1, 2`, clusterID, w.From, w.To, w.Step)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		list, err := collectKeyed(rows, func(row pgx.Rows) (uuid.UUID, Point, error) {
+			var p Point
+			err := row.Scan(&p.NodeID, &p.At, &p.CPUCores, &p.MemoryWorkingSet, &p.MemoryAvailable)
+			return p.NodeID, p, err
+		})
+		return list, firstOf(list, pointAt), err
 	})
-	return bounds, list, err
 }
 
 // Totals reads the CPU and memory the nodes used together over r, up to now: only at the steps where each of them has
 // a reading of both, so a node missing doesn't read as a dip.
 func (s *Store) Totals(ctx context.Context, nodeIDs []uuid.UUID, r Range, now time.Time) (Series, []UsagePoint, error) {
-	bounds, src, err := nodeTables.window(r, now)
-	if err != nil {
-		return Series{}, nil, err
-	}
-	rows, err := s.pool.Query(ctx, `SELECT t, sum(cpu)::real, sum(memory)::bigint FROM (
-			SELECT node_id, date_bin($4, `+src.at+`, 'epoch') AS t, avg(cpu_cores) AS cpu, round(avg(memory_working_set)) AS memory
-			FROM `+src.table+` WHERE node_id = ANY($1) AND `+src.at+` >= $2 AND `+src.at+` < $3
-			GROUP BY 1, 2 HAVING avg(cpu_cores) IS NOT NULL AND avg(memory_working_set) IS NOT NULL
-		) steps GROUP BY t HAVING count(*) = cardinality($1) ORDER BY t`, nodeIDs, bounds.From, bounds.To, bounds.Step)
-	if err != nil {
-		return Series{}, nil, err
-	}
-	points, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (UsagePoint, error) {
-		var p UsagePoint
-		return p, row.Scan(&p.At, &p.CPUCores, &p.Memory)
+	return readSeries(ctx, s, nodeTables, r, now, ofNodes, nodeIDs, func(w Series, src source) ([]UsagePoint, time.Time, error) {
+		rows, err := s.pool.Query(ctx, `SELECT t, sum(cpu)::real, sum(memory)::bigint FROM (
+				SELECT node_id, date_bin($4, `+src.at+`, 'epoch') AS t, avg(cpu_cores) AS cpu, round(avg(memory_working_set)) AS memory
+				FROM `+src.table+` WHERE node_id = ANY($1) AND `+src.at+` >= $2 AND `+src.at+` < $3
+				GROUP BY 1, 2 HAVING avg(cpu_cores) IS NOT NULL AND avg(memory_working_set) IS NOT NULL
+			) steps GROUP BY t HAVING count(*) = cardinality($1) ORDER BY t`, nodeIDs, w.From, w.To, w.Step)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		points, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (UsagePoint, error) {
+			var p UsagePoint
+			return p, row.Scan(&p.At, &p.CPUCores, &p.Memory)
+		})
+		return points, firstAt(points, usageAt), err
 	})
-	return bounds, points, err
 }
 
 // collectKeyed reads rows, ordered by the key each names, into a Keyed for each key, with its points in order.

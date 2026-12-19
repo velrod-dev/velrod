@@ -144,12 +144,27 @@ func TestStoreSeries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Step != Interval || !s.To.Equal(time.Date(2026, 12, 14, 12, 0, 15, 0, time.UTC)) || !s.From.Equal(s.To.Add(-time.Hour)) {
+	// Velrod began reading the node 10 minutes ago, so the series starts at its first reading
+	if s.Step != Interval || !s.To.Equal(time.Date(2026, 12, 14, 12, 0, 15, 0, time.UTC)) || !s.From.Equal(samples[0].At) {
 		t.Errorf("series from %v to %v by %v", s.From, s.To, s.Step)
 	}
 	if len(s.Points) != 36 || *s.Points[0].CPUCores != 0 || *s.Points[35].CPUCores != 39 || *s.Points[35].Processes != 100 ||
 		*s.Points[35].MemoryWorkingSet != 39<<20 || s.Points[35].NetworkReceive != nil {
 		t.Fatalf("%d points, first %+v, last %+v", len(s.Points), s.Points[0], s.Points[len(s.Points)-1])
+	}
+
+	// Over 30 days too, the 10 minutes are all Velrod has, so they take the step of an hour rather than one 2-hour point
+	s, err = store.Series(ctx, cp, RangeMonth, now)
+	if err != nil || s.Range != RangeMonth || s.Step != Interval || !s.From.Equal(samples[0].At) || len(s.Points) != 36 {
+		t.Fatalf("30 days of a new node: %s by %v from %v, %d points, %v", s.Range, s.Step, s.From, len(s.Points), err)
+	}
+
+	// Once Velrod has a reading from before the range, the series covers all of it at its own step, with the gap since
+	if err := store.write(ctx, []Sample{{NodeID: cp, At: now.Add(-7 * time.Hour), CPUCores: ptr(1.0)}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := store.Series(ctx, cp, RangeHour, now); err != nil || !s.From.Equal(s.To.Add(-time.Hour)) || len(s.Points) != 36 {
+		t.Errorf("with an older reading: from %v to %v, %d points, %v", s.From, s.To, len(s.Points), err)
 	}
 
 	// Over 6 hours, a point a minute: the average, and the peak
@@ -158,7 +173,7 @@ func TestStoreSeries(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := s.Points[len(s.Points)-1]
-	if s.Step != time.Minute || len(s.Points) != 11 || !last.At.Equal(time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)) ||
+	if s.Step != time.Minute || !s.From.Equal(s.To.Add(-6*time.Hour)) || len(s.Points) != 11 || !last.At.Equal(time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)) ||
 		*last.CPUCores != 39 || *last.CPUCoresPeak != 39 {
 		t.Errorf("6h: %d points, last %+v", len(s.Points), last)
 	}
@@ -350,7 +365,8 @@ func TestStoreClusterSeries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bounds.Step != Interval || !bounds.To.Equal(time.Date(2026, 12, 14, 12, 0, 15, 0, time.UTC)) || len(nodes) != 2 {
+	// The series start at the cluster's first reading, the control plane's
+	if bounds.Step != Interval || !bounds.To.Equal(time.Date(2026, 12, 14, 12, 0, 15, 0, time.UTC)) || !bounds.From.Equal(samples[0].At) || len(nodes) != 2 {
 		t.Fatalf("bounds %+v, %d nodes", bounds, len(nodes))
 	}
 	for _, n := range nodes {
@@ -397,7 +413,7 @@ func TestStoreTotals(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Only where both nodes have both readings
-	if bounds.Step != Interval || len(points) != 2 || !points[0].At.Equal(step(0)) || *points[0].CPUCores != 0.5 || *points[0].Memory != 1536<<20 ||
+	if bounds.Step != Interval || !bounds.From.Equal(step(0)) || len(points) != 2 || !points[0].At.Equal(step(0)) || *points[0].CPUCores != 0.5 || *points[0].Memory != 1536<<20 ||
 		!points[1].At.Equal(step(3)) || *points[1].CPUCores != 3.5 {
 		t.Errorf("bounds %+v, points %+v", bounds, points)
 	}

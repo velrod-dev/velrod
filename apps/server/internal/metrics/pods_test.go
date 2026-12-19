@@ -39,18 +39,19 @@ func TestStorePodHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bounds.Step != time.Minute || !bounds.To.Equal(time.Date(2026, 12, 15, 12, 1, 0, 0, time.UTC)) || len(pods) != 2 ||
+	// Velrod has read the Pods for longer, so the series covers the hour
+	if bounds.Step != time.Minute || !bounds.To.Equal(time.Date(2026, 12, 15, 12, 1, 0, 0, time.UTC)) || !bounds.From.Equal(bounds.To.Add(-time.Hour)) || len(pods) != 2 ||
 		pods[0].Key.Name != "coredns-a" || len(pods[0].Points) != 60 || *pods[0].Points[59].CPUCores != 0.25 || *pods[0].Points[59].Memory != 20<<20 ||
 		pods[1].Key.Name != "etcd-cp-1" || pods[1].Points[0].Memory != nil {
 		t.Fatalf("bounds %+v, pods %+v", bounds, pods)
 	}
 
 	// A workload's Pods together, wherever they ran; a Pod of its own is no workload
-	_, workloads, err := store.WorkloadSeries(ctx, clusterID, Range6h, now)
+	workloadBounds, workloads, err := store.WorkloadSeries(ctx, clusterID, Range6h, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(workloads) != 1 || workloads[0].Key.Kind != "Deployment" || workloads[0].Key.Name != "coredns" || len(workloads[0].Points) != 180 {
+	if !workloadBounds.From.Equal(workloadBounds.To.Add(-6*time.Hour)) || len(workloads) != 1 || workloads[0].Key.Kind != "Deployment" || workloads[0].Key.Name != "coredns" || len(workloads[0].Points) != 180 {
 		t.Fatalf("workloads %+v", workloads)
 	}
 	if last := workloads[0].Points[179]; *last.CPUCores != 0.75 || *last.Memory != 50<<20 {
@@ -61,12 +62,13 @@ func TestStorePodHistory(t *testing.T) {
 	if err := store.averagePods(ctx, now); err != nil {
 		t.Fatal(err)
 	}
-	_, pods, err = store.PodSeries(ctx, worker, RangeWeek, now)
+	week, pods, err := store.PodSeries(ctx, worker, RangeWeek, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pods) != 1 || len(pods[0].Points) != 48 || *pods[0].Points[0].CPUCores != 0.5 {
-		t.Errorf("7 days: %+v", pods)
+	// Averages from 24 hours ago are the first the week has, so its series starts there
+	if len(pods) != 1 || len(pods[0].Points) != 48 || *pods[0].Points[0].CPUCores != 0.5 || !week.From.Equal(pods[0].Points[0].At) {
+		t.Errorf("7 days from %v: %+v", week.From, pods)
 	}
 
 	// Days of samples go once all of them are older than 24 hours, and averages after 7 days

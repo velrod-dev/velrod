@@ -3352,7 +3352,7 @@ export const getGetNodePodsUrl = (nodeId: string,
 }
 
 /**
- * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get the Pods on a node
  */
 export const getNodePods = async (nodeId: string,
@@ -3403,7 +3403,7 @@ export type GetNodePodsQueryError = ErrorType<BadRequestResponse | UnauthorizedR
 
 
 /**
- * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get the Pods on a node
  */
 export function useGetNodePods<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -3418,7 +3418,7 @@ export function useGetNodePods<TData = Awaited<ReturnType<typeof getNodePods>>, 
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get the Pods on a node
  */
 export function useGetNodePods<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -3433,7 +3433,7 @@ export function useGetNodePods<TData = Awaited<ReturnType<typeof getNodePods>>, 
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get the Pods on a node
  */
 export function useGetNodePods<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -3442,7 +3442,7 @@ export function useGetNodePods<TData = Awaited<ReturnType<typeof getNodePods>>, 
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get the Pods on a node
  */
 export function useGetNodePods<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -3487,7 +3487,7 @@ export type GetNodePodsSuspenseQueryError = ErrorType<BadRequestResponse | Unaut
 
 
 /**
- * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get the Pods on a node
  */
 export function useGetNodePodsSuspense<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -3496,7 +3496,7 @@ export function useGetNodePodsSuspense<TData = Awaited<ReturnType<typeof getNode
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get the Pods on a node
  */
 export function useGetNodePodsSuspense<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -3505,7 +3505,7 @@ export function useGetNodePodsSuspense<TData = Awaited<ReturnType<typeof getNode
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get the Pods on a node
  */
 export function useGetNodePodsSuspense<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -3514,7 +3514,7 @@ export function useGetNodePodsSuspense<TData = Awaited<ReturnType<typeof getNode
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, and 5-minute averages of them for 7 days.
+ * The Pods scheduled to the node, with what each uses, as Velrod last read its cluster, once a minute; and what each used over the range, up to now, averaged over its steps. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get the Pods on a node
  */
 export function useGetNodePodsSuspense<TData = Awaited<ReturnType<typeof getNodePods>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -5812,7 +5812,7 @@ export const getGetWorkloadMetricsUrl = (clusterId: string,
 }
 
 /**
- * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get a cluster's workloads' metrics over a range
  */
 export const getWorkloadMetrics = async (clusterId: string,
@@ -5863,7 +5863,7 @@ export type GetWorkloadMetricsQueryError = ErrorType<BadRequestResponse | Unauth
 
 
 /**
- * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get a cluster's workloads' metrics over a range
  */
 export function useGetWorkloadMetrics<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -5878,7 +5878,7 @@ export function useGetWorkloadMetrics<TData = Awaited<ReturnType<typeof getWorkl
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get a cluster's workloads' metrics over a range
  */
 export function useGetWorkloadMetrics<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -5893,7 +5893,7 @@ export function useGetWorkloadMetrics<TData = Awaited<ReturnType<typeof getWorkl
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get a cluster's workloads' metrics over a range
  */
 export function useGetWorkloadMetrics<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -5902,7 +5902,7 @@ export function useGetWorkloadMetrics<TData = Awaited<ReturnType<typeof getWorkl
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get a cluster's workloads' metrics over a range
  */
 export function useGetWorkloadMetrics<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -5947,7 +5947,7 @@ export type GetWorkloadMetricsSuspenseQueryError = ErrorType<BadRequestResponse 
 
 
 /**
- * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get a cluster's workloads' metrics over a range
  */
 export function useGetWorkloadMetricsSuspense<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -5956,7 +5956,7 @@ export function useGetWorkloadMetricsSuspense<TData = Awaited<ReturnType<typeof 
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get a cluster's workloads' metrics over a range
  */
 export function useGetWorkloadMetricsSuspense<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -5965,7 +5965,7 @@ export function useGetWorkloadMetricsSuspense<TData = Awaited<ReturnType<typeof 
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get a cluster's workloads' metrics over a range
  */
 export function useGetWorkloadMetricsSuspense<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(
@@ -5974,7 +5974,7 @@ export function useGetWorkloadMetricsSuspense<TData = Awaited<ReturnType<typeof 
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran.
+ * What each of the cluster's Deployments, StatefulSets and DaemonSets used over the range, up to now: in each step, the sum of its Pods' averages, wherever they ran. Velrod keeps a Pod's every read for 24 hours, 5-minute averages of them for 7 days, and 2-hour averages for 30 days.
  * @summary Get a cluster's workloads' metrics over a range
  */
 export function useGetWorkloadMetricsSuspense<TData = Awaited<ReturnType<typeof getWorkloadMetrics>>, TError = ErrorType<BadRequestResponse | UnauthorizedResponse | NotFoundResponse>>(

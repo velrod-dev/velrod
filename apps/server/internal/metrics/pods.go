@@ -40,25 +40,30 @@ func (s *Store) writePods(ctx context.Context, samples []podSample) error {
 	for i, p := range samples {
 		ats[i], rows[i] = p.at, []any{p.nodeID, p.at, p.namespace, p.name, p.workloadKind, p.workloadName, p.cpuCores, p.memory}
 	}
-	return s.copyIn(ctx, podTables.raw, ats,
+	return s.copyIn(ctx, podTables.raw().table, ats,
 		[]string{"node_id", "at", "namespace", "name", "workload_kind", "workload_name", "cpu_cores", "memory_working_set"}, rows)
 }
 
-// averagePods averages Pods' samples into pod_samples_5m, as average does nodes'. A Pod whose owner changed within the
-// 5 minutes, as when a ReplicaSet adopts it, keeps the latest.
+// averagePods averages each tier of Pods' samples into the next, as average does nodes': every sample into 5-minute
+// averages, then those into 2-hour ones, of what Velrod read before the current 5 minutes. So the 2 hours under way
+// have an average of the 5-minute ones so far, which each run averages again. A Pod whose owner changed within a span,
+// as when a ReplicaSet adopts it, keeps the latest.
 func (s *Store) averagePods(ctx context.Context, now time.Time) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO pod_samples_5m (node_id, bucket, namespace, name, workload_kind, workload_name, cpu_cores, memory_working_set)
-		SELECT node_id, date_bin($3, at, 'epoch'), namespace, name, (array_agg(workload_kind ORDER BY at DESC))[1],
-			(array_agg(workload_name ORDER BY at DESC))[1], avg(cpu_cores)::real, round(avg(memory_working_set))::bigint
-		FROM pod_samples
-		WHERE at >= greatest(coalesce((SELECT max(bucket) FROM pod_samples_5m), $1), $1) AND at < $2
-		GROUP BY 1, 2, 3, 4
-		ON CONFLICT (node_id, namespace, name, bucket) DO UPDATE SET
-			workload_kind = EXCLUDED.workload_kind, workload_name = EXCLUDED.workload_name,
-			cpu_cores = EXCLUDED.cpu_cores, memory_working_set = EXCLUDED.memory_working_set`,
-		now.Add(-podTables.keepRaw).Truncate(averageStep), now.Truncate(averageStep), averageStep)
-	if err != nil {
-		return fmt.Errorf("average pod samples: %w", err)
+	for i, into := range podTables.tiers[1:] {
+		from := podTables.tiers[i]
+		_, err := s.pool.Exec(ctx, `INSERT INTO `+into.table+` (node_id, bucket, namespace, name, workload_kind, workload_name, cpu_cores, memory_working_set)
+			SELECT node_id, date_bin($3, `+from.at+`, 'epoch'), namespace, name, (array_agg(workload_kind ORDER BY `+from.at+` DESC))[1],
+				(array_agg(workload_name ORDER BY `+from.at+` DESC))[1], avg(cpu_cores)::real, round(avg(memory_working_set))::bigint
+			FROM `+from.table+`
+			WHERE `+from.at+` >= greatest(coalesce((SELECT max(bucket) FROM `+into.table+`), $1), $1) AND `+from.at+` < $2
+			GROUP BY 1, 2, 3, 4
+			ON CONFLICT (node_id, namespace, name, bucket) DO UPDATE SET
+				workload_kind = EXCLUDED.workload_kind, workload_name = EXCLUDED.workload_name,
+				cpu_cores = EXCLUDED.cpu_cores, memory_working_set = EXCLUDED.memory_working_set`,
+			now.Add(-from.keep).Truncate(into.averages), now.Truncate(averageStep), into.averages)
+		if err != nil {
+			return fmt.Errorf("average pod samples into %s: %w", into.table, err)
+		}
 	}
 	return nil
 }
@@ -74,7 +79,7 @@ func usageAt(p UsagePoint) time.Time { return p.At }
 
 // PodSeries reads the usage of each Pod that ran on the node over r, up to now, oldest first.
 func (s *Store) PodSeries(ctx context.Context, nodeID uuid.UUID, r Range, now time.Time) (Series, []PodSeries, error) {
-	return readSeries(ctx, s, podTables, r, now, ofNode, nodeID, func(w Series, src source) ([]PodSeries, time.Time, error) {
+	return readSeries(ctx, s, podTables, r, now, ofNode, nodeID, func(w Series, src tier) ([]PodSeries, time.Time, error) {
 		rows, err := s.pool.Query(ctx, `SELECT namespace, name, date_bin($4, `+src.at+`, 'epoch') AS t, avg(cpu_cores)::real, round(avg(memory_working_set))::bigint
 			FROM `+src.table+` WHERE node_id = $1 AND `+src.at+` >= $2 AND `+src.at+` < $3 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, nodeID, w.From, w.To, w.Step)
 		if err != nil {
@@ -93,7 +98,7 @@ func (s *Store) PodSeries(ctx context.Context, nodeID uuid.UUID, r Range, now ti
 // WorkloadSeries reads each of the cluster's workloads' usage over r, up to now: in each step, the sum of its Pods'
 // averages, wherever they ran.
 func (s *Store) WorkloadSeries(ctx context.Context, clusterID uuid.UUID, r Range, now time.Time) (Series, []WorkloadSeries, error) {
-	return readSeries(ctx, s, podTables, r, now, ofCluster, clusterID, func(w Series, src source) ([]WorkloadSeries, time.Time, error) {
+	return readSeries(ctx, s, podTables, r, now, ofCluster, clusterID, func(w Series, src tier) ([]WorkloadSeries, time.Time, error) {
 		rows, err := s.pool.Query(ctx, `SELECT workload_kind, namespace, workload_name, t, sum(cpu)::real, sum(memory)::bigint FROM (
 				SELECT p.workload_kind, p.namespace, p.workload_name, p.name, date_bin($4, p.`+src.at+`, 'epoch') AS t,
 					avg(p.cpu_cores) AS cpu, round(avg(p.memory_working_set)) AS memory

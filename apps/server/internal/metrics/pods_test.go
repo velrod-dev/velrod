@@ -71,10 +71,36 @@ func TestStorePodHistory(t *testing.T) {
 		t.Errorf("7 days from %v: %+v", week.From, pods)
 	}
 
-	// Days of samples go once all of them are older than 24 hours, and averages after 7 days
-	if _, err := pool.Exec(ctx, `INSERT INTO pod_samples_5m (node_id, bucket, namespace, name, workload_kind, workload_name, cpu_cores)
-		VALUES ($1, $2, 'default', 'old', '', '', 1)`, cp, now.Add(-8*24*time.Hour)); err != nil {
+	// Over 30 days, from 2-hour averages of the 5-minute ones, with one from 20 days ago that only they still hold,
+	// where the series starts
+	if _, err := pool.Exec(ctx, `INSERT INTO pod_samples_2h (node_id, bucket, namespace, name, workload_kind, workload_name, cpu_cores)
+		VALUES ($1, $2, 'kube-system', 'coredns-b', 'Deployment', 'coredns', 0.5)`, worker, now.Add(-20*24*time.Hour).Truncate(2*time.Hour)); err != nil {
 		t.Fatal(err)
+	}
+	month, pods, err := store.PodSeries(ctx, worker, RangeMonth, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if month.Range != RangeMonth || month.Step != 2*time.Hour || len(pods) != 1 || len(pods[0].Points) != 13 || !month.From.Equal(pods[0].Points[0].At) ||
+		*pods[0].Points[12].CPUCores != 0.5 || *pods[0].Points[12].Memory != 30<<20 {
+		t.Errorf("30 days from %v, step %v: %+v", month.From, month.Step, pods)
+	}
+	_, workloads, err = store.WorkloadSeries(ctx, clusterID, RangeMonth, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 20 days ago, coredns had only the one Pod Velrod still has an average of
+	if len(workloads) != 1 || len(workloads[0].Points) != 13 || *workloads[0].Points[0].CPUCores != 0.5 || *workloads[0].Points[12].CPUCores != 0.75 {
+		t.Errorf("workloads over 30 days: %+v", workloads)
+	}
+
+	// Days of samples go once all of them are older than 24 hours, 5-minute averages after 7 days, and 2-hour ones
+	// after 30
+	for table, age := range map[string]time.Duration{"pod_samples_5m": 8 * 24 * time.Hour, "pod_samples_2h": 31 * 24 * time.Hour} {
+		if _, err := pool.Exec(ctx, `INSERT INTO `+table+` (node_id, bucket, namespace, name, workload_kind, workload_name, cpu_cores)
+			VALUES ($1, $2, 'default', 'old', '', '', 1)`, cp, now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := store.dropOld(ctx, now); err != nil {
 		t.Fatal(err)
@@ -86,9 +112,11 @@ func TestStorePodHistory(t *testing.T) {
 	if err != nil || len(names) != 3 || names[0] != "pod_samples_p20261214" || names[2] != "pod_samples_p20261216" {
 		t.Errorf("partitions %v, %v", names, err)
 	}
-	var old int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pod_samples_5m WHERE bucket < $1`, now.Add(-PodAverageRetention)).Scan(&old); err != nil || old != 0 {
-		t.Errorf("%d averages older than 7 days, %v", old, err)
+	var old5m, old2h, kept int
+	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM pod_samples_5m WHERE bucket < $1), (SELECT count(*) FROM pod_samples_2h WHERE bucket < $2),
+		(SELECT count(*) FROM pod_samples_2h WHERE bucket < $1)`, now.Add(-PodAverageRetention), now.Add(-PodLongAverageRetention)).Scan(&old5m, &old2h, &kept); err != nil ||
+		old5m != 0 || old2h != 0 || kept != 1 {
+		t.Errorf("5-minute averages older than 7 days %d, 2-hour ones older than 30 days %d, and older than 7 %d, %v", old5m, old2h, kept, err)
 	}
 	if _, _, err := store.PodSeries(ctx, cp, "2h", now); err != ErrUnknownRange {
 		t.Errorf("unknown range: %v", err)
@@ -121,5 +149,38 @@ func TestStoreAveragesAPodThatChangedOwner(t *testing.T) {
 	}
 	if kind != "Deployment" || name != "web" || cpu != 0.5 {
 		t.Errorf("average %s %s %v", kind, name, cpu)
+	}
+}
+
+// The 2 hours under way have an average of their 5-minute averages so far, which each run averages again.
+func TestStoreAveragesTheTwoHoursUnderWay(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, _ := newNodes(t, pool)
+	ctx := t.Context()
+	start := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	write := func(at time.Time, cpu float64) {
+		sample := podSample{nodeID: cp, at: at, namespace: "default", name: "web-1", workloadKind: "Deployment", workloadName: "web", cpuCores: ptr(cpu)}
+		if err := store.writePods(ctx, []podSample{sample}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	average := func(now time.Time) (cpu float64, rows int) {
+		if err := store.averagePods(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT cpu_cores, (SELECT count(*) FROM pod_samples_2h) FROM pod_samples_2h WHERE bucket = $1`, start).Scan(&cpu, &rows); err != nil {
+			t.Fatal(err)
+		}
+		return cpu, rows
+	}
+
+	write(start.Add(time.Minute), 0.25)
+	if cpu, rows := average(start.Add(10 * time.Minute)); cpu != 0.25 || rows != 1 {
+		t.Errorf("after 10 minutes: %v cores, %d rows", cpu, rows)
+	}
+	write(start.Add(31*time.Minute), 0.75)
+	if cpu, rows := average(start.Add(40 * time.Minute)); cpu != 0.5 || rows != 1 {
+		t.Errorf("after 40 minutes: %v cores, %d rows", cpu, rows)
 	}
 }

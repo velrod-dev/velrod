@@ -431,7 +431,7 @@ func (n *node) restorePackages(ctx context.Context, dir string) error {
 		return errors.New("the backup lists no Kubernetes packages")
 	}
 	n.log(runlog.Info, fmt.Sprintf("Putting back %s.", prose.JoinAnd(slices.DeleteFunc(append(slices.Clone(pinned), crio), func(p string) bool { return p == "" }))))
-	if err := n.change(ctx, apt.Get+" update", ""); err != nil {
+	if err := n.change(ctx, apt.Update, ""); err != nil {
 		return err
 	}
 	if crio != "" {

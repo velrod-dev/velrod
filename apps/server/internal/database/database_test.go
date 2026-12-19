@@ -63,4 +63,13 @@ func TestConnectToRealDatabase(t *testing.T) {
 	if timezone != "UTC" {
 		t.Fatalf("TimeZone = %q, want %q", timezone, "UTC")
 	}
+
+	// A time read back is in UTC, not time.Local, whatever zone the process runs in
+	var at time.Time
+	if err := pool.QueryRow(t.Context(), "select now()").Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	if at.Location() != time.UTC {
+		t.Fatalf("now() read in %v, want UTC", at.Location())
+	}
 }

@@ -512,7 +512,7 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 		return u.purge(ctx, names, kept)
 	case "reinstall":
 		if !u.updated {
-			if err := u.change(ctx, apt.Get+" update", ""); err != nil {
+			if err := u.change(ctx, apt.Update, ""); err != nil {
 				return err
 			}
 			u.updated = true

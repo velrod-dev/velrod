@@ -83,7 +83,7 @@ func (s *stageChanges) useKubernetesRepo(ctx context.Context, want string) (stri
 		}
 	}
 
-	if err := s.change(ctx, apt.Get+" update", ""); err != nil {
+	if err := s.change(ctx, apt.Update, ""); err != nil {
 		return "", err
 	}
 	if want != version {

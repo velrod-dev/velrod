@@ -255,7 +255,7 @@ func (u *upgrade) upgradeCRIO(ctx context.Context, s *stageChanges) error {
 			return err
 		}
 		s.log(runlog.Info, fmt.Sprintf("Upgrading CRI-O to %s, as its minor versions follow Kubernetes'.", minor))
-		if err := s.change(ctx, apt.Get+" update", ""); err != nil {
+		if err := s.change(ctx, apt.Update, ""); err != nil {
 			return err
 		}
 		if err := s.apt(ctx, "install cri-o"); err != nil {

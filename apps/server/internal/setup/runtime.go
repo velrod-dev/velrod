@@ -226,7 +226,7 @@ func (s *stageChanges) ensure(ctx context.Context, names ...string) error {
 		return nil
 	}
 	s.log(runlog.Info, fmt.Sprintf("Installing %s, which adding the repository needs.", prose.JoinAnd(missing)))
-	if err := s.change(ctx, apt.Get+" update", ""); err != nil {
+	if err := s.change(ctx, apt.Update, ""); err != nil {
 		return err
 	}
 	return s.apt(ctx, "install "+strings.Join(missing, " "))
@@ -616,7 +616,7 @@ func (s *stageChanges) installCRIO(ctx context.Context, kubernetesVersion string
 		}
 	}
 	s.log(runlog.Info, fmt.Sprintf("Installing CRI-O %s, which uses the systemd cgroup driver as it comes.", kubernetesVersion))
-	if err := s.change(ctx, apt.Get+" update", ""); err != nil {
+	if err := s.change(ctx, apt.Update, ""); err != nil {
 		return err
 	}
 	if err := s.apt(ctx, "install cri-o"); err != nil {

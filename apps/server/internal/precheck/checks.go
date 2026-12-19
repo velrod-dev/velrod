@@ -776,7 +776,7 @@ func (n node) checkClock() Result {
 		return r
 	case n.f.canNTP == "no":
 		return r.withFix("Installs systemd-timesyncd and turns time sync on.", false,
-			apt.Get+" update", apt.Get+" install systemd-timesyncd", "timedatectl set-ntp true").
+			apt.Update, apt.Get+" install systemd-timesyncd", "timedatectl set-ntp true").
 			undoneBy(false, "timedatectl set-ntp false", apt.Get+" purge systemd-timesyncd")
 	}
 	return r.withFix("Turns time sync on.", false, "timedatectl set-ntp true").undoneBy(false, "timedatectl set-ntp false")

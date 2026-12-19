@@ -132,7 +132,7 @@ func TestEveryOperationButThePublicOnesNeedsASession(t *testing.T) {
 		}
 	}
 	slices.Sort(public)
-	if want := []string{"acceptinvite", "createfirstadmin", "findinvite", "findpasswordreset", "getfirstadmin", "getliveness", "getreadiness",
+	if want := []string{"acceptinvite", "checksetupcode", "createfirstadmin", "findinvite", "findpasswordreset", "getfirstadmin", "getliveness", "getreadiness",
 		"resetpassword", "signin", "signout"}; !slices.Equal(public, want) {
 		t.Errorf("public operations = %v, want %v", public, want)
 	}

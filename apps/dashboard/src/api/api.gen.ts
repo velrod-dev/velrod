@@ -1043,6 +1043,11 @@ export interface FirstAdminStatus {
   needed: boolean;
 }
 
+export interface SetupCode {
+  /** The code the API printed in its log when it started, which `docker compose logs api` shows. Its case, and spaces around it, don't matter. */
+  setupCode: string;
+}
+
 export interface NewFirstAdmin {
   /** The code the API printed in its log when it started, which `docker compose logs api` shows. Its case, and spaces around it, don't matter. */
   setupCode: string;
@@ -9178,6 +9183,106 @@ export const useCreateFirstAdmin = <TError = ErrorType<BadRequestResponse | Wron
         TContext
       > => {
       return useMutation(getCreateFirstAdminMutationOptions(options), queryClient);
+    }
+
+export type checkSetupCodeResponse204 = {
+  data: void
+  status: 204
+}
+
+export type checkSetupCodeResponse403 = {
+  data: WrongSetupCodeResponse
+  status: 403
+}
+
+export type checkSetupCodeResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type checkSetupCodeResponseSuccess = (checkSetupCodeResponse204) & {
+  headers: Headers;
+};
+export type checkSetupCodeResponseError = (checkSetupCodeResponse403 | checkSetupCodeResponse409) & {
+  headers: Headers;
+};
+
+export type checkSetupCodeResponse = (checkSetupCodeResponseSuccess | checkSetupCodeResponseError)
+
+export const getCheckSetupCodeUrl = () => {
+
+
+
+
+  return `/api/v1/first-admin/check`
+}
+
+/**
+ * Says whether a setup code is the one the API printed in its log when it last started, so the dashboard can ask for it before the admin's details. Creating the admin checks it again. It works only while no one has an account.
+ * @summary Check a setup code
+ */
+export const checkSetupCode = async (setupCode: SetupCode, options?: Parameters<typeof apiFetch>[1]): Promise<checkSetupCodeResponse> => {
+
+  return apiFetch<checkSetupCodeResponse>(getCheckSetupCodeUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(setupCode)
+  }
+);}
+
+
+
+
+
+export const getCheckSetupCodeMutationKey = () => ['checkSetupCode'] as const;
+
+export const getCheckSetupCodeMutationOptions = <TError = ErrorType<WrongSetupCodeResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof checkSetupCode>>, TError,CheckSetupCodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof checkSetupCode>>, TError,CheckSetupCodeMutationVariables, TContext> => {
+
+const mutationKey = getCheckSetupCodeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof checkSetupCode>>, CheckSetupCodeMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  checkSetupCode(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CheckSetupCodeMutationResult = NonNullable<Awaited<ReturnType<typeof checkSetupCode>>>
+    export type CheckSetupCodeMutationBody = SetupCode
+    export type CheckSetupCodeMutationError = ErrorType<WrongSetupCodeResponse | ConflictResponse>
+    export type CheckSetupCodeMutationVariables = {data: SetupCode}
+
+    /**
+ * Says whether a setup code is the one the API printed in its log when it last started, so the dashboard can ask for it before the admin's details. Creating the admin checks it again. It works only while no one has an account.
+ * @summary Check a setup code
+ */
+export const useCheckSetupCode = <TError = ErrorType<WrongSetupCodeResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof checkSetupCode>>, TError,CheckSetupCodeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof checkSetupCode>>,
+        TError,
+        CheckSetupCodeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCheckSetupCodeMutationOptions(options), queryClient);
     }
 
 export type getSessionResponse200 = {

@@ -120,6 +120,7 @@ type UpgradeStore interface {
 // FirstAdminStore creates the first account, an admin, for whoever has the setup code from the API's log.
 type FirstAdminStore interface {
 	Needed(ctx context.Context) (bool, error)
+	Check(ctx context.Context, code string) error
 	Create(ctx context.Context, code string, n users.New) (users.Session, error)
 }
 

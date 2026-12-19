@@ -28,7 +28,17 @@ func TestFirstAdmin(t *testing.T) {
 	needed(true)
 
 	code := first.Code()
-	if _, err := first.Create(ctx, code[:len(code)-1]+"?", admin); !errors.Is(err, ErrWrongSetupCode) {
+	wrong := code[:len(code)-1] + "?"
+	for _, c := range []string{wrong, ""} {
+		if err := first.Check(ctx, c); !errors.Is(err, ErrWrongSetupCode) {
+			t.Fatalf("Check(%q) = %v, want ErrWrongSetupCode", c, err)
+		}
+	}
+	// The code as someone might paste it from the log
+	if err := first.Check(ctx, "  "+strings.ToLower(code)+"\n"); err != nil {
+		t.Fatalf("Check with the right code = %v, want nil", err)
+	}
+	if _, err := first.Create(ctx, wrong, admin); !errors.Is(err, ErrWrongSetupCode) {
 		t.Fatalf("Create with a wrong code = %v, want ErrWrongSetupCode", err)
 	}
 	if _, err := first.Create(ctx, "", admin); !errors.Is(err, ErrWrongSetupCode) {
@@ -60,6 +70,13 @@ func TestFirstAdmin(t *testing.T) {
 	}
 	needed(false)
 
+	if err := first.Check(ctx, code); !errors.Is(err, ErrHasUsers) {
+		t.Fatalf("Check once there's an admin = %v, want ErrHasUsers", err)
+	}
+	// The code is looked at first, so a wrong one says nothing about whether there's an admin
+	if err := first.Check(ctx, wrong); !errors.Is(err, ErrWrongSetupCode) {
+		t.Fatalf("Check with a wrong code once there's an admin = %v, want ErrWrongSetupCode", err)
+	}
 	if _, err := first.Create(ctx, first.Code(), New{Email: "bo@example.com", Name: "Bo", Password: password}); !errors.Is(err, ErrHasUsers) {
 		t.Fatalf("Create once there's an admin = %v, want ErrHasUsers", err)
 	}

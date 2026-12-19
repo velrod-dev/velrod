@@ -114,13 +114,31 @@ func (f *FirstAdmin) Needed(ctx context.Context) (bool, error) {
 	return !has, err
 }
 
-// Create checks code, whatever its case and the spaces around it, then n, stores n as the first admin and signs them
-// in. A wrong code returns ErrWrongSetupCode before anything else is looked at; ErrHasUsers means someone has an
-// account already. Invalid input returns a *validation.Error.
+// Check says whether code is the setup code while no one has an account, as Create would: ErrWrongSetupCode before
+// anything else is looked at, then ErrHasUsers if someone has one.
+func (f *FirstAdmin) Check(ctx context.Context, code string) error {
+	if !f.matches(code) {
+		return ErrWrongSetupCode
+	}
+	has, err := f.store.hasUsers(ctx)
+	if err == nil && has {
+		err = ErrHasUsers
+	}
+	return err
+}
+
+// Create checks code, then n, stores n as the first admin and signs them in. A wrong code returns ErrWrongSetupCode
+// before anything else is looked at; ErrHasUsers means someone has an account already. Invalid input returns a
+// *validation.Error.
 func (f *FirstAdmin) Create(ctx context.Context, code string, n New) (Session, error) {
-	code = strings.ToUpper(strings.TrimSpace(code))
-	if subtle.ConstantTimeCompare([]byte(code), []byte(f.code)) != 1 {
+	if !f.matches(code) {
 		return Session{}, ErrWrongSetupCode
 	}
 	return f.store.createFirstAdmin(ctx, n)
+}
+
+// matches reports whether code is the setup code, whatever its case and the spaces around it, in constant time.
+func (f *FirstAdmin) matches(code string) bool {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	return subtle.ConstantTimeCompare([]byte(code), []byte(f.code)) == 1
 }

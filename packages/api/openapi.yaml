@@ -1360,6 +1360,30 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /api/v1/first-admin/check:
+    post:
+      operationId: checkSetupCode
+      security: []
+      tags: [users]
+      summary: Check a setup code
+      description: >-
+        Says whether a setup code is the one the API printed in its log when it last started, so the
+        dashboard can ask for it before the admin's details. Creating the admin checks it again. It
+        works only while no one has an account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetupCode'
+      responses:
+        '204':
+          description: The setup code is right.
+        '403':
+          $ref: '#/components/responses/WrongSetupCode'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /api/v1/session:
     get:
       operationId: getSession
@@ -3425,6 +3449,17 @@ components:
         needed:
           type: boolean
           description: Whether no one has an account yet, so the first admin can be created.
+
+    SetupCode:
+      type: object
+      additionalProperties: false
+      required: [setupCode]
+      properties:
+        setupCode:
+          type: string
+          description: >-
+            The code the API printed in its log when it started, which `docker compose logs api`
+            shows. Its case, and spaces around it, don't matter.
 
     NewFirstAdmin:
       type: object

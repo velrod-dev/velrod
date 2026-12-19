@@ -358,17 +358,9 @@ function Usage({ node, health }: { node: Node; health: NodeHealth }) {
   )
 }
 
+// The node's charts, drawn before it has a reading so the page reads as charts from the start
 function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; health: NodeHealth }) {
-  if (metrics.points.length === 0) {
-    // While Velrod can't read the node, the health above says why
-    return (
-      <p className="text-sm text-muted-foreground">
-        {health.problem || !health.collected
-          ? 'No readings in this range.'
-          : `No readings yet. Velrod reads ${node.name} every 15 seconds, and the first show here shortly.`}
-      </p>
-    )
-  }
+  const read = metrics.points.length > 0
   const kubernetes = health.kubernetes
   const rows = metricsRows(metrics)
   const workingSet = latestOf(rows, 'memoryWorkingSet')
@@ -376,7 +368,7 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
   const memoryTotal = workingSet !== undefined && available !== undefined ? workingSet + available : kubernetes?.capacity.memory
   const filesystemCapacity = latestOf(rows, 'filesystemCapacity')
   const cores = kubernetes?.capacity.cpuCores
-  const common = { rows, range: metrics.range, from: Date.parse(metrics.from), to: Date.parse(metrics.to) }
+  const common = { rows, from: Date.parse(metrics.from), to: Date.parse(metrics.to), step: metrics.step * 1000 }
   const series = (key: Series['key'], label: string, n: 1 | 2 | 3, of?: Pick<Series, 'total' | 'unit'>): Series => ({
     key,
     label,
@@ -386,6 +378,14 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
 
   return (
     <div className="flex flex-col gap-6">
+      {read ? null : (
+        // While Velrod can't read the node, the health above says why
+        <p className="text-sm text-muted-foreground">
+          {health.problem || !health.collected
+            ? 'No readings in this range.'
+            : `No readings yet. Velrod reads ${node.name} every 15 seconds, and the first show here shortly.`}
+        </p>
+      )}
       <div className="grid gap-x-8 gap-y-6 @3xl:grid-cols-2">
         <MetricChart
           {...common}
@@ -450,7 +450,7 @@ function Charts({ node, metrics, health }: { node: Node; metrics: NodeMetrics; h
           format={formatShare}
         />
       </div>
-      <ReadingsTable metrics={metrics} rows={rows} />
+      {read ? <ReadingsTable metrics={metrics} rows={rows} /> : null}
     </div>
   )
 }
@@ -482,7 +482,7 @@ const columns: { key: keyof Omit<MetricsRow, 't'>; label: string; format: (n: nu
 // Every step the charts draw, newest first, for reading exact values
 function ReadingsTable({ metrics, rows }: { metrics: NodeMetrics; rows: MetricsRow[] }) {
   const read = rows.filter((r) => r.cpuCores !== undefined || r.memoryWorkingSet !== undefined).reverse()
-  const time = stepFormat(metrics.range)
+  const time = stepFormat(metrics.step * 1000)
   return (
     <div className="-mx-4 border-t">
       <Fold label="Readings" summary={<span className="text-muted-foreground">As a table, newest first</span>}>

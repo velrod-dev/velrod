@@ -1,6 +1,5 @@
 import { useId } from 'react'
-import { Area, AreaChart, CartesianGrid, Line, LineChart, XAxis, YAxis, type TooltipContentProps } from 'recharts'
-import type { MetricsRange } from '@/api/api.gen'
+import { Area, AreaChart, CartesianGrid, Line, LineChart, XAxis, YAxis, type DotItemDotProps, type TooltipContentProps } from 'recharts'
 import { ChartContainer, ChartTooltip, type ChartConfig } from '@/components/ui/chart'
 import { ofTotal, stepFormat } from '@/lib/format'
 import { latestOf, type MetricsRow } from '@/lib/metrics'
@@ -16,15 +15,16 @@ export type Series = {
 }
 
 // One measure over time: an area for a single series, lines for several, on one axis from zero. Its heading names
-// each series with its latest value, so no series is told apart by color alone.
+// each series with its latest value, so no series is told apart by color alone. The time axis runs from the series'
+// first step to its latest, so a node Velrod began reading minutes ago fills the chart, and widens as readings come in.
 export function MetricChart({
   title,
   description,
   series,
   rows,
-  range,
   from,
   to,
+  step,
   scale,
   format,
 }: {
@@ -32,14 +32,20 @@ export function MetricChart({
   description?: string
   series: Series[]
   rows: MetricsRow[]
-  range: MetricsRange
   from: number
   to: number
+  // Milliseconds each row averages
+  step: number
   // The axis's top, such as the node's capacity, or else the least it fits the data to; and its units' base
   scale: { max?: number; least?: number; base: 1000 | 1024 }
   format: (value: number) => string
 }) {
   const headingId = useId()
+  // Each row's point is at its step's start, so the latest is a step before to; a lone step still gets a step's width
+  const end = to - step
+  const start = Math.min(from, end - step)
+  const interval = tickInterval(end - start, step)
+  const empty = rows.every((r) => series.every((s) => r[s.key] === undefined))
   const peak = Math.max(scale.least ?? 0, ...rows.flatMap((r) => series.map((s) => r[s.key] ?? 0)))
   const ticks = scale.max ? niceTicks(scale.max, scale.base) : niceTicks(peak, scale.base, true)
   const byTime = new Map(rows.map((r) => [r.t, r]))
@@ -58,15 +64,17 @@ export function MetricChart({
         dataKey="t"
         type="number"
         scale="time"
-        domain={[from, to]}
-        ticks={timeTicks(range, from, to)}
-        tickFormatter={tickFormat(range)}
+        domain={[start, end]}
+        ticks={timeTicks(interval, start, end)}
+        tickFormatter={tickFormat(interval)}
         tickLine={false}
         axisLine={false}
         minTickGap={40}
       />
       <YAxis
         domain={[0, scale.max ?? ticks.at(-1)!]}
+        // Without a reading Recharts drops a given domain, and the axis with it, unless data may overflow it: none can
+        allowDataOverflow={empty}
         ticks={ticks}
         interval={0}
         tickFormatter={format}
@@ -78,7 +86,7 @@ export function MetricChart({
         cursor={{ strokeWidth: 1 }}
         isAnimationActive={false}
         content={(props: TooltipContentProps) => (
-          <Tooltip active={props.active} row={byTime.get(Number(props.label))} series={series} range={range} format={format} />
+          <Tooltip active={props.active} row={byTime.get(Number(props.label))} series={series} step={step} format={format} />
         )}
       />
     </>
@@ -101,41 +109,48 @@ export function MetricChart({
           ))}
         </ul>
       </figcaption>
-      <ChartContainer config={config} className="aspect-auto h-40 w-full">
-        {series.length === 1 ? (
-          <AreaChart {...chartProps}>
-            {axes}
-            <Area
-              dataKey={series[0].key}
-              name={series[0].label}
-              type="linear"
-              stroke={`var(--color-${series[0].key})`}
-              strokeWidth={2}
-              fill={`var(--color-${series[0].key})`}
-              fillOpacity={0.12}
-              isAnimationActive={false}
-              activeDot={{ r: 4 }}
-            />
-          </AreaChart>
-        ) : (
-          <LineChart {...chartProps}>
-            {axes}
-            {series.map((s) => (
-              <Line
-                key={s.key}
-                dataKey={s.key}
-                name={s.label}
+      {/* "No readings" sits over an empty chart, which keeps its axes so it reads as one */}
+      <div className="relative">
+        <ChartContainer config={config} className="aspect-auto h-40 w-full">
+          {series.length === 1 ? (
+            <AreaChart {...chartProps}>
+              {axes}
+              <Area
+                dataKey={series[0].key}
+                name={series[0].label}
                 type="linear"
-                stroke={`var(--color-${s.key})`}
+                stroke={`var(--color-${series[0].key})`}
                 strokeWidth={2}
-                dot={false}
+                fill={`var(--color-${series[0].key})`}
+                fillOpacity={0.12}
                 isAnimationActive={false}
+                dot={loneDot(rows, series[0].key)}
                 activeDot={{ r: 4 }}
               />
-            ))}
-          </LineChart>
-        )}
-      </ChartContainer>
+            </AreaChart>
+          ) : (
+            <LineChart {...chartProps}>
+              {axes}
+              {series.map((s) => (
+                <Line
+                  key={s.key}
+                  dataKey={s.key}
+                  name={s.label}
+                  type="linear"
+                  stroke={`var(--color-${s.key})`}
+                  strokeWidth={2}
+                  dot={loneDot(rows, s.key)}
+                  isAnimationActive={false}
+                  activeDot={{ r: 4 }}
+                />
+              ))}
+            </LineChart>
+          )}
+        </ChartContainer>
+        {empty ? (
+          <p className="pointer-events-none absolute inset-0 grid place-items-center text-sm text-muted-foreground">No readings</p>
+        ) : null}
+      </div>
     </figure>
   )
 }
@@ -145,19 +160,19 @@ function Tooltip({
   active,
   row,
   series,
-  range,
+  step,
   format,
 }: {
   active: boolean
   row?: MetricsRow
   series: Series[]
-  range: MetricsRange
+  step: number
   format: (value: number) => string
 }) {
   if (!active || !row) return null
   return (
     <div className="grid min-w-36 gap-1.5 rounded-md border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-md">
-      <p className="text-muted-foreground">{stepFormat(range)(row.t)}</p>
+      <p className="text-muted-foreground">{stepFormat(step)(row.t)}</p>
       <ul className="grid gap-1">
         {series.map((s) => {
           const value = row[s.key]
@@ -189,20 +204,39 @@ function niceTicks(max: number, base: 1000 | 1024, cover = false) {
   return ticks
 }
 
-// Axis ticks: times of day over a day or less, dates over longer
-const timeOfDay = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
-const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
-const tickFormat = (range: MetricsRange) => (t: number) => (range === '7d' || range === '30d' ? date : timeOfDay).format(t)
+// A reading with none on either side, which no line reaches, so it shows as a dot
+const loneDot = (rows: MetricsRow[], key: Series['key']) =>
+  function LoneDot({ index, cx, cy }: DotItemDotProps) {
+    const lone = rows[index]?.[key] !== undefined && rows[index - 1]?.[key] === undefined && rows[index + 1]?.[key] === undefined
+    return lone ? <circle key={index} cx={cx} cy={cy} r={4} fill={`var(--color-${key})`} /> : null
+  }
 
-// Time ticks at round local times, the same on every chart of a range: every 10 minutes over an hour, hourly over 6
-// hours, every 4 hours over a day, daily over 7 days and every 5 days over 30
-const tickHours: Record<MetricsRange, number> = { '1h': 1 / 6, '6h': 1, '24h': 4, '7d': 24, '30d': 120 }
-function timeTicks(range: MetricsRange, from: number, to: number) {
-  const hours = tickHours[range]
-  const start = new Date(from)
-  if (hours >= 24) start.setHours(0, 0, 0, 0)
-  else start.setHours(hours >= 1 ? start.getHours() - (start.getHours() % hours) : start.getHours(), 0, 0, 0)
+// Time ticks at round local times, the same on every chart of a page: at the shortest of these intervals, and none
+// shorter than a step, that puts at most 7 on the span shown. So a full range ticks every 10 minutes over an hour,
+// hourly over 6 hours, every 4 hours over a day, daily over 7 days and every 5 days over 30, and a series a few
+// minutes old every 30 seconds or a minute.
+const minute = 60_000
+const hour = 60 * minute
+const day = 24 * hour
+const intervals = [0.25, 0.5, 1, 2, 5, 10, 15, 30].map((m) => m * minute).concat([1, 2, 4, 6, 12].map((h) => h * hour), [1, 2, 5, 10].map((d) => d * day))
+const tickInterval = (span: number, step: number) => intervals.find((i) => i >= step && span / i <= 7) ?? intervals.at(-1)!
+
+function timeTicks(interval: number, start: number, end: number) {
+  const first = new Date(start)
+  first.setHours(0, 0, 0, 0)
   const ticks: number[] = []
-  for (let t = start.getTime(); t < to; t += hours * 3600_000) if (t >= from) ticks.push(t)
+  if (interval >= day) {
+    // By the calendar, so a tick stays at midnight across a change of clocks
+    for (const d = first; d.getTime() <= end; d.setDate(d.getDate() + interval / day)) if (d.getTime() >= start) ticks.push(d.getTime())
+    return ticks
+  }
+  const midnight = first.getTime()
+  for (let t = midnight + Math.ceil((start - midnight) / interval) * interval; t <= end; t += interval) ticks.push(t)
   return ticks
 }
+
+// Axis ticks: dates over days, times of day otherwise, to the second where ticks are under a minute apart
+const toSecond = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+const timeOfDay = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
+const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
+const tickFormat = (interval: number) => (t: number) => (interval >= day ? date : interval < minute ? toSecond : timeOfDay).format(t)

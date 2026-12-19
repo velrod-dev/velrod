@@ -32,6 +32,14 @@ type fakeMetrics struct {
 	nodesHealth map[uuid.UUID]metrics.Health
 	totals      []metrics.UsagePoint
 	totalsOf    []uuid.UUID
+	// latest are each node's latest samples, as LatestSamples gives them, and latestOf the nodes it was last asked for
+	latest   map[uuid.UUID]metrics.Sample
+	latestOf []uuid.UUID
+}
+
+func (f *fakeMetrics) LatestSamples(_ context.Context, nodeIDs []uuid.UUID, _ time.Time) (map[uuid.UUID]metrics.Sample, error) {
+	f.latestOf = nodeIDs
+	return f.latest, nil
 }
 
 func (f *fakeMetrics) NodesHealth(context.Context, uuid.UUID) (map[uuid.UUID]metrics.Health, error) {

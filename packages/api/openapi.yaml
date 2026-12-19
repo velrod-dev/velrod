@@ -222,8 +222,8 @@ paths:
       tags: [nodes]
       summary: List nodes
       description: >-
-        Every node, grouped by cluster with the oldest cluster first, and control planes before
-        workers.
+        Every node with what Velrod last read of it, grouped by cluster with the oldest cluster
+        first, and control planes before workers.
       responses:
         '200':
           description: The nodes.
@@ -1910,7 +1910,27 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/Node'
+            $ref: '#/components/schemas/NodeSummary'
+
+    NodeSummary:
+      type: object
+      description: A node with what Velrod last read of it, as lists of nodes show it.
+      required: [node, health]
+      properties:
+        node:
+          $ref: '#/components/schemas/Node'
+        health:
+          $ref: '#/components/schemas/NodeHealth'
+        latest:
+          $ref: '#/components/schemas/ClusterNodePoint'
+          description: >-
+            Its latest reading, at the time Velrod read it; absent when Velrod hasn't read it in the
+            last 45 seconds, three reads' worth, as when it can't read it.
+        pods:
+          type: integer
+          description: >-
+            How many Pods on it haven't finished, which its allocatable Pods bound, as Velrod last
+            read its cluster; absent until Velrod has.
 
     NodeHealth:
       type: object

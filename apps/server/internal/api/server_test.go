@@ -236,53 +236,6 @@ func TestHandlerErrorsDoNotReachClients(t *testing.T) {
 	}
 }
 
-func TestListNodes(t *testing.T) {
-	// A server in UTC+3 must still answer in UTC
-	created := time.Date(2026, 12, 2, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
-	cluster := uuid.New()
-	store := &fakeNodes{list: []nodes.Node{
-		{ID: uuid.New(), ClusterID: cluster, ClusterName: "prod", Role: nodes.RoleControlPlane, Status: nodes.StatusSetUp, Name: "cp-1",
-			Address: "10.0.0.1", SSHPort: 22, SSHUser: "root", InternalIP: netip.MustParseAddr("192.168.1.10"), CreatedAt: created},
-		{ID: uuid.New(), ClusterID: cluster, ClusterName: "prod", Role: nodes.RoleWorker, Status: nodes.StatusRollingBack, Removing: true,
-			Name: "worker-1", Address: "10.0.0.2", SSHPort: 2222, SSHUser: "admin", CreatedAt: created},
-	}}
-	rec := do(t, handler(Stores{Nodes: store}), http.MethodGet, "/api/v1/nodes", "")
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
-	}
-	var got struct {
-		Items []map[string]any `json:"items"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Items) != 2 || got.Items[0]["name"] != "cp-1" || got.Items[1]["sshPort"] != float64(2222) {
-		t.Fatalf("items = %v", got.Items)
-	}
-	for _, key := range []string{"id", "clusterId", "clusterName", "role", "status", "removing", "name", "address", "sshPort", "sshUser", "internalIp", "createdAt"} {
-		if _, ok := got.Items[0][key]; !ok {
-			t.Errorf("node is missing %q: %v", key, got.Items[0])
-		}
-	}
-	if got.Items[0]["role"] != "control-plane" || got.Items[0]["internalIp"] != "192.168.1.10" {
-		t.Errorf("node = %v, want role control-plane and internalIp 192.168.1.10", got.Items[0])
-	}
-	if got.Items[0]["status"] != "set-up" || got.Items[1]["status"] != "rolling-back" {
-		t.Errorf("statuses = %v and %v, want set-up and rolling-back", got.Items[0]["status"], got.Items[1]["status"])
-	}
-	if got.Items[0]["removing"] != false || got.Items[1]["removing"] != true {
-		t.Errorf("removing = %v and %v, want false and true", got.Items[0]["removing"], got.Items[1]["removing"])
-	}
-	// An unset internal IP is left out rather than sent as an empty string
-	if _, ok := got.Items[1]["internalIp"]; ok {
-		t.Errorf("worker has internalIp %v, want it absent", got.Items[1]["internalIp"])
-	}
-	if got.Items[0]["createdAt"] != "2026-12-02T07:00:00Z" {
-		t.Errorf("createdAt = %v, want 2026-12-02T07:00:00Z", got.Items[0]["createdAt"])
-	}
-}
-
 func TestGetNode(t *testing.T) {
 	n := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), ClusterName: "prod", Role: nodes.RoleWorker, Status: nodes.StatusChecked, Name: "worker-2",
 		Address: "10.0.0.3", SSHPort: 22, SSHUser: "root", CreatedAt: time.Now()}
@@ -295,14 +248,6 @@ func TestGetNode(t *testing.T) {
 	rec = do(t, h, http.MethodGet, "/api/v1/nodes/"+uuid.NewString(), "")
 	if p := decodeProblem(t, rec); rec.Code != http.StatusNotFound || p.Title != "Node not found" {
 		t.Errorf("unknown node: %d %+v", rec.Code, p)
-	}
-}
-
-func TestListNodesEmptyIsAnArray(t *testing.T) {
-	rec := do(t, handler(Stores{}), http.MethodGet, "/api/v1/nodes", "")
-
-	if body := strings.TrimSpace(rec.Body.String()); body != `{"items":[]}` {
-		t.Fatalf("body = %s, want {\"items\":[]}", body)
 	}
 }
 

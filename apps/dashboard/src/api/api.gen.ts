@@ -130,10 +130,6 @@ export interface Node {
   createdAt: string;
 }
 
-export interface NodeList {
-  items: Node[];
-}
-
 export type NodeConditionStatus = typeof NodeConditionStatus[keyof typeof NodeConditionStatus];
 
 
@@ -215,6 +211,29 @@ export interface NodeHealth {
   bootedAt?: string;
   /** The node's local filesystems, by path, as Velrod last read them; absent until it has. Those of containers and Pods are left out. */
   filesystems?: NodeFilesystem[];
+}
+
+export interface ClusterNodePoint {
+  time: string;
+  cpuCores?: number;
+  memoryWorkingSet?: number;
+  memoryAvailable?: number;
+}
+
+/**
+ * A node with what Velrod last read of it, as lists of nodes show it.
+ */
+export interface NodeSummary {
+  node: Node;
+  health: NodeHealth;
+  /** Its latest reading, at the time Velrod read it; absent when Velrod hasn't read it in the last 45 seconds, three reads' worth, as when it can't read it. */
+  latest?: ClusterNodePoint;
+  /** How many Pods on it haven't finished, which its allocatable Pods bound, as Velrod last read its cluster; absent until Velrod has. */
+  pods?: number;
+}
+
+export interface NodeList {
+  items: NodeSummary[];
 }
 
 /**
@@ -474,13 +493,6 @@ export interface WorkloadMetrics {
   to: string;
   /** Each workload that ran a Pod in the range, by kind, namespace and name. */
   workloads: WorkloadSeries[];
-}
-
-export interface ClusterNodePoint {
-  time: string;
-  cpuCores?: number;
-  memoryWorkingSet?: number;
-  memoryAvailable?: number;
 }
 
 export interface ClusterNodeMetrics {
@@ -2260,7 +2272,7 @@ export const getListNodesUrl = () => {
 }
 
 /**
- * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
+ * Every node with what Velrod last read of it, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export const listNodes = async ( options?: Parameters<typeof apiFetch>[1]): Promise<listNodesResponse> => {
@@ -2308,7 +2320,7 @@ export type ListNodesQueryError = ErrorType<UnauthorizedResponse>
 
 
 /**
- * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
+ * Every node with what Velrod last read of it, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
@@ -2322,7 +2334,7 @@ export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TErr
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
+ * Every node with what Velrod last read of it, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
@@ -2336,7 +2348,7 @@ export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TErr
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
+ * Every node with what Velrod last read of it, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
@@ -2344,7 +2356,7 @@ export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TErr
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
+ * Every node with what Velrod last read of it, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodes<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
@@ -2387,7 +2399,7 @@ export type ListNodesSuspenseQueryError = ErrorType<UnauthorizedResponse>
 
 
 /**
- * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
+ * Every node with what Velrod last read of it, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
@@ -2395,7 +2407,7 @@ export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
+ * Every node with what Velrod last read of it, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
@@ -2403,7 +2415,7 @@ export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
+ * Every node with what Velrod last read of it, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(
@@ -2411,7 +2423,7 @@ export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Every node, grouped by cluster with the oldest cluster first, and control planes before workers.
+ * Every node with what Velrod last read of it, grouped by cluster with the oldest cluster first, and control planes before workers.
  * @summary List nodes
  */
 export function useListNodesSuspense<TData = Awaited<ReturnType<typeof listNodes>>, TError = ErrorType<UnauthorizedResponse>>(

@@ -6,20 +6,24 @@ import { FieldGroup } from '@/components/ui/field'
 import type { StepInfo } from '@/hooks/use-steps'
 import { cn } from '@/lib/utils'
 
-// The progress list of a useSteps form. Steps up to the furthest one reached are buttons; the rest can't be skipped to.
+// The progress list of a form in steps. With onSelect, steps up to the furthest one reached are buttons; the rest can't
+// be skipped to. The lines between steps fill the list's width, and are --step-line long when it's only as wide as its
+// steps.
 export function Stepper({
   steps,
   current,
   reached,
   onSelect,
+  className,
 }: {
   steps: readonly StepInfo[]
   current: number
   reached: number
-  onSelect: (index: number) => void
+  onSelect?: (index: number) => void
+  className?: string
 }) {
   return (
-    <nav aria-label="Progress">
+    <nav aria-label="Progress" className={className}>
       <ol className="flex items-center gap-3">
         {steps.map((step, i) => {
           const isCurrent = i === current
@@ -56,7 +60,7 @@ export function Stepper({
               aria-current={isCurrent ? 'step' : undefined}
               className="flex min-w-0 items-center gap-3 not-last:flex-1"
             >
-              {i <= reached && !isCurrent ? (
+              {onSelect && i <= reached && !isCurrent ? (
                 <button
                   type="button"
                   onClick={() => onSelect(i)}
@@ -67,7 +71,7 @@ export function Stepper({
               ) : (
                 <span className="flex items-center gap-2">{marker}</span>
               )}
-              {i < steps.length - 1 ? <span aria-hidden="true" className="h-px min-w-3 flex-1 bg-border" /> : null}
+              {i < steps.length - 1 ? <span aria-hidden="true" className="h-px min-w-[var(--step-line,--spacing(3))] flex-1 bg-border" /> : null}
             </li>
           )
         })}

@@ -140,7 +140,7 @@ func TestGetNodeHealth(t *testing.T) {
 }
 
 func TestGetNodeMetrics(t *testing.T) {
-	n := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleWorker, Name: "worker-1"}
+	n := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleWorker, Status: nodes.StatusSetUp, Name: "worker-1"}
 	from := time.Date(2026, 12, 14, 19, 0, 0, 0, time.UTC)
 	cpu, peak, memory, io := 0.25, 0.5, int64(1<<30), 0.01
 	m := &fakeMetrics{series: metrics.Series{Range: metrics.RangeDay, Step: 5 * time.Minute, From: from, To: from.Add(24 * time.Hour),
@@ -178,7 +178,7 @@ func TestGetNodeMetrics(t *testing.T) {
 
 // Every field of a sample the store reads reaches the API, as do the peaks.
 func TestNodeMetricsCarryEveryField(t *testing.T) {
-	n := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleWorker, Name: "worker-1"}
+	n := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleWorker, Status: nodes.StatusSetUp, Name: "worker-1"}
 	p := metrics.Point{CPUCoresPeak: new(float64), MemoryWorkingSetPeak: new(int64)}
 	fields := 2
 	sample := reflect.ValueOf(&p.Sample).Elem()
@@ -232,7 +232,7 @@ func labState(read time.Time) metrics.ClusterState {
 }
 
 func TestGetClusterState(t *testing.T) {
-	cp := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleControlPlane, Name: "cp-1"}
+	cp := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleControlPlane, Status: nodes.StatusSetUp, Name: "cp-1"}
 	read := time.Now().UTC().Truncate(time.Second)
 	m := &fakeMetrics{state: labState(read)}
 	h := handler(Stores{Clusters: clusterOf(cp), Metrics: m})
@@ -275,7 +275,7 @@ func TestGetClusterState(t *testing.T) {
 }
 
 func TestGetNodePods(t *testing.T) {
-	worker := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleWorker, Name: "worker-1"}
+	worker := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleWorker, Status: nodes.StatusSetUp, Name: "worker-1"}
 	read := time.Date(2026, 12, 15, 13, 14, 0, 0, time.UTC)
 	cpu := 0.004
 	m := &fakeMetrics{state: labState(read), series: metrics.Series{Range: metrics.Range6h, Step: 2 * time.Minute, From: read.Add(-6 * time.Hour), To: read},
@@ -312,7 +312,7 @@ func TestGetNodePods(t *testing.T) {
 }
 
 func TestGetWorkloadMetrics(t *testing.T) {
-	cp := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleControlPlane, Name: "cp-1"}
+	cp := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleControlPlane, Status: nodes.StatusSetUp, Name: "cp-1"}
 	from := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	cpu := 0.75
 	m := &fakeMetrics{series: metrics.Series{Range: metrics.RangeHour, Step: time.Minute, From: from, To: from.Add(time.Hour)},
@@ -338,8 +338,8 @@ func TestGetWorkloadMetrics(t *testing.T) {
 }
 
 func TestGetClusterMetrics(t *testing.T) {
-	cp := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleControlPlane, Name: "cp-1"}
-	worker := nodes.Node{ID: uuid.New(), ClusterID: cp.ClusterID, Role: nodes.RoleWorker, Name: "worker-1"}
+	cp := nodes.Node{ID: uuid.New(), ClusterID: uuid.New(), Role: nodes.RoleControlPlane, Status: nodes.StatusSetUp, Name: "cp-1"}
+	worker := nodes.Node{ID: uuid.New(), ClusterID: cp.ClusterID, Role: nodes.RoleWorker, Status: nodes.StatusSetUp, Name: "worker-1"}
 	from := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	cpu := 0.5
 	m := &fakeMetrics{series: metrics.Series{Range: metrics.Range6h, Step: time.Minute, From: from, To: from.Add(6 * time.Hour)},

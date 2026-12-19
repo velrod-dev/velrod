@@ -1939,8 +1939,8 @@ components:
         collected:
           type: boolean
           description: >-
-            Whether Velrod reads the node now: it does every 15 seconds while the node's cluster is
-            set up, until the cluster or the node is being deleted.
+            Whether Velrod reads the node now: it does every 15 seconds once the node is in its
+            cluster, while the cluster is set up, until the cluster or the node is being deleted.
         readAt:
           type: string
           format: date-time

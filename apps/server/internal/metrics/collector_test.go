@@ -333,8 +333,8 @@ func (l *lab) collector() (*Collector, clusters.Cluster) {
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(key)
 	cl := clusters.Cluster{ID: uuid.New(), Name: "lab", SetUp: true, Nodes: []nodes.Node{
-		{ID: uuid.New(), Role: nodes.RoleControlPlane, Name: "cp-1", Address: "10.0.0.1", SSHPort: 22, SSHUser: "root"},
-		{ID: uuid.New(), Role: nodes.RoleWorker, Name: "worker-1", Address: "10.0.0.2", SSHPort: 22, SSHUser: "root"},
+		{ID: uuid.New(), Role: nodes.RoleControlPlane, Status: nodes.StatusSetUp, Name: "cp-1", Address: "10.0.0.1", SSHPort: 22, SSHUser: "root"},
+		{ID: uuid.New(), Role: nodes.RoleWorker, Status: nodes.StatusSetUp, Name: "worker-1", Address: "10.0.0.2", SSHPort: 22, SSHUser: "root"},
 	}}
 	c := &Collector{keys: fakeKeys{signer}, dial: l.dial, now: time.Now, states: map[uuid.UUID]*clusterState{},
 		hostKeys: func(context.Context, uuid.UUID) (map[uuid.UUID]ssh.PublicKey, error) {
@@ -602,16 +602,21 @@ func TestTrustsKubeletCertificatesTheClusterCASigns(t *testing.T) {
 	}
 }
 
-func TestDoesntReadClustersBeingDeleted(t *testing.T) {
+func TestReadsOnlyNodesInSetUpClusters(t *testing.T) {
 	cl := clusters.Cluster{SetUp: true}
-	n := nodes.Node{}
-	if !Collects(cl, n) {
-		t.Error("a set-up cluster's node isn't read")
+	n := nodes.Node{Status: nodes.StatusSetUp}
+	for _, status := range []nodes.Status{nodes.StatusSetUp, nodes.StatusUpgrading, nodes.StatusUpgradeFailed} {
+		if !Collects(cl, nodes.Node{Status: status}) {
+			t.Errorf("a set-up cluster's %s node isn't read", status)
+		}
 	}
+	// Nor is a worker still joining, which has no Node to read yet
 	for _, c := range []struct {
 		cl clusters.Cluster
 		n  nodes.Node
-	}{{clusters.Cluster{}, n}, {clusters.Cluster{SetUp: true, Deleting: true}, n}, {cl, nodes.Node{Removing: true}}} {
+	}{{clusters.Cluster{}, n}, {clusters.Cluster{SetUp: true, Deleting: true}, n}, {cl, nodes.Node{Status: nodes.StatusSetUp, Removing: true}},
+		{cl, nodes.Node{Status: nodes.StatusChecking}}, {cl, nodes.Node{Status: nodes.StatusChecksFailed}}, {cl, nodes.Node{Status: nodes.StatusSettingUp}},
+		{cl, nodes.Node{Status: nodes.StatusSetupFailed}}, {cl, nodes.Node{Status: nodes.StatusRollingBack}}} {
 		if Collects(c.cl, c.n) {
 			t.Errorf("reads %+v of %+v", c.n, c.cl)
 		}

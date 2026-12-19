@@ -93,7 +93,7 @@ function Health({ node, health }: { node: Node; health: NodeHealth }) {
   const lastRead = health.readAt ? <When time={health.readAt} /> : null
 
   let status: Status
-  const reading = readingStatus(node.name, health, 'a node while its cluster is set up')
+  const reading = readingStatus(node.name, health, 'a node once it is in its cluster, while the cluster is set up')
   if (reading) {
     status = reading
   } else if (!k) {

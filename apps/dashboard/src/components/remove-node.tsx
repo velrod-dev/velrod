@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Trash2Icon } from 'lucide-react'
 import { useId, useRef, type Ref } from 'react'
-import { getListClustersQueryKey, useDeleteNode, type Node, type Rollback } from '@/api/api.gen'
+import { getListClustersQueryKey, getListNodesQueryKey, useDeleteNode, type Node, type Rollback } from '@/api/api.gen'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { Operate } from '@/components/operate'
@@ -77,13 +77,18 @@ export function RemoveNode({
   useFieldValidity(formRef, announcerRef)
   const id = useId()
 
+  // The lists that show the node: of clusters with their nodes, and of nodes
+  const refreshLists = () => {
+    for (const queryKey of [getListClustersQueryKey(), getListNodesQueryKey()]) void queryClient.invalidateQueries({ queryKey })
+  }
+
   const confirm = () => {
     const values = validForm(formRef.current)
     return (
       values &&
       remove.mutateAsync({ nodeId: node.id, params: { rollBack: (values.get('how') as How) === 'roll-back' } }, {
         // What runs on the node may have changed since it loaded
-        onError: () => void queryClient.invalidateQueries({ queryKey: getListClustersQueryKey() }),
+        onError: refreshLists,
       })
     )
   }
@@ -105,7 +110,7 @@ export function RemoveNode({
         onOpen={() => formRef.current?.reset()}
         onConfirm={confirm}
         onDone={(res) => {
-          void queryClient.invalidateQueries({ queryKey: getListClustersQueryKey() })
+          refreshLists()
           if (res.status === 204) onRemoved()
           else if (res.status === 202) onRemoving(res.data)
         }}

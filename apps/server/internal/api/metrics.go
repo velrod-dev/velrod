@@ -228,9 +228,9 @@ func (s *server) GetClusterMetrics(ctx context.Context, req GetClusterMetricsReq
 		for j, p := range byNode[n.ID] {
 			points[j] = ClusterNodePoint{Time: p.At, CPUCores: p.CPUCores, MemoryWorkingSet: p.MemoryWorkingSet, MemoryAvailable: p.MemoryAvailable}
 		}
-		out.Nodes[i] = ClusterNodeMetrics{NodeID: n.ID, Points: points, Problem: stringOrNil(health[n.ID].ProblemAt(metrics.Collects(c, n), now))}
+		out.Nodes[i] = ClusterNodeMetrics{NodeID: n.ID, Points: points}
 		if k := health[n.ID].Kubernetes; k != nil {
-			out.Nodes[i].Ready, out.Nodes[i].CPUCapacity, out.Nodes[i].MemoryCapacity = new(k.Ready()), &k.Capacity.CPUCores, &k.Capacity.Memory
+			out.Nodes[i].CPUCapacity, out.Nodes[i].MemoryCapacity = &k.Capacity.CPUCores, &k.Capacity.Memory
 		}
 	}
 	return GetClusterMetrics200JSONResponse(out), nil

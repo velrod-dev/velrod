@@ -1,3 +1,4 @@
+import { ArrowUpIcon } from 'lucide-react'
 import { useId, type ComponentProps, type ReactNode } from 'react'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
@@ -35,6 +36,39 @@ export function DataTable({ caption, children }: { caption: string; children: Re
 
 export function DataTableHeader({ className, ...props }: ComponentProps<typeof TableHeader>) {
   return <TableHeader className={cn('sticky top-0 z-10 @max-xl:hidden', className)} {...props} />
+}
+
+export type SortDirection = 'ascending' | 'descending'
+
+// A column's header that sorts the table by it. Its aria-sort says how the table is sorted, alone among the headers,
+// and its arrow shows it; the button keeps the column's name, so it reads the same sorted or not.
+export function SortableHead({
+  sorted,
+  onSort,
+  className,
+  children,
+}: {
+  sorted?: SortDirection
+  onSort: () => void
+  className?: string
+  children: ReactNode
+}) {
+  return (
+    <TableHead scope="col" aria-sort={sorted} className={cn('group p-0', className)}>
+      <button
+        type="button"
+        aria-description="Sortable"
+        onClick={onSort}
+        className="flex h-10 w-full items-center gap-1 px-2 text-start outline-hidden hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:ring-inset"
+      >
+        {children}
+        <ArrowUpIcon
+          aria-hidden="true"
+          className="size-3.5 shrink-0 opacity-0 group-aria-[sort=ascending]:opacity-100 group-aria-[sort=descending]:rotate-180 group-aria-[sort=descending]:opacity-100 motion-safe:transition-[rotate]"
+        />
+      </button>
+    </TableHead>
+  )
 }
 
 export function DataTableBody({ className, ...props }: ComponentProps<typeof TableBody>) {

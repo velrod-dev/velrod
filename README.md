@@ -20,10 +20,10 @@
 - **Upgrades**: To the next release the version skew policy allows, one node at a time with drains or every worker at once, after a backup that rolls the whole upgrade back.
 - **Full rollback**: Undo setup and any upgrades since, or the checks and their fixes, until every node is as it was.
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
-- **Nodes by cluster**: Every node under its cluster with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release; any worker can be removed, rolled back first or left as it is.
-- **Overview**: Every cluster at a glance on the home page, with what needs attention first: its status, nodes, workloads and warnings, and its nodes' CPU and memory together over the last hour.
+- **Nodes**: Every node of every cluster in one table, to search, filter and sort by how each is and what it uses now, each with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release; any worker can be removed, rolled back first or left as it is.
+- **Overview**: The home page says what needs attention, down to the node, then shows every cluster's status, workloads, warnings and CPU and memory over the last hour, each opening to its nodes and what each uses now.
 - **Node metrics**: Each node's health, its filesystems and Pods, and charts of its CPU, load, memory, disk space and I/O, network and pressure, read every 15 seconds over SSH: from its kubelet, as a read-only account, and from the node itself, without sudo.
-- **Cluster overview**: Each cluster's control plane, nodes, workloads and warnings of the last hour, read once a minute, with each node's CPU and memory over time. These three pages update as Velrod reads, and each can be paused, to read it as it is.
+- **Cluster overview**: Each cluster's control plane, nodes, workloads and warnings of the last hour, read once a minute, with each node's CPU and memory over time. These pages and the Nodes table update as Velrod reads, and each can be paused, to read it as it is.
 - **Its own SSH key**: An Ed25519 key, stored encrypted and authorized on a server with one command.
 - **Sign-in and roles**: Accounts by invitation link, each an admin, operator or viewer, with reset links for forgotten passwords and a record of who asked for each run.
 - **HTTPS built in**: A certificate Velrod makes and keeps for itself, or yours, read again whenever it's renewed.
@@ -88,7 +88,7 @@ To build the image yourself, run `docker buildx build -t velrod .` in this repos
 
 <div align="center">
   <h3> Overview </h3>
-  <img src="./.github/images/overview.png" alt="The home page: two clusters, each ready, with its status, nodes, workloads and warnings, and its nodes' CPU and memory together over the last hour" width="100%"/>
+  <img src="./.github/images/overview.png" alt="The home page: everything ready, and two clusters, each with its status, nodes, workloads, warnings and CPU and memory over the last hour, opened to its nodes and what each uses now" width="100%"/>
 </div>
 
 <div align="center">

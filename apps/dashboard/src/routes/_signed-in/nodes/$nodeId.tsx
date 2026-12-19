@@ -18,12 +18,13 @@ export const Route = createFileRoute('/_signed-in/nodes/$nodeId')({
   },
   loader: async ({ context: { queryClient }, params: { nodeId } }) => {
     const [res] = await Promise.all([queryClient.query(getGetNodeSuspenseQueryOptions(nodeId)), queryClient.query(nodeHealthQuery(nodeId))])
-    // The page's h1, which the root layout reads
-    return { title: successData(res).name }
+    const node = successData(res)
+    // The page's h1, which the root layout reads: the node's name, which only its cluster's makes unique
+    return { title: node.name, cluster: { id: node.clusterId, name: node.clusterName } }
   },
   // In place of its pages, inside the app's layout
   notFoundComponent: NotFound,
-  head: ({ loaderData }) => ({ meta: [{ title: `${loaderData?.title ?? 'Node'} | Velrod` }] }),
+  head: ({ loaderData }) => ({ meta: [{ title: loaderData ? `${loaderData.title} in ${loaderData.cluster.name} | Velrod` : 'Node | Velrod' }] }),
   // Each of its pages fills the panel, so the error screen brings the padding other pages get from the layout
   errorComponent: ({ error }) => (
     <PageBody>

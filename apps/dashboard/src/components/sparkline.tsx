@@ -1,9 +1,10 @@
 import { Area, AreaChart, YAxis } from 'recharts'
 
 // A trend too small for axes, beside the value it ends at, which says it in words; so the line itself is hidden from
-// assistive technology. A step without a reading breaks the line.
+// assistive technology. A step without a reading breaks the line, and a reading alone between two shows as a dot.
 export function Sparkline({ values, max }: { values: (number | undefined)[]; max?: number }) {
   const data = values.map((v, i) => ({ i, v }))
+  const lone = (i: number) => values[i] !== undefined && values[i - 1] === undefined && values[i + 1] === undefined
   const top = max ?? Math.max(0, ...values.map((v) => v ?? 0))
   return (
     <span aria-hidden="true" className="block h-8 w-28 shrink-0">
@@ -18,7 +19,7 @@ export function Sparkline({ values, max }: { values: (number | undefined)[]; max
           fill="var(--chart-1)"
           fillOpacity={0.12}
           isAnimationActive={false}
-          dot={false}
+          dot={({ index, cx, cy }) => (lone(index) ? <circle key={index} cx={cx} cy={cy} r={2.5} fill="var(--chart-1)" /> : null)}
           activeDot={false}
         />
       </AreaChart>

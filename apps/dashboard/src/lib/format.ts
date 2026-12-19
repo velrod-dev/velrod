@@ -1,4 +1,3 @@
-import type { MetricsRange } from '@/api/api.gen'
 import { plural } from '@/lib/clusters'
 
 // "worker-1", "worker-1 and worker-2", or past three names "worker-1, worker-2, worker-3 and 4 more"
@@ -48,10 +47,11 @@ export function ofTotal(value: number | undefined, total: number | undefined, fo
   return total === undefined ? `${format(value)}${unit}` : `${format(value)} of ${format(total)}${unit}`
 }
 
-// A step of a series, as a tooltip or a table names it: to the second over an hour, where steps are 15 seconds
+// A step of a series, as a tooltip or a table names it, given how many milliseconds it is: to the second where steps
+// are under a minute, as over an hour or for a node Velrod just began to read
 const toSecond = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
 const toMinute = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-export const stepFormat = (range: MetricsRange) => (t: number) => (range === '1h' ? toSecond : toMinute).format(t)
+export const stepFormat = (step: number) => (t: number) => (step < 60_000 ? toSecond : toMinute).format(t)
 
 // How long ago time was, as "12 seconds ago"
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })

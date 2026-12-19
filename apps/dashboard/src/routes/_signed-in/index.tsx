@@ -132,7 +132,7 @@ function Clusters({ overview }: { overview: OverviewData }) {
                 <DataTableCell label="CPU">
                   {read || c.collected ? (
                     <Trend
-                      values={stepValues(overview, c.points, (p) => p.cpuCores)}
+                      values={stepValues({ ...overview, from: c.from }, c.points, (p) => p.cpuCores)}
                       max={c.cpuCapacity}
                       text={ofTotal(last?.cpuCores, c.cpuCapacity, formatCores, ' cores')}
                     />
@@ -143,7 +143,7 @@ function Clusters({ overview }: { overview: OverviewData }) {
                 <DataTableCell label="Memory">
                   {read || c.collected ? (
                     <Trend
-                      values={stepValues(overview, c.points, (p) => p.memory)}
+                      values={stepValues({ ...overview, from: c.from }, c.points, (p) => p.memory)}
                       max={c.memoryCapacity}
                       text={ofTotal(last?.memory, c.memoryCapacity, formatBytes)}
                     />

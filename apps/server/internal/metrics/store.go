@@ -30,25 +30,40 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool, partitions: map[string]bool{}}
 }
 
-// tables are where Velrod keeps the samples of nodes, or of Pods: raw keeps every sample, in a partition a day, for
-// keepRaw, and averaged their 5-minute averages for keepAveraged. steps are how long a point of each range averages.
-type tables struct {
-	raw, averaged         string
-	keepRaw, keepAveraged time.Duration
-	steps                 map[Range]time.Duration
+// tier is a table of samples of nodes, or of Pods, kept for keep: every sample, in a partition a day, or their averages
+// over a span.
+type tier struct {
+	table string
+	// at is its time column: when a sample was read, or when the span a row averages starts
+	at   string
+	keep time.Duration
+	// averages is the span each row averages, none in the table of every sample
+	averages time.Duration
 }
 
+// tables are the tiers Velrod keeps the samples of nodes, or of Pods, in: every sample first, then their averages, each
+// tier over a longer span, and kept longer, than the one before. steps are how long a point of each range averages.
+type tables struct {
+	tiers []tier
+	steps map[Range]time.Duration
+}
+
+// raw is the tier of every sample.
+func (t tables) raw() tier { return t.tiers[0] }
+
 var (
-	nodeTables = tables{raw: "node_samples", averaged: "node_samples_5m", keepRaw: RawRetention, keepAveraged: AverageRetention,
+	nodeTables = tables{tiers: []tier{{"node_samples", "at", RawRetention, 0}, {"node_samples_5m", "bucket", AverageRetention, averageStep}},
 		steps: map[Range]time.Duration{RangeHour: Interval, Range6h: time.Minute, RangeDay: 5 * time.Minute, RangeWeek: 30 * time.Minute,
 			RangeMonth: 2 * time.Hour}}
-	// Pods are read a minute apart, so no step of theirs falls between two reads
-	podTables = tables{raw: "pod_samples", averaged: "pod_samples_5m", keepRaw: PodRawRetention, keepAveraged: PodAverageRetention,
+	// Pods are read a minute apart, so no step of theirs falls between two reads. Every Pod's 5-minute averages over
+	// 30 days take seconds to read, so 30 days read 2-hour ones.
+	podTables = tables{tiers: []tier{{"pod_samples", "at", PodRawRetention, 0}, {"pod_samples_5m", "bucket", PodAverageRetention, averageStep},
+		{"pod_samples_2h", "bucket", PodLongAverageRetention, 2 * time.Hour}},
 		steps: map[Range]time.Duration{RangeHour: time.Minute, Range6h: 2 * time.Minute, RangeDay: 5 * time.Minute, RangeWeek: 30 * time.Minute,
 			RangeMonth: 2 * time.Hour}}
 )
 
-// averageStep is the span each row of an averaged table averages.
+// averageStep is the span each row of node_samples_5m and pod_samples_5m averages.
 const averageStep = 5 * time.Minute
 
 // column is one of node_samples's columns after node_id and at, which node_samples_5m shares, with the field of a
@@ -115,7 +130,7 @@ func (s *Store) write(ctx context.Context, samples []Sample, health []healthUpda
 	for i := range samples {
 		ats[i], rows[i] = samples[i].At, append([]any{samples[i].NodeID, samples[i].At}, samples[i].fields()...)
 	}
-	if err := s.copyIn(ctx, nodeTables.raw, ats, append([]string{"node_id", "at"}, sampleColumns...), rows); err != nil {
+	if err := s.copyIn(ctx, nodeTables.raw().table, ats, append([]string{"node_id", "at"}, sampleColumns...), rows); err != nil {
 		return err
 	}
 
@@ -222,7 +237,7 @@ func (s *Store) average(ctx context.Context, now time.Time) error {
 		GROUP BY 1, 2
 		ON CONFLICT (node_id, bucket) DO UPDATE SET `+strings.Join(updates, ", ")+`,
 			cpu_cores_peak = EXCLUDED.cpu_cores_peak, memory_working_set_peak = EXCLUDED.memory_working_set_peak`,
-		now.Add(-nodeTables.keepRaw).Truncate(averageStep), now.Truncate(averageStep), averageStep)
+		now.Add(-nodeTables.raw().keep).Truncate(averageStep), now.Truncate(averageStep), averageStep)
 	if err != nil {
 		return fmt.Errorf("average node samples: %w", err)
 	}
@@ -244,8 +259,9 @@ func (c column) average() string {
 // averages older than it keeps them, of nodes and of Pods.
 func (s *Store) dropOld(ctx context.Context, now time.Time) error {
 	for _, t := range []tables{nodeTables, podTables} {
+		raw := t.raw()
 		rows, err := s.pool.Query(ctx, `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
-			WHERE i.inhparent = $1::regclass`, t.raw)
+			WHERE i.inhparent = $1::regclass`, raw.table)
 		if err != nil {
 			return err
 		}
@@ -254,8 +270,8 @@ func (s *Store) dropOld(ctx context.Context, now time.Time) error {
 			return err
 		}
 		for _, name := range names {
-			d, err := time.Parse("20060102", strings.TrimPrefix(name, t.raw+"_p"))
-			if err != nil || d.Add(24*time.Hour).After(now.Add(-t.keepRaw)) {
+			d, err := time.Parse("20060102", strings.TrimPrefix(name, raw.table+"_p"))
+			if err != nil || d.Add(24*time.Hour).After(now.Add(-raw.keep)) {
 				continue
 			}
 			if _, err := s.pool.Exec(ctx, "DROP TABLE "+pgx.Identifier{name}.Sanitize()); err != nil {
@@ -265,8 +281,11 @@ func (s *Store) dropOld(ctx context.Context, now time.Time) error {
 			delete(s.partitions, name)
 			s.mu.Unlock()
 		}
-		if _, err := s.pool.Exec(ctx, `DELETE FROM `+pgx.Identifier{t.averaged}.Sanitize()+` WHERE bucket < $1`, now.Add(-t.keepAveraged)); err != nil {
-			return fmt.Errorf("delete old averages from %s: %w", t.averaged, err)
+		for _, averaged := range t.tiers[1:] {
+			if _, err := s.pool.Exec(ctx, `DELETE FROM `+pgx.Identifier{averaged.table}.Sanitize()+` WHERE `+averaged.at+` < $1`,
+				now.Add(-averaged.keep)); err != nil {
+				return fmt.Errorf("delete old averages from %s: %w", averaged.table, err)
+			}
 		}
 	}
 	return nil
@@ -368,26 +387,20 @@ type Point struct {
 	MemoryWorkingSetPeak *int64
 }
 
-// source is where a series' samples come from: a table, its time column, and whether it holds 5-minute averages.
-type source struct {
-	table, at string
-	averaged  bool
-}
-
-// window is the series of the tables' samples over r, up to now, without its points, and where its samples come from:
-// every sample while Velrod keeps them, and the 5-minute averages before that.
-func (t tables) window(r Range, now time.Time) (Series, source, error) {
+// window is the series of the tables' samples over r, up to now, without its points, and the tier its samples come
+// from: the finest that keeps all of the range.
+func (t tables) window(r Range, now time.Time) (Series, tier, error) {
 	span, ok := spans[r]
 	if !ok {
-		return Series{}, source{}, ErrUnknownRange
+		return Series{}, tier{}, ErrUnknownRange
 	}
 	step := t.steps[r]
 	to := now.Truncate(step).Add(step)
-	series := Series{Range: r, Step: step, From: to.Add(-span), To: to}
-	if span > t.keepRaw {
-		return series, source{t.averaged, "bucket", true}, nil
+	src := t.tiers[len(t.tiers)-1]
+	if i := slices.IndexFunc(t.tiers, func(tr tier) bool { return tr.keep >= span }); i >= 0 {
+		src = t.tiers[i]
 	}
-	return series, source{t.raw, "at", false}, nil
+	return Series{Range: r, Step: step, From: to.Add(-span), To: to}, src, nil
 }
 
 // Bounds are the range, step and bounds of a node's series over r, up to now, without its points.
@@ -409,15 +422,18 @@ const (
 // fills from the first readings with a line, rather than an empty range or, over a month, a single 2-hour dot. A
 // sample from before the range keeps it and its step, so a gap after Velrod had read the node still shows as one.
 func readSeries[P any](ctx context.Context, s *Store, t tables, r Range, now time.Time, owner string, id any,
-	read func(Series, source) (P, time.Time, error)) (Series, P, error) {
+	read func(Series, tier) (P, time.Time, error)) (Series, P, error) {
 	var none P
 	series, src, err := t.window(r, now)
 	if err != nil {
 		return Series{}, none, err
 	}
+	mins := make([]string, len(t.tiers))
+	for i, tr := range t.tiers {
+		mins[i] = `(SELECT min(` + tr.at + `) FROM ` + tr.table + ` WHERE ` + owner + `)`
+	}
 	var earliest *time.Time
-	if err := s.pool.QueryRow(ctx, `SELECT least((SELECT min(at) FROM `+t.raw+` WHERE `+owner+`),
-		(SELECT min(bucket) FROM `+t.averaged+` WHERE `+owner+`))`, id).Scan(&earliest); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT least(`+strings.Join(mins, ", ")+`)`, id).Scan(&earliest); err != nil {
 		return Series{}, none, err
 	}
 	within := earliest != nil && earliest.After(series.From)
@@ -461,9 +477,9 @@ func pointAt(p Point) time.Time { return p.At }
 
 // Series reads the node's samples over r, up to now.
 func (s *Store) Series(ctx context.Context, nodeID uuid.UUID, r Range, now time.Time) (Series, error) {
-	series, points, err := readSeries(ctx, s, nodeTables, r, now, ofNode, nodeID, func(w Series, src source) ([]Point, time.Time, error) {
+	series, points, err := readSeries(ctx, s, nodeTables, r, now, ofNode, nodeID, func(w Series, src tier) ([]Point, time.Time, error) {
 		cpuPeak, memoryPeak := "cpu_cores", "memory_working_set"
-		if src.averaged {
+		if src.averages > 0 {
 			cpuPeak, memoryPeak = "cpu_cores_peak", "memory_working_set_peak"
 		}
 		columns := (&Sample{}).columns()
@@ -490,7 +506,7 @@ func (s *Store) Series(ctx context.Context, nodeID uuid.UUID, r Range, now time.
 // ClusterSeries reads the CPU and memory of each of the cluster's nodes over r, up to now, as Series does for one.
 // The series share one range, step and bounds, which the first return gives; nodes without samples have none.
 func (s *Store) ClusterSeries(ctx context.Context, clusterID uuid.UUID, r Range, now time.Time) (Series, []NodeSeries, error) {
-	return readSeries(ctx, s, nodeTables, r, now, ofCluster, clusterID, func(w Series, src source) ([]NodeSeries, time.Time, error) {
+	return readSeries(ctx, s, nodeTables, r, now, ofCluster, clusterID, func(w Series, src tier) ([]NodeSeries, time.Time, error) {
 		rows, err := s.pool.Query(ctx, `SELECT s.node_id, date_bin($4, s.`+src.at+`, 'epoch') AS t, avg(s.cpu_cores)::real,
 				round(avg(s.memory_working_set))::bigint, round(avg(s.memory_available))::bigint
 			FROM `+src.table+` s JOIN nodes n ON n.id = s.node_id
@@ -510,7 +526,7 @@ func (s *Store) ClusterSeries(ctx context.Context, clusterID uuid.UUID, r Range,
 // Totals reads the CPU and memory the nodes used together over r, up to now: only at the steps where each of them has
 // a reading of both, so a node missing doesn't read as a dip.
 func (s *Store) Totals(ctx context.Context, nodeIDs []uuid.UUID, r Range, now time.Time) (Series, []UsagePoint, error) {
-	return readSeries(ctx, s, nodeTables, r, now, ofNodes, nodeIDs, func(w Series, src source) ([]UsagePoint, time.Time, error) {
+	return readSeries(ctx, s, nodeTables, r, now, ofNodes, nodeIDs, func(w Series, src tier) ([]UsagePoint, time.Time, error) {
 		rows, err := s.pool.Query(ctx, `SELECT t, sum(cpu)::real, sum(memory)::bigint FROM (
 				SELECT node_id, date_bin($4, `+src.at+`, 'epoch') AS t, avg(cpu_cores) AS cpu, round(avg(memory_working_set)) AS memory
 				FROM `+src.table+` WHERE node_id = ANY($1) AND `+src.at+` >= $2 AND `+src.at+` < $3

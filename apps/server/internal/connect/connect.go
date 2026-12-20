@@ -12,8 +12,8 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
-	"github.com/velrod-dev/velrod/apps/server/internal/observer"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
@@ -101,10 +101,10 @@ func (c *Connector) Connect(ctx context.Context, n clusters.New) (clusters.New, 
 func giveObserver(ctx context.Context, l *login) error {
 	ctx, cancel := context.WithTimeout(ctx, grantTimeout)
 	defer cancel()
-	out, err := l.asRoot(ctx, observer.Script)
+	out, err := l.asRoot(ctx, kube.Observer.Script())
 	if err != nil || out.ExitCode != 0 {
 		return &NotConnectedError{Reason: fmt.Sprintf("Velrod couldn't give its read-only account, %s, which reads the nodes' usage, access to the cluster: %s",
-			observer.Name, prose.EndSentence(failure(err, out)))}
+			kube.Observer.Name, prose.EndSentence(failure(err, out)))}
 	}
 	return nil
 }

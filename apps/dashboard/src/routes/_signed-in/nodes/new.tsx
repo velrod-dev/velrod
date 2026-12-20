@@ -13,8 +13,8 @@ import {
   type NewNode,
 } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
-import { ChoiceGroup, type Choice } from '@/components/choice-group'
-import { FieldErrorText, FormErrors } from '@/components/form-field'
+import { ClusterField } from '@/components/cluster-field'
+import { FormErrors } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
 import { NodeFields } from '@/components/node-fields'
 import { Mono, ReviewSection } from '@/components/review-section'
@@ -29,12 +29,10 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { useServerErrors } from '@/hooks/use-server-errors'
 import { useSteps } from '@/hooks/use-steps'
-import { cniLabels, nextWorkerName, nodeSummary, runtimeLabels } from '@/lib/clusters'
+import { cniLabels, nextWorkerName, runtimeLabels } from '@/lib/clusters'
 import { formSearch } from '@/lib/form-search'
 import { nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
@@ -66,9 +64,6 @@ const steps = [
 
 const nodeStep = 1
 const reviewStep = steps.length - 1
-
-// Up to this many clusters show as cards, so each one's details are visible; past it a select takes less room
-const maxClusterCards = 5
 
 // Each message from the API continues its field's name
 const labels: Record<string, string> = { clusterId: 'Cluster', ...nodeFieldLabels() }
@@ -173,8 +168,6 @@ function AddNodeForm({ clusters }: { clusters: Cluster[] }) {
     cancelTo: '/nodes' as const,
   })
   // With one cluster there is nothing to choose
-  const onlyCluster = clusters.length === 1 ? clusters[0].id : undefined
-
   return (
     <div ref={rootRef} className="mx-auto flex w-full max-w-2xl flex-col gap-6">
       <Stepper {...stepperProps} />
@@ -182,26 +175,15 @@ function AddNodeForm({ clusters }: { clusters: Cluster[] }) {
       <Step {...stepProps(0)}>
         {/* Read once, before anything is filled in */}
         <JoinNotice />
-        {clusters.length > maxClusterCards ? (
-          <ClusterSelect
-            clusters={clusters}
-            defaultValue={onlyCluster}
-            serverError={serverErrors.errors.clusterId}
-            onEdit={serverErrors.clear}
-          />
-        ) : (
-          <ChoiceGroup
-            id="node-clusterId"
-            name="clusterId"
-            legend={labels.clusterId}
-            hint="The node joins it as a worker, with its Kubernetes version and container runtime."
-            choices={clusters.map(clusterChoice)}
-            defaultValue={onlyCluster}
-            required
-            constraintMessage={clusterMessage}
-            className="sm:grid-cols-2"
-          />
-        )}
+        <ClusterField
+          id="node-clusterId"
+          label={labels.clusterId}
+          hint="The node joins it as a worker, with its Kubernetes version and container runtime."
+          clusters={clusters}
+          constraintMessage={clusterMessage}
+          serverError={serverErrors.errors.clusterId}
+          onEdit={serverErrors.clear}
+        />
       </Step>
 
       <Step {...stepProps(nodeStep)}>
@@ -250,12 +232,6 @@ function AddNodeForm({ clusters }: { clusters: Cluster[] }) {
 }
 
 // "Kubernetes 1.37 with containerd and Flannel. 1 control plane, 2 workers."
-const clusterChoice = (cluster: Cluster): Choice<string> => ({
-  value: cluster.id,
-  label: cluster.name,
-  description: `Kubernetes ${cluster.kubernetesVersion} with ${runtimeLabels[cluster.containerRuntime]} and ${cniLabels[cluster.cni]}. ${nodeSummary(cluster.nodes)}.`,
-})
-
 type NodeDefaults = { name: string; sshPort: string }
 
 // The next free worker-N name in the cluster, and the SSH port of its newest node
@@ -304,54 +280,6 @@ function JoinNotice() {
         </p>
       </div>
     </section>
-  )
-}
-
-// A native select, so it takes part in the form's own validation like the inputs do
-function ClusterSelect({
-  clusters,
-  defaultValue,
-  serverError,
-  onEdit,
-}: {
-  clusters: Cluster[]
-  defaultValue?: string
-  serverError?: string
-  onEdit: (name: string) => void
-}) {
-  const id = 'node-clusterId'
-  const message = serverError ?? clusterMessage
-  return (
-    <Field>
-      <FieldLabel htmlFor={id}>{labels.clusterId}</FieldLabel>
-      <FieldDescription id={`${id}-hint`}>
-        The node joins it as a worker, with its Kubernetes version and container runtime.
-      </FieldDescription>
-      <NativeSelect
-        id={id}
-        name="clusterId"
-        required
-        defaultValue={defaultValue ?? ''}
-        aria-describedby={`${id}-hint`}
-        data-error={`${id}-error`}
-        className="peer w-full [&>select]:h-9 pointer-coarse:[&>select]:h-12"
-        onInput={() => onEdit('clusterId')}
-        onInvalid={(e) => {
-          if (!e.currentTarget.validity.customError) e.currentTarget.setCustomValidity(message)
-        }}
-      >
-        <NativeSelectOption value="">Choose a cluster</NativeSelectOption>
-        {clusters.map((c) => (
-          <NativeSelectOption key={c.id} value={c.id}>
-            {c.name}
-          </NativeSelectOption>
-        ))}
-      </NativeSelect>
-      {/* The select sits in a wrapper, so the wrapper is the peer that reveals this */}
-      <FieldErrorText id={`${id}-error`} className="peer-has-[select:user-invalid]:flex">
-        {message}
-      </FieldErrorText>
-    </Field>
   )
 }
 

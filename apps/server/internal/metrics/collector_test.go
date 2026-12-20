@@ -31,8 +31,8 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
-	"github.com/velrod-dev/velrod/apps/server/internal/observer"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
 
@@ -89,8 +89,7 @@ func (f *fakeLogin) Run(_ context.Context, cmd string, stdin io.Reader) (remote.
 		return remote.Output{Stdout: f.lab.kubeletCertPEM()}, nil
 	case strings.Contains(cmd, "create token"):
 		// The account as this Velrod gives it, at its revision
-		manifest, _ := io.ReadAll(stdin)
-		if string(manifest) != observer.Manifest || !strings.Contains(cmd, "revision="+observer.Revision+"\n") {
+		if !strings.Contains(cmd, "ensure_account "+kube.Observer.Revision+" <<'\\''VELROD'\\''\n") {
 			return remote.Output{ExitCode: 1, Stderr: []byte("unexpected manifest")}, nil
 		}
 		return remote.Output{Stdout: []byte(f.lab.accessOutput())}, nil
@@ -305,7 +304,7 @@ func (l *lab) serveKubelet(name string) http.HandlerFunc {
 	}
 }
 
-func (l *lab) dial(_ context.Context, t remote.Target, _ ssh.Signer, _ ssh.PublicKey) (login, error) {
+func (l *lab) dial(_ context.Context, t remote.Target, _ ssh.Signer, _ ssh.PublicKey) (remote.Login, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	name := map[string]string{"10.0.0.1": "cp-1", "10.0.0.2": "worker-1"}[t.Address]

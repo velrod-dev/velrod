@@ -31,6 +31,7 @@ func (e *forbiddenError) Error() string {
 // Which roles give each permission, for telling someone without it whom to ask
 var whoMay = map[users.Permission]string{
 	users.PermissionOperate:    "Changing clusters and nodes takes the operator or admin role. An admin can give it to you.",
+	users.PermissionDeploy:     "Changing projects takes the operator or admin role. An admin can give it to you.",
 	users.PermissionAdminister: "Inviting people, and seeing and changing who has an account, takes the admin role.",
 }
 

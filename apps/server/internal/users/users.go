@@ -22,9 +22,9 @@ type Role string
 const (
 	// RoleAdmin does everything, including inviting people and changing their roles
 	RoleAdmin Role = "admin"
-	// RoleOperator creates, changes and removes clusters and nodes
+	// RoleOperator creates, changes and removes clusters, nodes and projects
 	RoleOperator Role = "operator"
-	// RoleViewer sees clusters and nodes, with their logs
+	// RoleViewer sees clusters, nodes and projects, with their logs
 	RoleViewer Role = "viewer"
 )
 
@@ -36,6 +36,8 @@ const (
 	// PermissionOperate creates, changes and removes clusters and nodes, and runs their checks, fixes, setups, upgrades
 	// and rollbacks
 	PermissionOperate Permission = "operate"
+	// PermissionDeploy creates, changes and deletes projects and what runs in them
+	PermissionDeploy Permission = "deploy"
 	// PermissionAdminister invites people and changes their roles
 	PermissionAdminister Permission = "administer"
 )
@@ -44,9 +46,9 @@ const (
 func (r Role) Permissions() []Permission {
 	switch r {
 	case RoleAdmin:
-		return []Permission{PermissionOperate, PermissionAdminister}
+		return []Permission{PermissionOperate, PermissionDeploy, PermissionAdminister}
 	case RoleOperator:
-		return []Permission{PermissionOperate}
+		return []Permission{PermissionOperate, PermissionDeploy}
 	}
 	return []Permission{}
 }

@@ -44,8 +44,13 @@ tags:
     description: >-
       The people who sign in to Velrod, each with one role over everything it manages, and the
       sessions they're signed in with.
+  - name: projects
+    description: >-
+      Services that belong together, like an app and its database, each project running in its
+      environment: a namespace Velrod makes on a cluster, ready for services.
 
-# Every operation needs a session, unless it says otherwise; one that changes anything needs the operate permission too
+# Every operation needs a session, unless it says otherwise; one that changes anything needs a permission too: operate for
+# clusters and nodes, deploy for projects, administer for people
 security:
   - session: []
 
@@ -1738,6 +1743,154 @@ paths:
         '404':
           $ref: '#/components/responses/ResetEnded'
 
+  /api/v1/projects:
+    get:
+      operationId: listProjects
+      tags: [projects]
+      summary: List projects
+      description: Every project, by name, each with when you last opened it.
+      responses:
+        '200':
+          description: The projects.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      operationId: createProject
+      security:
+        - session: [deploy]
+      tags: [projects]
+      summary: Create a project
+      description: >-
+        Makes the project with its production environment, a namespace on the cluster, through the
+        cluster's control plane. In the namespace, Pod Security enforces the baseline profile and
+        warns of what the restricted one would refuse; a container made without CPU and memory
+        requests or a memory limit gets them; only the namespace's own Pods may reach its Pods,
+        where the cluster's network add-on enforces network policies, as Cilium does and Flannel
+        doesn't; and Velrod's deployer, an account in kube-system, may run services. A cluster's
+        first project gives the deployer its access, with a policy over every project's namespace:
+        each workload's containers need CPU and memory requests and a memory limit, and their
+        images pinned by digest. The project exists in Velrod only once its namespace is ready.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewProject'
+      responses:
+        '201':
+          description: The project, ready for services.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ClusterUnchanged'
+
+  /api/v1/projects/{projectId}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    get:
+      operationId: getProject
+      tags: [projects]
+      summary: Get a project
+      description: The project, with when you last opened it.
+      responses:
+        '200':
+          description: The project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateProject
+      security:
+        - session: [deploy]
+      tags: [projects]
+      summary: Rename or describe a project
+      description: >-
+        Changes the project's name or description, or both. Its namespace keeps its name. A
+        project being deleted can't change.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectUpdate'
+      responses:
+        '200':
+          description: The project, changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      operationId: deleteProject
+      security:
+        - session: [deploy]
+      tags: [projects]
+      summary: Delete a project
+      description: >-
+        Deletes the project's namespace on its cluster, with everything running in it, then the
+        project. Velrod does it in the background: the project shows as deleting meanwhile, with
+        why when a try fails, and Velrod tries again until the namespace is gone. A cluster that
+        isn't set up any more has no namespace left to delete, so its project just goes. Asked
+        again while it's under way, it changes nothing.
+      responses:
+        '202':
+          description: The project, being deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/projects/{projectId}/visits:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    post:
+      operationId: visitProject
+      tags: [projects]
+      summary: Record a visit to a project
+      description: Records that you opened the project now, which Recent projects go by.
+      responses:
+        '204':
+          description: Recorded.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
 components:
   securitySchemes:
     session:
@@ -1975,7 +2128,7 @@ components:
     KubernetesNode:
       type: object
       description: What the node's Node says of it, as the API server last gave it.
-      required: [conditions, capacity, allocatable, unschedulable, kubeletVersion, kernelVersion, osImage, containerRuntime, architecture]
+      required: [conditions, capacity, allocatable, unschedulable, kubeletVersion, kernelVersion, osImage, containerRuntime, architecture, userNamespaces]
       properties:
         conditions:
           type: array
@@ -1999,6 +2152,13 @@ components:
           description: The runtime and its version, such as containerd://2.4.3.
         architecture:
           type: string
+        userNamespaces:
+          type: boolean
+          description: >-
+            Whether the node can run Pods in user namespaces of their own, where root in a
+            container isn't root on the node: its runtime's default handler supports them, as the
+            kubelet reports, and it runs Linux 6.3 or later, the first to give the volumes Secrets
+            come in their own user IDs.
 
     NodeCondition:
       type: object
@@ -3514,10 +3674,132 @@ components:
       type: string
       description: >-
         Something a role lets a person do. operate creates, changes and removes clusters and nodes,
-        and runs their checks, fixes, setups, upgrades and rollbacks; operators and admins have it.
-        administer invites people, and sees and changes who has an account, with which role; only
-        admins have it. Everyone signed in sees every cluster and node.
-      enum: [operate, administer]
+        and runs their checks, fixes, setups, upgrades and rollbacks; deploy creates, changes and
+        deletes projects and what runs in them; operators and admins have both. administer invites
+        people, and sees and changes who has an account, with which role; only admins have it.
+        Everyone signed in sees every cluster, node and project.
+      enum: [operate, deploy, administer]
+
+    ProjectList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Project'
+
+    Project:
+      type: object
+      description: >-
+        Services that belong together, like an app and its database, running in the project's
+        environment, a namespace Velrod made on a cluster.
+      required: [id, name, description, environment, createdAt, deleting]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          $ref: '#/components/schemas/ProjectName'
+        description:
+          type: string
+          description: A line about the project, empty when it has none.
+        environment:
+          $ref: '#/components/schemas/Environment'
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          description: >-
+            The name of whoever made it, as it was then, which stays once their account is
+            removed.
+        deleting:
+          type: boolean
+          description: >-
+            Whether Velrod is deleting the project's namespace, with everything running in it,
+            after which the project goes.
+        problem:
+          type: string
+          description: >-
+            Why Velrod's latest try at deleting the project's namespace failed, in a sentence or
+            two, while it tries again; absent otherwise.
+        visitedAt:
+          type: string
+          format: date-time
+          description: When you last opened the project; absent if you never have.
+
+    Environment:
+      type: object
+      description: >-
+        Where a project runs: a namespace Velrod made on a cluster. Every project has one,
+        production, for now.
+      required: [id, name, clusterId, clusterName, namespace]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          examples: [production]
+        clusterId:
+          type: string
+          format: uuid
+        clusterName:
+          type: string
+        namespace:
+          type: string
+          examples: [acme-store-production]
+
+    ProjectName:
+      type: string
+      description: Shown as typed, with no line breaks, and unique ignoring case.
+      minLength: 1
+      maxLength: 50
+      examples: [Acme Store]
+
+    ProjectDescription:
+      type: string
+      description: A line about the project, with no line breaks.
+      maxLength: 280
+      examples: [The shop's website, its API and their database]
+
+    NewProject:
+      type: object
+      additionalProperties: false
+      description: A project to make, with its production environment.
+      required: [name, clusterId]
+      properties:
+        name:
+          $ref: '#/components/schemas/ProjectName'
+        description:
+          $ref: '#/components/schemas/ProjectDescription'
+        clusterId:
+          type: string
+          format: uuid
+          description: The cluster its production environment runs on, which must be set up.
+        namespace:
+          type: string
+          description: >-
+            The namespace its production environment runs in, which the cluster mustn't have yet:
+            lowercase letters, digits and hyphens, starting and ending with a letter or digit, and
+            not default, velrod-system or one starting with kube-. Absent, it's the project's name
+            as such a label, without accents, with -production after it.
+          minLength: 1
+          maxLength: 63
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+          examples: [acme-store-production]
+
+    ProjectUpdate:
+      type: object
+      additionalProperties: false
+      description: What a project's settings become; fields left out stay as they are.
+      minProperties: 1
+      properties:
+        name:
+          $ref: '#/components/schemas/ProjectName'
+        description:
+          $ref: '#/components/schemas/ProjectDescription'
 
     SignIn:
       type: object
@@ -3796,6 +4078,13 @@ components:
       schema:
         type: string
         format: uuid
+    ProjectID:
+      name: projectId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
 
   responses:
     NotFound:
@@ -3910,6 +4199,15 @@ components:
       description: >-
         No open reset link has the token: it was used or replaced, the password was changed since,
         or 24 hours have passed since it was made. An admin can make a new one.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ClusterUnchanged:
+      description: >-
+        Velrod couldn't make the change on the cluster: the cluster isn't set up, or it's being
+        deleted, or Velrod couldn't log in to its control plane, or kubectl there refused. The
+        detail says which, and what to do; errors names the field it's about, when it's one.
       content:
         application/problem+json:
           schema:

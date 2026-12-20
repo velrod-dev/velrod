@@ -13,11 +13,12 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/users"
 )
 
-// What anyone signed in may change about their own account, with no permission beyond the session
-var ownAccount = []string{"changepassword"}
+// What anyone signed in may change of their own, with no permission beyond the session: their password, and when they
+// last opened a project
+var ownAccount = []string{"changepassword", "visitproject"}
 
 // Every operation that changes anything needs a permission, and says it can answer 403, so a new action can't be left
-// open to viewers by mistake. Reading clusters and nodes is everyone's, as is changing your own account.
+// open to viewers by mistake. Reading clusters, nodes and projects is everyone's, as is changing what's your own.
 func TestEveryChangeNeedsAPermission(t *testing.T) {
 	spec, err := GetSwagger()
 	if err != nil {
@@ -39,10 +40,13 @@ func TestEveryChangeNeedsAPermission(t *testing.T) {
 				t.Errorf("%s needs a permission, but the contract doesn't say it can answer 403", op.OperationID)
 			}
 			if method != http.MethodGet && !rule.public && !slices.Contains(ownAccount, strings.ToLower(op.OperationID)) && len(rule.needs) != 1 {
-				t.Errorf("%s %s changes something, so it needs operate or administer; it needs %v", method, path, rule.needs)
+				t.Errorf("%s %s changes something, so it needs operate, deploy or administer; it needs %v", method, path, rule.needs)
 			}
-			if method == http.MethodGet && slices.Contains(op.Tags, "clusters") && len(rule.needs) > 0 {
-				t.Errorf("%s only reads clusters, which everyone signed in may, but it needs %v", op.OperationID, rule.needs)
+			if method == http.MethodGet && (slices.Contains(op.Tags, "clusters") || slices.Contains(op.Tags, "projects")) && len(rule.needs) > 0 {
+				t.Errorf("%s only reads, which everyone signed in may, but it needs %v", op.OperationID, rule.needs)
+			}
+			if slices.Contains(op.Tags, "projects") && len(rule.needs) > 0 && !slices.Equal(rule.needs, []users.Permission{users.PermissionDeploy}) {
+				t.Errorf("%s changes projects, so it needs deploy; it needs %v", op.OperationID, rule.needs)
 			}
 		}
 	}
@@ -123,7 +127,7 @@ func TestTheSessionListsItsPermissions(t *testing.T) {
 	for _, c := range []struct {
 		token string
 		want  []Permission
-	}{{viewerToken, []Permission{}}, {operatorToken, []Permission{Operate}}, {testToken, []Permission{Operate, Administer}}} {
+	}{{viewerToken, []Permission{}}, {operatorToken, []Permission{Operate, Deploy}}, {testToken, []Permission{Operate, Deploy, Administer}}} {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/session", nil)
 		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: c.token})
 		rec := send(h, req, "")

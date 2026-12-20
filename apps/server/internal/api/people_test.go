@@ -232,7 +232,7 @@ func TestAcceptInvite(t *testing.T) {
 		t.Errorf("ended sessions %v, want the browser's earlier one", sessions.ended)
 	}
 	var got Session
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.User.Role != Operator || !slices.Equal(got.Permissions, []Permission{Operate}) {
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.User.Role != Operator || !slices.Equal(got.Permissions, []Permission{Operate, Deploy}) {
 		t.Errorf("session = %+v (err %v)", got, err)
 	}
 	if strings.Contains(rec.Body.String(), "password") {

@@ -12,10 +12,12 @@ import {
   DataTableRow,
   DataTableRowHeader,
 } from '@/components/data-table'
+import { EmptyClusters } from '@/components/empty-clusters'
 import { LoadError } from '@/components/load-error'
 import { NodeLink } from '@/components/node-links'
 import { PodsCell, UsageCell } from '@/components/node-usage'
 import { Trend } from '@/components/sparkline'
+import { Fact } from '@/components/status'
 import { StateBadge, ToneIcon } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
 import { TableHead, TableRow } from '@/components/ui/table'
@@ -25,7 +27,8 @@ import { nodesQuery, overviewQuery, stepValues, useLiveUpdates } from '@/lib/met
 import { roleLabels } from '@/lib/nodes'
 import { clusterViews, concerns, nodeState, type ClusterView, type Concern } from '@/lib/states'
 import { cpuUsage, diskUsage, memoryUsage } from '@/lib/usage'
-import { EmptyClusters } from '@/routes/_signed-in/clusters'
+import { textLink } from '@/lib/styles'
+import { cn } from '@/lib/utils'
 
 // The home page: what needs attention, then every cluster at a glance, each opening to its nodes
 export const Route = createFileRoute('/_signed-in/')({
@@ -94,10 +97,11 @@ function Status({ views, concerns }: { views: ClusterView[]; concerns: Concern[]
   )
 }
 
-const linkClass = 'rounded-sm font-medium underline-offset-4 outline-none focus-visible:outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring'
+const linkClass = cn(textLink(), 'font-medium')
 
 // A node's or cluster's trouble, linking to where it's seen to: its page, or its Operations for a run that failed
-function ConcernItem({ concern: { state, cluster, node, operations } }: { concern: Concern }) {
+function ConcernItem({ concern: { state, cluster, node } }: { concern: Concern }) {
+  const operations = state.about === 'run'
   const subject = node ? (
     <>
       <Link to={operations ? '/nodes/$nodeId/operations' : '/nodes/$nodeId'} params={{ nodeId: node.id }} className={linkClass}>
@@ -179,15 +183,6 @@ function Clusters({ overview, views, concerns }: { overview: OverviewData; views
   )
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <p className="flex min-w-0 flex-col items-start gap-0.5 text-sm">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="tabular-nums">{children}</span>
-    </p>
-  )
-}
-
 const Muted = ({ children }: { children: ReactNode }) => <span className="text-muted-foreground">{children}</span>
 
 // A cluster's row: its state and facts, its nodes' usage together over the hour, and its nodes when it's open. The
@@ -226,33 +221,36 @@ function ClusterCard({
             <StateBadge state={state} />
           </span>
         </div>
-        <Fact label="Nodes">{c.nodesReady !== undefined ? `${c.nodesReady} of ${c.nodes} ready` : plural(nodes.length, 'node', 'nodes')}</Fact>
-        <Fact label="Workloads">{c.workloads === undefined ? <Muted>Not read</Muted> : `${c.workloadsReady} of ${c.workloads} ready`}</Fact>
-        <Fact label="Warnings">{c.warnings === undefined ? <Muted>Not read</Muted> : c.warnings === 0 ? 'None' : c.warnings}</Fact>
-        <Fact label="CPU">
-          {usage ? (
-            <Trend
-              stacked
-              values={stepValues(bounds, c.points, (p) => p.cpuCores)}
-              max={c.cpuCapacity}
-              text={ofTotal(last?.cpuCores, c.cpuCapacity, formatCores, coresUnit)}
-            />
-          ) : (
-            <Muted>Not read</Muted>
-          )}
-        </Fact>
-        <Fact label="Memory">
-          {usage ? (
-            <Trend
-              stacked
-              values={stepValues(bounds, c.points, (p) => p.memory)}
-              max={c.memoryCapacity}
-              text={ofTotal(last?.memory, c.memoryCapacity, formatBytes)}
-            />
-          ) : (
-            <Muted>Not read</Muted>
-          )}
-        </Fact>
+        {/* Its facts sit in the row's own grid, as columns shared across the clusters */}
+        <dl className="contents text-sm">
+          <Fact term="Nodes">{c.nodesReady !== undefined ? `${c.nodesReady} of ${c.nodes} ready` : plural(nodes.length, 'node', 'nodes')}</Fact>
+          <Fact term="Workloads">{c.workloads === undefined ? <Muted>Not read</Muted> : `${c.workloadsReady} of ${c.workloads} ready`}</Fact>
+          <Fact term="Warnings">{c.warnings === undefined ? <Muted>Not read</Muted> : c.warnings === 0 ? 'None' : c.warnings}</Fact>
+          <Fact term="CPU">
+            {usage ? (
+              <Trend
+                stacked
+                values={stepValues(bounds, c.points, (p) => p.cpuCores)}
+                max={c.cpuCapacity}
+                text={ofTotal(last?.cpuCores, c.cpuCapacity, formatCores, coresUnit)}
+              />
+            ) : (
+              <Muted>Not read</Muted>
+            )}
+          </Fact>
+          <Fact term="Memory">
+            {usage ? (
+              <Trend
+                stacked
+                values={stepValues(bounds, c.points, (p) => p.memory)}
+                max={c.memoryCapacity}
+                text={ofTotal(last?.memory, c.memoryCapacity, formatBytes)}
+              />
+            ) : (
+              <Muted>Not read</Muted>
+            )}
+          </Fact>
+        </dl>
       </div>
       {/* Hidden until found, so the browser's find opens the cluster a node's name is in */}
       <Collapsible.Panel

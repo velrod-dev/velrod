@@ -2,6 +2,7 @@ import { ArrowUpIcon } from 'lucide-react'
 import { useId, type ComponentProps, type ReactNode } from 'react'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
+import { focusRing } from '@/lib/styles'
 
 // The band's color behind the sticky header, so partly covered pixels at fractional column edges don't show as seams
 const headerBand =
@@ -21,7 +22,7 @@ export function DataTable({ caption, children }: { caption: string; children: Re
         role="region"
         aria-labelledby={captionId}
         // Positioned, so visually hidden text inside scrolls with the table rather than widening the page
-        className={`relative max-h-[min(32rem,80vh)] overflow-auto rounded-lg border focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none ${headerBand}`}
+        className={`relative max-h-[min(32rem,80vh)] overflow-auto rounded-lg border ${focusRing} ${headerBand}`}
       >
         <table className="w-full text-sm @max-xl:block">
           <caption id={captionId} className="sr-only">
@@ -59,7 +60,7 @@ export function SortableHead({
         type="button"
         aria-description="Sortable"
         onClick={onSort}
-        className="flex h-10 w-full items-center gap-1 px-2 text-start outline-none focus-visible:outline-hidden hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:ring-inset"
+        className={cn(focusRing, 'flex h-10 w-full items-center gap-1 px-2 text-start hover:text-foreground focus-visible:ring-inset')}
       >
         {children}
         <ArrowUpIcon

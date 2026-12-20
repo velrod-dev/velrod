@@ -32,6 +32,8 @@ import { formSearch, type FormSearch } from '@/lib/form-search'
 import { identifierInput, nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 import { requirePermission } from '@/lib/session'
+import { focusRing, textLink } from '@/lib/styles'
+import { cn } from '@/lib/utils'
 
 export const Route = createFileRoute('/_signed-in/clusters/new')({
   beforeLoad: ({ context }) => requirePermission(context.permissions, 'operate', '/clusters'),
@@ -518,7 +520,7 @@ function NoWorkers({
         <button
           type="button"
           onClick={onAllowWorkloads}
-          className="rounded-sm text-foreground underline underline-offset-4 outline-none focus-visible:outline-hidden hover:text-primary focus-visible:ring-3 focus-visible:ring-ring"
+          className={cn(textLink(true), 'text-foreground hover:text-primary')}
         >
           allow workloads on the control plane
         </button>
@@ -674,7 +676,7 @@ function CheckboxField({ id, name, label, hint }: { id: string; name: string; la
             id={id}
             name={name}
             aria-describedby={`${id}-hint`}
-            className="peer size-4 appearance-none rounded-[4px] border border-input bg-background outline-none focus-visible:outline-hidden checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto"
+            className={cn(focusRing, 'peer size-4 appearance-none rounded-[4px] border border-input bg-background checked:border-primary checked:bg-primary focus-visible:border-ring dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto')}
           />
           <CheckIcon
             aria-hidden="true"

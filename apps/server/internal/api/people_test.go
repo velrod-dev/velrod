@@ -31,9 +31,9 @@ type fakeUsers struct {
 	keep     string
 }
 
-// Times in another zone, as pgx returns them, which the API turns to UTC
+// Times in UTC, as stores give them from the database, whose pool reads them so
 var (
-	testCreated = time.Date(2026, 12, 13, 9, 0, 0, 0, time.FixedZone("EET", 2*60*60))
+	testCreated = time.Date(2026, 12, 13, 9, 0, 0, 0, time.FixedZone("EET", 2*60*60)).UTC()
 	testInvite  = users.Invite{ID: uuid.New(), Email: "bo@example.com", Role: users.RoleOperator, InvitedBy: "Ada",
 		CreatedAt: testCreated, ExpiresAt: testCreated.Add(users.InviteLifetime)}
 )

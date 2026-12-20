@@ -87,11 +87,13 @@ type Activity struct {
 	// NodeID is the node it ran on alone, nil for a run of the whole cluster
 	NodeID *uuid.UUID `json:"nodeId"`
 	// Step is what a rollback undoes, and ThenDelete whether it deletes the cluster, or its node, once it's done
-	Step       string `json:"step"`
-	ThenDelete bool   `json:"thenDelete"`
+	Step       *string `json:"step"`
+	ThenDelete bool    `json:"thenDelete"`
+	// ChecksFailed is whether checks ran to the end with some of them failed
+	ChecksFailed bool `json:"checksFailed"`
 	// FromRelease and ToRelease are an upgrade's
-	FromRelease string     `json:"fromRelease"`
-	ToRelease   string     `json:"toRelease"`
+	FromRelease *string    `json:"fromRelease"`
+	ToRelease   *string    `json:"toRelease"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	FinishedAt  *time.Time `json:"finishedAt"`
 }

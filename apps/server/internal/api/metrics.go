@@ -17,10 +17,11 @@ import (
 // MetricsStore reads what Velrod read of nodes and clusters.
 type MetricsStore interface {
 	Health(ctx context.Context, nodeID uuid.UUID) (metrics.Health, error)
-	NodesHealth(ctx context.Context, clusterID uuid.UUID) (map[uuid.UUID]metrics.Health, error)
+	NodesHealth(ctx context.Context, clusterIDs []uuid.UUID) (map[uuid.UUID]metrics.Health, error)
 	Series(ctx context.Context, nodeID uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, error)
 	Totals(ctx context.Context, nodeIDs []uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, []metrics.UsagePoint, error)
 	ClusterState(ctx context.Context, clusterID uuid.UUID) (metrics.ClusterState, error)
+	ClusterStates(ctx context.Context, clusterIDs []uuid.UUID) (map[uuid.UUID]metrics.ClusterState, error)
 	LatestSamples(ctx context.Context, nodeIDs []uuid.UUID, now time.Time) (map[uuid.UUID]metrics.Sample, error)
 	ClusterSeries(ctx context.Context, clusterID uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, []metrics.NodeSeries, error)
 	PodSeries(ctx context.Context, nodeID uuid.UUID, r metrics.Range, now time.Time) (metrics.Series, []metrics.PodSeries, error)
@@ -214,7 +215,7 @@ func (s *server) GetClusterMetrics(ctx context.Context, req GetClusterMetricsReq
 	if err != nil {
 		return nil, err
 	}
-	health, err := s.Metrics.NodesHealth(ctx, c.ID)
+	health, err := s.Metrics.NodesHealth(ctx, []uuid.UUID{c.ID})
 	if err != nil {
 		return nil, err
 	}

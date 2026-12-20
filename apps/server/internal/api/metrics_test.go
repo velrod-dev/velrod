@@ -42,7 +42,7 @@ func (f *fakeMetrics) LatestSamples(_ context.Context, nodeIDs []uuid.UUID, _ ti
 	return f.latest, nil
 }
 
-func (f *fakeMetrics) NodesHealth(context.Context, uuid.UUID) (map[uuid.UUID]metrics.Health, error) {
+func (f *fakeMetrics) NodesHealth(context.Context, []uuid.UUID) (map[uuid.UUID]metrics.Health, error) {
 	return f.nodesHealth, nil
 }
 
@@ -66,6 +66,14 @@ func (f *fakeMetrics) ClusterState(_ context.Context, id uuid.UUID) (metrics.Clu
 		return f.states[id], nil
 	}
 	return f.state, nil
+}
+
+func (f *fakeMetrics) ClusterStates(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]metrics.ClusterState, error) {
+	states := make(map[uuid.UUID]metrics.ClusterState, len(ids))
+	for _, id := range ids {
+		states[id], _ = f.ClusterState(ctx, id)
+	}
+	return states, nil
 }
 
 func (f *fakeMetrics) ClusterSeries(_ context.Context, _ uuid.UUID, r metrics.Range, _ time.Time) (metrics.Series, []metrics.NodeSeries, error) {

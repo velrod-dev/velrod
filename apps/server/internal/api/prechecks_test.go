@@ -681,7 +681,7 @@ func TestListNodeAppliedFixes(t *testing.T) {
 
 func TestListAppliedFixes(t *testing.T) {
 	clusterID, nodeID := uuid.New(), uuid.New()
-	ranAt := time.Date(2026, 12, 5, 1, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
+	ranAt := time.Date(2026, 12, 5, 1, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60)).UTC()
 	store := &fakePrechecks{applied: []precheck.AppliedFix{
 		{RunID: uuid.New(), NodeID: nodeID, Check: "swap", Title: "Swap", RanAt: ranAt,
 			Fix: precheck.Fix{Summary: "Turns swap off.", Commands: []string{"swapoff -a"}, Undo: []string{"swapon /swapfile"}}},

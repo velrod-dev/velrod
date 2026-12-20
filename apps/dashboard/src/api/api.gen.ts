@@ -629,6 +629,8 @@ export interface ClusterActivity {
   step?: RollbackStep;
   /** Whether a rollback deletes what it rolls back once it's done: the cluster, or the node it ran on. */
   thenDelete: boolean;
+  /** Whether checks ran to the end, done, with some of them failed on a node, which then needs fixing before it can be set up. */
+  checksFailed: boolean;
   /** The release an upgrade goes from, as 1.37.3. */
   fromRelease?: string;
   /** The release an upgrade goes to. */
@@ -1093,6 +1095,13 @@ export interface SetupCode {
   setupCode: string;
 }
 
+/**
+ * A password an account is to have: 8 to 256 characters of any kind, and not one of the most common ones. No mix of letters, digits or symbols is required, so a passphrase of a few words works well.
+ * @minLength 8
+ * @maxLength 256
+ */
+export type NewPassword = string;
+
 export interface NewFirstAdmin {
   /** The code the API printed in its log when it started, which `docker compose logs api` shows. Its case, and spaces around it, don't matter. */
   setupCode: string;
@@ -1100,8 +1109,7 @@ export interface NewFirstAdmin {
   email: string;
   /** How Velrod shows the admin to others, up to 100 characters. */
   name: string;
-  /** 15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so a passphrase of a few words works well. */
-  password: string;
+  password: NewPassword;
 }
 
 export interface UserList {
@@ -1150,15 +1158,13 @@ export interface AcceptedInvite {
   token: string;
   /** How Velrod shows them to others, up to 100 characters. */
   name: string;
-  /** 15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so a passphrase of a few words works well. */
-  password: string;
+  password: NewPassword;
 }
 
 export interface PasswordChange {
   /** The password the account has now. */
   currentPassword: string;
-  /** The new one: 15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so a passphrase of a few words works well. */
-  password: string;
+  password: NewPassword;
 }
 
 export interface PasswordReset {
@@ -1176,8 +1182,7 @@ export interface CreatedPasswordReset {
 export interface PasswordResetUse {
   /** The secret from the reset link. */
   token: string;
-  /** The new password: 15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so a passphrase of a few words works well. */
-  password: string;
+  password: NewPassword;
 }
 
 export interface FieldError {

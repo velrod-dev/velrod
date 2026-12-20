@@ -63,8 +63,8 @@ func TestGetOverview(t *testing.T) {
 }
 
 func TestListNodes(t *testing.T) {
-	// A server in UTC+3 must still answer in UTC
-	created := time.Date(2026, 12, 2, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
+	// In UTC, as stores give times from the database, whose pool reads them so
+	created := time.Date(2026, 12, 2, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60)).UTC()
 	prodID := uuid.New()
 	cp := nodes.Node{ID: uuid.New(), ClusterID: prodID, ClusterName: "prod", Role: nodes.RoleControlPlane, Status: nodes.StatusSetUp, Name: "cp-1",
 		Address: "10.0.0.1", SSHPort: 22, SSHUser: "root", InternalIP: netip.MustParseAddr("192.168.1.10"), CreatedAt: created}

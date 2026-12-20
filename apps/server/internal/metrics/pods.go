@@ -79,9 +79,10 @@ func usageAt(p UsagePoint) time.Time { return p.At }
 
 // PodSeries reads the usage of each Pod that ran on the node over r, up to now, oldest first.
 func (s *Store) PodSeries(ctx context.Context, nodeID uuid.UUID, r Range, now time.Time) (Series, []PodSeries, error) {
-	return readSeries(ctx, s, podTables, r, now, ofNode, nodeID, func(w Series, src tier) ([]PodSeries, time.Time, error) {
+	of := ofNode(nodeID)
+	return readSeries(ctx, s, podTables, r, now, of, func(w Series, src tier) ([]PodSeries, time.Time, error) {
 		rows, err := s.pool.Query(ctx, `SELECT namespace, name, date_bin($4, `+src.at+`, 'epoch') AS t, avg(cpu_cores)::real, round(avg(memory_working_set))::bigint
-			FROM `+src.table+` WHERE node_id = $1 AND `+src.at+` >= $2 AND `+src.at+` < $3 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, nodeID, w.From, w.To, w.Step)
+			FROM `+src.table+` WHERE `+of.cond+` AND `+src.at+` >= $2 AND `+src.at+` < $3 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, of.id, w.From, w.To, w.Step)
 		if err != nil {
 			return nil, time.Time{}, err
 		}
@@ -98,14 +99,14 @@ func (s *Store) PodSeries(ctx context.Context, nodeID uuid.UUID, r Range, now ti
 // WorkloadSeries reads each of the cluster's workloads' usage over r, up to now: in each step, the sum of its Pods'
 // averages, wherever they ran.
 func (s *Store) WorkloadSeries(ctx context.Context, clusterID uuid.UUID, r Range, now time.Time) (Series, []WorkloadSeries, error) {
-	return readSeries(ctx, s, podTables, r, now, ofCluster, clusterID, func(w Series, src tier) ([]WorkloadSeries, time.Time, error) {
+	of := ofCluster(clusterID)
+	return readSeries(ctx, s, podTables, r, now, of, func(w Series, src tier) ([]WorkloadSeries, time.Time, error) {
 		rows, err := s.pool.Query(ctx, `SELECT workload_kind, namespace, workload_name, t, sum(cpu)::real, sum(memory)::bigint FROM (
-				SELECT p.workload_kind, p.namespace, p.workload_name, p.name, date_bin($4, p.`+src.at+`, 'epoch') AS t,
-					avg(p.cpu_cores) AS cpu, round(avg(p.memory_working_set)) AS memory
-				FROM `+src.table+` p JOIN nodes n ON n.id = p.node_id
-				WHERE n.cluster_id = $1 AND p.workload_kind <> '' AND p.`+src.at+` >= $2 AND p.`+src.at+` < $3
+				SELECT workload_kind, namespace, workload_name, name, date_bin($4, `+src.at+`, 'epoch') AS t,
+					avg(cpu_cores) AS cpu, round(avg(memory_working_set)) AS memory
+				FROM `+src.table+` WHERE `+of.cond+` AND workload_kind <> '' AND `+src.at+` >= $2 AND `+src.at+` < $3
 				GROUP BY 1, 2, 3, 4, 5
-			) pods GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4`, clusterID, w.From, w.To, w.Step)
+			) pods GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4`, of.id, w.From, w.To, w.Step)
 		if err != nil {
 			return nil, time.Time{}, err
 		}

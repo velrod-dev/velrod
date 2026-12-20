@@ -1,7 +1,7 @@
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { PlusIcon, SearchIcon, ServerIcon } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { NodeRole, NodeSummary } from '@/api/api.gen'
 import {
   DataTable,
@@ -31,6 +31,8 @@ import { nodesQuery, useLiveUpdates } from '@/lib/metrics'
 import { roleLabels } from '@/lib/nodes'
 import { lifecycleState, nodeState, type Tone } from '@/lib/states'
 import { cpuUsage, diskUsage, memoryUsage, usageShare } from '@/lib/usage'
+import { textLink } from '@/lib/styles'
+import { useFollowed, type Leaving, type LeavingSays } from '@/hooks/use-followed'
 
 // The columns the table sorts by, with their headers
 const sorts = { name: 'Name', cluster: 'Cluster', status: 'Status', cpu: 'CPU', memory: 'Memory', disk: 'Disk', pods: 'Pods', kubelet: 'Kubelet' }
@@ -76,47 +78,33 @@ export const Route = createFileRoute('/_signed-in/nodes/')({
   component: NodesPage,
 })
 
-// How often the list asks again while something runs on a node: its checks, setup, upgrade, rollback or removal
-const busyPoll = 3000
-
+// Whether something runs on the node: its checks, setup, upgrade, rollback or removal, which the list follows sooner
 const busy = (s: NodeSummary) => lifecycleState(s.node).tone === 'busy'
 
-const removingNodes = (nodes: NodeSummary[]) => new Map(nodes.filter((s) => s.node.removing).map((s) => [s.node.id, s.node.name]))
+const removing = (s: NodeSummary): Leaving => ({ id: s.node.id, name: s.node.name, leaving: s.node.removing })
+const removalSays: LeavingSays = {
+  gone: (name) => `Removed ${name}.`,
+  stayed: (name) => `${name} isn't removed: rolling it back failed. Its page says why.`,
+}
 
 function NodesPage() {
   const { added, removed } = Route.useSearch()
-  const live = useLiveUpdates()
-  const { data: nodes } = useSuspenseQuery({
-    ...nodesQuery(),
-    ...live,
-    refetchInterval: (query) => live.refetchInterval && (query.state.data?.some(busy) ? busyPoll : live.refetchInterval),
-  })
-  const [notice, setNotice] = useState(added ? `Added ${added}.` : removed ? `Removed ${removed}.` : '')
+  const { data: nodes } = useSuspenseQuery({ ...nodesQuery(), ...useLiveUpdates((list: NodeSummary[]) => list.some(busy)) })
+  const [notice, setNotice] = useState(added ? `Added ${added}.` : removed ? removalSays.gone(removed) : '')
   // The notice leaves the URL once shown, so reloading the page doesn't say it again
   const navigate = Route.useNavigate()
   useEffect(() => {
     if (added || removed) void navigate({ search: (s) => ({ ...s, added: undefined, removed: undefined }), replace: true })
   }, [added, removed, navigate])
 
-  // A node that was being removed has gone, or stayed because rolling it back failed
-  const removing = useRef(removingNodes(nodes))
+  const follow = useFollowed(nodes, removing, removalSays, setNotice)
   const handlers: RemovalHandlers = {
-    onRemoved: (node) => setNotice(`Removed ${node.name}.`),
+    onRemoved: (node) => setNotice(removalSays.gone(node.name)),
     onRemoving: (node) => {
-      // Followed from now, as a node with little to undo can be gone before the list sees it removing
-      removing.current.set(node.id, node.name)
+      follow(node)
       setNotice(`Removing ${node.name}: Velrod rolls it back first. Its page shows how that goes.`)
     },
   }
-  useEffect(() => {
-    const byId = new Map(nodes.map((s) => [s.node.id, s.node]))
-    for (const [id, name] of removing.current) {
-      const now = byId.get(id)
-      if (!now) setNotice(`Removed ${name}.`)
-      else if (!now.removing) setNotice(`${name} isn't removed: rolling it back failed. Its page says why.`)
-    }
-    removing.current = removingNodes(nodes)
-  }, [nodes])
 
   // Every cluster has a control plane, so no nodes means no clusters
   return (
@@ -286,7 +274,7 @@ function NodeRow({ summary: s, operate, handlers }: { summary: NodeSummary; oper
           <Link
             to="/clusters/$clusterId"
             params={{ clusterId: s.node.clusterId }}
-            className="rounded-sm underline-offset-4 outline-none focus-visible:outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring"
+            className={textLink()}
           >
             {s.node.clusterName}
           </Link>

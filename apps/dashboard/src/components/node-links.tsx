@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { Fragment } from 'react'
-import { cn } from '@/lib/utils'
+import { textLink } from '@/lib/styles'
 
 type Named = { id: string; name: string }
 
@@ -13,10 +13,7 @@ export function NodeLink({ node, inline = false }: { node: Named; inline?: boole
     <Link
       to="/nodes/$nodeId"
       params={{ nodeId: node.id }}
-      className={cn(
-        'rounded-sm underline-offset-4 outline-none focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring',
-        inline ? 'underline' : 'hover:underline',
-      )}
+      className={textLink(inline)}
     >
       {node.name}
     </Link>

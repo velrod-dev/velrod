@@ -2792,7 +2792,7 @@ components:
       description: >-
         One of Velrod's runs on a cluster or one of its nodes: its checks, with any fixes, a setup,
         an upgrade or a rollback.
-      required: [kind, status, thenDelete, createdAt]
+      required: [kind, status, thenDelete, checksFailed, createdAt]
       properties:
         kind:
           type: string
@@ -2814,6 +2814,11 @@ components:
           description: >-
             Whether a rollback deletes what it rolls back once it's done: the cluster, or the node
             it ran on.
+        checksFailed:
+          type: boolean
+          description: >-
+            Whether checks ran to the end, done, with some of them failed on a node, which then
+            needs fixing before it can be set up.
         fromRelease:
           type: string
           description: The release an upgrade goes from, as 1.37.3.
@@ -3567,11 +3572,7 @@ components:
           description: How Velrod shows the admin to others, up to 100 characters.
           examples: [Ada Lovelace]
         password:
-          type: string
-          format: password
-          description: >-
-            15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so
-            a passphrase of a few words works well.
+          $ref: '#/components/schemas/NewPassword'
 
     UserList:
       type: object
@@ -3672,11 +3673,17 @@ components:
           description: How Velrod shows them to others, up to 100 characters.
           examples: [Bo Peep]
         password:
-          type: string
-          format: password
-          description: >-
-            15 to 256 characters of any kind. No mix of letters, digits or symbols is required, so
-            a passphrase of a few words works well.
+          $ref: '#/components/schemas/NewPassword'
+
+    NewPassword:
+      type: string
+      format: password
+      minLength: 8
+      maxLength: 256
+      description: >-
+        A password an account is to have: 8 to 256 characters of any kind, and not one of the most
+        common ones. No mix of letters, digits or symbols is required, so a passphrase of a few
+        words works well.
 
     PasswordChange:
       type: object
@@ -3688,11 +3695,7 @@ components:
           format: password
           description: The password the account has now.
         password:
-          type: string
-          format: password
-          description: >-
-            The new one: 15 to 256 characters of any kind. No mix of letters, digits or symbols is
-            required, so a passphrase of a few words works well.
+          $ref: '#/components/schemas/NewPassword'
 
     PasswordReset:
       type: object
@@ -3726,11 +3729,7 @@ components:
           type: string
           description: The secret from the reset link.
         password:
-          type: string
-          format: password
-          description: >-
-            The new password: 15 to 256 characters of any kind. No mix of letters, digits or symbols
-            is required, so a passphrase of a few words works well.
+          $ref: '#/components/schemas/NewPassword'
 
     Problem:
       type: object

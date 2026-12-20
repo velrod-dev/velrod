@@ -457,7 +457,7 @@ func TestCreateClusterErrors(t *testing.T) {
 }
 
 func TestListClusters(t *testing.T) {
-	created := time.Date(2026, 12, 3, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
+	created := time.Date(2026, 12, 3, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60)).UTC()
 	id := uuid.New()
 	store := &fakeClusters{list: []clusters.Cluster{{
 		ID: id, Name: "prod", KubernetesVersion: "1.37", ContainerRuntime: clusters.RuntimeContainerd, CNI: clusters.CNIFlannel,
@@ -465,7 +465,7 @@ func TestListClusters(t *testing.T) {
 		DNSDomain: "cluster.local", CreatedAt: created,
 		Nodes: []nodes.Node{{ID: uuid.New(), ClusterID: id, ClusterName: "prod", Role: nodes.RoleControlPlane, Name: "cp-1",
 			Address: "10.0.0.1", SSHPort: 22, SSHUser: "root", CreatedAt: created}},
-		Activity: &clusters.Activity{Kind: "upgrade", Status: "running", FromRelease: "1.37.3", ToRelease: "1.37.4", CreatedAt: created},
+		Activity: &clusters.Activity{Kind: "upgrade", Status: "running", FromRelease: new("1.37.3"), ToRelease: new("1.37.4"), CreatedAt: created},
 	}}}
 	rec := do(t, handler(Stores{Clusters: store}), http.MethodGet, "/api/v1/clusters", "")
 
@@ -493,7 +493,7 @@ func TestListClusters(t *testing.T) {
 	// Its latest run, in UTC, with what an upgrade has and none of what a rollback or a node's own run would
 	a, _ := c["activity"].(map[string]any)
 	if a["kind"] != "upgrade" || a["status"] != "running" || a["fromRelease"] != "1.37.3" || a["toRelease"] != "1.37.4" ||
-		a["createdAt"] != "2026-12-03T07:00:00Z" || a["thenDelete"] != false {
+		a["createdAt"] != "2026-12-03T07:00:00Z" || a["thenDelete"] != false || a["checksFailed"] != false {
 		t.Errorf("activity = %v", a)
 	}
 	for _, key := range []string{"step", "nodeId", "finishedAt"} {
@@ -504,8 +504,8 @@ func TestListClusters(t *testing.T) {
 }
 
 func TestGetSSHKey(t *testing.T) {
-	// A server in UTC+3 must still answer in UTC
-	created := time.Date(2026, 12, 3, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
+	// In UTC, as stores give times from the database, whose pool reads them so
+	created := time.Date(2026, 12, 3, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60)).UTC()
 	keys := fakeKeys{key: sshkeys.Key{
 		ID:          uuid.New(),
 		PublicKey:   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKBrp2yHUKy6Vn9eaWq4u9ttP2tv571MkuohmD/B7NFE velrod",

@@ -222,8 +222,17 @@ func TestStoreGivesTheLatestRun(t *testing.T) {
 		t.Errorf("before any run: %+v", a)
 	}
 	exec(`INSERT INTO precheck_runs (cluster_id, status) VALUES ($1, 'running')`)
-	if a := latest("checking"); a == nil || a.Kind != "checks" || a.Status != "running" || a.NodeID != nil || a.FinishedAt != nil {
+	// Checks that fail one count as failed only once they're done
+	exec(`INSERT INTO precheck_results (run_id, node_id, position, check_id, title, status, message)
+		SELECT id, $2, 0, 'swap', 'Swap', 'failed', 'Swap is on.' FROM precheck_runs WHERE cluster_id = $1`, worker)
+	if a := latest("checking"); a == nil || a.Kind != "checks" || a.Status != "running" || a.NodeID != nil || a.FinishedAt != nil || a.ChecksFailed {
 		t.Errorf("checking: %+v", a)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE precheck_runs SET status = 'done', finished_at = now() WHERE cluster_id = $1`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if a := latest("checks found a failure"); a == nil || a.Status != "done" || !a.ChecksFailed {
+		t.Errorf("checks found a failure: %+v", a)
 	}
 	// Whichever kind is newest, a node's own run as much as the cluster's
 	exec(`INSERT INTO setup_runs (cluster_id, node_id, status, finished_at) VALUES ($1, $2, 'failed', now())`, worker)
@@ -231,11 +240,11 @@ func TestStoreGivesTheLatestRun(t *testing.T) {
 		t.Errorf("a worker's setup failed: %+v", a)
 	}
 	exec(`INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode, status) VALUES ($1, 'upgrade', '1.37.3', '1.37.4', 'one-at-a-time', 'queued')`)
-	if a := latest("upgrading"); a == nil || a.Kind != "upgrade" || a.FromRelease != "1.37.3" || a.ToRelease != "1.37.4" || a.Step != "" {
+	if a := latest("upgrading"); a == nil || a.Kind != "upgrade" || *a.FromRelease != "1.37.3" || *a.ToRelease != "1.37.4" || a.Step != nil || a.ChecksFailed {
 		t.Errorf("upgrading: %+v", a)
 	}
 	exec(`INSERT INTO rollbacks (cluster_id, node_id, step, then_delete, status) VALUES ($1, $2, 'setup', true, 'running')`, worker)
-	if a := latest("removing a worker"); a == nil || a.Kind != "rollback" || a.Step != "setup" || !a.ThenDelete || *a.NodeID != worker {
+	if a := latest("removing a worker"); a == nil || a.Kind != "rollback" || *a.Step != "setup" || !a.ThenDelete || *a.NodeID != worker {
 		t.Errorf("removing a worker: %+v", a)
 	}
 }

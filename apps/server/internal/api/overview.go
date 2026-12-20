@@ -21,24 +21,45 @@ func (s *server) GetOverview(ctx context.Context, _ GetOverviewRequestObject) (G
 	if err != nil {
 		return nil, err
 	}
+	read, err := s.readAll(ctx, list)
+	if err != nil {
+		return nil, err
+	}
 	out := Overview{Step: int(bounds.Step / time.Second), From: bounds.From, To: bounds.To, Clusters: make([]ClusterSummary, len(list))}
 	for i, c := range list {
-		if out.Clusters[i], err = s.summarize(ctx, c, now, bounds.From); err != nil {
+		if out.Clusters[i], err = s.summarize(ctx, c, read, now, bounds.From); err != nil {
 			return nil, err
 		}
 	}
 	return GetOverview200JSONResponse(out), nil
 }
 
+// readings are what Velrod last read of the clusters as wholes, by cluster, and of their nodes, by node.
+type readings struct {
+	states map[uuid.UUID]metrics.ClusterState
+	health map[uuid.UUID]metrics.Health
+}
+
+// readAll reads what Velrod last read of every cluster in list and of each of their nodes, all of them at once.
+func (s *server) readAll(ctx context.Context, list []clusters.Cluster) (readings, error) {
+	ids := make([]uuid.UUID, len(list))
+	for i, c := range list {
+		ids[i] = c.ID
+	}
+	states, err := s.Metrics.ClusterStates(ctx, ids)
+	if err != nil {
+		return readings{}, err
+	}
+	health, err := s.Metrics.NodesHealth(ctx, ids)
+	return readings{states, health}, err
+}
+
 // summarize is a cluster at a glance: as Velrod last read it, its nodes' capacity, and their usage together over the
 // last hour, which starts at from.
-func (s *server) summarize(ctx context.Context, c clusters.Cluster, now, from time.Time) (ClusterSummary, error) {
+func (s *server) summarize(ctx context.Context, c clusters.Cluster, read readings, now, from time.Time) (ClusterSummary, error) {
 	sum := ClusterSummary{ID: c.ID, Name: c.Name, SetUp: c.SetUp, Collected: metrics.CollectsCluster(c), Deleting: c.Deleting,
 		Nodes: len(c.Nodes), From: from, Points: []UsagePoint{}}
-	st, err := s.Metrics.ClusterState(ctx, c.ID)
-	if err != nil {
-		return sum, err
-	}
+	st := read.states[c.ID]
 	sum.ReadAt, sum.Problem = timeOrNil(st.ReadAt), stringOrNil(st.ProblemAt(sum.Collected, now))
 	if snap := st.Snapshot; snap != nil {
 		ready := 0
@@ -57,11 +78,7 @@ func (s *server) summarize(ctx context.Context, c clusters.Cluster, now, from ti
 	}
 
 	// The nodes Velrod reads, whose capacity counts once it knows every one's
-	health, err := s.Metrics.NodesHealth(ctx, c.ID)
-	if err != nil {
-		return sum, err
-	}
-	var read []uuid.UUID
+	var collected []uuid.UUID
 	var cpu float64
 	var memory int64
 	known := true
@@ -69,17 +86,17 @@ func (s *server) summarize(ctx context.Context, c clusters.Cluster, now, from ti
 		if !metrics.Collects(c, n) {
 			continue
 		}
-		read = append(read, n.ID)
-		if k := health[n.ID].Kubernetes; k != nil {
+		collected = append(collected, n.ID)
+		if k := read.health[n.ID].Kubernetes; k != nil {
 			cpu, memory = cpu+k.Capacity.CPUCores, memory+k.Capacity.Memory
 		} else {
 			known = false
 		}
 	}
-	if known && len(read) > 0 {
+	if known && len(collected) > 0 {
 		sum.CPUCapacity, sum.MemoryCapacity = &cpu, &memory
 	}
-	usage, totals, err := s.Metrics.Totals(ctx, read, metrics.RangeHour, now)
+	usage, totals, err := s.Metrics.Totals(ctx, collected, metrics.RangeHour, now)
 	sum.From, sum.Points = usage.From, toAPIUsage(totals)
 	return sum, err
 }
@@ -101,19 +118,15 @@ func (s *server) ListNodes(ctx context.Context, _ ListNodesRequestObject) (ListN
 	if err != nil {
 		return nil, err
 	}
+	read, err := s.readAll(ctx, list)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]NodeSummary, 0, len(ids))
 	for _, c := range list {
-		health, err := s.Metrics.NodesHealth(ctx, c.ID)
-		if err != nil {
-			return nil, err
-		}
-		st, err := s.Metrics.ClusterState(ctx, c.ID)
-		if err != nil {
-			return nil, err
-		}
-		pods := unfinishedPods(st.Snapshot)
+		pods := unfinishedPods(read.states[c.ID].Snapshot)
 		for _, n := range c.Nodes {
-			sum := NodeSummary{Node: toAPINode(n), Health: toAPINodeHealth(metrics.Collects(c, n), health[n.ID], now)}
+			sum := NodeSummary{Node: toAPINode(n), Health: toAPINodeHealth(metrics.Collects(c, n), read.health[n.ID], now)}
 			if p, ok := latest[n.ID]; ok {
 				sum.Latest = &ClusterNodePoint{Time: p.At, CPUCores: p.CPUCores, MemoryWorkingSet: p.MemoryWorkingSet, MemoryAvailable: p.MemoryAvailable}
 			}

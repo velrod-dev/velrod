@@ -34,6 +34,7 @@ import { isFinished, latestNodePrecheckQuery, tally } from '@/lib/prechecks'
 import { latestNodeRollbackQuery } from '@/lib/rollbacks'
 import { latestNodeSetupQuery, latestSetupQuery } from '@/lib/setups'
 import { noError } from '@/lib/states'
+import { textLink } from '@/lib/styles'
 
 // The node's checks, setup and removal, with their logs
 export const Route = createFileRoute('/_signed-in/nodes/$nodeId/operations')({
@@ -60,7 +61,6 @@ export const Route = createFileRoute('/_signed-in/nodes/$nodeId/operations')({
   component: NodePage,
 })
 
-const linkClass = 'rounded-sm underline underline-offset-4 outline-none focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring'
 
 function NodePage() {
   const { nodeId } = Route.useParams()
@@ -136,7 +136,7 @@ function NodePage() {
 // Every link to the cluster reads the same, its name
 function ClusterLink({ cluster }: { cluster: Cluster }) {
   return (
-    <Link to="/clusters/$clusterId" params={{ clusterId: cluster.id }} className={linkClass}>
+    <Link to="/clusters/$clusterId" params={{ clusterId: cluster.id }} className={textLink(true)}>
       {cluster.name}
     </Link>
   )

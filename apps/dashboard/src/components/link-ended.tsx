@@ -1,5 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { AuthLayout } from '@/components/auth-layout'
+import { textLink } from '@/lib/styles'
+import { cn } from '@/lib/utils'
 
 /** A link Velrod made that's missing its token, or has ended, with what to do and a way to sign in instead. */
 export function LinkEnded({ title, intro, signIn }: { title: string; intro: string; signIn: string }) {
@@ -9,7 +11,7 @@ export function LinkEnded({ title, intro, signIn }: { title: string; intro: stri
         {signIn}{' '}
         <Link
           to="/sign-in"
-          className="rounded-sm font-medium text-foreground underline underline-offset-4 outline-none focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring"
+          className={cn(textLink(true), 'font-medium text-foreground')}
         >
           Sign in
         </Link>

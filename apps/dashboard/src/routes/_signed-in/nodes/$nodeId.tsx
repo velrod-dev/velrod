@@ -4,9 +4,10 @@ import { getGetNodeSuspenseQueryOptions } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { LoadError } from '@/components/load-error'
 import { PageBody } from '@/components/page-body'
-import { PageTabs, tabClass } from '@/components/page-tabs'
+import { PageTabs } from '@/components/page-tabs'
 import { nodeHealthQuery, reads, useLiveUpdates } from '@/lib/metrics'
-import { NotFound } from '@/routes/_signed-in'
+import { NotFound } from '@/components/not-found'
+import { tabClass } from '@/lib/styles'
 
 export const Route = createFileRoute('/_signed-in/nodes/$nodeId')({
   // Before any of its pages loads, so a node that isn't there shows as not found at once

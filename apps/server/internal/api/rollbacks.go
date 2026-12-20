@@ -146,7 +146,7 @@ func (s *server) ListNodeAppliedFixes(ctx context.Context, req ListNodeAppliedFi
 func toAPIAppliedFixes(applied []precheck.AppliedFix) AppliedFixList {
 	out := AppliedFixList{Fixes: make([]AppliedFix, len(applied))}
 	for i, a := range applied {
-		out.Fixes[i] = AppliedFix{RunID: a.RunID, NodeID: a.NodeID, Check: a.Check, Title: a.Title, Summary: a.Fix.Summary, RanAt: a.RanAt.UTC(),
+		out.Fixes[i] = AppliedFix{RunID: a.RunID, NodeID: a.NodeID, Check: a.Check, Title: a.Title, Summary: a.Fix.Summary, RanAt: a.RanAt,
 			Undo: a.Fix.Undo, UndoRestart: a.Fix.UndoRestart}
 		if out.Fixes[i].Undo == nil {
 			out.Fixes[i].Undo = []string{}
@@ -222,7 +222,7 @@ func toAPIRollback(r rollback.Rollback) Rollback {
 		Step:        RollbackStep(r.Step),
 		ThenDelete:  r.ThenDelete,
 		Status:      SetupRunStatus(r.Status),
-		CreatedAt:   r.CreatedAt.UTC(),
+		CreatedAt:   r.CreatedAt,
 		StartedAt:   optionalTime(r.StartedAt),
 		FinishedAt:  optionalTime(r.FinishedAt),
 		RequestedBy: requestedBy(r.RequestedBy),

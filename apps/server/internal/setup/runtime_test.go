@@ -18,8 +18,8 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
-	"github.com/velrod-dev/velrod/apps/server/internal/observer"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -840,7 +840,7 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 		m.active["kubelet"] = false
 		m.links = slices.DeleteFunc(m.links, func(l string) bool { return strings.HasPrefix(l, "veth") || strings.HasPrefix(l, "lxc") })
 		m.observer = false
-	case c == observer.Apply && stdin == observer.Manifest:
+	case c == kube.Apply && stdin == kube.Observer.Manifest:
 		m.observer = true
 	case c == kubectl+" apply -f -" && stdin == fakeCiliumManifest:
 		// Cilium's DaemonSet sets other CNI configs aside, puts its own and its plugin on the node, moves the local

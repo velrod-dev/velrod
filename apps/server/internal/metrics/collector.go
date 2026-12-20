@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
@@ -181,7 +182,7 @@ func (c *Collector) closeAll() {
 type clusterState struct {
 	c      *Collector
 	links  map[uuid.UUID]*nodeLink
-	access *access
+	access *kube.Access
 	// nextState is when Velrod reads the cluster as a whole next: at once, then on each minute
 	nextState time.Time
 }
@@ -270,8 +271,8 @@ func (st *clusterState) read(ctx context.Context, cl clusters.Cluster, mark time
 	if err := st.open(ctx, cpLink, *cp, hostKeys[cp.ID], mark); err != nil {
 		return failAll(fmt.Sprintf("Velrod couldn't log in to the control plane, %s: %s", cp.Name, prose.EndSentence(err.Error())))
 	}
-	if !st.access.fresh(mark) {
-		if st.access, err = readAccess(ctx, cpLink.link); err != nil {
+	if !st.access.Fresh(mark) {
+		if st.access, err = kube.ReadAccess(ctx, cpLink.login, kube.Observer); err != nil {
 			st.drop(ctx, cpLink)
 			return failAll(fmt.Sprintf("Velrod couldn't get a token for its account in the cluster on %s: %s", cp.Name, prose.EndSentence(err.Error())))
 		}

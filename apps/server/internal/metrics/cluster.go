@@ -258,7 +258,7 @@ func listAll[T any](ctx context.Context, api kubeAPI, path string, query url.Val
 		q[k] = v
 	}
 	for {
-		u := api.server.JoinPath(path)
+		u := api.Server.JoinPath(path)
 		u.RawQuery = q.Encode()
 		var page struct {
 			Metadata struct {
@@ -266,7 +266,7 @@ func listAll[T any](ctx context.Context, api kubeAPI, path string, query url.Val
 			} `json:"metadata"`
 			Items []T `json:"items"`
 		}
-		if err := getJSON(ctx, api.client, u.String(), api.token, &page); err != nil {
+		if err := getJSON(ctx, api.client, u.String(), api.Token, &page); err != nil {
 			return nil, err
 		}
 		all = append(all, page.Items...)
@@ -279,9 +279,9 @@ func listAll[T any](ctx context.Context, api kubeAPI, path string, query url.Val
 
 // readyz asks the API server whether it's ready, and which of its readiness checks failed. It answers 500 when one has.
 func (api kubeAPI) readyz(ctx context.Context) (bool, []string, error) {
-	u := api.server.JoinPath("/readyz")
+	u := api.Server.JoinPath("/readyz")
 	u.RawQuery = "verbose"
-	res, err := get(ctx, api.client, u.String(), api.token, http.StatusOK, http.StatusInternalServerError)
+	res, err := get(ctx, api.client, u.String(), api.Token, http.StatusOK, http.StatusInternalServerError)
 	if err != nil {
 		return false, nil, err
 	}

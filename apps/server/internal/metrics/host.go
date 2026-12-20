@@ -55,13 +55,13 @@ type diskTotals struct {
 func (l *link) readHost(ctx context.Context) (host, error) {
 	out, err := l.login.Run(ctx, "bash -c "+remote.Quote(hostScript), nil)
 	if err != nil || out.ExitCode != 0 {
-		return host{}, outputErr(err, out)
+		return host{}, remote.Err(err, out)
 	}
 	return parseHost(string(out.Stdout))
 }
 
 func parseHost(out string) (host, error) {
-	s := sections(out)
+	s := remote.Sections(out)
 	var h host
 	uptime, _, _ := strings.Cut(strings.TrimSpace(s["uptime"]), " ")
 	seconds, err := strconv.ParseFloat(uptime, 64)

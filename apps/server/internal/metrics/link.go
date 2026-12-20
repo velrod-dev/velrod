@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"path"
 	"slices"
@@ -22,19 +21,13 @@ import (
 	"golang.org/x/crypto/ssh"
 	"sigs.k8s.io/yaml"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 )
 
-// login is an SSH login to a node, as a *remote.Client is; tests fake it.
-type login interface {
-	Run(ctx context.Context, cmd string, stdin io.Reader) (remote.Output, error)
-	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
-	Close() error
-}
+type dialFunc func(ctx context.Context, t remote.Target, signer ssh.Signer, known ssh.PublicKey) (remote.Login, error)
 
-type dialFunc func(ctx context.Context, t remote.Target, signer ssh.Signer, known ssh.PublicKey) (login, error)
-
-func dialSSH(ctx context.Context, t remote.Target, signer ssh.Signer, known ssh.PublicKey) (login, error) {
+func dialSSH(ctx context.Context, t remote.Target, signer ssh.Signer, known ssh.PublicKey) (remote.Login, error) {
 	client, err := remote.Dial(ctx, t, signer, known)
 	if err != nil {
 		return nil, err
@@ -59,8 +52,7 @@ var defaultKubeletCerts = []string{"/var/lib/kubelet/pki/kubelet.crt", "/var/lib
 // link is Velrod's login to one node, kept open between reads, with the HTTPS clients that reach through it: to the
 // node's kubelet, and from a control plane to the cluster's API server.
 type link struct {
-	login login
-	root  bool
+	login *remote.RootLogin
 	// kubeletCerts are the certificates the node's kubelet serves, read from the node itself
 	kubeletCerts [][]byte
 	// clusterCA, once Velrod has read it, is the cluster's CA, which a kubelet's certificate may chain to instead
@@ -77,13 +69,12 @@ func openLink(ctx context.Context, dial dialFunc, t remote.Target, signer ssh.Si
 	if err != nil {
 		return nil, err
 	}
-	l := &link{login: login}
-	out, err := login.Run(ctx, "id -u", nil)
-	if err != nil || out.ExitCode != 0 {
+	root, err := remote.NewRootLogin(ctx, login, t.User)
+	if err != nil {
 		login.Close()
-		return nil, fmt.Errorf("couldn't tell whether %s is root: %w", t.User, outputErr(err, out))
+		return nil, err
 	}
-	l.root = strings.TrimSpace(string(out.Stdout)) == "0"
+	l := &link{login: root}
 	if err := l.readKubeletCerts(ctx); err != nil {
 		login.Close()
 		return nil, err
@@ -96,29 +87,20 @@ func openLink(ctx context.Context, dial dialFunc, t remote.Target, signer ssh.Si
 	return l, nil
 }
 
-// asRoot runs script under bash as root, through sudo unless the login is root's, with stdin as its input.
-func (l *link) asRoot(ctx context.Context, script string, stdin io.Reader) (remote.Output, error) {
-	cmd := "bash -c " + remote.Quote(script)
-	if !l.root {
-		cmd = "sudo -n " + cmd
-	}
-	return l.login.Run(ctx, cmd, stdin)
-}
-
 // readKubeletCerts reads the certificates the kubelet may serve, from the node's files: the one its flags or config
 // name, as kubeadm's name none, then those it serves from otherwise. It leaves out the private key one of them holds.
 func (l *link) readKubeletCerts(ctx context.Context) error {
-	out, err := l.asRoot(ctx, kubeletTLSScript, nil)
+	out, err := l.login.AsRoot(ctx, kubeletTLSScript, nil)
 	if err != nil || out.ExitCode != 0 {
-		return fmt.Errorf("couldn't read the kubelet's config: %w", outputErr(err, out))
+		return fmt.Errorf("couldn't read the kubelet's config: %w", remote.Err(err, out))
 	}
-	files := append(kubeletCertFile(sections(string(out.Stdout))), defaultKubeletCerts...)
+	files := append(kubeletCertFile(remote.Sections(string(out.Stdout))), defaultKubeletCerts...)
 	for i, f := range files {
 		files[i] = remote.Quote(f)
 	}
-	out, err = l.asRoot(ctx, "sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' "+strings.Join(files, " ")+" 2>/dev/null; true", nil)
+	out, err = l.login.AsRoot(ctx, "sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' "+strings.Join(files, " ")+" 2>/dev/null; true", nil)
 	if err != nil || out.ExitCode != 0 {
-		return fmt.Errorf("couldn't read the kubelet's certificate: %w", outputErr(err, out))
+		return fmt.Errorf("couldn't read the kubelet's certificate: %w", remote.Err(err, out))
 	}
 	l.kubeletCerts = nil
 	for rest := out.Stdout; ; {
@@ -200,14 +182,14 @@ func (l *link) transport(cfg *tls.Config) *http.Transport {
 }
 
 // apiServer is the cluster's API server, as a reads it through the login, a control plane's.
-func (l *link) apiServer(a *access) kubeAPI {
-	if l.api == nil || !l.apiCA.Equal(a.ca) {
+func (l *link) apiServer(a *kube.Access) kubeAPI {
+	if l.api == nil || !l.apiCA.Equal(a.CA) {
 		if l.api != nil {
 			l.api.CloseIdleConnections()
 		}
-		l.api, l.apiCA = &http.Client{Timeout: requestTimeout, Transport: l.transport(&tls.Config{RootCAs: a.ca})}, a.ca
+		l.api, l.apiCA = &http.Client{Timeout: requestTimeout, Transport: l.transport(&tls.Config{RootCAs: a.CA})}, a.CA
 	}
-	return kubeAPI{access: a, client: l.api}
+	return kubeAPI{Access: a, client: l.api}
 }
 
 // close logs out of the node, closing the connections through the login first.
@@ -226,10 +208,10 @@ func (l *link) alive(ctx context.Context) bool {
 }
 
 // summary reads the Summary API of the kubelet at addr, as the account a, trusting a certificate the cluster's CA signs.
-func (l *link) summary(ctx context.Context, addr string, a *access) (summary, error) {
+func (l *link) summary(ctx context.Context, addr string, a *kube.Access) (summary, error) {
 	var s summary
-	l.clusterCA.Store(a.ca)
-	err := getJSON(ctx, l.kubelet, "https://"+addr+"/stats/summary", a.token, &s)
+	l.clusterCA.Store(a.CA)
+	err := getJSON(ctx, l.kubelet, "https://"+addr+"/stats/summary", a.Token, &s)
 	if errors.Is(err, errKubeletCert) {
 		// The kubelet may have renewed its certificate: read it again for the next try
 		if readErr := l.readKubeletCerts(ctx); readErr != nil {
@@ -291,14 +273,4 @@ func getJSON(ctx context.Context, client *http.Client, url, token string, v any)
 	}
 	defer res.Body.Close()
 	return json.NewDecoder(io.LimitReader(res.Body, maxResponse)).Decode(v)
-}
-
-func outputErr(err error, out remote.Output) error {
-	if err != nil {
-		return err
-	}
-	if line := remote.LastLine(string(out.Stderr)); line != "" {
-		return errors.New(line)
-	}
-	return fmt.Errorf("exit status %d", out.ExitCode)
 }

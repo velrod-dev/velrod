@@ -147,8 +147,12 @@ function useOpenClusters(views: ClusterView[], concerns: Concern[]) {
     // Clusters since deleted go
     const next = Object.fromEntries(Object.entries(stored).filter(([id]) => views.some((v) => v.summary.id === id)))
     for (const id of ids) next[id] = open
-    localStorage.setItem(openKey, JSON.stringify(next))
     setStored(next)
+    try {
+      localStorage.setItem(openKey, JSON.stringify(next))
+    } catch {
+      // Keep the choice for this visit when the browser won't store it
+    }
   }
   return { isOpen, setOpen }
 }
@@ -174,7 +178,7 @@ function Clusters({ overview, views, concerns }: { overview: OverviewData; views
         </Button>
       </div>
       {/* One grid across the clusters, so their facts line up as columns; a stack where it's narrow */}
-      <ul className="divide-y rounded-lg border @3xl:grid @3xl:grid-cols-[auto_minmax(8rem,1.3fr)_repeat(3,minmax(5.5rem,auto))_repeat(2,minmax(10.5rem,1fr))] @3xl:gap-x-6">
+      <ul className="divide-y rounded-lg border @5xl:grid @5xl:grid-cols-[auto_minmax(8rem,1.3fr)_repeat(3,minmax(5.5rem,auto))_repeat(2,minmax(10.5rem,1fr))] @5xl:gap-x-6">
         {views.map((v) => (
           <ClusterCard key={v.summary.id} overview={overview} view={v} open={isOpen(v.summary.id)} onOpenChange={(open) => setOpen([v.summary.id], open)} />
         ))}
@@ -202,8 +206,8 @@ function ClusterCard({
   const usage = c.readAt !== undefined || c.collected
   const bounds = { ...overview, from: c.from }
   return (
-    <Collapsible.Root open={open} onOpenChange={onOpenChange} render={<li />} className="@3xl:col-span-full @3xl:grid @3xl:grid-cols-subgrid">
-      <div className="relative flex flex-wrap items-start gap-x-6 gap-y-3 px-4 py-3 hover:bg-muted/40 @3xl:col-span-full @3xl:grid @3xl:grid-cols-subgrid">
+    <Collapsible.Root open={open} onOpenChange={onOpenChange} render={<li />} className="@5xl:col-span-full @5xl:grid @5xl:grid-cols-subgrid">
+      <div className="relative flex flex-wrap items-start gap-x-6 gap-y-3 px-4 py-3 hover:bg-muted/40 @5xl:col-span-full @5xl:grid @5xl:grid-cols-subgrid">
         <Collapsible.Trigger
           aria-label={`${c.name}'s nodes`}
           className="group -m-1 mt-0 rounded-sm p-1 text-muted-foreground outline-none focus-visible:outline-hidden after:absolute after:inset-0 hover:text-foreground focus-visible:after:ring-3 focus-visible:after:ring-ring focus-visible:after:ring-inset"
@@ -255,7 +259,7 @@ function ClusterCard({
       {/* Hidden until found, so the browser's find opens the cluster a node's name is in */}
       <Collapsible.Panel
         hiddenUntilFound
-        className="h-(--collapsible-panel-height) overflow-hidden ease-out data-ending-style:h-0 data-starting-style:h-0 motion-safe:transition-[height] motion-safe:duration-200 motion-safe:data-ending-style:duration-150 @3xl:col-span-full [&[hidden]:not([hidden=until-found])]:hidden"
+        className="h-(--collapsible-panel-height) overflow-hidden ease-out data-ending-style:h-0 data-starting-style:h-0 motion-safe:transition-[height] motion-safe:duration-200 motion-safe:data-ending-style:duration-150 @5xl:col-span-full [&[hidden]:not([hidden=until-found])]:hidden"
       >
         <div className="border-t bg-muted/30 px-4 py-3">
           <ClusterNodes cluster={c} nodes={nodes} />

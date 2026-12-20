@@ -491,6 +491,38 @@ func TestStoreTotalsCountANodeFromItsFirstReading(t *testing.T) {
 	}
 }
 
+func TestStoreTotalsCountAnOfflineWorkerWhoseRawReadingsWent(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	store := NewStore(pool)
+	cp, worker := newNodes(t, pool)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 14, 12, 0, 7, 0, time.UTC)
+	step := func(i int) time.Time { return now.Truncate(Interval).Add(-time.Duration(3-i) * Interval) }
+	var samples []Sample
+	for i := range 4 {
+		samples = append(samples, Sample{NodeID: cp, At: step(i), CPUCores: ptr(1.0), MemoryWorkingSet: ptr[int64](1 << 30)})
+	}
+	if err := store.write(ctx, samples, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The worker was read four days ago; its raw samples went with their day's partition, leaving its average
+	older := now.Add(-4 * 24 * time.Hour).Truncate(averageStep)
+	if _, err := pool.Exec(ctx, `INSERT INTO node_samples_5m (node_id, bucket, cpu_cores, memory_working_set) VALUES ($1, $2, 0.5, $3)`,
+		worker, older, int64(512<<20)); err != nil {
+		t.Fatal(err)
+	}
+	_, points, err := store.Totals(ctx, []uuid.UUID{cp, worker}, RangeHour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(points) != 0 {
+		t.Errorf("offline worker with only averages left: %+v, want a gap", points)
+	}
+	if _, points, err := store.Totals(ctx, []uuid.UUID{cp}, RangeHour, now); err != nil || len(points) != 4 {
+		t.Errorf("the control plane alone: %d points, %v", len(points), err)
+	}
+}
+
 func TestBoundsAreInUTC(t *testing.T) {
 	now := time.Date(2026, 12, 14, 15, 0, 7, 0, time.FixedZone("UTC+3", 3*60*60))
 	bounds, err := Bounds(RangeHour, now)

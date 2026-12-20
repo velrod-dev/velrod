@@ -8,7 +8,7 @@ import (
 	"unicode"
 )
 
-// common.txt holds the passwords of 15 characters or more among those breaches show people use most, in printable
+// common.txt holds the passwords of 8 characters or more among those breaches show people use most, in printable
 // ASCII, lowercase, without spaces, one a line, sorted bytewise, which NIST SP 800-63B asks a verifier to refuse. Shorter ones fail the
 // length rule anyway. They come from two lists, read 2026-12-13, which COMMON.md credits:
 //
@@ -18,7 +18,7 @@ import (
 // To rebuild it from those files:
 //
 //	cat xato-net-10-million-passwords-1000000.txt 100k-most-used-passwords-NCSC.txt | tr -d '\r' | LC_ALL=C grep -v '[^ -~]' |
-//	  tr 'A-Z' 'a-z' | tr -d ' ' | awk 'length($0) >= 15' | LC_ALL=C sort -u > common.txt
+//	  tr 'A-Z' 'a-z' | tr -d ' ' | awk 'length($0) >= 8' | LC_ALL=C sort -u > common.txt
 //
 //go:embed common.txt
 var commonList string

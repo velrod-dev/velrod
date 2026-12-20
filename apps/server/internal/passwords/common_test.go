@@ -10,7 +10,8 @@ import (
 )
 
 func TestHashRefusesCommonPasswords(t *testing.T) {
-	for _, p := range []string{"passwordpassword", "PasswordPassword", "password password", " PASSWORD\tPASSWORD ", "1q2w3e4r5t6y7u8i9o0p"} {
+	for _, p := range []string{"password1", "12345678", "Sunshine", "passwordpassword", "PasswordPassword", "password password",
+		" PASSWORD\tPASSWORD ", "1q2w3e4r5t6y7u8i9o0p"} {
 		if _, err := Hash(p); !errors.Is(err, ErrCommon) {
 			t.Errorf("Hash(%q) = %v, want ErrCommon", p, err)
 		}
@@ -25,8 +26,8 @@ func TestHashRefusesCommonPasswords(t *testing.T) {
 // ASCII, lowercase, without spaces, sorted bytewise and without repeats.
 func TestCommonListIsWellFormed(t *testing.T) {
 	list := common()
-	if len(list) < 10000 {
-		t.Fatalf("the list has %d passwords, want the 11,000 or so it's built with", len(list))
+	if len(list) < 480000 {
+		t.Fatalf("the list has %d passwords, want the 488,000 or so it's built with", len(list))
 	}
 	for _, p := range list {
 		if utf8.RuneCountInString(p) < MinLength || p != strings.ToLower(p) || strings.ContainsFunc(p, unicode.IsSpace) ||

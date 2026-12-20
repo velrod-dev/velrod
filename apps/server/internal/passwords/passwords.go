@@ -1,5 +1,6 @@
-// Package passwords holds passwords to Velrod's rules, which are NIST's for a password that's the only factor (SP
-// 800-63B-4 section 3.1.1.2, checked 2026-12-12), and hashes them for storage with Argon2id.
+// Package passwords holds passwords to Velrod's rules, and hashes them for storage with Argon2id. The rules are OWASP
+// ASVS 5.0's (requirements 6.2.1 and 6.2.4, checked 2026-12-20): at least 8 characters, no composition rules, and none
+// of the passwords people use most. NIST asks for 15 when a password is the only factor (SP 800-63B-4 section 3.1.1.2).
 package passwords
 
 import (
@@ -18,8 +19,8 @@ import (
 )
 
 const (
-	// MinLength is the fewest characters a password can have, as NIST requires without a second factor.
-	MinLength = 15
+	// MinLength is the fewest characters a password can have, ASVS's minimum.
+	MinLength = 8
 	// MaxLength is the most characters a password can have; NIST asks for at least 64.
 	MaxLength = 256
 )

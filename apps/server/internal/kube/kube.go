@@ -27,9 +27,17 @@ type Account struct {
 //go:embed observer.yaml
 var observerTemplate string
 
-// Observer is Velrod's read-only account, which reads the cluster's Nodes and their usage. Setting a cluster up gives
-// it its access, and so does connecting one.
-var Observer = newAccount("velrod-observer", observerTemplate)
+//go:embed deployer.yaml
+var deployerTemplate string
+
+var (
+	// Observer is Velrod's read-only account, which reads the cluster's Nodes and their usage. Setting a cluster up
+	// gives it its access, and so does connecting one.
+	Observer = newAccount("velrod-observer", observerTemplate)
+	// Deployer is Velrod's account for deploying projects' services, which may change things only in projects'
+	// namespaces, with the policy over them. A cluster's first project gives it its access.
+	Deployer = newAccount("velrod-deployer", deployerTemplate)
+)
 
 // newAccount is the account name, with the manifest template, whose objects carry "REVISION" where the revision goes.
 func newAccount(name, template string) Account {

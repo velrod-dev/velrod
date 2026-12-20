@@ -81,6 +81,7 @@ func toAPINodeHealth(collected bool, h metrics.Health, now time.Time) NodeHealth
 			OsImage:          k.OSImage,
 			ContainerRuntime: k.ContainerRuntime,
 			Architecture:     k.Architecture,
+			UserNamespaces:   k.UserNamespaces,
 		}
 	}
 	return out

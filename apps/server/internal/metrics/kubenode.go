@@ -3,6 +3,7 @@ package metrics
 import (
 	"net"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -33,6 +34,13 @@ type kubeNode struct {
 				Port int `json:"Port"`
 			} `json:"kubeletEndpoint"`
 		} `json:"daemonEndpoints"`
+		// RuntimeHandlers say what each of the runtime's handlers supports; the one named "" is the default
+		RuntimeHandlers []struct {
+			Name     string `json:"name"`
+			Features struct {
+				UserNamespaces bool `json:"userNamespaces"`
+			} `json:"features"`
+		} `json:"runtimeHandlers"`
 		NodeInfo struct {
 			KubeletVersion          string `json:"kubeletVersion"`
 			KernelVersion           string `json:"kernelVersion"`
@@ -75,6 +83,7 @@ func (k kubeNode) kubernetes() *KubernetesNode {
 		OSImage:          info.OSImage,
 		ContainerRuntime: info.ContainerRuntimeVersion,
 		Architecture:     info.Architecture,
+		UserNamespaces:   k.userNamespaces(),
 		Conditions:       make([]Condition, len(k.Status.Conditions)),
 	}
 	for i, c := range k.Status.Conditions {
@@ -95,4 +104,35 @@ func resources(list map[string]string) Resources {
 		EphemeralStorage: int64(quantity("ephemeral-storage")),
 		Pods:             int64(quantity("pods")),
 	}
+}
+
+// userNamespaces reports whether the node can run Pods in user namespaces of their own: its runtime's default handler
+// supports them, as the kubelet reports, on Linux 6.3 or later, the first to idmap the tmpfs mounts Secrets come in
+// (kubernetes.io/docs/concepts/workloads/pods/user-namespaces, checked 2026-12-20).
+func (k kubeNode) userNamespaces() bool {
+	supported := false
+	for _, h := range k.Status.RuntimeHandlers {
+		if h.Name == "" {
+			supported = h.Features.UserNamespaces
+		}
+	}
+	return supported && linuxAtLeast(k.Status.NodeInfo.KernelVersion, 6, 3)
+}
+
+// linuxAtLeast reports whether a kernel's release, such as 6.12.118+deb13-cloud-amd64, is major.minor or later.
+func linuxAtLeast(release string, major, minor int) bool {
+	parts := strings.SplitN(release, ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	gotMajor, err1 := strconv.Atoi(parts[0])
+	digits := parts[1]
+	if end := strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }); end >= 0 {
+		digits = digits[:end]
+	}
+	gotMinor, err2 := strconv.Atoi(digits)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return gotMajor > major || gotMajor == major && gotMinor >= minor
 }

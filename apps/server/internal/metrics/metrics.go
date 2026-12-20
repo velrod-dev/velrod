@@ -121,6 +121,8 @@ type KubernetesNode struct {
 	OSImage          string `json:"osImage"`
 	ContainerRuntime string `json:"containerRuntime"`
 	Architecture     string `json:"architecture"`
+	// UserNamespaces is whether the node can run Pods in user namespaces of their own
+	UserNamespaces bool `json:"userNamespaces"`
 }
 
 // Ready reports whether the Node's Ready condition is True.

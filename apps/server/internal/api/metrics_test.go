@@ -101,7 +101,7 @@ func TestGetNodeHealth(t *testing.T) {
 	read := time.Now().UTC().Truncate(time.Second)
 	booted := time.Date(2026, 12, 14, 3, 38, 52, 0, time.UTC)
 	m := &fakeMetrics{health: metrics.Health{ReadAt: read, KubernetesReadAt: read, Kubernetes: &metrics.KubernetesNode{
-		KubeletVersion: "v1.37.4", Capacity: metrics.Resources{CPUCores: 2, Memory: 4 << 30, Pods: 110},
+		KubeletVersion: "v1.37.4", Capacity: metrics.Resources{CPUCores: 2, Memory: 4 << 30, Pods: 110}, UserNamespaces: true,
 		Conditions: []metrics.Condition{{Type: "Ready", Status: "True", Reason: "KubeletReady", Message: "kubelet is posting ready status\n", Since: read}},
 	}, BootedAt: booted, Filesystems: []metrics.Filesystem{
 		{Path: "/", Device: "/dev/vda1", Type: "ext4", Size: 20922114048, Used: 2058289152, Inodes: 1302528, InodesUsed: 33158},
@@ -116,7 +116,8 @@ func TestGetNodeHealth(t *testing.T) {
 	}
 	k := got.Kubernetes
 	if !got.Collected || got.ReadAt == nil || !got.ReadAt.Equal(read) || got.Problem != nil || got.ProblemSince != nil || k == nil ||
-		k.KubeletVersion != "v1.37.4" || k.Capacity.Memory != 4<<30 || k.Conditions[0].Status != True || *k.Conditions[0].Message != "kubelet is posting ready status" {
+		k.KubeletVersion != "v1.37.4" || k.Capacity.Memory != 4<<30 || !k.UserNamespaces || k.Conditions[0].Status != True ||
+		*k.Conditions[0].Message != "kubelet is posting ready status" {
 		t.Errorf("health %+v, node %+v", got, k)
 	}
 	// A filesystem without inodes says nothing of them, rather than that it has none

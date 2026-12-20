@@ -178,6 +178,8 @@ export interface KubernetesNode {
   /** The runtime and its version, such as containerd://2.4.3. */
   containerRuntime: string;
   architecture: string;
+  /** Whether the node can run Pods in user namespaces of their own, where root in a container isn't root on the node: its runtime's default handler supports them, as the kubelet reports, and it runs Linux 6.3 or later, the first to give the volumes Secrets come in their own user IDs. */
+  userNamespaces: boolean;
 }
 
 /**
@@ -1063,13 +1065,14 @@ export interface User {
 }
 
 /**
- * Something a role lets a person do. operate creates, changes and removes clusters and nodes, and runs their checks, fixes, setups, upgrades and rollbacks; operators and admins have it. administer invites people, and sees and changes who has an account, with which role; only admins have it. Everyone signed in sees every cluster and node.
+ * Something a role lets a person do. operate creates, changes and removes clusters and nodes, and runs their checks, fixes, setups, upgrades and rollbacks; deploy creates, changes and deletes projects and what runs in them; operators and admins have both. administer invites people, and sees and changes who has an account, with which role; only admins have it. Everyone signed in sees every cluster, node and project.
  */
 export type Permission = typeof Permission[keyof typeof Permission];
 
 
 export const Permission = {
   operate: 'operate',
+  deploy: 'deploy',
   administer: 'administer',
 } as const;
 
@@ -1077,6 +1080,79 @@ export interface Session {
   user: User;
   /** What the signed-in person's role lets them do, as operations' scopes name it. */
   permissions: Permission[];
+}
+
+/**
+ * Shown as typed, with no line breaks, and unique ignoring case.
+ * @minLength 1
+ * @maxLength 50
+ */
+export type ProjectName = string;
+
+/**
+ * Where a project runs: a namespace Velrod made on a cluster. Every project has one, production, for now.
+ */
+export interface Environment {
+  id: string;
+  name: string;
+  clusterId: string;
+  clusterName: string;
+  namespace: string;
+}
+
+/**
+ * Services that belong together, like an app and its database, running in the project's environment, a namespace Velrod made on a cluster.
+ */
+export interface Project {
+  id: string;
+  name: ProjectName;
+  /** A line about the project, empty when it has none. */
+  description: string;
+  environment: Environment;
+  createdAt: string;
+  /** The name of whoever made it, as it was then, which stays once their account is removed. */
+  createdBy?: string;
+  /** Whether Velrod is deleting the project's namespace, with everything running in it, after which the project goes. */
+  deleting: boolean;
+  /** Why Velrod's latest try at deleting the project's namespace failed, in a sentence or two, while it tries again; absent otherwise. */
+  problem?: string;
+  /** When you last opened the project; absent if you never have. */
+  visitedAt?: string;
+}
+
+export interface ProjectList {
+  items: Project[];
+}
+
+/**
+ * A line about the project, with no line breaks.
+ * @maxLength 280
+ */
+export type ProjectDescription = string;
+
+/**
+ * A project to make, with its production environment.
+ */
+export interface NewProject {
+  name: ProjectName;
+  description?: ProjectDescription;
+  /** The cluster its production environment runs on, which must be set up. */
+  clusterId: string;
+  /**
+     * The namespace its production environment runs in, which the cluster mustn't have yet: lowercase letters, digits and hyphens, starting and ending with a letter or digit, and not default, velrod-system or one starting with kube-. Absent, it's the project's name as such a label, without accents, with -production after it.
+     * @minLength 1
+     * @maxLength 63
+     * @pattern ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+     */
+  namespace?: string;
+}
+
+/**
+ * What a project's settings become; fields left out stay as they are.
+ */
+export interface ProjectUpdate {
+  name?: ProjectName;
+  description?: ProjectDescription;
 }
 
 export interface SignIn {
@@ -1274,6 +1350,11 @@ export type InviteEndedResponse = Problem;
  * No open reset link has the token: it was used or replaced, the password was changed since, or 24 hours have passed since it was made. An admin can make a new one.
  */
 export type ResetEndedResponse = Problem;
+
+/**
+ * Velrod couldn't make the change on the cluster: the cluster isn't set up, or it's being deleted, or Velrod couldn't log in to its control plane, or kubectl there refused. The detail says which, and what to do; errors names the field it's about, when it's one.
+ */
+export type ClusterUnchangedResponse = Problem;
 
 /**
  * Velrod couldn't read a cluster from the server it was given: it couldn't log in, or run commands as root, the server isn't a kubeadm control plane, or the API server didn't answer. The detail says which, and what to do.
@@ -11177,4 +11258,845 @@ export const useResetPassword = <TError = ErrorType<BadRequestResponse | ResetEn
         TContext
       > => {
       return useMutation(getResetPasswordMutationOptions(options), queryClient);
+    }
+
+export type listProjectsResponse200 = {
+  data: ProjectList
+  status: 200
+}
+
+export type listProjectsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listProjectsResponseSuccess = (listProjectsResponse200) & {
+  headers: Headers;
+};
+export type listProjectsResponseError = (listProjectsResponse401) & {
+  headers: Headers;
+};
+
+export type listProjectsResponse = (listProjectsResponseSuccess | listProjectsResponseError)
+
+export const getListProjectsUrl = () => {
+
+
+
+
+  return `/api/v1/projects`
+}
+
+/**
+ * Every project, by name, each with when you last opened it.
+ * @summary List projects
+ */
+export const listProjects = async ( options?: Parameters<typeof apiFetch>[1]): Promise<listProjectsResponse> => {
+
+  return apiFetch<listProjectsResponse>(getListProjectsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListProjectsQueryKey = () => {
+    return [
+    `/api/v1/projects`
+    ] as const;
+    }
+
+
+export const getListProjectsQueryOptions = <TData = Awaited<ReturnType<typeof listProjects>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listProjects>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListProjectsQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listProjects>>> = ({ signal }) => listProjects({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listProjects>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListProjectsQueryResult = NonNullable<Awaited<ReturnType<typeof listProjects>>>
+export type ListProjectsQueryError = ErrorType<UnauthorizedResponse>
+
+
+/**
+ * Every project, by name, each with when you last opened it.
+ * @summary List projects
+ */
+export function useListProjects<TData = Awaited<ReturnType<typeof listProjects>>, TError = ErrorType<UnauthorizedResponse>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listProjects>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listProjects>>,
+          TError,
+          Awaited<ReturnType<typeof listProjects>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every project, by name, each with when you last opened it.
+ * @summary List projects
+ */
+export function useListProjects<TData = Awaited<ReturnType<typeof listProjects>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listProjects>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listProjects>>,
+          TError,
+          Awaited<ReturnType<typeof listProjects>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every project, by name, each with when you last opened it.
+ * @summary List projects
+ */
+export function useListProjects<TData = Awaited<ReturnType<typeof listProjects>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listProjects>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every project, by name, each with when you last opened it.
+ * @summary List projects
+ */
+export function useListProjects<TData = Awaited<ReturnType<typeof listProjects>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listProjects>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListProjectsQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListProjectsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listProjects>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listProjects>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListProjectsQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listProjects>>> = ({ signal }) => listProjects({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listProjects>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListProjectsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listProjects>>>
+export type ListProjectsSuspenseQueryError = ErrorType<UnauthorizedResponse>
+
+
+/**
+ * Every project, by name, each with when you last opened it.
+ * @summary List projects
+ */
+export function useListProjectsSuspense<TData = Awaited<ReturnType<typeof listProjects>>, TError = ErrorType<UnauthorizedResponse>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listProjects>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every project, by name, each with when you last opened it.
+ * @summary List projects
+ */
+export function useListProjectsSuspense<TData = Awaited<ReturnType<typeof listProjects>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listProjects>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every project, by name, each with when you last opened it.
+ * @summary List projects
+ */
+export function useListProjectsSuspense<TData = Awaited<ReturnType<typeof listProjects>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listProjects>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every project, by name, each with when you last opened it.
+ * @summary List projects
+ */
+export function useListProjectsSuspense<TData = Awaited<ReturnType<typeof listProjects>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listProjects>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListProjectsSuspenseQueryOptions(options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type createProjectResponse201 = {
+  data: Project
+  status: 201
+}
+
+export type createProjectResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type createProjectResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type createProjectResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type createProjectResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type createProjectResponse422 = {
+  data: ClusterUnchangedResponse
+  status: 422
+}
+
+export type createProjectResponseSuccess = (createProjectResponse201) & {
+  headers: Headers;
+};
+export type createProjectResponseError = (createProjectResponse400 | createProjectResponse401 | createProjectResponse403 | createProjectResponse409 | createProjectResponse422) & {
+  headers: Headers;
+};
+
+export type createProjectResponse = (createProjectResponseSuccess | createProjectResponseError)
+
+export const getCreateProjectUrl = () => {
+
+
+
+
+  return `/api/v1/projects`
+}
+
+/**
+ * Makes the project with its production environment, a namespace on the cluster, through the cluster's control plane. In the namespace, Pod Security enforces the baseline profile and warns of what the restricted one would refuse; a container made without CPU and memory requests or a memory limit gets them; only the namespace's own Pods may reach its Pods, where the cluster's network add-on enforces network policies, as Cilium does and Flannel doesn't; and Velrod's deployer, an account in kube-system, may run services. A cluster's first project gives the deployer its access, with a policy over every project's namespace: each workload's containers need CPU and memory requests and a memory limit, and their images pinned by digest. The project exists in Velrod only once its namespace is ready.
+ * @summary Create a project
+ */
+export const createProject = async (newProject: NewProject, options?: Parameters<typeof apiFetch>[1]): Promise<createProjectResponse> => {
+
+  return apiFetch<createProjectResponse>(getCreateProjectUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(newProject)
+  }
+);}
+
+
+
+
+
+export const getCreateProjectMutationKey = () => ['createProject'] as const;
+
+export const getCreateProjectMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | ClusterUnchangedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createProject>>, TError,CreateProjectMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createProject>>, TError,CreateProjectMutationVariables, TContext> => {
+
+const mutationKey = getCreateProjectMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createProject>>, CreateProjectMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  createProject(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateProjectMutationResult = NonNullable<Awaited<ReturnType<typeof createProject>>>
+    export type CreateProjectMutationBody = NewProject
+    export type CreateProjectMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | ClusterUnchangedResponse>
+    export type CreateProjectMutationVariables = {data: NewProject}
+
+    /**
+ * Makes the project with its production environment, a namespace on the cluster, through the cluster's control plane. In the namespace, Pod Security enforces the baseline profile and warns of what the restricted one would refuse; a container made without CPU and memory requests or a memory limit gets them; only the namespace's own Pods may reach its Pods, where the cluster's network add-on enforces network policies, as Cilium does and Flannel doesn't; and Velrod's deployer, an account in kube-system, may run services. A cluster's first project gives the deployer its access, with a policy over every project's namespace: each workload's containers need CPU and memory requests and a memory limit, and their images pinned by digest. The project exists in Velrod only once its namespace is ready.
+ * @summary Create a project
+ */
+export const useCreateProject = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | ClusterUnchangedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createProject>>, TError,CreateProjectMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createProject>>,
+        TError,
+        CreateProjectMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateProjectMutationOptions(options), queryClient);
+    }
+
+export type getProjectResponse200 = {
+  data: Project
+  status: 200
+}
+
+export type getProjectResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getProjectResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getProjectResponseSuccess = (getProjectResponse200) & {
+  headers: Headers;
+};
+export type getProjectResponseError = (getProjectResponse401 | getProjectResponse404) & {
+  headers: Headers;
+};
+
+export type getProjectResponse = (getProjectResponseSuccess | getProjectResponseError)
+
+export const getGetProjectUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}`
+}
+
+/**
+ * The project, with when you last opened it.
+ * @summary Get a project
+ */
+export const getProject = async (projectId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getProjectResponse> => {
+
+  return apiFetch<getProjectResponse>(getGetProjectUrl(projectId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetProjectQueryKey = (projectId: string,) => {
+    return [
+    `/api/v1/projects/${projectId}`
+    ] as const;
+    }
+
+
+export const getGetProjectQueryOptions = <TData = Awaited<ReturnType<typeof getProject>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getProject>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetProjectQueryKey(projectId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getProject>>> = ({ signal }) => getProject(projectId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: projectId !== null && projectId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getProject>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetProjectQueryResult = NonNullable<Awaited<ReturnType<typeof getProject>>>
+export type GetProjectQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The project, with when you last opened it.
+ * @summary Get a project
+ */
+export function useGetProject<TData = Awaited<ReturnType<typeof getProject>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getProject>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getProject>>,
+          TError,
+          Awaited<ReturnType<typeof getProject>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The project, with when you last opened it.
+ * @summary Get a project
+ */
+export function useGetProject<TData = Awaited<ReturnType<typeof getProject>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getProject>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getProject>>,
+          TError,
+          Awaited<ReturnType<typeof getProject>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The project, with when you last opened it.
+ * @summary Get a project
+ */
+export function useGetProject<TData = Awaited<ReturnType<typeof getProject>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getProject>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The project, with when you last opened it.
+ * @summary Get a project
+ */
+export function useGetProject<TData = Awaited<ReturnType<typeof getProject>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getProject>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetProjectQueryOptions(projectId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetProjectSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getProject>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getProject>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetProjectQueryKey(projectId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getProject>>> = ({ signal }) => getProject(projectId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getProject>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetProjectSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getProject>>>
+export type GetProjectSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The project, with when you last opened it.
+ * @summary Get a project
+ */
+export function useGetProjectSuspense<TData = Awaited<ReturnType<typeof getProject>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getProject>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The project, with when you last opened it.
+ * @summary Get a project
+ */
+export function useGetProjectSuspense<TData = Awaited<ReturnType<typeof getProject>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getProject>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The project, with when you last opened it.
+ * @summary Get a project
+ */
+export function useGetProjectSuspense<TData = Awaited<ReturnType<typeof getProject>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getProject>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The project, with when you last opened it.
+ * @summary Get a project
+ */
+export function useGetProjectSuspense<TData = Awaited<ReturnType<typeof getProject>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getProject>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetProjectSuspenseQueryOptions(projectId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type updateProjectResponse200 = {
+  data: Project
+  status: 200
+}
+
+export type updateProjectResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type updateProjectResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type updateProjectResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type updateProjectResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type updateProjectResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type updateProjectResponseSuccess = (updateProjectResponse200) & {
+  headers: Headers;
+};
+export type updateProjectResponseError = (updateProjectResponse400 | updateProjectResponse401 | updateProjectResponse403 | updateProjectResponse404 | updateProjectResponse409) & {
+  headers: Headers;
+};
+
+export type updateProjectResponse = (updateProjectResponseSuccess | updateProjectResponseError)
+
+export const getUpdateProjectUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}`
+}
+
+/**
+ * Changes the project's name or description, or both. Its namespace keeps its name. A project being deleted can't change.
+ * @summary Rename or describe a project
+ */
+export const updateProject = async (projectId: string,
+    projectUpdate: ProjectUpdate, options?: Parameters<typeof apiFetch>[1]): Promise<updateProjectResponse> => {
+
+  return apiFetch<updateProjectResponse>(getUpdateProjectUrl(projectId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(projectUpdate)
+  }
+);}
+
+
+
+
+
+export const getUpdateProjectMutationKey = () => ['updateProject'] as const;
+
+export const getUpdateProjectMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateProject>>, TError,UpdateProjectMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateProject>>, TError,UpdateProjectMutationVariables, TContext> => {
+
+const mutationKey = getUpdateProjectMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateProject>>, UpdateProjectMutationVariables> = (props) => {
+          const {projectId,data} = props ?? {};
+
+          return  updateProject(projectId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateProjectMutationResult = NonNullable<Awaited<ReturnType<typeof updateProject>>>
+    export type UpdateProjectMutationBody = ProjectUpdate
+    export type UpdateProjectMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type UpdateProjectMutationVariables = {projectId: string;data: ProjectUpdate}
+
+    /**
+ * Changes the project's name or description, or both. Its namespace keeps its name. A project being deleted can't change.
+ * @summary Rename or describe a project
+ */
+export const useUpdateProject = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateProject>>, TError,UpdateProjectMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof updateProject>>,
+        TError,
+        UpdateProjectMutationVariables,
+        TContext
+      > => {
+      return useMutation(getUpdateProjectMutationOptions(options), queryClient);
+    }
+
+export type deleteProjectResponse202 = {
+  data: Project
+  status: 202
+}
+
+export type deleteProjectResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type deleteProjectResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type deleteProjectResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type deleteProjectResponseSuccess = (deleteProjectResponse202) & {
+  headers: Headers;
+};
+export type deleteProjectResponseError = (deleteProjectResponse401 | deleteProjectResponse403 | deleteProjectResponse404) & {
+  headers: Headers;
+};
+
+export type deleteProjectResponse = (deleteProjectResponseSuccess | deleteProjectResponseError)
+
+export const getDeleteProjectUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}`
+}
+
+/**
+ * Deletes the project's namespace on its cluster, with everything running in it, then the project. Velrod does it in the background: the project shows as deleting meanwhile, with why when a try fails, and Velrod tries again until the namespace is gone. A cluster that isn't set up any more has no namespace left to delete, so its project just goes. Asked again while it's under way, it changes nothing.
+ * @summary Delete a project
+ */
+export const deleteProject = async (projectId: string, options?: Parameters<typeof apiFetch>[1]): Promise<deleteProjectResponse> => {
+
+  return apiFetch<deleteProjectResponse>(getDeleteProjectUrl(projectId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteProjectMutationKey = () => ['deleteProject'] as const;
+
+export const getDeleteProjectMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteProject>>, TError,DeleteProjectMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteProject>>, TError,DeleteProjectMutationVariables, TContext> => {
+
+const mutationKey = getDeleteProjectMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteProject>>, DeleteProjectMutationVariables> = (props) => {
+          const {projectId} = props ?? {};
+
+          return  deleteProject(projectId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteProjectMutationResult = NonNullable<Awaited<ReturnType<typeof deleteProject>>>
+
+    export type DeleteProjectMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+    export type DeleteProjectMutationVariables = {projectId: string}
+
+    /**
+ * Deletes the project's namespace on its cluster, with everything running in it, then the project. Velrod does it in the background: the project shows as deleting meanwhile, with why when a try fails, and Velrod tries again until the namespace is gone. A cluster that isn't set up any more has no namespace left to delete, so its project just goes. Asked again while it's under way, it changes nothing.
+ * @summary Delete a project
+ */
+export const useDeleteProject = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteProject>>, TError,DeleteProjectMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteProject>>,
+        TError,
+        DeleteProjectMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeleteProjectMutationOptions(options), queryClient);
+    }
+
+export type visitProjectResponse204 = {
+  data: void
+  status: 204
+}
+
+export type visitProjectResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type visitProjectResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type visitProjectResponseSuccess = (visitProjectResponse204) & {
+  headers: Headers;
+};
+export type visitProjectResponseError = (visitProjectResponse401 | visitProjectResponse404) & {
+  headers: Headers;
+};
+
+export type visitProjectResponse = (visitProjectResponseSuccess | visitProjectResponseError)
+
+export const getVisitProjectUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}/visits`
+}
+
+/**
+ * Records that you opened the project now, which Recent projects go by.
+ * @summary Record a visit to a project
+ */
+export const visitProject = async (projectId: string, options?: Parameters<typeof apiFetch>[1]): Promise<visitProjectResponse> => {
+
+  return apiFetch<visitProjectResponse>(getVisitProjectUrl(projectId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getVisitProjectMutationKey = () => ['visitProject'] as const;
+
+export const getVisitProjectMutationOptions = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof visitProject>>, TError,VisitProjectMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof visitProject>>, TError,VisitProjectMutationVariables, TContext> => {
+
+const mutationKey = getVisitProjectMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof visitProject>>, VisitProjectMutationVariables> = (props) => {
+          const {projectId} = props ?? {};
+
+          return  visitProject(projectId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type VisitProjectMutationResult = NonNullable<Awaited<ReturnType<typeof visitProject>>>
+
+    export type VisitProjectMutationError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+    export type VisitProjectMutationVariables = {projectId: string}
+
+    /**
+ * Records that you opened the project now, which Recent projects go by.
+ * @summary Record a visit to a project
+ */
+export const useVisitProject = <TError = ErrorType<UnauthorizedResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof visitProject>>, TError,VisitProjectMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof visitProject>>,
+        TError,
+        VisitProjectMutationVariables,
+        TContext
+      > => {
+      return useMutation(getVisitProjectMutationOptions(options), queryClient);
     }

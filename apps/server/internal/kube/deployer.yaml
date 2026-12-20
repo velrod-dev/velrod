@@ -1,0 +1,156 @@
+# Velrod's account for deploying projects' services, and the policy over projects' namespaces. A project's namespace
+# binds the account to velrod:apps, which is all it may change, and only there; velrod:deployer lets it read, across
+# the cluster, what projects' status needs. It may read no Secret outside projects' namespaces. Each object carries
+# the revision of this file, which Velrod puts in place of REVISION.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: velrod-deployer
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/managed-by: velrod
+  annotations:
+    velrod.dev/revision: "REVISION"
+---
+# What the account may do in a project's namespace, where a RoleBinding grants it: run services, with their variables
+# in Secrets, read and restart their Pods and logs, and keep two or more replicas up through drains
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: velrod:apps
+  labels:
+    app.kubernetes.io/managed-by: velrod
+  annotations:
+    velrod.dev/revision: "REVISION"
+rules:
+  - apiGroups: [""]
+    resources: [services, secrets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+# What the account may read across the cluster: projects' Pods, workloads and events, which it follows by label, and
+# the Nodes they run on
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: velrod:deployer
+  labels:
+    app.kubernetes.io/managed-by: velrod
+  annotations:
+    velrod.dev/revision: "REVISION"
+rules:
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: velrod:deployer
+  labels:
+    app.kubernetes.io/managed-by: velrod
+  annotations:
+    velrod.dev/revision: "REVISION"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: velrod:deployer
+subjects:
+  - kind: ServiceAccount
+    name: velrod-deployer
+    namespace: kube-system
+---
+# What every workload in a project's namespace must have, whoever makes it: CPU and memory requests and a memory limit
+# on each container, and each image pinned by its digest. It checks workloads, not the Pods their controllers make,
+# whose refusal would show only as an event.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: velrod-workloads
+  labels:
+    app.kubernetes.io/managed-by: velrod
+  annotations:
+    velrod.dev/revision: "REVISION"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets, daemonsets, replicasets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs, cronjobs]
+  matchConditions:
+    - name: not-made-by-a-controller
+      expression: "!has(object.metadata.ownerReferences) || object.metadata.ownerReferences.size() == 0"
+  variables:
+    - name: pod
+      expression: >-
+        object.kind == 'Pod' ? object.spec :
+        object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec :
+        object.spec.template.spec
+    - name: containers
+      expression: >-
+        variables.pod.containers + (has(variables.pod.initContainers) ? variables.pod.initContainers : [])
+    - name: unsized
+      expression: >-
+        variables.containers.filter(c, !(has(c.resources) && has(c.resources.requests) &&
+        'cpu' in c.resources.requests && 'memory' in c.resources.requests &&
+        has(c.resources.limits) && 'memory' in c.resources.limits))
+    - name: unpinned
+      expression: "variables.containers.filter(c, !c.image.contains('@sha256:'))"
+  validations:
+    - expression: "variables.unsized.size() == 0"
+      messageExpression: >-
+        'every container needs CPU and memory requests and a memory limit, which ' +
+        variables.unsized.map(c, c.name).join(', ') + ' lacks'
+    - expression: "variables.unpinned.size() == 0"
+      messageExpression: >-
+        'every image needs pinning by its digest, as name@sha256:..., which ' +
+        variables.unpinned.map(c, c.image).join(', ') + " isn't"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: velrod-workloads
+  labels:
+    app.kubernetes.io/managed-by: velrod
+  annotations:
+    velrod.dev/revision: "REVISION"
+spec:
+  policyName: velrod-workloads
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        app.kubernetes.io/managed-by: velrod

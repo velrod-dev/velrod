@@ -169,6 +169,7 @@ type Stores struct {
 	Credentials Credentials
 	Users       UserStore
 	Metrics     MetricsStore
+	Projects    ProjectStore
 }
 
 // server implements the operations of the OpenAPI contract.

@@ -2,34 +2,49 @@ package kube
 
 import (
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
 	"sigs.k8s.io/yaml"
 )
 
-func TestObserverManifest(t *testing.T) {
-	docs := strings.Split(Observer.Manifest, "\n---\n")
-	if len(docs) != 3 {
-		t.Fatalf("got %d objects, want the account, its ClusterRole and their binding", len(docs))
+// Every object of an account's manifest carries its revision, which is how Velrod tells a cluster whose access an older
+// Velrod gave, and the account itself is in kube-system
+func TestAccountManifests(t *testing.T) {
+	for _, c := range []struct {
+		account Account
+		kinds   []string
+	}{
+		{Observer, []string{"ServiceAccount", "ClusterRole", "ClusterRoleBinding"}},
+		{Deployer, []string{"ServiceAccount", "ClusterRole", "ClusterRole", "ClusterRoleBinding", "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"}},
+	} {
+		var kinds []string
+		for doc := range strings.SplitSeq(c.account.Manifest, "\n---\n") {
+			var obj struct {
+				Kind     string `json:"kind"`
+				Metadata struct {
+					Name        string            `json:"name"`
+					Annotations map[string]string `json:"annotations"`
+				} `json:"metadata"`
+			}
+			if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
+				t.Fatal(err)
+			}
+			kinds = append(kinds, obj.Kind)
+			if got := obj.Metadata.Annotations["velrod.dev/revision"]; got != c.account.Revision || len(got) != 12 {
+				t.Errorf("%s: %s %s is at revision %q, want %q", c.account.Name, obj.Kind, obj.Metadata.Name, got, c.account.Revision)
+			}
+		}
+		if !slices.Equal(kinds, c.kinds) {
+			t.Errorf("%s: objects %v, want %v", c.account.Name, kinds, c.kinds)
+		}
+		if !strings.Contains(c.account.Manifest, "  name: "+c.account.Name+"\n  namespace: kube-system\n") {
+			t.Errorf("the manifest names no account %s in kube-system", c.account.Name)
+		}
 	}
-	for _, doc := range docs {
-		var obj struct {
-			Kind     string `json:"kind"`
-			Metadata struct {
-				Name        string            `json:"name"`
-				Annotations map[string]string `json:"annotations"`
-			} `json:"metadata"`
-		}
-		if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
-			t.Fatal(err)
-		}
-		if got := obj.Metadata.Annotations["velrod.dev/revision"]; got != Observer.Revision || len(got) != 12 {
-			t.Errorf("%s %s is at revision %q, want %q", obj.Kind, obj.Metadata.Name, got, Observer.Revision)
-		}
-	}
-	if !strings.Contains(Observer.Manifest, "  name: "+Observer.Name+"\n  namespace: kube-system\n") {
-		t.Errorf("the manifest names no account %s in kube-system", Observer.Name)
+	if Observer.Revision == Deployer.Revision {
+		t.Error("the accounts share a revision")
 	}
 }
 

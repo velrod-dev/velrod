@@ -10,9 +10,11 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/database"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/metrics"
 	"github.com/velrod-dev/velrod/apps/server/internal/orphans"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
@@ -56,6 +58,8 @@ func newWorkerCmd() *cobra.Command {
 			river.AddWorker(workers, setup.NewUpgradeWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, orphans.NewWorker(pool))
 			river.AddWorker(workers, metrics.NewMaintenanceWorker(pool))
+			river.AddWorker(workers, projects.NewDeleteWorker(projects.NewStore(pool, nil, clusters.NewStore(pool),
+				projects.NewNamespaces(kube.NewControlPlanes(pool, keys)))))
 			client, err := jobs.NewClient(pool, workers, orphans.Periodic(), metrics.Periodic())
 			if err != nil {
 				return err

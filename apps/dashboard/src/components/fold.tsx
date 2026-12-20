@@ -26,7 +26,7 @@ export function Fold({
       <summary
         ref={summaryRef}
         className={cn(
-          'flex cursor-pointer list-none items-start gap-1.5 px-4 py-2 text-sm outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [&::-webkit-details-marker]:hidden',
+          'flex cursor-pointer list-none items-start gap-1.5 px-4 py-2 text-sm outline-none focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [&::-webkit-details-marker]:hidden',
           summaryClassName,
         )}
       >
@@ -38,7 +38,7 @@ export function Fold({
         {summary}
       </summary>
       {/* Lined up with the label, past the chevron */}
-      <div className="pr-4 pb-3 pl-[2.375rem]">{children}</div>
+      <div className="pe-4 pb-3 ps-[2.375rem]">{children}</div>
     </details>
   )
 }

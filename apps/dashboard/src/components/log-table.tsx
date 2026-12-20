@@ -110,9 +110,9 @@ export function LogTable({
 
   return (
     <div style={style} className={cn('relative flex min-h-0 min-w-0 flex-1 flex-col', className)}>
-      <div className="flex shrink-0 items-center border-b py-1.5 pr-2 text-xs font-medium">
+      <div className="flex shrink-0 items-center border-b py-1.5 pe-2 text-xs font-medium">
         {/* The rows say what each part is, so the headings are only for the eye */}
-        <div aria-hidden="true" className={cn(columns, 'min-w-0 flex-1 pl-6')}>
+        <div aria-hidden="true" className={cn(columns, 'min-w-0 flex-1 ps-6')}>
           <span>Time</span>
           {hasSource ? <span className="hidden md:block">Source</span> : null}
           <span>Message</span>
@@ -137,7 +137,7 @@ export function LogTable({
         aria-live="off"
         aria-label={label}
         tabIndex={0}
-        className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain outline-none focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       >
         {rows.length === 0 ? (
           empty
@@ -153,10 +153,10 @@ export function LogTable({
                   role="listitem"
                   aria-setsize={rows.length}
                   aria-posinset={item.index + 1}
-                  className={cn(columns, 'absolute inset-x-0 top-0 py-1 pr-3 pl-6 font-mono text-xs leading-[18px] hover:bg-muted/50')}
+                  className={cn(columns, 'absolute inset-x-0 top-0 py-1 pe-3 ps-6 font-mono text-xs leading-[18px] hover:bg-muted/50')}
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
-                  <span aria-hidden="true" className={cn('absolute inset-y-0 left-3 w-0.5', levelBars[row.level])} />
+                  <span aria-hidden="true" className={cn('absolute inset-y-0 start-3 w-0.5', levelBars[row.level])} />
                   <time dateTime={row.time} title={row.time} className="whitespace-nowrap text-muted-foreground tabular-nums">
                     {formatTime(row.time)}
                   </time>
@@ -186,7 +186,7 @@ export function LogTable({
       </div>
 
       {rows.length > 0 && scrollable ? (
-        <div className="absolute right-4 bottom-4 flex flex-col gap-2">
+        <div className="absolute end-4 bottom-4 flex flex-col gap-2">
           <Button
             type="button"
             size="icon"

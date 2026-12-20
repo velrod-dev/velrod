@@ -17,6 +17,7 @@ import { duration, finishedFormat } from '@/lib/format'
 import { isFinished, issuesByNode, latestNodePrecheckQuery, tally } from '@/lib/prechecks'
 import { latestNodeRollbackQuery } from '@/lib/rollbacks'
 import { nodeScope } from '@/lib/run-scope'
+import { noError } from '@/lib/states'
 
 // Starting a check, or noticing one already started, both end on the run the API is working
 function useCheckNode(node: Node, onStarted: () => void) {
@@ -122,7 +123,7 @@ export function NodeChecksStatus({
   } else if (rollback && rollbackStatus === 'failed') {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = "The checks aren't rolled back"
-    text = `${rollback.error ?? 'Something went wrong.'} The log says which fix couldn't be undone, and why. Fix that, then roll back again: it picks up where it stopped.`
+    text = `${rollback.error ?? noError} The log says which fix couldn't be undone, and why. Fix that, then roll back again: it picks up where it stopped.`
   } else if (status === 'queued') {
     icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Waiting for the worker'
@@ -138,7 +139,7 @@ export function NodeChecksStatus({
   } else if (status === 'failed') {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = "The checks couldn't run"
-    text = run.error ?? 'Something went wrong before the node was checked.'
+    text = run.error ?? 'The checks stopped before checking the node, without an error message.'
   } else if (totals.failed > 0) {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = `${node.name} needs fixing`

@@ -33,6 +33,7 @@ import { busyStatuses, roleLabels } from '@/lib/nodes'
 import { isFinished, latestNodePrecheckQuery, tally } from '@/lib/prechecks'
 import { latestNodeRollbackQuery } from '@/lib/rollbacks'
 import { latestNodeSetupQuery, latestSetupQuery } from '@/lib/setups'
+import { noError } from '@/lib/states'
 
 // The node's checks, setup and removal, with their logs
 export const Route = createFileRoute('/_signed-in/nodes/$nodeId/operations')({
@@ -59,7 +60,7 @@ export const Route = createFileRoute('/_signed-in/nodes/$nodeId/operations')({
   component: NodePage,
 })
 
-const linkClass = 'rounded-sm underline underline-offset-4 outline-hidden focus-visible:ring-3 focus-visible:ring-ring'
+const linkClass = 'rounded-sm underline underline-offset-4 outline-none focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring'
 
 function NodePage() {
   const { nodeId } = Route.useParams()
@@ -225,7 +226,7 @@ function Removal({ node, cluster, rollback, focus }: { node: Node; cluster: Clus
   } else if (status === 'failed') {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = `${node.name} isn't removed`
-    text = `${rollback.error ?? 'Something went wrong.'} The log says what went wrong. Fix that, then remove it again: it picks up where it stopped.`
+    text = `${rollback.error ?? noError} The log says what went wrong. Fix that, then remove it again: it picks up where it stopped.`
   } else if (rollback.step === 'setup') {
     icon = <LoaderCircleIcon aria-hidden="true" className="size-4 text-muted-foreground motion-safe:animate-spin" />
     title = `Taking ${node.name} out of ${cluster.name}`

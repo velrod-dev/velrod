@@ -59,7 +59,7 @@ export function SortableHead({
         type="button"
         aria-description="Sortable"
         onClick={onSort}
-        className="flex h-10 w-full items-center gap-1 px-2 text-start outline-hidden hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:ring-inset"
+        className="flex h-10 w-full items-center gap-1 px-2 text-start outline-none focus-visible:outline-hidden hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:ring-inset"
       >
         {children}
         <ArrowUpIcon

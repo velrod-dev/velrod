@@ -15,6 +15,7 @@ import { checkedOnly } from '@/lib/nodes'
 import { latestPrecheckQuery } from '@/lib/prechecks'
 import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestSetupQuery, runtimeSteps } from '@/lib/setups'
+import { noError } from '@/lib/states'
 
 // The kubeconfig kubeadm init writes for the cluster's admin, which only root can read
 const adminConf = '/etc/kubernetes/admin.conf'
@@ -154,7 +155,7 @@ export function SetupStatus({
   } else if (rollback && rollbackStatus === 'failed') {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = "Setup isn't rolled back"
-    text = `${rollback.error ?? 'Something went wrong.'} The table shows what's left to undo, and the log why it stopped. Fix that, then ${rollback.thenDelete ? `delete ${cluster.name} again from the clusters list, which` : 'roll back again: it'} picks up where it stopped.`
+    text = `${rollback.error ?? noError} The table shows what's left to undo, and the log why it stopped. Fix that, then ${rollback.thenDelete ? `delete ${cluster.name} again from the clusters list, which` : 'roll back again: it'} picks up where it stopped.`
   } else if (!run || !status) {
     icon = <CircleDashedIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Ready to set up'
@@ -170,7 +171,7 @@ export function SetupStatus({
   } else if (status === 'failed') {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = failedNodes.length > 0 ? `${nameList(failedNodes)} ${failedNodes.length === 1 ? "isn't" : "aren't"} set up` : "Setup couldn't run"
-    text = `${run.error ?? 'Something went wrong.'} The table says where each node stopped, and the log why. Fix that, then try again: each stage only changes what still needs changing.`
+    text = `${run.error ?? noError} The table says where each node stopped, and the log why. Fix that, then try again: each stage only changes what still needs changing.`
   } else {
     icon = <CircleCheckIcon aria-hidden="true" className="size-4 text-success" />
     title = 'The cluster is up'
@@ -263,11 +264,11 @@ export function StageTable({
         <caption className="sr-only">Each node's setup stages</caption>
         <thead className="@max-xl:hidden">
           <tr>
-            <th scope="col" className="w-40 border-b pr-4 pb-1.5 text-left font-medium text-muted-foreground">
+            <th scope="col" className="w-40 border-b pe-4 pb-1.5 text-start font-medium text-muted-foreground">
               Node
             </th>
             {stages.map((s) => (
-              <th key={s.stage} scope="col" className="border-b pb-1.5 text-left font-medium text-muted-foreground">
+              <th key={s.stage} scope="col" className="border-b pb-1.5 text-start font-medium text-muted-foreground">
                 {s.title}
               </th>
             ))}
@@ -280,7 +281,7 @@ export function StageTable({
               <tr key={n.nodeId} className="@max-xl:block @max-xl:border-b @max-xl:py-2">
                 <th
                   scope="row"
-                  className="border-b py-2 pr-4 text-left align-top font-normal @max-xl:block @max-xl:border-0 @max-xl:p-0 @max-xl:font-medium"
+                  className="border-b py-2 pe-4 text-start align-top font-normal @max-xl:block @max-xl:border-0 @max-xl:p-0 @max-xl:font-medium"
                 >
                   {node && linkNodes ? <NodeLink node={node} /> : (node?.name ?? 'node')}
                 </th>
@@ -288,13 +289,13 @@ export function StageTable({
                   const s = n.stages.find((st) => st.stage === column.stage)
                   // Stacked, a node lists only its own stages
                   return s ? (
-                    <td key={column.stage} className="border-b py-2 pr-4 align-top @max-xl:block @max-xl:border-0 @max-xl:pt-1.5 @max-xl:pb-0">
+                    <td key={column.stage} className="border-b py-2 pe-4 align-top @max-xl:block @max-xl:border-0 @max-xl:pt-1.5 @max-xl:pb-0">
                       {/* The column's title, which the stacked layout has no header row for */}
                       <p className="hidden text-muted-foreground @max-xl:block">{s.title}</p>
                       <StageCell stage={s} undoing={undoing} />
                     </td>
                   ) : (
-                    <td key={column.stage} className="border-b py-2 pr-4 align-top text-muted-foreground @max-xl:hidden">
+                    <td key={column.stage} className="border-b py-2 pe-4 align-top text-muted-foreground @max-xl:hidden">
                       {node?.role === 'worker' ? 'Not on workers' : 'Not on the control plane'}
                     </td>
                   )
@@ -345,7 +346,7 @@ function StageCell({ stage, undoing }: { stage: SetupStage; undoing: boolean }) 
                   ? `${plural(changes, 'change', 'changes')} before it stopped`
                   : plural(changes, 'change', 'changes')}
             </summary>
-            <ul className="mt-1 flex list-disc flex-col gap-0.5 pl-5 text-muted-foreground">
+            <ul className="mt-1 flex list-disc flex-col gap-0.5 ps-5 text-muted-foreground">
               {stage.changes.map((c, i) => (
                 <li key={i} className="wrap-anywhere">
                   {c.summary}
@@ -405,7 +406,7 @@ function StartSetup({
         {setupStages(cluster).map((stage) => (
           <section key={stage.title} className="flex flex-col gap-1">
             <h2 className="font-medium">{stage.title}</h2>
-            <ul className="flex list-disc flex-col gap-1 pl-5">
+            <ul className="flex list-disc flex-col gap-1 ps-5">
               {stage.steps.map((step) => (
                 <li key={step}>{step}</li>
               ))}
@@ -454,7 +455,7 @@ function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label:
           queryClient.setQueryData(latestRollbackQuery(cluster.id).queryKey, successData(res))
         }}
       >
-        <ul className="flex list-disc flex-col gap-1 pl-5">
+        <ul className="flex list-disc flex-col gap-1 ps-5">
           <li>
             Deletes the Pod network from the cluster, if setup installed one, then resets the control plane and the
             workers with kubeadm reset, where setup created or joined them, and removes what that leaves: the iptables rules

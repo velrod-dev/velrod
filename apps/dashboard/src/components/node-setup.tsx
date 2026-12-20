@@ -21,6 +21,7 @@ import { duration, finishedFormat } from '@/lib/format'
 import { latestNodePrecheckQuery } from '@/lib/prechecks'
 import { latestNodeRollbackQuery } from '@/lib/rollbacks'
 import { latestNodeSetupQuery, runtimeSteps } from '@/lib/setups'
+import { noError } from '@/lib/states'
 
 /**
  * The Setup row of a node joining a cluster that's set up: where its own setup is, its stages, and what they changed.
@@ -75,7 +76,7 @@ export function NodeSetupStatus({
   } else if (rollback && rollbackStatus === 'failed') {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = "Setup isn't rolled back"
-    text = `${rollback.error ?? 'Something went wrong.'} The table shows what's left to undo, and the log why it stopped. Fix that, then roll back again: it picks up where it stopped.`
+    text = `${rollback.error ?? noError} The table shows what's left to undo, and the log why it stopped. Fix that, then roll back again: it picks up where it stopped.`
   } else if (!run || !status) {
     icon = <CircleDashedIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Ready to set up'
@@ -91,7 +92,7 @@ export function NodeSetupStatus({
   } else if (status === 'failed') {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = `${node.name} isn't set up`
-    text = `${run.error ?? 'Something went wrong.'} The table says where it stopped, and the log why. Fix that, then try again: each stage only changes what still needs changing.`
+    text = `${run.error ?? noError} The table says where it stopped, and the log why. Fix that, then try again: each stage only changes what still needs changing.`
   } else {
     icon = <CircleCheckIcon aria-hidden="true" className="size-4 text-success" />
     title = `${node.name} has joined ${cluster.name}`
@@ -214,7 +215,7 @@ function StartNodeSetup({
         {stages.map((stage) => (
           <section key={stage.title} className="flex flex-col gap-1">
             <h2 className="font-medium">{stage.title}</h2>
-            <ul className="flex list-disc flex-col gap-1 pl-5">
+            <ul className="flex list-disc flex-col gap-1 ps-5">
               {stage.steps.map((step) => (
                 <li key={step}>{step}</li>
               ))}
@@ -268,7 +269,7 @@ function RollBackNodeSetup({ node, cluster, label, onStarted }: { node: Node; cl
           void queryClient.invalidateQueries({ queryKey: getGetNodeQueryKey(node.id) })
         }}
       >
-        <ul className="flex list-disc flex-col gap-1 pl-5">
+        <ul className="flex list-disc flex-col gap-1 ps-5">
           <li>
             Drains it, from {controlPlane}: its Pods move to other nodes, but for DaemonSets', and no new ones go to it.
             Pods that can't leave within 5 minutes, as a PodDisruptionBudget can keep them, stop the rollback before

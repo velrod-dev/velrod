@@ -37,6 +37,7 @@ import { latestRollbackQuery } from '@/lib/rollbacks'
 import { busyStatuses } from '@/lib/nodes'
 import { latestSetupQuery } from '@/lib/setups'
 import { latestUpgradeQuery, upgradePlanQuery } from '@/lib/upgrades'
+import { noError } from '@/lib/states'
 
 export const Route = createFileRoute('/_signed-in/clusters/$clusterId/operations')({
   staticData: { fill: true },
@@ -332,7 +333,7 @@ function removalState(cluster: Cluster, rollback: Rollback, status: RunStatus) {
     return {
       icon: <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />,
       title: "The workers Velrod set up aren't all removed",
-      text: `${rollback.error ?? 'Something went wrong.'} The log says why it stopped. Fix that, then delete ${cluster.name} again from the clusters list, which picks up where it stopped.`,
+      text: `${rollback.error ?? noError} The log says why it stopped. Fix that, then delete ${cluster.name} again from the clusters list, which picks up where it stopped.`,
     }
   }
   if (status === 'done') return null
@@ -356,8 +357,9 @@ function ConnectedNotice({ cluster }: { cluster: Cluster }) {
         then join the cluster.
       </p>
       <Operate>
-        <Link to="/nodes/new" search={{ clusterId: cluster.id }} className={buttonVariants()}>
-          Add worker
+        {/* The cluster is chosen already, so the form opens on the node's own step */}
+        <Link to="/nodes/new" search={{ clusterId: cluster.id, step: 'node' }} className={buttonVariants({ variant: 'outline' })}>
+          Add node
         </Link>
       </Operate>
     </section>
@@ -553,7 +555,7 @@ function RunStatus({
   } else if (rollback && rollbackStatus === 'failed') {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = "The checks aren't rolled back"
-    text = `${rollback.error ?? 'Something went wrong.'} The log says which fix couldn't be undone, and why. Fix that, then ${rollback.thenDelete ? `delete ${cluster.name} again from the clusters list, which` : 'roll back again: it'} picks up where it stopped.`
+    text = `${rollback.error ?? noError} The log says which fix couldn't be undone, and why. Fix that, then ${rollback.thenDelete ? `delete ${cluster.name} again from the clusters list, which` : 'roll back again: it'} picks up where it stopped.`
   } else if (status === 'queued') {
     icon = <ClockIcon aria-hidden="true" className="size-4 text-muted-foreground" />
     title = 'Waiting for the worker'
@@ -569,7 +571,7 @@ function RunStatus({
   } else if (status === 'failed') {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = "The checks couldn't run"
-    text = run.error ?? 'Something went wrong before any node was checked.'
+    text = run.error ?? 'The checks stopped before checking any node, without an error message.'
   } else if (failedNodes.length > 0) {
     icon = <CircleXIcon aria-hidden="true" className="size-4 text-destructive" />
     title = `${nameList(failedNodes)} ${failedNodes.length === 1 ? 'needs' : 'need'} fixing`

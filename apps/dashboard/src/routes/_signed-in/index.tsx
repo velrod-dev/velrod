@@ -94,7 +94,7 @@ function Status({ views, concerns }: { views: ClusterView[]; concerns: Concern[]
   )
 }
 
-const linkClass = 'rounded-sm font-medium underline-offset-4 outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring'
+const linkClass = 'rounded-sm font-medium underline-offset-4 outline-none focus-visible:outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring'
 
 // A node's or cluster's trouble, linking to where it's seen to: its page, or its Operations for a run that failed
 function ConcernItem({ concern: { state, cluster, node, operations } }: { concern: Concern }) {
@@ -211,7 +211,7 @@ function ClusterCard({
       <div className="relative flex flex-wrap items-start gap-x-6 gap-y-3 px-4 py-3 hover:bg-muted/40 @3xl:col-span-full @3xl:grid @3xl:grid-cols-subgrid">
         <Collapsible.Trigger
           aria-label={`${c.name}'s nodes`}
-          className="group -m-1 mt-0 rounded-sm p-1 text-muted-foreground outline-hidden after:absolute after:inset-0 hover:text-foreground focus-visible:after:ring-3 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+          className="group -m-1 mt-0 rounded-sm p-1 text-muted-foreground outline-none focus-visible:outline-hidden after:absolute after:inset-0 hover:text-foreground focus-visible:after:ring-3 focus-visible:after:ring-ring focus-visible:after:ring-inset"
         >
           <ChevronRightIcon aria-hidden="true" className="size-4 group-data-panel-open:rotate-90 motion-safe:transition-[rotate]" />
         </Collapsible.Trigger>

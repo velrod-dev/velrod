@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import type { FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { findInvite, useAcceptInvite, type Invite } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { AuthLayout } from '@/components/auth-layout'
@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useOpenedLink } from '@/hooks/use-opened-link'
 import { useSessionChanged } from '@/hooks/use-session-changed'
-import { minPasswordLength } from '@/lib/passwords'
+import { longEnough, minPasswordLength } from '@/lib/passwords'
 import { roleInSentence } from '@/lib/users'
 
 // What each field's server message continues, as in "Password must have at least 8 characters"
@@ -56,6 +56,7 @@ function JoinPage() {
 }
 
 function JoinForm({ token, invite }: { token: string; invite: Invite }) {
+  const [passwordMet, setPasswordMet] = useState(false)
   const accept = useAcceptInvite()
   const form = useApiForm(labels)
   const sessionChanged = useSessionChanged()
@@ -97,6 +98,8 @@ function JoinForm({ token, invite }: { token: string; invite: Invite }) {
           autoComplete="new-password"
           minLength={minPasswordLength}
           enterKeyHint="done"
+          rule={{ text: `At least ${minPasswordLength} characters`, met: passwordMet }}
+          onInput={(e) => setPasswordMet(longEnough(e.currentTarget.value))}
           constraintMessage={`Enter a password of at least ${minPasswordLength} characters.`}
           {...form.field('password')}
         />

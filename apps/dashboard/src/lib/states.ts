@@ -34,6 +34,9 @@ const lifecycle: Record<NodeStatus, State> = {
 
 type Lifecycle = Pick<Node, 'status' | 'removing'>
 
+// What a failed run says when it recorded no error, before what its log and table show
+export const noError = 'It stopped without an error message.'
+
 // Where Velrod is with a node: its checks, setup, upgrades and rollbacks, or its removal
 export const lifecycleState = (node: Lifecycle): State => (node.removing ? { tone: 'busy', label: 'Removing' } : lifecycle[node.status])
 

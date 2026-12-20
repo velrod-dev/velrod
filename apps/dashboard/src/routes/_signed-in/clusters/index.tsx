@@ -150,7 +150,7 @@ export function EmptyClusters() {
   )
 }
 
-const linkClass = 'rounded-sm underline-offset-4 outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring'
+const linkClass = 'rounded-sm underline-offset-4 outline-none focus-visible:outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring'
 
 // The releases its kubelets run, as "1.37.3", or "1.37.3 and 1.37.4" part way through an upgrade; until Velrod reads
 // them, the minor version it was made or connected at
@@ -250,7 +250,7 @@ function ClusterPanel({ cluster: c, view, handlers }: { cluster: Cluster; view?:
 }
 
 // Hover underlines the name, as on other links, since a darker chip takes its state text below 4.5:1
-const chipClass = 'group inline-flex items-center gap-1.5 rounded-md bg-muted/50 px-2 py-0.5 outline-hidden focus-visible:ring-3 focus-visible:ring-ring'
+const chipClass = 'group inline-flex items-center gap-1.5 rounded-md bg-muted/50 px-2 py-0.5 outline-none focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring'
 const chipName = 'underline-offset-4 group-hover:underline'
 
 // Nodes by name, each linking to its page with its state beside it, said in words unless it's Ready

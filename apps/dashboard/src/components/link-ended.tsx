@@ -9,7 +9,7 @@ export function LinkEnded({ title, intro, signIn }: { title: string; intro: stri
         {signIn}{' '}
         <Link
           to="/sign-in"
-          className="rounded-sm font-medium text-foreground underline underline-offset-4 outline-hidden focus-visible:ring-3 focus-visible:ring-ring"
+          className="rounded-sm font-medium text-foreground underline underline-offset-4 outline-none focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring"
         >
           Sign in
         </Link>

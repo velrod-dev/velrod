@@ -38,6 +38,9 @@
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar: var(--sidebar);
   --color-table-header: var(--table-header);
+  --color-terminal: var(--terminal);
+  --color-terminal-foreground: var(--terminal-foreground);
+  --color-terminal-muted: var(--terminal-muted);
   --color-chart-3: var(--chart-3);
   --color-chart-2: var(--chart-2);
   --color-chart-1: var(--chart-1);
@@ -108,6 +111,10 @@
   --sidebar-ring: oklch(0.556 0 0);
   /* Table heading band; the light sidebar tone keeps muted text above 4.5:1 */
   --table-header: var(--sidebar);
+  /* Commands to run show on a terminal's dark surface in either theme */
+  --terminal: oklch(0.141 0.005 285.823);
+  --terminal-foreground: oklch(0.967 0.001 286.375);
+  --terminal-muted: oklch(0.705 0.015 286.067);
 
   /* Native UI (scrollbars, form controls) follows the system unless the meta pins a scheme */
   color-scheme: light dark;

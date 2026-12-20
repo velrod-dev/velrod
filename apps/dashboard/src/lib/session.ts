@@ -28,10 +28,10 @@ export async function firstAdminNeeded(queryClient: QueryClient): Promise<boolea
 }
 
 // Changing clusters and nodes, for anyone who sees the page without the means to
-export const operateTakes = 'Changing clusters and nodes takes the operator or admin role. An admin can give it to you.'
+export const operateTakes = 'Changing clusters, nodes and projects takes the operator or admin role. An admin can give it to you.'
 
 // For a page that changes things: anyone whose role doesn't give permission goes back to the list it starts from
-export function requirePermission(permissions: Permission[], permission: Permission, back: '/clusters' | '/nodes') {
+export function requirePermission(permissions: Permission[], permission: Permission, back: '/clusters' | '/nodes' | '/projects') {
   if (!permissions.includes(permission)) throw redirect({ to: back })
 }
 

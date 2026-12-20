@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Trash2Icon } from 'lucide-react'
 import { useId, useRef, type Ref } from 'react'
 import { getListClustersQueryKey, useDeleteCluster, type Cluster } from '@/api/api.gen'
@@ -6,8 +6,10 @@ import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { RowMenu } from '@/components/row-menu'
 import { useFieldValidity } from '@/hooks/use-field-validity'
+import { nameList } from '@/lib/format'
 import { validForm } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
+import { projectsQuery } from '@/lib/projects'
 
 type How = 'roll-back' | 'forget'
 
@@ -70,6 +72,26 @@ export function ClusterMenu({ cluster, ...handlers }: { cluster: Cluster } & Del
 }
 
 /**
+ * What deleting the cluster means for its projects: Velrod forgets them with it. Their apps run on as the cluster does,
+ * unless rolling back takes down the cluster they run on.
+ */
+function ItsProjects({ cluster }: { cluster: Cluster }) {
+  const { data: names = [] } = useQuery({
+    ...projectsQuery(),
+    select: (projects) => projects.filter((p) => p.environment.clusterId === cluster.id).map((p) => p.name),
+  })
+  if (names.length === 0) return null
+  return (
+    <p className="mb-4 text-pretty">
+      Velrod forgets {names.length === 1 ? 'its project' : 'its projects'}, {nameList(names)}, with it.{' '}
+      {cluster.connected
+        ? 'Their apps keep running on the cluster.'
+        : 'Their apps keep running unless the nodes are rolled back, which takes the cluster down with them.'}
+    </p>
+  )
+}
+
+/**
  * The dialog that asks how to delete the cluster: roll the nodes back first, or only forget the cluster. Neither is
  * chosen to begin with, so deleting takes a deliberate choice.
  */
@@ -123,6 +145,7 @@ function DeleteCluster({
         document.getElementById(MAIN_CONTENT_ID)?.focus()
       }}
     >
+      <ItsProjects cluster={cluster} />
       {/* Read when confirmed, so it never submits itself */}
       <form ref={formRef} onSubmit={(e) => e.preventDefault()}>
         <ChoiceGroup

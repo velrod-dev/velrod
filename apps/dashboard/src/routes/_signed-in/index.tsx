@@ -13,6 +13,7 @@ import {
   DataTableRowHeader,
 } from '@/components/data-table'
 import { EmptyClusters } from '@/components/empty-clusters'
+import { RecentProjects } from '@/components/recent-projects'
 import { LoadError } from '@/components/load-error'
 import { NodeLink } from '@/components/node-links'
 import { PodsCell, UsageCell } from '@/components/node-usage'
@@ -24,6 +25,8 @@ import { TableHead, TableRow } from '@/components/ui/table'
 import { plural } from '@/lib/clusters'
 import { coresUnit, formatBytes, formatCores, ofTotal } from '@/lib/format'
 import { nodesQuery, overviewQuery, stepValues, useLiveUpdates } from '@/lib/metrics'
+import { projectsQuery } from '@/lib/projects'
+import { useAllowed } from '@/hooks/use-allowed'
 import { roleLabels } from '@/lib/nodes'
 import { clusterViews, concerns, nodeState, type ClusterView, type Concern } from '@/lib/states'
 import { cpuUsage, diskUsage, memoryUsage } from '@/lib/usage'
@@ -34,7 +37,8 @@ import { cn } from '@/lib/utils'
 export const Route = createFileRoute('/_signed-in/')({
   staticData: { title: 'Overview', live: true },
   head: () => ({ meta: [{ title: 'Overview | Velrod' }] }),
-  loader: ({ context: { queryClient } }) => Promise.all([queryClient.query(overviewQuery()), queryClient.query(nodesQuery())]),
+  loader: ({ context: { queryClient } }) =>
+    Promise.all([queryClient.query(overviewQuery()), queryClient.query(nodesQuery()), queryClient.query(projectsQuery())]),
   errorComponent: ({ error }) => <LoadError title="Couldn't load the overview." error={error} />,
   component: Overview,
 })
@@ -43,14 +47,30 @@ function Overview() {
   const live = useLiveUpdates()
   const { data: overview } = useSuspenseQuery({ ...overviewQuery(), ...live })
   const { data: nodes } = useSuspenseQuery({ ...nodesQuery(), ...live })
+  const { data: projects } = useSuspenseQuery({ ...projectsQuery(), ...live })
   if (overview.clusters.length === 0) return <EmptyClusters />
   const views = clusterViews(overview.clusters, nodes)
   const list = concerns(views)
   return (
     <div className="flex flex-col gap-6">
+      {projects.length > 0 ? <RecentProjects projects={projects} /> : <FirstProject ready={overview.clusters.some((c) => c.setUp && !c.deleting)} />}
       <Status views={views} concerns={list} />
       <Clusters overview={overview} views={views} concerns={list} />
     </div>
+  )
+}
+
+// No projects yet: where to make the first, for someone who can, once a cluster is set up to run it
+function FirstProject({ ready }: { ready: boolean }) {
+  const deploy = useAllowed('deploy')
+  if (!deploy || !ready) return null
+  return (
+    <p className="text-sm">
+      Deploy your first app in a project of its own.{' '}
+      <Link to="/projects/new" className={textLink(true)}>
+        New project
+      </Link>
+    </p>
   )
 }
 

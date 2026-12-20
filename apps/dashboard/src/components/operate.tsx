@@ -8,3 +8,8 @@ import { useAllowed } from '@/hooks/use-allowed'
 export function Operate({ children }: { children: ReactNode }) {
   return useAllowed('operate') ? children : null
 }
+
+/** What changes projects and what runs in them, rendered only for a role that may: operators and admins. */
+export function Deploy({ children }: { children: ReactNode }) {
+  return useAllowed('deploy') ? children : null
+}

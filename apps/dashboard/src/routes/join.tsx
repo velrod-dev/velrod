@@ -10,9 +10,10 @@ import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useOpenedLink } from '@/hooks/use-opened-link'
 import { useSessionChanged } from '@/hooks/use-session-changed'
+import { minPasswordLength } from '@/lib/passwords'
 import { roleInSentence } from '@/lib/users'
 
-// What each field's server message continues, as in "Password must have at least 15 characters"
+// What each field's server message continues, as in "Password must have at least 8 characters"
 const labels = { name: 'Name', password: 'Password' }
 
 // An invitation's link: /join#token. The token is after the #, so the browser never sends it with the page, and the
@@ -82,6 +83,7 @@ function JoinForm({ token, invite }: { token: string; invite: Invite }) {
           name="name"
           label={labels.name}
           autoComplete="name"
+          placeholder="Ada Lovelace"
           maxLength={100}
           enterKeyHint="next"
           constraintMessage="Enter your name, as Velrod shows it to others."
@@ -93,9 +95,9 @@ function JoinForm({ token, invite }: { token: string; invite: Invite }) {
           label={labels.password}
           type="password"
           autoComplete="new-password"
-          minLength={15}
+          minLength={minPasswordLength}
           enterKeyHint="done"
-          constraintMessage="Enter a password of at least 15 characters."
+          constraintMessage={`Enter a password of at least ${minPasswordLength} characters.`}
           {...form.field('password')}
         />
         {/* Not disabled while it's made, which would drop focus: a second submit waits instead */}

@@ -193,9 +193,23 @@
   }
 }
 
+/* A card that holds a form's steps grows or shrinks to the next as one box: its snapshots stretch to the size between,
+   which holds only its border and background, as its steps and their heading move on their own */
+::view-transition-old(.auth-card),
+::view-transition-new(.auth-card) {
+  height: 100%;
+}
+
 /* A form's steps swipe: the one it leaves goes out one side as the next comes in from the other, together. Under
    reduced motion they keep the browser's cross-fade. */
 @media (prefers-reduced-motion: no-preference) {
+  /* Each step clips to its own box, so on a card it leaves and comes in at the card's padding, not over the page */
+  ::view-transition-group(.swipe-to-start),
+  ::view-transition-group(.swipe-to-end),
+  ::view-transition-group(.swipe-from-start),
+  ::view-transition-group(.swipe-from-end) {
+    overflow: clip;
+  }
   ::view-transition-old(.swipe-to-start) {
     --swipe-to: -100%;
     animation-name: swipe-out;

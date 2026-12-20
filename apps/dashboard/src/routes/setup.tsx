@@ -1,5 +1,5 @@
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import { addTransitionType, startTransition, useState, ViewTransition, type FormEvent } from 'react'
+import { addTransitionType, startTransition, useState, ViewTransition, type FormEvent, type MouseEvent } from 'react'
 import { useCheckSetupCode, useCreateFirstAdmin } from '@/api/api.gen'
 import { ApiError } from '@/api/fetch'
 import { AuthLayout } from '@/components/auth-layout'
@@ -8,6 +8,7 @@ import { Stepper } from '@/components/stepper'
 import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useSessionChanged } from '@/hooks/use-session-changed'
+import { longEnough, minPasswordLength } from '@/lib/passwords'
 import { firstAdminNeeded, signedInSession } from '@/lib/session'
 
 // What each field's server message continues, as in "Setup code isn't the one Velrod printed when it last started"
@@ -55,12 +56,12 @@ function SetupPage() {
       intro="No one has an account yet. Create the first, an admin, who can then invite everyone else."
     >
       <ViewTransition>
-        {/* As wide as its two steps, centered under the intro, so the line between them stays short */}
+        {/* As wide as its two steps, so the line between them stays short, on the heading's edge */}
         <Stepper
           steps={steps}
           current={current}
           reached={current}
-          className="w-fit self-center [--step-line:--spacing(12)]"
+          className="w-fit [--step-line:--spacing(12)]"
         />
       </ViewTransition>
       {step === 'code' ? (
@@ -124,6 +125,8 @@ function CodeStep({ codeChanged, onChecked }: { codeChanged: boolean; onChecked:
           label={codeLabels.setupCode}
           hint="Velrod prints it in the API logs."
           autoComplete="off"
+          // As long as the codes Velrod prints, so it shows their shape
+          placeholder="K7QM2XTR6WBL4ZNV5HCD3FJP2A"
           spellCheck={false}
           autoCapitalize="characters"
           enterKeyHint="next"
@@ -152,6 +155,7 @@ function AccountStep({ setupCode, onCodeChanged }: { setupCode: string; onCodeCh
   const createAdmin = useCreateFirstAdmin()
   const form = useApiForm(accountLabels)
   const sessionChanged = useSessionChanged()
+  const [passwordMet, setPasswordMet] = useState(false)
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -182,6 +186,7 @@ function AccountStep({ setupCode, onCodeChanged }: { setupCode: string; onCodeCh
           name="name"
           label={accountLabels.name}
           autoComplete="name"
+          placeholder="Ada Lovelace"
           maxLength={100}
           enterKeyHint="next"
           // The step opens where the typing starts
@@ -195,6 +200,7 @@ function AccountStep({ setupCode, onCodeChanged }: { setupCode: string; onCodeCh
           label={accountLabels.email}
           type="email"
           autoComplete="username"
+          placeholder="ada@example.com"
           spellCheck={false}
           enterKeyHint="next"
           constraintMessage="Enter the email you'll sign in with, like ada@example.com."
@@ -206,16 +212,23 @@ function AccountStep({ setupCode, onCodeChanged }: { setupCode: string; onCodeCh
           label={accountLabels.password}
           type="password"
           autoComplete="new-password"
-          minLength={15}
+          minLength={minPasswordLength}
           enterKeyHint="done"
-          constraintMessage="Enter a password of at least 15 characters."
+          rule={{ text: `At least ${minPasswordLength} characters`, met: passwordMet }}
+          onInput={(e) => setPasswordMet(longEnough(e.currentTarget.value))}
+          constraintMessage={`Enter a password of at least ${minPasswordLength} characters.`}
           {...form.field('password')}
         />
-        {/* Not disabled while it's created, which would drop focus: a second submit waits instead */}
+        {/* Inactive until the password is long enough, and while the admin is created, but never disabled, which would
+            take it out of reach of the keyboard and drop focus. Enter in a field still submits, so the browser says
+            what's missing. */}
         <Button
           type="submit"
           size="lg"
-          aria-disabled={createAdmin.isPending}
+          aria-disabled={createAdmin.isPending || !passwordMet}
+          onClick={(e: MouseEvent) => {
+            if (!passwordMet) e.preventDefault()
+          }}
           className="aria-disabled:opacity-50 pointer-coarse:h-12"
         >
           {createAdmin.isPending ? 'Creating admin…' : 'Create admin'}

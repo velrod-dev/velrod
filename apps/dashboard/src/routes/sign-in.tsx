@@ -51,6 +51,7 @@ function SignInPage() {
           label="Email"
           type="email"
           autoComplete="username"
+          placeholder="ada@example.com"
           spellCheck={false}
           enterKeyHint="next"
           constraintMessage="Enter the email you sign in with, like ada@example.com."

@@ -1,4 +1,4 @@
-import { CircleAlertIcon, EyeIcon, EyeOffIcon } from 'lucide-react'
+import { CheckIcon, CircleAlertIcon, CircleCheckIcon, EyeIcon, EyeOffIcon } from 'lucide-react'
 import { useState, type ComponentProps, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
@@ -18,11 +18,36 @@ export function FieldErrorText({ id, className, children }: { id: string; classN
   )
 }
 
+/**
+ * A rule the field's value has to meet, below it: a muted check that turns green, beside text that darkens, once the
+ * value meets it. A screen reader hears it with the field, and hears it again, said to be met, once it is.
+ */
+export function FieldRule({ id, met, children }: { id: string; met: boolean; children: ReactNode }) {
+  return (
+    <p
+      id={id}
+      aria-live="polite"
+      aria-atomic="true"
+      className={cn('flex items-center gap-1.5 text-sm', met ? 'text-foreground' : 'text-muted-foreground')}
+    >
+      {met ? (
+        <CircleCheckIcon aria-hidden="true" className="size-4 shrink-0 text-success" />
+      ) : (
+        <CheckIcon aria-hidden="true" className="size-4 shrink-0" />
+      )}
+      <span>{children}</span>
+      {met ? <span className="sr-only">, met</span> : null}
+    </p>
+  )
+}
+
 type TextFieldProps = {
   id: string
   name: string
   label: string
   hint?: ReactNode
+  // A rule the value has to meet, shown below the input, as a FieldRule with the id `${id}-rule`
+  rule?: { text: string; met: boolean }
   // Shown when the browser's own constraints fail
   constraintMessage: string
   // Set when the server rejected the submitted value
@@ -38,6 +63,7 @@ export function TextField({
   name,
   label,
   hint,
+  rule,
   constraintMessage,
   serverError,
   onEdit,
@@ -63,10 +89,13 @@ export function TextField({
           id={id}
           name={name}
           required={!optional}
-          aria-describedby={hint ? `${id}-hint` : undefined}
+          aria-describedby={[hint && `${id}-hint`, rule && `${id}-rule`].filter(Boolean).join(' ') || undefined}
           data-error={`${id}-error`}
           className={cn('h-9 pointer-coarse:h-12', password && 'pe-10 pointer-coarse:pe-13', inputProps.className)}
-          onInput={() => onEdit?.(name)}
+          onInput={(e) => {
+            inputProps.onInput?.(e)
+            onEdit?.(name)
+          }}
           onInvalid={(e) => {
             // Give the browser's own bubble the same clear message as the inline error
             if (!e.currentTarget.validity.customError) e.currentTarget.setCustomValidity(message)
@@ -86,6 +115,11 @@ export function TextField({
           </Button>
         ) : null}
       </div>
+      {rule ? (
+        <FieldRule id={`${id}-rule`} met={rule.met}>
+          {rule.text}
+        </FieldRule>
+      ) : null}
       <FieldErrorText id={`${id}-error`} className="peer-has-[input:user-invalid]:flex">
         {message}
       </FieldErrorText>

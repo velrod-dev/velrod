@@ -2,9 +2,9 @@ import { useState, type CSSProperties } from 'react'
 import { Link, Outlet, createFileRoute, isNotFound, redirect, useMatches } from '@tanstack/react-router'
 import { AppSidebar } from '@/components/app-sidebar'
 import { ColorSchemeToggle } from '@/components/color-scheme-toggle'
+import { NotFound } from '@/components/not-found'
 import { PageBody } from '@/components/page-body'
 import { PauseToggle } from '@/components/pause-toggle'
-import { buttonVariants } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useAllowed } from '@/hooks/use-allowed'
@@ -12,6 +12,7 @@ import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 import { PausedContext } from '@/lib/metrics'
 import { signedInSession } from '@/lib/session'
 import { cn } from '@/lib/utils'
+import { textLink } from '@/lib/styles'
 
 // The sidebar saves its open state in this cookie; read it back so the choice survives reloads
 const sidebarDefaultOpen = !document.cookie.split('; ').includes('sidebar_state=false')
@@ -100,7 +101,7 @@ function SignedInLayout() {
                     <Link
                       to="/clusters/$clusterId"
                       params={{ clusterId: cluster.id }}
-                      className="rounded-sm underline-offset-4 outline-none focus-visible:outline-hidden hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring"
+                      className={cn(textLink(), 'hover:text-foreground')}
                     >
                       {cluster.name}
                     </Link>
@@ -130,16 +131,5 @@ function SignedInLayout() {
         </SidebarInset>
       </SidebarProvider>
     </TooltipProvider>
-  )
-}
-
-export function NotFound() {
-  return (
-    <div className="flex flex-col items-start gap-4">
-      <p className="text-muted-foreground">The page you were looking for doesn't exist.</p>
-      <Link to="/" className={buttonVariants()}>
-        Back to the overview
-      </Link>
-    </div>
   )
 }

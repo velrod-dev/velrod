@@ -43,14 +43,15 @@ func NewStore(pool *pgxpool.Pool) *Store {
 
 // latestRun is the newest of the cluster's runs, its own or one of its nodes', of any kind, as an Activity in JSON, or
 // NULL before the first
-const latestRun = `(SELECT jsonb_build_object('kind', kind, 'status', status, 'nodeId', node_id, 'step', coalesce(step, ''),
-		'thenDelete', then_delete, 'fromRelease', coalesce(from_release, ''), 'toRelease', coalesce(to_release, ''),
+const latestRun = `(SELECT jsonb_build_object('kind', kind, 'status', status, 'nodeId', node_id, 'step', step,
+		'thenDelete', then_delete, 'checksFailed', checks_failed, 'fromRelease', from_release, 'toRelease', to_release,
 		'createdAt', created_at, 'finishedAt', finished_at)
-	FROM (SELECT 'checks' AS kind, status, node_id, NULL AS step, false AS then_delete, NULL AS from_release, NULL AS to_release,
-			created_at, finished_at FROM precheck_runs WHERE cluster_id = clusters.id
-		UNION ALL SELECT kind, status, node_id, NULL, false, from_release, to_release, created_at, finished_at
+	FROM (SELECT 'checks' AS kind, status, node_id, NULL AS step, false AS then_delete,
+			status = 'done' AND EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = precheck_runs.id AND r.status = 'failed') AS checks_failed,
+			NULL AS from_release, NULL AS to_release, created_at, finished_at FROM precheck_runs WHERE cluster_id = clusters.id
+		UNION ALL SELECT kind, status, node_id, NULL, false, false, from_release, to_release, created_at, finished_at
 			FROM setup_runs WHERE cluster_id = clusters.id
-		UNION ALL SELECT 'rollback', status, node_id, step, then_delete, NULL, NULL, created_at, finished_at
+		UNION ALL SELECT 'rollback', status, node_id, step, then_delete, false, NULL, NULL, created_at, finished_at
 			FROM rollbacks WHERE cluster_id = clusters.id) runs
 	ORDER BY created_at DESC LIMIT 1)`
 

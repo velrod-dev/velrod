@@ -4,9 +4,10 @@ import { getGetClusterSuspenseQueryOptions } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { LoadError } from '@/components/load-error'
 import { PageBody } from '@/components/page-body'
-import { PageTabs, tabClass } from '@/components/page-tabs'
+import { PageTabs } from '@/components/page-tabs'
 import { clusterStateQuery, reads, useLiveUpdates } from '@/lib/metrics'
-import { NotFound } from '@/routes/_signed-in'
+import { NotFound } from '@/components/not-found'
+import { tabClass } from '@/lib/styles'
 
 export const Route = createFileRoute('/_signed-in/clusters/$clusterId')({
   // Before any of its pages loads, so a cluster that isn't there shows as not found at once

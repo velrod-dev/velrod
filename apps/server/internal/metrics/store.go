@@ -314,10 +314,10 @@ func (s *Store) Health(ctx context.Context, nodeID uuid.UUID) (Health, error) {
 	return h, err
 }
 
-// NodesHealth reads what Velrod last found of each of the cluster's nodes, by node; a node it hasn't tried has none.
-func (s *Store) NodesHealth(ctx context.Context, clusterID uuid.UUID) (map[uuid.UUID]Health, error) {
+// NodesHealth reads what Velrod last found of each node of the clusters, by node; a node it hasn't tried has none.
+func (s *Store) NodesHealth(ctx context.Context, clusterIDs []uuid.UUID) (map[uuid.UUID]Health, error) {
 	rows, err := s.pool.Query(ctx, `SELECT h.node_id, `+healthColumns+` FROM node_health h JOIN nodes n ON n.id = h.node_id
-		WHERE n.cluster_id = $1`, clusterID)
+		WHERE n.cluster_id = ANY($1)`, clusterIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -430,19 +430,24 @@ func Bounds(r Range, now time.Time) (Series, error) {
 	return series, err
 }
 
-// Conditions on a table's rows naming what a series reads, with its ID or IDs as $1
-const (
-	ofNode    = "node_id = $1"
-	ofNodes   = "node_id = ANY($1)"
-	ofCluster = "node_id IN (SELECT id FROM nodes WHERE cluster_id = $1)"
-)
+// owner is what a series reads the samples of: a condition on a table's node_id, with the ID or IDs it names as $1
+type owner struct {
+	cond string
+	id   any
+}
+
+func ofNode(id uuid.UUID) owner     { return owner{"node_id = $1", id} }
+func ofNodes(ids []uuid.UUID) owner { return owner{"node_id = ANY($1)", ids} }
+func ofCluster(id uuid.UUID) owner {
+	return owner{"node_id IN (SELECT id FROM nodes WHERE cluster_id = $1)", id}
+}
 
 // readSeries reads a series of t's samples of owner over r, up to now, with read, which gives its points and when the
 // first starts. When every sample Velrod has of owner falls within the range, as of a node or cluster it just began to
 // read, the series starts at its first reading and takes the step of the shortest range that covers them, so its chart
 // fills from the first readings with a line, rather than an empty range or, over a month, a single 2-hour dot. A
 // sample from before the range keeps it and its step, so a gap after Velrod had read the node still shows as one.
-func readSeries[P any](ctx context.Context, s *Store, t tables, r Range, now time.Time, owner string, id any,
+func readSeries[P any](ctx context.Context, s *Store, t tables, r Range, now time.Time, of owner,
 	read func(Series, tier) (P, time.Time, error)) (Series, P, error) {
 	var none P
 	series, src, err := t.window(r, now)
@@ -451,10 +456,10 @@ func readSeries[P any](ctx context.Context, s *Store, t tables, r Range, now tim
 	}
 	mins := make([]string, len(t.tiers))
 	for i, tr := range t.tiers {
-		mins[i] = `(SELECT min(` + tr.at + `) FROM ` + tr.table + ` WHERE ` + owner + `)`
+		mins[i] = `(SELECT min(` + tr.at + `) FROM ` + tr.table + ` WHERE ` + of.cond + `)`
 	}
 	var earliest *time.Time
-	if err := s.pool.QueryRow(ctx, `SELECT least(`+strings.Join(mins, ", ")+`)`, id).Scan(&earliest); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT least(`+strings.Join(mins, ", ")+`)`, of.id).Scan(&earliest); err != nil {
 		return Series{}, none, err
 	}
 	within := earliest != nil && earliest.After(series.From)
@@ -498,7 +503,8 @@ func pointAt(p Point) time.Time { return p.At }
 
 // Series reads the node's samples over r, up to now.
 func (s *Store) Series(ctx context.Context, nodeID uuid.UUID, r Range, now time.Time) (Series, error) {
-	series, points, err := readSeries(ctx, s, nodeTables, r, now, ofNode, nodeID, func(w Series, src tier) ([]Point, time.Time, error) {
+	of := ofNode(nodeID)
+	series, points, err := readSeries(ctx, s, nodeTables, r, now, of, func(w Series, src tier) ([]Point, time.Time, error) {
 		cpuPeak, memoryPeak := "cpu_cores", "memory_working_set"
 		if src.averages > 0 {
 			cpuPeak, memoryPeak = "cpu_cores_peak", "memory_working_set_peak"
@@ -509,7 +515,7 @@ func (s *Store) Series(ctx context.Context, nodeID uuid.UUID, r Range, now time.
 			selects[i] = c.average()
 		}
 		rows, err := s.pool.Query(ctx, `SELECT date_bin($4, `+src.at+`, 'epoch') AS t, `+strings.Join(selects, ", ")+`, max(`+cpuPeak+`), max(`+memoryPeak+`)
-			FROM `+src.table+` WHERE node_id = $1 AND `+src.at+` >= $2 AND `+src.at+` < $3 GROUP BY t ORDER BY t`, nodeID, w.From, w.To, w.Step)
+			FROM `+src.table+` WHERE `+of.cond+` AND `+src.at+` >= $2 AND `+src.at+` < $3 GROUP BY t ORDER BY t`, of.id, w.From, w.To, w.Step)
 		if err != nil {
 			return nil, time.Time{}, err
 		}
@@ -527,11 +533,11 @@ func (s *Store) Series(ctx context.Context, nodeID uuid.UUID, r Range, now time.
 // ClusterSeries reads the CPU and memory of each of the cluster's nodes over r, up to now, as Series does for one.
 // The series share one range, step and bounds, which the first return gives; nodes without samples have none.
 func (s *Store) ClusterSeries(ctx context.Context, clusterID uuid.UUID, r Range, now time.Time) (Series, []NodeSeries, error) {
-	return readSeries(ctx, s, nodeTables, r, now, ofCluster, clusterID, func(w Series, src tier) ([]NodeSeries, time.Time, error) {
-		rows, err := s.pool.Query(ctx, `SELECT s.node_id, date_bin($4, s.`+src.at+`, 'epoch') AS t, avg(s.cpu_cores)::real,
-				round(avg(s.memory_working_set))::bigint, round(avg(s.memory_available))::bigint
-			FROM `+src.table+` s JOIN nodes n ON n.id = s.node_id
-			WHERE n.cluster_id = $1 AND s.`+src.at+` >= $2 AND s.`+src.at+` < $3 GROUP BY 1, 2 ORDER BY 1, 2`, clusterID, w.From, w.To, w.Step)
+	of := ofCluster(clusterID)
+	return readSeries(ctx, s, nodeTables, r, now, of, func(w Series, src tier) ([]NodeSeries, time.Time, error) {
+		rows, err := s.pool.Query(ctx, `SELECT node_id, date_bin($4, `+src.at+`, 'epoch') AS t, avg(cpu_cores)::real,
+				round(avg(memory_working_set))::bigint, round(avg(memory_available))::bigint
+			FROM `+src.table+` WHERE `+of.cond+` AND `+src.at+` >= $2 AND `+src.at+` < $3 GROUP BY 1, 2 ORDER BY 1, 2`, of.id, w.From, w.To, w.Step)
 		if err != nil {
 			return nil, time.Time{}, err
 		}
@@ -548,16 +554,17 @@ func (s *Store) ClusterSeries(ctx context.Context, clusterID uuid.UUID, r Range,
 // had read in full by then has a reading of both, so a node missing doesn't read as a dip, and one that joins later
 // counts from its first reading on, rather than taking the steps before it away.
 func (s *Store) Totals(ctx context.Context, nodeIDs []uuid.UUID, r Range, now time.Time) (Series, []UsagePoint, error) {
-	return readSeries(ctx, s, nodeTables, r, now, ofNodes, nodeIDs, func(w Series, src tier) ([]UsagePoint, time.Time, error) {
+	of := ofNodes(nodeIDs)
+	return readSeries(ctx, s, nodeTables, r, now, of, func(w Series, src tier) ([]UsagePoint, time.Time, error) {
 		rows, err := s.pool.Query(ctx, `WITH steps AS (
 				SELECT node_id, date_bin($4, `+src.at+`, 'epoch') AS t, avg(cpu_cores) AS cpu, round(avg(memory_working_set)) AS memory
-				FROM `+src.table+` WHERE node_id = ANY($1) AND `+src.at+` >= $2 AND `+src.at+` < $3
+				FROM `+src.table+` WHERE `+of.cond+` AND `+src.at+` >= $2 AND `+src.at+` < $3
 				GROUP BY 1, 2 HAVING avg(cpu_cores) IS NOT NULL AND avg(memory_working_set) IS NOT NULL
 			), firsts AS (
 				SELECT date_bin($4, min(`+src.at+`), 'epoch') AS t FROM `+src.table+`
-				WHERE node_id = ANY($1) AND cpu_cores IS NOT NULL AND memory_working_set IS NOT NULL GROUP BY node_id
+				WHERE `+of.cond+` AND cpu_cores IS NOT NULL AND memory_working_set IS NOT NULL GROUP BY node_id
 			) SELECT t, sum(cpu)::real, sum(memory)::bigint FROM steps GROUP BY t
-			HAVING count(*) = (SELECT count(*) FROM firsts WHERE firsts.t <= steps.t) ORDER BY t`, nodeIDs, w.From, w.To, w.Step)
+			HAVING count(*) = (SELECT count(*) FROM firsts WHERE firsts.t <= steps.t) ORDER BY t`, of.id, w.From, w.To, w.Step)
 		if err != nil {
 			return nil, time.Time{}, err
 		}
@@ -620,14 +627,29 @@ func (s *Store) writeState(ctx context.Context, u stateUpdate) error {
 
 // ClusterState reads what Velrod last read of the cluster as a whole, which is empty until it has tried.
 func (s *Store) ClusterState(ctx context.Context, clusterID uuid.UUID) (ClusterState, error) {
-	var st ClusterState
-	var readAt, problemSince *time.Time
-	var problem *string
-	err := s.pool.QueryRow(ctx, `SELECT read_at, problem, problem_since, snapshot FROM cluster_state WHERE cluster_id = $1`,
-		clusterID).Scan(&readAt, &problem, &problemSince, &st.Snapshot)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return st, nil
+	states, err := s.ClusterStates(ctx, []uuid.UUID{clusterID})
+	return states[clusterID], err
+}
+
+// ClusterStates reads what Velrod last read of each of the clusters as a whole, by cluster; one it hasn't tried has none.
+func (s *Store) ClusterStates(ctx context.Context, clusterIDs []uuid.UUID) (map[uuid.UUID]ClusterState, error) {
+	rows, err := s.pool.Query(ctx, `SELECT cluster_id, read_at, problem, problem_since, snapshot FROM cluster_state
+		WHERE cluster_id = ANY($1)`, clusterIDs)
+	if err != nil {
+		return nil, err
 	}
-	st.ReadAt, st.Problem, st.ProblemSince = valueOf(readAt), valueOf(problem), valueOf(problemSince)
-	return st, err
+	defer rows.Close()
+	states := map[uuid.UUID]ClusterState{}
+	for rows.Next() {
+		var id uuid.UUID
+		var st ClusterState
+		var readAt, problemSince *time.Time
+		var problem *string
+		if err := rows.Scan(&id, &readAt, &problem, &problemSince, &st.Snapshot); err != nil {
+			return nil, err
+		}
+		st.ReadAt, st.Problem, st.ProblemSince = valueOf(readAt), valueOf(problem), valueOf(problemSince)
+		states[id] = st
+	}
+	return states, rows.Err()
 }

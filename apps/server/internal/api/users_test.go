@@ -33,7 +33,7 @@ func (f *fakeFirstAdmin) Create(_ context.Context, code string, n users.New) (us
 	if f.err != nil {
 		return users.Session{}, f.err
 	}
-	created := time.Date(2026, 12, 12, 21, 0, 0, 0, time.FixedZone("EET", 2*60*60))
+	created := time.Date(2026, 12, 12, 21, 0, 0, 0, time.FixedZone("EET", 2*60*60)).UTC()
 	u := users.User{ID: uuid.New(), Email: n.Email, Name: n.Name, Role: users.RoleAdmin, CreatedAt: created}
 	return users.Session{User: u, Token: "new-session-1"}, nil
 }

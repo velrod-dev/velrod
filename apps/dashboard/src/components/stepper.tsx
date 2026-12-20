@@ -5,6 +5,7 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
 import type { StepInfo } from '@/hooks/use-steps'
 import { cn } from '@/lib/utils'
+import { focusRing } from '@/lib/styles'
 
 // The progress list of a form in steps. With onSelect, steps up to the furthest one reached are buttons; the rest can't
 // be skipped to. The lines between steps fill the list's width, and are --step-line long when it's only as wide as its
@@ -64,7 +65,7 @@ export function Stepper({
                 <button
                   type="button"
                   onClick={() => onSelect(i)}
-                  className="flex items-center gap-2 rounded-md outline-none focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring hover:[&>span:last-child]:text-foreground"
+                  className={cn(focusRing, 'flex items-center gap-2 rounded-md hover:[&>span:last-child]:text-foreground')}
                 >
                   {marker}
                 </button>

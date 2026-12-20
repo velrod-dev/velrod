@@ -358,8 +358,14 @@ func TestStoreKeepsTheClusterState(t *testing.T) {
 		t.Errorf("after failing: %+v", st)
 	}
 	// A cluster gone from Velrod gets nothing
-	if err := store.writeState(ctx, stateUpdate{clusterID: uuid.New(), at: t0, snapshot: snap}); err != nil {
+	gone := uuid.New()
+	if err := store.writeState(ctx, stateUpdate{clusterID: gone, at: t0, snapshot: snap}); err != nil {
 		t.Errorf("writing for a cluster that's gone: %v", err)
+	}
+	// Read together, each cluster has its own, and one never read has none
+	states, err := store.ClusterStates(ctx, []uuid.UUID{clusterID, gone})
+	if err != nil || len(states) != 1 || states[clusterID].Problem != st.Problem || !states[clusterID].ReadAt.Equal(t0) {
+		t.Errorf("read together: %+v, %v", states, err)
 	}
 }
 
@@ -507,7 +513,7 @@ func TestStoreNodesHealth(t *testing.T) {
 	if err := store.write(ctx, nil, []healthUpdate{{nodeID: cp, at: at, read: true, kubernetes: k}, {nodeID: worker, at: at, problem: "Velrod couldn't log in."}}); err != nil {
 		t.Fatal(err)
 	}
-	health, err := store.NodesHealth(ctx, clusterID)
+	health, err := store.NodesHealth(ctx, []uuid.UUID{clusterID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +523,7 @@ func TestStoreNodesHealth(t *testing.T) {
 	if h := health[worker]; h.Kubernetes != nil || !h.ReadAt.IsZero() || h.Problem != "Velrod couldn't log in." || !h.ProblemSince.Equal(at) {
 		t.Errorf("worker %+v", h)
 	}
-	if health, err := store.NodesHealth(ctx, uuid.New()); err != nil || len(health) != 0 {
+	if health, err := store.NodesHealth(ctx, []uuid.UUID{uuid.New()}); err != nil || len(health) != 0 {
 		t.Errorf("another cluster: %+v, %v", health, err)
 	}
 }

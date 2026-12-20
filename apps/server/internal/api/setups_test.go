@@ -261,7 +261,7 @@ func TestGetLatestNodeSetup(t *testing.T) {
 
 func TestGetLatestSetup(t *testing.T) {
 	clusterID, nodeID := uuid.New(), uuid.New()
-	started := time.Date(2026, 12, 4, 1, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
+	started := time.Date(2026, 12, 4, 1, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60)).UTC()
 	run := setup.Run{ID: uuid.New(), ClusterID: clusterID, Status: setup.RunFailed, Error: "Setup failed on w.", CreatedAt: started, StartedAt: started,
 		FinishedAt: started.Add(time.Second),
 		Nodes: []setup.NodeStages{{NodeID: nodeID, Stages: []setup.Stage{{
@@ -470,7 +470,7 @@ func TestDeleteCluster(t *testing.T) {
 
 func TestGetLatestRollback(t *testing.T) {
 	clusterID := uuid.New()
-	started := time.Date(2026, 12, 5, 1, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
+	started := time.Date(2026, 12, 5, 1, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60)).UTC()
 	// A rollback of the checks says whether it undoes their fixes; one of setup doesn't
 	r := rollback.Rollback{ID: uuid.New(), ClusterID: clusterID, Step: rollback.StepChecks, UndoFixes: true, Status: rollback.Failed,
 		Error: "Rollback failed on w.", CreatedAt: started, StartedAt: started}

@@ -97,5 +97,5 @@ func resetEnded() ResetEndedApplicationProblemPlusJSONResponse {
 
 func toAPIReset(r users.Reset) PasswordReset {
 	// pgx returns times in the server's local zone; the API always speaks UTC
-	return PasswordReset{User: toAPIUser(r.User), ExpiresAt: r.ExpiresAt.UTC()}
+	return PasswordReset{User: toAPIUser(r.User), ExpiresAt: r.ExpiresAt}
 }

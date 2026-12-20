@@ -77,7 +77,7 @@ func toAPIUser(u users.User) User {
 		Name:  u.Name,
 		Role:  Role(u.Role),
 		// pgx returns times in the server's local zone; the API always speaks UTC
-		CreatedAt: u.CreatedAt.UTC(),
+		CreatedAt: u.CreatedAt,
 	}
 }
 
@@ -239,7 +239,7 @@ func toAPIInvite(i users.Invite) Invite {
 		Role:      Role(i.Role),
 		InvitedBy: i.InvitedBy,
 		// pgx returns times in the server's local zone; the API always speaks UTC
-		CreatedAt: i.CreatedAt.UTC(),
-		ExpiresAt: i.ExpiresAt.UTC(),
+		CreatedAt: i.CreatedAt,
+		ExpiresAt: i.ExpiresAt,
 	}
 }

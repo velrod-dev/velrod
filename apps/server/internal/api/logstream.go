@@ -127,7 +127,7 @@ func (l *logStream) follow(w http.ResponseWriter, rc *http.ResponseController) e
 }
 
 func toAPILogLine(l runlog.Line) LogLine {
-	out := LogLine{ID: l.ID, Time: l.Time.UTC(), Level: LogLevel(l.Level), Message: l.Message}
+	out := LogLine{ID: l.ID, Time: l.Time, Level: LogLevel(l.Level), Message: l.Message}
 	if l.NodeID != uuid.Nil {
 		out.NodeID = &l.NodeID
 	}

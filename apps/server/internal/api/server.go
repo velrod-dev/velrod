@@ -442,7 +442,7 @@ func (s *server) GetSSHKey(ctx context.Context, _ GetSSHKeyRequestObject) (GetSS
 	if err != nil {
 		return nil, err
 	}
-	return GetSSHKey200JSONResponse{PublicKey: k.PublicKey, Fingerprint: k.Fingerprint, CreatedAt: k.CreatedAt.UTC()}, nil
+	return GetSSHKey200JSONResponse{PublicKey: k.PublicKey, Fingerprint: k.Fingerprint, CreatedAt: k.CreatedAt}, nil
 }
 
 func toAPICluster(c clusters.Cluster) Cluster {
@@ -457,7 +457,7 @@ func toAPICluster(c clusters.Cluster) Cluster {
 		DNSDomain:              c.DNSDomain,
 		ScheduleOnControlPlane: c.ScheduleOnControlPlane,
 		KubectlForSSHUser:      c.KubectlForSSHUser,
-		CreatedAt:              c.CreatedAt.UTC(),
+		CreatedAt:              c.CreatedAt,
 		Deleting:               c.Deleting,
 		SetUp:                  c.SetUp,
 		Connected:              c.Connected,
@@ -471,12 +471,9 @@ func toAPICluster(c clusters.Cluster) Cluster {
 	}
 	if a := c.Activity; a != nil {
 		out.Activity = &ClusterActivity{Kind: ClusterActivityKind(a.Kind), Status: SetupRunStatus(a.Status), NodeID: a.NodeID, ThenDelete: a.ThenDelete,
-			FromRelease: stringOrNil(a.FromRelease), ToRelease: stringOrNil(a.ToRelease), CreatedAt: a.CreatedAt.UTC()}
-		if a.Step != "" {
-			out.Activity.Step = new(RollbackStep(a.Step))
-		}
-		if a.FinishedAt != nil {
-			out.Activity.FinishedAt = new(a.FinishedAt.UTC())
+			ChecksFailed: a.ChecksFailed, FromRelease: a.FromRelease, ToRelease: a.ToRelease, CreatedAt: a.CreatedAt, FinishedAt: a.FinishedAt}
+		if a.Step != nil {
+			out.Activity.Step = new(RollbackStep(*a.Step))
 		}
 	}
 	return out
@@ -496,7 +493,7 @@ func toAPINode(n nodes.Node) Node {
 		SSHPort:     n.SSHPort,
 		SSHUser:     n.SSHUser,
 		// pgx returns times in the server's local zone; the API always speaks UTC
-		CreatedAt: n.CreatedAt.UTC(),
+		CreatedAt: n.CreatedAt,
 	}
 	if n.InternalIP.IsValid() {
 		ip := n.InternalIP.String()

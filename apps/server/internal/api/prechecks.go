@@ -200,7 +200,7 @@ func toAPIRun(r precheck.Run) PrecheckRun {
 		ClusterID:   r.ClusterID,
 		NodeID:      r.NodeID,
 		Status:      PrecheckRunStatus(r.Status),
-		CreatedAt:   r.CreatedAt.UTC(),
+		CreatedAt:   r.CreatedAt,
 		Nodes:       make([]PrecheckNodeResults, len(r.Nodes)),
 		Fixes:       make([]PrecheckRunFix, len(r.Fixes)),
 		RequestedBy: requestedBy(r.RequestedBy),
@@ -212,14 +212,7 @@ func toAPIRun(r precheck.Run) PrecheckRun {
 	if r.Error != "" {
 		out.Error = &r.Error
 	}
-	if !r.StartedAt.IsZero() {
-		started := r.StartedAt.UTC()
-		out.StartedAt = &started
-	}
-	if !r.FinishedAt.IsZero() {
-		finished := r.FinishedAt.UTC()
-		out.FinishedAt = &finished
-	}
+	out.StartedAt, out.FinishedAt = optionalTime(r.StartedAt), optionalTime(r.FinishedAt)
 	for i, n := range r.Nodes {
 		results := make([]PrecheckResult, len(n.Results))
 		for j, res := range n.Results {

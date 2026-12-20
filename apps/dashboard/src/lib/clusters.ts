@@ -32,14 +32,14 @@ export function nextWorkerName(takenNames: Iterable<string>, workerCount: number
 }
 
 // Velrod's latest run on a cluster in words, as "Checking worker-2" or "Upgraded from 1.37.3 to 1.37.4", naming the
-// node it ran on alone. Checks that ran can still fail on a node, which its status says, as found does.
-export function activityText(a: ClusterActivity, node?: string, found = false) {
+// node it ran on alone
+export function activityText(a: ClusterActivity, node?: string) {
   const busy = a.status === 'queued' || a.status === 'running'
   const failed = a.status === 'failed'
   switch (a.kind) {
     case 'checks': {
       const what = node ?? 'its nodes'
-      if (found) return node ? `${node}'s checks failed` : "Its nodes' checks failed"
+      if (a.checksFailed) return node ? `${node}'s checks failed` : "Its nodes' checks failed"
       return busy ? `Checking ${what}` : failed ? `Couldn't check ${what}` : `Checked ${what}`
     }
     case 'setup':

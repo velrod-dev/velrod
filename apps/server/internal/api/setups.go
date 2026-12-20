@@ -125,12 +125,11 @@ func (s *server) StreamSetupLogs(ctx context.Context, req StreamSetupLogsRequest
 	return newLogStream(ctx, req.RunID, req.Params.LastEventID, status, logs), nil
 }
 
-// optionalTime is t in UTC, which the API always speaks, or nil when it's zero.
+// optionalTime is t, or nil when it's zero. Times come from the database in UTC, which the API always speaks.
 func optionalTime(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
 	}
-	t = t.UTC()
 	return &t
 }
 
@@ -148,7 +147,7 @@ func toAPISetup(r setup.Run) SetupRun {
 		ClusterID:   r.ClusterID,
 		NodeID:      r.NodeID,
 		Status:      SetupRunStatus(r.Status),
-		CreatedAt:   r.CreatedAt.UTC(),
+		CreatedAt:   r.CreatedAt,
 		StartedAt:   optionalTime(r.StartedAt),
 		FinishedAt:  optionalTime(r.FinishedAt),
 		Nodes:       make([]SetupNode, len(r.Nodes)),

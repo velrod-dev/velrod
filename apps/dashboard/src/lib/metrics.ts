@@ -23,6 +23,7 @@ import {
   type Workload,
 } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
+import { runPoll } from '@/lib/setups'
 
 // How often Velrod reads each node, so how often its pages ask again
 const readInterval = 15_000
@@ -38,8 +39,18 @@ export function usePausable() {
   return { refetchOnWindowFocus: live, refetchOnReconnect: live }
 }
 
-// How a page's readings keep up: asked again every read as well, unless the page is paused
-export const useLiveUpdates = () => ({ ...usePausable(), refetchInterval: usePaused() ? (false as const) : readInterval })
+type Live = { refetchOnWindowFocus: boolean; refetchOnReconnect: boolean }
+type Every<T> = (query: { state: { data?: T } }) => number
+
+// How a page's readings keep up: asked again every read as well, or as often as a run is while busy says Velrod runs
+// something on what they show, unless the page is paused
+export function useLiveUpdates(): Live & { refetchInterval: number | false }
+export function useLiveUpdates<T>(busy: (data: T) => boolean): Live & { refetchInterval: false | Every<T> }
+export function useLiveUpdates<T>(busy?: (data: T) => boolean): Live & { refetchInterval: number | false | Every<T> } {
+  const paused = usePaused()
+  const every: Every<T> = (query) => (query.state.data !== undefined && busy?.(query.state.data) ? runPoll : readInterval)
+  return { ...usePausable(), refetchInterval: paused ? (false as const) : busy ? every : readInterval }
+}
 
 export const nodeHealthQuery = (nodeId: string) =>
   queryOptions({

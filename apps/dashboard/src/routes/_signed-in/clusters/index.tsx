@@ -1,24 +1,25 @@
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
-import { HistoryIcon, NetworkIcon, PlugIcon, PlusIcon } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { getListClustersSuspenseQueryOptions, useListClustersSuspense, type Cluster, type ClusterActivity, type Node, type NodeSummary } from '@/api/api.gen'
+import { HistoryIcon, PlusIcon } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { getListClustersSuspenseQueryOptions, useListClustersSuspense, type Cluster, type ClusterActivity, type listClustersResponse, type Node, type NodeSummary } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { ClusterMenu, type DeletionHandlers } from '@/components/cluster-menu'
+import { ClusterActions, EmptyClusters } from '@/components/empty-clusters'
 import { LoadError } from '@/components/load-error'
 import { Notice } from '@/components/notice'
 import { Operate } from '@/components/operate'
 import { StateBadge, ToneIcon } from '@/components/state-badge'
 import { Fact } from '@/components/status'
 import { buttonVariants } from '@/components/ui/button'
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { When } from '@/components/when'
-import { useAllowed } from '@/hooks/use-allowed'
 import { activityText, cniLabels, runtimeLabels } from '@/lib/clusters'
 import { coresUnit, dayFormat, formatBytes, formatCores, nameList } from '@/lib/format'
 import { nodesQuery, overviewQuery, useLiveUpdates } from '@/lib/metrics'
 import { clusterViews, lifecycleState, nodeState, type ClusterView, type State } from '@/lib/states'
+import { focusRing, textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
+import { useFollowed, type Leaving, type LeavingSays } from '@/hooks/use-followed'
 
 // Every cluster: how it's built, its nodes and capacity, and what Velrod last ran on it, with what can be done to it
 export const Route = createFileRoute('/_signed-in/clusters/')({
@@ -39,51 +40,41 @@ export const Route = createFileRoute('/_signed-in/clusters/')({
   component: ClustersPage,
 })
 
-// How often the list asks again while Velrod runs something on a cluster, as deleting one
-const busyPoll = 3000
-
 const running = (a?: ClusterActivity) => a?.status === 'queued' || a?.status === 'running'
+
+const deleting = (c: Cluster): Leaving => ({ id: c.id, name: c.name, leaving: c.deleting })
+const deletionSays: LeavingSays = {
+  gone: (name) => `Deleted ${name}.`,
+  stayed: (name) => `${name} isn't deleted: rolling its nodes back failed. Its page says why.`,
+}
 
 function ClustersPage() {
   const { deleted } = Route.useSearch()
   const live = useLiveUpdates()
+  // Sooner while Velrod runs something on a cluster, as deleting one
   const { data: clusters } = useListClustersSuspense({
     query: {
       select: (res) => successData(res).items,
-      ...live,
-      refetchInterval: (query) => {
-        const res = query.state.data
-        return live.refetchInterval && (res && successData(res).items.some((c) => c.deleting || running(c.activity)) ? busyPoll : live.refetchInterval)
-      },
+      ...useLiveUpdates((res: listClustersResponse) => successData(res).items.some((c) => c.deleting || running(c.activity))),
     },
   })
   const { data: overview } = useSuspenseQuery({ ...overviewQuery(), ...live })
   const { data: nodes } = useSuspenseQuery({ ...nodesQuery(), ...live })
-  const [notice, setNotice] = useState(deleted ? `Deleted ${deleted}.` : '')
+  const [notice, setNotice] = useState(deleted ? deletionSays.gone(deleted) : '')
   // The notice leaves the URL once shown, so reloading the page doesn't say it again
   const navigate = Route.useNavigate()
   useEffect(() => {
     if (deleted) void navigate({ search: {}, replace: true })
   }, [deleted, navigate])
 
-  // A cluster that was deleting has gone, or stayed because its rollback failed
-  const deleting = useRef(new Map(clusters.filter((c) => c.deleting).map((c) => [c.id, c.name])))
+  const follow = useFollowed(clusters, deleting, deletionSays, setNotice)
   const handlers: DeletionHandlers = {
-    onDeleted: (cluster) => setNotice(`Deleted ${cluster.name}.`),
+    onDeleted: (cluster) => setNotice(deletionSays.gone(cluster.name)),
     onDeleting: (cluster) => {
-      // Followed from now, as a cluster with little to undo can be gone before the list sees it deleting
-      deleting.current.set(cluster.id, cluster.name)
+      follow(cluster)
       setNotice(`Deleting ${cluster.name}: Velrod rolls its nodes back first. Its page shows how that goes.`)
     },
   }
-  useEffect(() => {
-    for (const [id, name] of deleting.current) {
-      const now = clusters.find((c) => c.id === id)
-      if (!now) setNotice(`Deleted ${name}.`)
-      else if (!now.deleting) setNotice(`${name} isn't deleted: rolling its nodes back failed. Its page says why.`)
-    }
-    deleting.current = new Map(clusters.filter((c) => c.deleting).map((c) => [c.id, c.name]))
-  }, [clusters])
 
   // A cluster just added may not be in the overview yet, until it asks again
   const views = new Map(clusterViews(overview.clusters, nodes).map((v) => [v.summary.id, v]))
@@ -106,51 +97,6 @@ function ClustersPage() {
   )
 }
 
-// Secondary first, so the primary action sits at the end of the row, as in dialogs
-function ClusterActions({ className }: { className?: string }) {
-  return (
-    <Operate>
-      <div className={cn('flex flex-wrap gap-2', className)}>
-        <Link to="/clusters/connect" className={buttonVariants({ variant: 'outline' })}>
-          <PlugIcon aria-hidden="true" />
-          Connect existing cluster
-        </Link>
-        <Link to="/clusters/new" className={buttonVariants()}>
-          <PlusIcon aria-hidden="true" />
-          Create cluster
-        </Link>
-      </div>
-    </Operate>
-  )
-}
-
-// No clusters yet, with how to add one
-export function EmptyClusters() {
-  const operate = useAllowed('operate')
-  return (
-    <Empty className="border border-dashed">
-      <EmptyHeader>
-        <EmptyMedia variant="icon">
-          <NetworkIcon aria-hidden="true" />
-        </EmptyMedia>
-        <EmptyTitle>
-          <h2>No clusters yet</h2>
-        </EmptyTitle>
-        <EmptyDescription>
-          Velrod creates Kubernetes clusters with kubeadm on apt-based Linux servers it reaches over SSH.{' '}
-          {operate ? 'You can also connect a cluster you already run.' : 'An operator or admin can create one, or connect one already running.'}
-        </EmptyDescription>
-      </EmptyHeader>
-      <Operate>
-        <EmptyContent>
-          <ClusterActions className="justify-center" />
-        </EmptyContent>
-      </Operate>
-    </Empty>
-  )
-}
-
-const linkClass = 'rounded-sm underline-offset-4 outline-none focus-visible:outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring'
 
 // The releases its kubelets run, as "1.37.3", or "1.37.3 and 1.37.4" part way through an upgrade; until Velrod reads
 // them, the minor version it was made or connected at
@@ -190,7 +136,7 @@ function ClusterPanel({ cluster: c, view, handlers }: { cluster: Cluster; view?:
       <article className="grid rounded-lg border @3xl:grid-cols-[12rem_minmax(0,1fr)]">
         <header className="flex min-w-0 flex-col gap-1 px-4 pt-4 @3xl:pb-4">
           <h2 className="text-[0.9375rem] font-medium wrap-anywhere">
-            <Link to="/clusters/$clusterId" params={{ clusterId: c.id }} className={linkClass}>
+            <Link to="/clusters/$clusterId" params={{ clusterId: c.id }} className={textLink()}>
               {c.name}
             </Link>
           </h2>
@@ -250,7 +196,7 @@ function ClusterPanel({ cluster: c, view, handlers }: { cluster: Cluster; view?:
 }
 
 // Hover underlines the name, as on other links, since a darker chip takes its state text below 4.5:1
-const chipClass = 'group inline-flex items-center gap-1.5 rounded-md bg-muted/50 px-2 py-0.5 outline-none focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring'
+const chipClass = cn(focusRing, 'group inline-flex items-center gap-1.5 rounded-md bg-muted/50 px-2 py-0.5')
 const chipName = 'underline-offset-4 group-hover:underline'
 
 // Nodes by name, each linking to its page with its state beside it, said in words unless it's Ready
@@ -280,25 +226,24 @@ function LatestRun({ cluster: c }: { cluster: Cluster }) {
   // A removed node's runs go with it, so a cluster can have run things and have none left
   if (!a) return <p className="min-w-0 flex-1 text-sm text-muted-foreground">No runs on record.</p>
   const node = a.nodeId ? c.nodes.find((n) => n.id === a.nodeId) : undefined
-  const found = a.kind === 'checks' && a.status === 'done' && (node ? [node] : c.nodes).some((n) => n.status === 'checks-failed')
   const icon = running(a) ? (
     <ToneIcon tone="busy" />
-  ) : a.status === 'failed' || found ? (
+  ) : a.status === 'failed' || a.checksFailed ? (
     <ToneIcon tone="bad" />
   ) : (
     <HistoryIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
   )
-  const text = activityText(a, node?.name, found)
+  const text = activityText(a, node?.name)
   return (
     <p className="flex min-w-0 flex-1 items-start gap-1.5 text-sm">
       <span className="mt-0.5">{icon}</span>
       <span className="min-w-0">
         {node ? (
-          <Link to="/nodes/$nodeId/operations" params={{ nodeId: node.id }} className={linkClass}>
+          <Link to="/nodes/$nodeId/operations" params={{ nodeId: node.id }} className={textLink()}>
             {text}
           </Link>
         ) : (
-          <Link to="/clusters/$clusterId/operations" params={{ clusterId: c.id }} className={linkClass}>
+          <Link to="/clusters/$clusterId/operations" params={{ clusterId: c.id }} className={textLink()}>
             {text}
           </Link>
         )}

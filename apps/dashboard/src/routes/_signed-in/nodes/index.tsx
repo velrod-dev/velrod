@@ -192,13 +192,42 @@ function NodeList({ nodes, handlers }: { nodes: NodeSummary[]; handlers: Removal
   const sortBy = (sort: Sort) =>
     void navigate({ search: (s) => ({ ...s, sort, dir: s.sort === sort && s.dir !== 'desc' ? 'desc' : undefined }), replace: true, resetScroll: false })
   const sorted = (sort: Sort) => (search.sort === sort ? (search.dir === 'desc' ? 'descending' : 'ascending') : undefined)
+  const chooseSort = (value: string) =>
+    void navigate({ search: (s) => ({ ...s, sort: oneOf(sorts, value), dir: s.sort === value ? s.dir : undefined }), replace: true, resetScroll: false })
+  const chooseDir = (value: string) =>
+    void navigate({ search: (s) => ({ ...s, dir: value === 'desc' ? 'desc' : undefined }), replace: true, resetScroll: false })
   // A viewer has no actions, so no column for them either
   const operate = useAllowed('operate')
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+      <div className="@container flex flex-wrap items-center gap-x-4 gap-y-3">
         <Filters nodes={nodes} />
+        {/* The header's sort buttons are hidden with the table header in the card view */}
+        <div className="@max-xl:flex hidden items-center gap-2">
+          <label htmlFor="node-sort" className="sr-only">
+            Sort by
+          </label>
+          <NativeSelect id="node-sort" value={search.sort ?? ''} onChange={(e) => chooseSort(e.currentTarget.value)}>
+            <NativeSelectOption value="">Sort by</NativeSelectOption>
+            {(Object.entries(sorts) as [Sort, string][]).map(([value, label]) => (
+              <NativeSelectOption key={value} value={value}>
+                {label}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          {search.sort ? (
+            <>
+              <label htmlFor="node-dir" className="sr-only">
+                Sort direction
+              </label>
+              <NativeSelect id="node-dir" value={search.dir ?? ''} onChange={(e) => chooseDir(e.currentTarget.value)}>
+                <NativeSelectOption value="">Ascending</NativeSelectOption>
+                <NativeSelectOption value="desc">Descending</NativeSelectOption>
+              </NativeSelect>
+            </>
+          ) : null}
+        </div>
         <Operate>
           {/* A cluster filtered to is the one the node joins, so the form opens on the node's own step */}
           <Link

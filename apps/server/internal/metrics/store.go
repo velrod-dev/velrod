@@ -552,17 +552,22 @@ func (s *Store) ClusterSeries(ctx context.Context, clusterID uuid.UUID, r Range,
 
 // Totals reads the CPU and memory the nodes used together over r, up to now: only at the steps where each node Velrod
 // had read in full by then has a reading of both, so a node missing doesn't read as a dip, and one that joins later
-// counts from its first reading on, rather than taking the steps before it away.
+// counts from its first reading on, rather than taking the steps before it away. First readings survive in the
+// averages after raw samples go, so a worker offline for days still leaves a gap in its cluster's totals.
 func (s *Store) Totals(ctx context.Context, nodeIDs []uuid.UUID, r Range, now time.Time) (Series, []UsagePoint, error) {
 	of := ofNodes(nodeIDs)
+	firstReadings := `SELECT node_id, at FROM ` + nodeTables.raw().table + `
+		WHERE ` + of.cond + ` AND cpu_cores IS NOT NULL AND memory_working_set IS NOT NULL
+		UNION ALL
+		SELECT node_id, bucket FROM ` + nodeTables.tiers[1].table + `
+		WHERE ` + of.cond + ` AND cpu_cores IS NOT NULL AND memory_working_set IS NOT NULL`
 	return readSeries(ctx, s, nodeTables, r, now, of, func(w Series, src tier) ([]UsagePoint, time.Time, error) {
 		rows, err := s.pool.Query(ctx, `WITH steps AS (
 				SELECT node_id, date_bin($4, `+src.at+`, 'epoch') AS t, avg(cpu_cores) AS cpu, round(avg(memory_working_set)) AS memory
 				FROM `+src.table+` WHERE `+of.cond+` AND `+src.at+` >= $2 AND `+src.at+` < $3
 				GROUP BY 1, 2 HAVING avg(cpu_cores) IS NOT NULL AND avg(memory_working_set) IS NOT NULL
 			), firsts AS (
-				SELECT date_bin($4, min(`+src.at+`), 'epoch') AS t FROM `+src.table+`
-				WHERE `+of.cond+` AND cpu_cores IS NOT NULL AND memory_working_set IS NOT NULL GROUP BY node_id
+				SELECT date_bin($4, min(at), 'epoch') AS t FROM (`+firstReadings+`) AS readings GROUP BY node_id
 			) SELECT t, sum(cpu)::real, sum(memory)::bigint FROM steps GROUP BY t
 			HAVING count(*) = (SELECT count(*) FROM firsts WHERE firsts.t <= steps.t) ORDER BY t`, of.id, w.From, w.To, w.Step)
 		if err != nil {

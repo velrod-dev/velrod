@@ -54,6 +54,9 @@ export function fullest(filesystems: NodeFilesystem[] = []) {
   return most
 }
 
+// The node's Ready condition, the one Kubernetes marks a node healthy by
+const readyCondition = (k: NodeHealth['kubernetes']) => k?.conditions.find((c) => c.type === 'Ready')
+
 // How a set-up node is, as Velrod last read it: whether it can, then whether Kubernetes counts it ready, then what
 // else is wrong
 function healthState(h: NodeHealth): State {
@@ -61,7 +64,7 @@ function healthState(h: NodeHealth): State {
   if (!h.collected) return ofReading('idle', 'Not read', 'Velrod reads a node while its cluster is set up.')
   const k = h.kubernetes
   if (!k) return ofReading('idle', 'Not read yet')
-  const ready = k.conditions.find((c) => c.type === 'Ready')
+  const ready = readyCondition(k)
   if (ready?.status !== 'True') {
     return ofReading('bad', 'Not ready', ready?.message ?? "Kubernetes doesn't count it ready, so no new Pods go to it.")
   }
@@ -122,12 +125,22 @@ const asks = (s: State) => s.tone === 'bad' || s.tone === 'warning'
 
 // What needs attention, worst first. A cluster says what's its own: whether Velrod can read it, its control plane,
 // workloads, setup and upgrades. Its nodes, once it's set up, say why they aren't ready, so the cluster says so only
-// when none does, as of a Node Velrod doesn't know.
+// when they don't account for all of its not-ready Nodes, as of one Velrod doesn't know.
 export function concerns(views: ClusterView[]): Concern[] {
   const list: Concern[] = []
   for (const { summary, nodes, state } of views) {
     const own = summary.setUp && !summary.deleting ? nodes.flatMap(nodeConcern(summary)) : []
-    if (asks(state) && !(state.about === 'nodes' && own.length > 0)) list.push({ state, cluster: summary })
+    const ownNotReady =
+      summary.setUp && !summary.deleting
+        ? nodes.filter(
+            (n) =>
+              asks(nodeState(n.node, n.health)) &&
+              n.health.kubernetes !== undefined &&
+              readyCondition(n.health.kubernetes)?.status !== 'True',
+          ).length
+        : 0
+    const notReady = summary.nodes - (summary.nodesReady ?? 0)
+    if (asks(state) && !(state.about === 'nodes' && ownNotReady >= notReady)) list.push({ state, cluster: summary })
     list.push(...own)
   }
   return list.filter((c) => c.state.tone === 'bad').concat(list.filter((c) => c.state.tone === 'warning'))

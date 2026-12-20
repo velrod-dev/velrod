@@ -1,6 +1,6 @@
 // Package passwords holds passwords to Velrod's rules, and hashes them for storage with Argon2id. The rules are OWASP
-// ASVS 5.0's (requirements 6.2.1 and 6.2.4, checked 2026-12-20): at least 8 characters, no composition rules, and none
-// of the passwords people use most. NIST asks for 15 when a password is the only factor (SP 800-63B-4 section 3.1.1.2).
+// ASVS 5.0's minimum length (requirement 6.2.1, checked 2026-12-20): at least 8 characters, no composition rules. NIST
+// asks for 15 when a password is the only factor (SP 800-63B-4 section 3.1.1.2).
 package passwords
 
 import (
@@ -28,8 +28,6 @@ const (
 var (
 	ErrTooShort = fmt.Errorf("a password needs at least %d characters", MinLength)
 	ErrTooLong  = fmt.Errorf("a password can't have more than %d characters", MaxLength)
-	// ErrCommon means the password is among those breaches show people use most, which attackers guess first.
-	ErrCommon = errors.New("the password is among the most common")
 	// ErrMalformed means a stored hash isn't one Hash writes, so no password matches it.
 	ErrMalformed = errors.New("the stored password hash is malformed")
 )
@@ -56,8 +54,8 @@ var b64 = base64.RawStdEncoding.Strict()
 // run the server out of memory. Hashes with one lane each use one CPU, so more at once wouldn't finish sooner.
 var hashing = make(chan struct{}, runtime.GOMAXPROCS(0))
 
-// Hash checks password against the rules, its length and that it isn't one of the most common, then returns its Argon2id hash with a new random salt, in the PHC string
-// format: $argon2id$v=19$m=<memory in KiB>,t=<passes>,p=<lanes>$<salt>$<key>.
+// Hash checks password's length, then returns its Argon2id hash with a new random salt, in the PHC string format:
+// $argon2id$v=19$m=<memory in KiB>,t=<passes>,p=<lanes>$<salt>$<key>.
 func Hash(password string) (string, error) {
 	password = norm.NFC.String(password)
 	switch n := utf8.RuneCountInString(password); {
@@ -65,8 +63,6 @@ func Hash(password string) (string, error) {
 		return "", ErrTooShort
 	case n > MaxLength:
 		return "", ErrTooLong
-	case isCommon(password):
-		return "", ErrCommon
 	}
 	salt := make([]byte, saltSize)
 	rand.Read(salt)

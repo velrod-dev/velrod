@@ -1096,7 +1096,7 @@ export interface SetupCode {
 }
 
 /**
- * A password an account is to have: 8 to 256 characters of any kind, and not one of the most common ones. No mix of letters, digits or symbols is required, so a passphrase of a few words works well.
+ * A password an account is to have: 8 to 256 characters of any kind. No mix of letters, digits or symbols is required, so a passphrase of a few words works well.
  * @minLength 8
  * @maxLength 256
  */

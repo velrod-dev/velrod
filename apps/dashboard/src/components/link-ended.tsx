@@ -5,7 +5,7 @@ import { AuthLayout } from '@/components/auth-layout'
 export function LinkEnded({ title, intro, signIn }: { title: string; intro: string; signIn: string }) {
   return (
     <AuthLayout title={title} intro={intro}>
-      <p className="text-center text-sm text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         {signIn}{' '}
         <Link
           to="/sign-in"

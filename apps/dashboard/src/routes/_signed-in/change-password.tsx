@@ -5,6 +5,7 @@ import { FormErrors, TextField, UsernameField } from '@/components/form-field'
 import { Notice } from '@/components/notice'
 import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
+import { minPasswordLength } from '@/lib/passwords'
 
 export const Route = createFileRoute('/_signed-in/change-password')({
   staticData: { title: 'Change password' },
@@ -59,12 +60,12 @@ function ChangePasswordPage() {
           id="change-new"
           name="password"
           label={labels.password}
-          hint="At least 15 characters. A few random words make a strong one, or let your browser suggest one. Your other sessions are signed out."
+          hint={`At least ${minPasswordLength} characters. A few random words make a strong one, or let your browser suggest one. Your other sessions are signed out.`}
           type="password"
           autoComplete="new-password"
-          minLength={15}
+          minLength={minPasswordLength}
           enterKeyHint="done"
-          constraintMessage="Enter a new password of at least 15 characters."
+          constraintMessage={`Enter a new password of at least ${minPasswordLength} characters.`}
           {...form.field('password')}
         />
         {/* Not disabled while it's changed, which would drop focus: a second submit waits instead */}

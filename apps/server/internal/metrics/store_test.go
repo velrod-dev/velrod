@@ -475,6 +475,10 @@ func TestStoreTotalsCountANodeFromItsFirstReading(t *testing.T) {
 	if err := store.write(ctx, samples, nil); err != nil {
 		t.Fatal(err)
 	}
+	// Averaging rounds the worker's first full read back to its 5-minute bucket; the raw read stays exact
+	if err := store.average(ctx, now); err != nil {
+		t.Fatal(err)
+	}
 	_, points, err := store.Totals(ctx, []uuid.UUID{cp, joined}, RangeHour, now)
 	if err != nil {
 		t.Fatal(err)

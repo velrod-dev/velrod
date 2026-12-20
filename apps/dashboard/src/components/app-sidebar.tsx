@@ -1,5 +1,5 @@
 import { Link, useMatchRoute } from '@tanstack/react-router'
-import { LayoutDashboardIcon, NetworkIcon, ServerIcon, UsersIcon } from 'lucide-react'
+import { BoxesIcon, LayoutDashboardIcon, NetworkIcon, ServerIcon, UsersIcon } from 'lucide-react'
 import { UserMenu } from '@/components/user-menu'
 import { useAllowed } from '@/hooks/use-allowed'
 import { VelrodLogo } from '@/components/velrod-logo'
@@ -20,6 +20,7 @@ import {
 // Users is for admins alone, as the page is
 const navItems = [
   { title: 'Overview', to: '/', icon: LayoutDashboardIcon, admin: false },
+  { title: 'Projects', to: '/projects', icon: BoxesIcon, admin: false },
   { title: 'Clusters', to: '/clusters', icon: NetworkIcon, admin: false },
   { title: 'Nodes', to: '/nodes', icon: ServerIcon, admin: false },
   { title: 'Users', to: '/users', icon: UsersIcon, admin: true },

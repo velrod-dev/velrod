@@ -24,12 +24,17 @@ import { Route as SignedInClustersNewRouteImport } from './routes/_signed-in/clu
 import { Route as SignedInNodesIndexRouteImport } from './routes/_signed-in/nodes/index'
 import { Route as SignedInNodesNodeIdRouteImport } from './routes/_signed-in/nodes/$nodeId'
 import { Route as SignedInNodesNewRouteImport } from './routes/_signed-in/nodes/new'
+import { Route as SignedInProjectsIndexRouteImport } from './routes/_signed-in/projects/index'
+import { Route as SignedInProjectsProjectIdRouteImport } from './routes/_signed-in/projects/$projectId'
+import { Route as SignedInProjectsNewRouteImport } from './routes/_signed-in/projects/new'
 import { Route as SignedInUsersIndexRouteImport } from './routes/_signed-in/users/index'
 import { Route as SignedInUsersInviteRouteImport } from './routes/_signed-in/users/invite'
 import { Route as SignedInClustersClusterIdIndexRouteImport } from './routes/_signed-in/clusters/$clusterId/index'
 import { Route as SignedInClustersClusterIdOperationsRouteImport } from './routes/_signed-in/clusters/$clusterId/operations'
 import { Route as SignedInNodesNodeIdIndexRouteImport } from './routes/_signed-in/nodes/$nodeId/index'
 import { Route as SignedInNodesNodeIdOperationsRouteImport } from './routes/_signed-in/nodes/$nodeId/operations'
+import { Route as SignedInProjectsProjectIdIndexRouteImport } from './routes/_signed-in/projects/$projectId/index'
+import { Route as SignedInProjectsProjectIdSettingsRouteImport } from './routes/_signed-in/projects/$projectId/settings'
 
 const SignedInRoute = SignedInRouteImport.update({
   id: '/_signed-in',
@@ -106,6 +111,22 @@ const SignedInNodesNewRoute = SignedInNodesNewRouteImport.update({
   path: '/nodes/new',
   getParentRoute: () => SignedInRoute,
 } as any)
+const SignedInProjectsIndexRoute = SignedInProjectsIndexRouteImport.update({
+  id: '/projects/',
+  path: '/projects/',
+  getParentRoute: () => SignedInRoute,
+} as any)
+const SignedInProjectsProjectIdRoute =
+  SignedInProjectsProjectIdRouteImport.update({
+    id: '/projects/$projectId',
+    path: '/projects/$projectId',
+    getParentRoute: () => SignedInRoute,
+  } as any)
+const SignedInProjectsNewRoute = SignedInProjectsNewRouteImport.update({
+  id: '/projects/new',
+  path: '/projects/new',
+  getParentRoute: () => SignedInRoute,
+} as any)
 const SignedInUsersIndexRoute = SignedInUsersIndexRouteImport.update({
   id: '/users/',
   path: '/users/',
@@ -140,6 +161,18 @@ const SignedInNodesNodeIdOperationsRoute =
     path: '/operations',
     getParentRoute: () => SignedInNodesNodeIdRoute,
   } as any)
+const SignedInProjectsProjectIdIndexRoute =
+  SignedInProjectsProjectIdIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => SignedInProjectsProjectIdRoute,
+  } as any)
+const SignedInProjectsProjectIdSettingsRoute =
+  SignedInProjectsProjectIdSettingsRouteImport.update({
+    id: '/settings',
+    path: '/settings',
+    getParentRoute: () => SignedInProjectsProjectIdRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof SignedInIndexRoute
@@ -154,14 +187,19 @@ export interface FileRoutesByFullPath {
   '/clusters/new': typeof SignedInClustersNewRoute
   '/nodes/$nodeId': typeof SignedInNodesNodeIdRouteWithChildren
   '/nodes/new': typeof SignedInNodesNewRoute
+  '/projects/$projectId': typeof SignedInProjectsProjectIdRouteWithChildren
+  '/projects/new': typeof SignedInProjectsNewRoute
   '/users/invite': typeof SignedInUsersInviteRoute
   '/clusters/': typeof SignedInClustersIndexRoute
   '/nodes/': typeof SignedInNodesIndexRoute
+  '/projects/': typeof SignedInProjectsIndexRoute
   '/users/': typeof SignedInUsersIndexRoute
   '/clusters/$clusterId/operations': typeof SignedInClustersClusterIdOperationsRoute
   '/nodes/$nodeId/operations': typeof SignedInNodesNodeIdOperationsRoute
+  '/projects/$projectId/settings': typeof SignedInProjectsProjectIdSettingsRoute
   '/clusters/$clusterId/': typeof SignedInClustersClusterIdIndexRoute
   '/nodes/$nodeId/': typeof SignedInNodesNodeIdIndexRoute
+  '/projects/$projectId/': typeof SignedInProjectsProjectIdIndexRoute
 }
 export interface FileRoutesByTo {
   '/join': typeof JoinRoute
@@ -174,14 +212,18 @@ export interface FileRoutesByTo {
   '/clusters/connect': typeof SignedInClustersConnectRoute
   '/clusters/new': typeof SignedInClustersNewRoute
   '/nodes/new': typeof SignedInNodesNewRoute
+  '/projects/new': typeof SignedInProjectsNewRoute
   '/users/invite': typeof SignedInUsersInviteRoute
   '/clusters': typeof SignedInClustersIndexRoute
   '/nodes': typeof SignedInNodesIndexRoute
+  '/projects': typeof SignedInProjectsIndexRoute
   '/users': typeof SignedInUsersIndexRoute
   '/clusters/$clusterId/operations': typeof SignedInClustersClusterIdOperationsRoute
   '/nodes/$nodeId/operations': typeof SignedInNodesNodeIdOperationsRoute
+  '/projects/$projectId/settings': typeof SignedInProjectsProjectIdSettingsRoute
   '/clusters/$clusterId': typeof SignedInClustersClusterIdIndexRoute
   '/nodes/$nodeId': typeof SignedInNodesNodeIdIndexRoute
+  '/projects/$projectId': typeof SignedInProjectsProjectIdIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -198,14 +240,19 @@ export interface FileRoutesById {
   '/_signed-in/clusters/new': typeof SignedInClustersNewRoute
   '/_signed-in/nodes/$nodeId': typeof SignedInNodesNodeIdRouteWithChildren
   '/_signed-in/nodes/new': typeof SignedInNodesNewRoute
+  '/_signed-in/projects/$projectId': typeof SignedInProjectsProjectIdRouteWithChildren
+  '/_signed-in/projects/new': typeof SignedInProjectsNewRoute
   '/_signed-in/users/invite': typeof SignedInUsersInviteRoute
   '/_signed-in/clusters/': typeof SignedInClustersIndexRoute
   '/_signed-in/nodes/': typeof SignedInNodesIndexRoute
+  '/_signed-in/projects/': typeof SignedInProjectsIndexRoute
   '/_signed-in/users/': typeof SignedInUsersIndexRoute
   '/_signed-in/clusters/$clusterId/operations': typeof SignedInClustersClusterIdOperationsRoute
   '/_signed-in/nodes/$nodeId/operations': typeof SignedInNodesNodeIdOperationsRoute
+  '/_signed-in/projects/$projectId/settings': typeof SignedInProjectsProjectIdSettingsRoute
   '/_signed-in/clusters/$clusterId/': typeof SignedInClustersClusterIdIndexRoute
   '/_signed-in/nodes/$nodeId/': typeof SignedInNodesNodeIdIndexRoute
+  '/_signed-in/projects/$projectId/': typeof SignedInProjectsProjectIdIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -222,14 +269,19 @@ export interface FileRouteTypes {
     | '/clusters/new'
     | '/nodes/$nodeId'
     | '/nodes/new'
+    | '/projects/$projectId'
+    | '/projects/new'
     | '/users/invite'
     | '/clusters/'
     | '/nodes/'
+    | '/projects/'
     | '/users/'
     | '/clusters/$clusterId/operations'
     | '/nodes/$nodeId/operations'
+    | '/projects/$projectId/settings'
     | '/clusters/$clusterId/'
     | '/nodes/$nodeId/'
+    | '/projects/$projectId/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/join'
@@ -242,14 +294,18 @@ export interface FileRouteTypes {
     | '/clusters/connect'
     | '/clusters/new'
     | '/nodes/new'
+    | '/projects/new'
     | '/users/invite'
     | '/clusters'
     | '/nodes'
+    | '/projects'
     | '/users'
     | '/clusters/$clusterId/operations'
     | '/nodes/$nodeId/operations'
+    | '/projects/$projectId/settings'
     | '/clusters/$clusterId'
     | '/nodes/$nodeId'
+    | '/projects/$projectId'
   id:
     | '__root__'
     | '/_signed-in'
@@ -265,14 +321,19 @@ export interface FileRouteTypes {
     | '/_signed-in/clusters/new'
     | '/_signed-in/nodes/$nodeId'
     | '/_signed-in/nodes/new'
+    | '/_signed-in/projects/$projectId'
+    | '/_signed-in/projects/new'
     | '/_signed-in/users/invite'
     | '/_signed-in/clusters/'
     | '/_signed-in/nodes/'
+    | '/_signed-in/projects/'
     | '/_signed-in/users/'
     | '/_signed-in/clusters/$clusterId/operations'
     | '/_signed-in/nodes/$nodeId/operations'
+    | '/_signed-in/projects/$projectId/settings'
     | '/_signed-in/clusters/$clusterId/'
     | '/_signed-in/nodes/$nodeId/'
+    | '/_signed-in/projects/$projectId/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -390,6 +451,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignedInNodesNewRouteImport
       parentRoute: typeof SignedInRoute
     }
+    '/_signed-in/projects/': {
+      id: '/_signed-in/projects/'
+      path: '/projects'
+      fullPath: '/projects/'
+      preLoaderRoute: typeof SignedInProjectsIndexRouteImport
+      parentRoute: typeof SignedInRoute
+    }
+    '/_signed-in/projects/$projectId': {
+      id: '/_signed-in/projects/$projectId'
+      path: '/projects/$projectId'
+      fullPath: '/projects/$projectId'
+      preLoaderRoute: typeof SignedInProjectsProjectIdRouteImport
+      parentRoute: typeof SignedInRoute
+    }
+    '/_signed-in/projects/new': {
+      id: '/_signed-in/projects/new'
+      path: '/projects/new'
+      fullPath: '/projects/new'
+      preLoaderRoute: typeof SignedInProjectsNewRouteImport
+      parentRoute: typeof SignedInRoute
+    }
     '/_signed-in/users/': {
       id: '/_signed-in/users/'
       path: '/users'
@@ -432,6 +514,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignedInNodesNodeIdOperationsRouteImport
       parentRoute: typeof SignedInNodesNodeIdRoute
     }
+    '/_signed-in/projects/$projectId/': {
+      id: '/_signed-in/projects/$projectId/'
+      path: '/'
+      fullPath: '/projects/$projectId/'
+      preLoaderRoute: typeof SignedInProjectsProjectIdIndexRouteImport
+      parentRoute: typeof SignedInProjectsProjectIdRoute
+    }
+    '/_signed-in/projects/$projectId/settings': {
+      id: '/_signed-in/projects/$projectId/settings'
+      path: '/settings'
+      fullPath: '/projects/$projectId/settings'
+      preLoaderRoute: typeof SignedInProjectsProjectIdSettingsRouteImport
+      parentRoute: typeof SignedInProjectsProjectIdRoute
+    }
   }
 }
 
@@ -465,6 +561,23 @@ const SignedInNodesNodeIdRouteChildren: SignedInNodesNodeIdRouteChildren = {
 const SignedInNodesNodeIdRouteWithChildren =
   SignedInNodesNodeIdRoute._addFileChildren(SignedInNodesNodeIdRouteChildren)
 
+interface SignedInProjectsProjectIdRouteChildren {
+  SignedInProjectsProjectIdSettingsRoute: typeof SignedInProjectsProjectIdSettingsRoute
+  SignedInProjectsProjectIdIndexRoute: typeof SignedInProjectsProjectIdIndexRoute
+}
+
+const SignedInProjectsProjectIdRouteChildren: SignedInProjectsProjectIdRouteChildren =
+  {
+    SignedInProjectsProjectIdSettingsRoute:
+      SignedInProjectsProjectIdSettingsRoute,
+    SignedInProjectsProjectIdIndexRoute: SignedInProjectsProjectIdIndexRoute,
+  }
+
+const SignedInProjectsProjectIdRouteWithChildren =
+  SignedInProjectsProjectIdRoute._addFileChildren(
+    SignedInProjectsProjectIdRouteChildren,
+  )
+
 interface SignedInRouteChildren {
   SignedInSplatRoute: typeof SignedInSplatRoute
   SignedInChangePasswordRoute: typeof SignedInChangePasswordRoute
@@ -474,9 +587,12 @@ interface SignedInRouteChildren {
   SignedInClustersNewRoute: typeof SignedInClustersNewRoute
   SignedInNodesNodeIdRoute: typeof SignedInNodesNodeIdRouteWithChildren
   SignedInNodesNewRoute: typeof SignedInNodesNewRoute
+  SignedInProjectsProjectIdRoute: typeof SignedInProjectsProjectIdRouteWithChildren
+  SignedInProjectsNewRoute: typeof SignedInProjectsNewRoute
   SignedInUsersInviteRoute: typeof SignedInUsersInviteRoute
   SignedInClustersIndexRoute: typeof SignedInClustersIndexRoute
   SignedInNodesIndexRoute: typeof SignedInNodesIndexRoute
+  SignedInProjectsIndexRoute: typeof SignedInProjectsIndexRoute
   SignedInUsersIndexRoute: typeof SignedInUsersIndexRoute
 }
 
@@ -489,9 +605,12 @@ const SignedInRouteChildren: SignedInRouteChildren = {
   SignedInClustersNewRoute: SignedInClustersNewRoute,
   SignedInNodesNodeIdRoute: SignedInNodesNodeIdRouteWithChildren,
   SignedInNodesNewRoute: SignedInNodesNewRoute,
+  SignedInProjectsProjectIdRoute: SignedInProjectsProjectIdRouteWithChildren,
+  SignedInProjectsNewRoute: SignedInProjectsNewRoute,
   SignedInUsersInviteRoute: SignedInUsersInviteRoute,
   SignedInClustersIndexRoute: SignedInClustersIndexRoute,
   SignedInNodesIndexRoute: SignedInNodesIndexRoute,
+  SignedInProjectsIndexRoute: SignedInProjectsIndexRoute,
   SignedInUsersIndexRoute: SignedInUsersIndexRoute,
 }
 

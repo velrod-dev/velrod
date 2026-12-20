@@ -286,7 +286,7 @@ function NodeRow({ summary: s, operate, handlers }: { summary: NodeSummary; oper
           <Link
             to="/clusters/$clusterId"
             params={{ clusterId: s.node.clusterId }}
-            className="rounded-sm underline-offset-4 outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring"
+            className="rounded-sm underline-offset-4 outline-none focus-visible:outline-hidden hover:underline focus-visible:ring-3 focus-visible:ring-ring"
           >
             {s.node.clusterName}
           </Link>

@@ -38,7 +38,7 @@ export function AppSidebar() {
         <Link
           to="/"
           onClick={closeDrawer}
-          className="flex h-8 min-w-0 items-center gap-2 rounded-md px-1 outline-hidden ring-sidebar-ring focus-visible:ring-2 group-data-[collapsible=icon]:w-8 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+          className="flex h-8 min-w-0 items-center gap-2 rounded-md px-1 outline-none focus-visible:outline-hidden ring-sidebar-ring focus-visible:ring-2 group-data-[collapsible=icon]:w-8 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
         >
           <VelrodLogo className="shrink-0" />
           {/* Visually hidden, not removed, when collapsed: it stays the link's name */}

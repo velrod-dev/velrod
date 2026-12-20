@@ -87,11 +87,11 @@ function SignedInLayout() {
         <AppSidebar />
         <SidebarInset className={cn('md:border md:shadow-none', fill && 'overflow-clip')}>
           <main className={cn('flex flex-1 flex-col', fill && 'min-h-0')}>
-            <div className="flex h-11 shrink-0 items-center gap-2 border-b px-4">
+            <div className="flex min-h-11 shrink-0 items-center gap-2 border-b px-4 py-1.5">
               {/* On phones the sidebar is a drawer, so its toggle lives here */}
               <SidebarTrigger className="-ms-1.5 md:hidden" />
               {/* Focusable from script: the skip link and closing dialogs move focus here */}
-              <h1 id={MAIN_CONTENT_ID} tabIndex={-1} className="truncate text-[0.9375rem] font-medium">
+              <h1 id={MAIN_CONTENT_ID} tabIndex={-1} className="min-w-0 text-[0.9375rem] font-medium wrap-anywhere">
                 {title}
                 {cluster ? (
                   <span className="font-normal text-muted-foreground">
@@ -100,7 +100,7 @@ function SignedInLayout() {
                     <Link
                       to="/clusters/$clusterId"
                       params={{ clusterId: cluster.id }}
-                      className="rounded-sm underline-offset-4 outline-hidden hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring"
+                      className="rounded-sm underline-offset-4 outline-none focus-visible:outline-hidden hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring"
                     >
                       {cluster.name}
                     </Link>

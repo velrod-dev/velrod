@@ -518,7 +518,7 @@ function NoWorkers({
         <button
           type="button"
           onClick={onAllowWorkloads}
-          className="rounded-sm text-foreground underline underline-offset-4 outline-hidden hover:text-primary focus-visible:ring-3 focus-visible:ring-ring"
+          className="rounded-sm text-foreground underline underline-offset-4 outline-none focus-visible:outline-hidden hover:text-primary focus-visible:ring-3 focus-visible:ring-ring"
         >
           allow workloads on the control plane
         </button>
@@ -547,7 +547,7 @@ function WorkerCard({
       <div role="group" aria-labelledby={headingId} className="flex flex-col gap-4 rounded-lg border p-4">
         <div className="flex items-center justify-between gap-2">
           {/* Takes focus when the worker before it is removed */}
-          <h3 id={headingId} tabIndex={-1} className="text-sm font-medium outline-hidden">
+          <h3 id={headingId} tabIndex={-1} className="text-sm font-medium outline-none focus-visible:outline-hidden">
             Worker {index + 1}
           </h3>
           <Button type="button" variant="ghost" size="sm" onClick={onRemove} className="-me-1.5 text-muted-foreground">
@@ -674,7 +674,7 @@ function CheckboxField({ id, name, label, hint }: { id: string; name: string; la
             id={id}
             name={name}
             aria-describedby={`${id}-hint`}
-            className="peer size-4 appearance-none rounded-[4px] border border-input bg-background outline-hidden checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto"
+            className="peer size-4 appearance-none rounded-[4px] border border-input bg-background outline-none focus-visible:outline-hidden checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto"
           />
           <CheckIcon
             aria-hidden="true"

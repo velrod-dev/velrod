@@ -27,7 +27,7 @@ function RootLayout() {
       <a
         href={`#${MAIN_CONTENT_ID}`}
         onClick={skipToContent}
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:shadow-md"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:shadow-md"
       >
         Skip to main content
       </a>

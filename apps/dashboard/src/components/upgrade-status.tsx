@@ -27,6 +27,7 @@ import { duration, finishedFormat, nameList } from '@/lib/format'
 import { validForm } from '@/lib/forms'
 import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestUpgradeQuery, release, upgradePlanQuery } from '@/lib/upgrades'
+import { noError } from '@/lib/states'
 
 const modeWords: Record<UpgradeMode, string> = { 'one-at-a-time': 'one node at a time', 'all-at-once': 'every worker at once' }
 
@@ -192,7 +193,7 @@ function rowState(
     return {
       icon: icons.failed,
       title: "The upgrade isn't rolled back",
-      text: `${rollback.error ?? 'Something went wrong.'} The log says why it stopped. Fix that, then roll back again: a node that's restored stays restored.`,
+      text: `${rollback.error ?? noError} The log says why it stopped. Fix that, then roll back again: a node that's restored stays restored.`,
     }
   }
   if (run && status === 'queued') return waiting('upgrade')
@@ -210,8 +211,8 @@ function rowState(
       icon: icons.failed,
       title: failed.length > 0 ? `The upgrade stopped on ${nameList(failed)}` : "The upgrade couldn't run",
       text: operate
-        ? `${run.error ?? 'Something went wrong.'} Try again carries on from where it stopped, to Kubernetes ${release(run.toRelease)}. Roll back restores the cluster as it was right before the upgrade.`
-        : `${run.error ?? 'Something went wrong.'} An operator or admin can carry it on from where it stopped, to Kubernetes ${release(run.toRelease)}, or restore the cluster as it was right before it.`,
+        ? `${run.error ?? noError} Try again carries on from where it stopped, to Kubernetes ${release(run.toRelease)}. Roll back restores the cluster as it was right before the upgrade.`
+        : `${run.error ?? noError} An operator or admin can carry it on from where it stopped, to Kubernetes ${release(run.toRelease)}, or restore the cluster as it was right before it.`,
     }
   }
 
@@ -240,7 +241,7 @@ function rowState(
       text: (
         <>
           {runs ? <p>{runs}</p> : null}
-          <ul className="flex list-disc flex-col gap-1 pl-5">
+          <ul className="flex list-disc flex-col gap-1 ps-5">
             {problems.map((p) => (
               <li key={p}>{p}</li>
             ))}
@@ -383,7 +384,7 @@ function StartUpgrade({
           {retry ? null : (
             <section className="flex flex-col gap-1">
               <h2 className="font-medium">What it does</h2>
-              <ul className="flex list-disc flex-col gap-1 pl-5">
+              <ul className="flex list-disc flex-col gap-1 ps-5">
                 {upgradeSteps(cluster, from, to).map((step) => (
                   <li key={step}>{step}</li>
                 ))}
@@ -439,7 +440,7 @@ function RollBackUpgrade({ cluster, run, label, onStarted }: { cluster: Cluster;
             stop while the cluster is restored.
           </p>
         </div>
-        <ul className="flex list-disc flex-col gap-1 pl-5">
+        <ul className="flex list-disc flex-col gap-1 ps-5">
           <li>Checks every node's backup first, and changes nothing if one is gone.</li>
           <li>Stops the API server, and restores etcd from its snapshot, with the etcd that took it.</li>
           <li>Puts back each node's /etc/kubernetes, kubelet config, apt sources and packages at Kubernetes {from}, and restarts its kubelet.</li>

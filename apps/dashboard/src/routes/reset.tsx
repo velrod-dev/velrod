@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import type { FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { findPasswordReset, useResetPassword, type PasswordReset } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { AuthLayout } from '@/components/auth-layout'
@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useOpenedLink } from '@/hooks/use-opened-link'
 import { useSessionChanged } from '@/hooks/use-session-changed'
-import { minPasswordLength } from '@/lib/passwords'
+import { longEnough, minPasswordLength } from '@/lib/passwords'
 
 // What each field's server message continues, as in "New password must have at least 8 characters"
 const labels = { password: 'New password' }
@@ -55,6 +55,7 @@ function ResetPage() {
 }
 
 function ResetForm({ token, reset }: { token: string; reset: PasswordReset }) {
+  const [passwordMet, setPasswordMet] = useState(false)
   const resetPassword = useResetPassword()
   const form = useApiForm(labels)
   const sessionChanged = useSessionChanged()
@@ -88,6 +89,8 @@ function ResetForm({ token, reset }: { token: string; reset: PasswordReset }) {
           autoComplete="new-password"
           minLength={minPasswordLength}
           enterKeyHint="done"
+          rule={{ text: `At least ${minPasswordLength} characters`, met: passwordMet }}
+          onInput={(e) => setPasswordMet(longEnough(e.currentTarget.value))}
           constraintMessage={`Enter a password of at least ${minPasswordLength} characters.`}
           {...form.field('password')}
         />

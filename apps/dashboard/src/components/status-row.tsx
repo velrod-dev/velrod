@@ -63,7 +63,7 @@ export function StatusRow({
       </Fold>
       {actions ? (
         // Hidden when every action is one the person's role doesn't allow, which renders nothing
-        <div ref={measure} className="flex gap-2 px-4 pb-3 empty:hidden sm:absolute sm:top-1 sm:right-4 sm:p-0">
+        <div ref={measure} className="flex gap-2 px-4 pb-3 empty:hidden sm:absolute sm:top-1 sm:end-4 sm:p-0">
           {actions}
         </div>
       ) : null}

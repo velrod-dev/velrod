@@ -288,5 +288,5 @@ function ConfirmNode({ id, name, fixes }: { id: string; name: string; fixes: Pre
 
 // The fix's commands, indented under the issue they fix
 function FixCommands({ fix, caption, copy = false }: { fix: PrecheckFix; caption: ReactNode; copy?: boolean }) {
-  return <CommandBlock commands={fix.commands} caption={caption} copy={copy} className="sm:ml-6" />
+  return <CommandBlock commands={fix.commands} caption={caption} copy={copy} className="sm:ms-6" />
 }

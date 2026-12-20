@@ -4,6 +4,8 @@ import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@ta
 import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { getGetSessionQueryKey } from '@/api/api.gen'
 import { ApiError } from '@/api/fetch'
+import { PendingPage } from '@/components/pending-page'
+import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 import { routeTree } from './routeTree.gen'
 import './index.css'
 
@@ -35,6 +37,16 @@ const router = createRouter({
   // Query owns data freshness, so the router must never serve cached preloads
   defaultPreloadStaleTime: 0,
   scrollRestoration: true,
+  // A page that takes a moment to load says so, rather than leave the last one, or nothing, showing
+  defaultPendingComponent: PendingPage,
+  defaultPendingMs: 500,
+})
+
+// A link that its own page replaces leaves focus nowhere; the new page's heading takes it, as after signing in
+router.subscribe('onResolved', ({ fromLocation, pathChanged }) => {
+  if (fromLocation && pathChanged && (document.activeElement === null || document.activeElement === document.body)) {
+    document.getElementById(MAIN_CONTENT_ID)?.focus()
+  }
 })
 
 // Registers the router type so Link, navigate and hooks are type-checked app-wide

@@ -76,7 +76,7 @@ export function LogPanel({
                 type="button"
                 aria-pressed={view.current === v}
                 onClick={() => view.onChange(v)}
-                className="rounded-md px-2.5 py-1 text-sm text-muted-foreground outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted aria-pressed:font-medium aria-pressed:text-foreground"
+                className="rounded-md px-2.5 py-1 text-sm text-muted-foreground outline-none focus-visible:outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted aria-pressed:font-medium aria-pressed:text-foreground"
               >
                 {logViewLabels[v]}
               </button>
@@ -86,7 +86,7 @@ export function LogPanel({
         <div className="relative min-w-0 flex-1">
           <SearchIcon
             aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+            className="pointer-events-none absolute top-1/2 start-3 size-4 -translate-y-1/2 text-muted-foreground"
           />
           <Input
             type="search"
@@ -100,7 +100,7 @@ export function LogPanel({
             placeholder="Filter by a node or any text"
             autoComplete="off"
             spellCheck={false}
-            className="pl-9"
+            className="ps-9"
           />
         </div>
         <CopyButton text={() => logsAsText(shown)} label="Copy the log" disabled={shown.length === 0} />

@@ -6,7 +6,7 @@ export type Choice<T extends string> = { value: T; label: string; description?: 
 
 // A native radio drawn by hand, so it follows the theme everywhere; forced colors get the system one back
 const radioClass =
-  'mt-0.5 size-4 shrink-0 appearance-none rounded-full border border-input bg-background outline-hidden checked:border-primary checked:bg-[radial-gradient(circle,var(--primary)_0_3.5px,transparent_4px)] dark:bg-input/30 forced-colors:appearance-auto'
+  'mt-0.5 size-4 shrink-0 appearance-none rounded-full border border-input bg-background outline-none focus-visible:outline-hidden checked:border-primary checked:bg-[radial-gradient(circle,var(--primary)_0_3.5px,transparent_4px)] dark:bg-input/30 forced-colors:appearance-auto'
 
 /**
  * Two to five exclusive options as radio cards, so every choice and what it means is visible at once. Each radio is

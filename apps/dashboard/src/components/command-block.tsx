@@ -17,16 +17,16 @@ export function CommandBlock({
 }) {
   return (
     <figure className={cn('overflow-hidden rounded-lg border', className)}>
-      <figcaption className="flex items-center gap-2 border-b bg-muted py-1 pr-1 pl-3">
+      <figcaption className="flex items-center gap-2 border-b bg-muted py-1 pe-1 ps-3">
         {caption}
         {copy ? <CopyButton text={commands.join('\n')} label="Copy the commands" /> : null}
       </figcaption>
-      <pre className="bg-zinc-950 px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap text-zinc-100 wrap-anywhere">
+      <pre className="bg-terminal px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap text-terminal-foreground wrap-anywhere">
         <code>
           {commands.map((command, i) => (
             // Wrapped lines hang under the command rather than the prompt
-            <span key={i} className="block pl-[2ch] -indent-[2ch]">
-              <span aria-hidden="true" className="text-zinc-500 select-none">
+            <span key={i} className="block ps-[2ch] -indent-[2ch]">
+              <span aria-hidden="true" className="text-terminal-muted select-none">
                 #{' '}
               </span>
               {command}

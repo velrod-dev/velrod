@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import {
   ActivityIcon,
@@ -18,24 +17,11 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import {
-  getGetServiceQueryKey,
-  getListAllServicesQueryKey,
-  getListReleasesQueryKey,
-  getListServiceEventsQueryKey,
-  getListServicesQueryKey,
-  useCancelRelease,
-  useCreateRelease,
-  useDeleteService,
-  useDeployProject,
-  useRestartService,
-  useStartService,
-  useStopService,
-  type Project,
-  type Release,
-  type Service,
-} from '@/api/api.gen'
+import { useDeployProject, useRestartService, useStartService, useStopService, type Project, type Service } from '@/api/api.gen'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
+import { DeleteServiceDialog } from '@/components/delete-service'
+import { useCancelDeploy, useDeployRelease } from '@/hooks/use-deploys'
+import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { privateAddress, releaseOver, replicasText, stopped, type ProjectSearch, type ServiceTab } from '@/lib/services'
 
 // One thing a menu or a row of buttons does; a group of them reads together, between separators
@@ -49,15 +35,15 @@ type Asking = { what: 'stop' | 'delete'; service: Service; n: number }
  * and delete it, with the dialogs stopping and deleting ask through. Each reports how it went through onNotice.
  */
 export function useServiceActions(project: Project, canDeploy: boolean, onNotice: (message: string) => void) {
-  const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const refresh = useRefreshServices(project.id)
+  const reports = { onDone: onNotice, onError: onNotice }
+  const redeploy = useDeployRelease(project.id, reports)
+  const cancel = useCancelDeploy(project.id, reports)
   const deploy = useDeployProject()
-  const redeploy = useCreateRelease()
   const restart = useRestartService()
   const stop = useStopService()
   const start = useStartService()
-  const cancel = useCancelRelease()
-  const remove = useDeleteService()
   const dialog = useRef<ConfirmDialogHandle>(null)
   const [asking, setAsking] = useState<Asking>()
   useEffect(() => {
@@ -65,29 +51,18 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
   }, [asking])
   const ask = (what: Asking['what'], service: Service) => setAsking((a) => ({ what, service, n: (a?.n ?? 0) + 1 }))
 
-  const show = (s: Service, tab?: ServiceTab, release?: string) =>
+  const show = (s: Service, tab?: ServiceTab) =>
     void navigate({
       to: '/projects/$projectId',
       params: { projectId: project.id },
-      search: (prev: ProjectSearch) => ({ ...prev, add: undefined, service: s.id, tab, release }),
+      search: (prev: ProjectSearch) => ({ ...prev, add: undefined, service: s.id, tab, release: undefined }),
     })
-  const refresh = (s: Service) => {
-    for (const queryKey of [
-      getListServicesQueryKey(project.id),
-      getListAllServicesQueryKey(),
-      getGetServiceQueryKey(s.id),
-      getListReleasesQueryKey(s.id),
-      getListServiceEventsQueryKey(s.id),
-    ]) {
-      void queryClient.invalidateQueries({ queryKey })
-    }
-  }
   const changes = (s: Service) => canDeploy && !project.deleting && !s.deleting
   // Runs a request about the service, then says how it went
   const report = <T,>(s: Service, work: Promise<T>, done: string, failed: string) =>
     work.then(
       () => {
-        refresh(s)
+        refresh(s.id)
         onNotice(done)
       },
       (e: Error) => onNotice(`${failed}: ${e.message}`),
@@ -122,27 +97,7 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
             },
           ]
         : []),
-      ...(live
-        ? [
-            {
-              label: `Deploy v${live.number} again`,
-              icon: RotateCcwIcon,
-              run: () =>
-                redeploy.mutate(
-                  { serviceId: s.id, data: { redeployOf: live.id } },
-                  {
-                    onSuccess: (res) => {
-                      const release = res.data as Release
-                      refresh(s)
-                      onNotice(`Deploying v${release.number} of ${s.name}, with v${live.number}'s settings and image.`)
-                      show(s, 'releases', release.id)
-                    },
-                    onError: (e) => onNotice(`Couldn't deploy ${s.name}: ${e.message}`),
-                  },
-                ),
-            },
-          ]
-        : []),
+      ...(live ? [{ label: `Deploy v${live.number} again`, icon: RotateCcwIcon, run: () => redeploy.start(s, live) }] : []),
     ]
   }
 
@@ -156,21 +111,7 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
     if (latest && !releaseOver(latest)) {
       return latest.cancelledBy
         ? []
-        : [
-            {
-              label: `Cancel v${latest.number}'s deploy`,
-              icon: BanIcon,
-              run: () =>
-                void report(
-                  s,
-                  cancel.mutateAsync({ releaseId: latest.id }),
-                  latest.status === 'queued'
-                    ? `Cancelled v${latest.number} of ${s.name}.`
-                    : `Cancelling v${latest.number} of ${s.name}: it stops at its next step and goes back to what ran before.`,
-                  `Couldn't cancel v${latest.number} of ${s.name}`,
-                ),
-            },
-          ]
+        : [{ label: `Cancel v${latest.number}'s deploy`, icon: BanIcon, run: () => cancel.start(s, latest) }]
     }
     if (!live) return []
     if (s.stopped) {
@@ -239,22 +180,15 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
         errorTitle={`Velrod didn't stop ${target.name}.`}
         onConfirm={() => stop.mutateAsync({ serviceId: target.id })}
         onDone={() => {
-          refresh(target)
+          refresh(target.id)
           onNotice(`Stopped ${target.name}.`)
         }}
       />
     ) : target ? (
-      <ConfirmDialog
+      <DeleteServiceDialog
         ref={dialog}
-        title={`Delete ${target.name}?`}
-        intro={`Its replicas stop at once, and the project's other services can no longer reach ${target.hostname}. Its settings, variables and releases go too. It can't be undone.`}
-        confirm={`Delete ${target.name}`}
-        pendingLabel="Deleting…"
-        destructive
-        errorTitle={`Velrod didn't delete ${target.name}.`}
-        onConfirm={() => remove.mutateAsync({ serviceId: target.id })}
-        onDone={() => {
-          refresh(target)
+        service={target}
+        onDeleted={() => {
           onNotice(`Deleting ${target.name}.`)
           document.getElementById('services-heading')?.focus()
         }}

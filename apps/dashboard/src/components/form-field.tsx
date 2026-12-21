@@ -1,5 +1,5 @@
 import { CheckIcon, CircleAlertIcon, CircleCheckIcon, EyeIcon, EyeOffIcon } from 'lucide-react'
-import { useState, type ComponentProps, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -123,6 +123,53 @@ export function TextField({
         </FieldRule>
       ) : null}
       <FieldErrorText id={`${id}-error`} className="peer-has-[input:user-invalid]:flex">
+        {message}
+      </FieldErrorText>
+    </Field>
+  )
+}
+
+// A labelled field of several lines, or of one that can run long, which grows with what it holds. Its message, while it
+// has one, holds the form back, and shows once the field's been left.
+export function TextAreaField({
+  id,
+  label,
+  hint,
+  message = '',
+  optional = false,
+  className,
+  ...textareaProps
+}: {
+  id: string
+  label: string
+  hint: ReactNode
+  message?: string
+  optional?: boolean
+} & Omit<ComponentProps<'textarea'>, 'id' | 'ref'>) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    ref.current?.setCustomValidity(message)
+  }, [message])
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>
+        {label}
+        {optional ? <span className="font-normal text-muted-foreground">(optional)</span> : null}
+      </FieldLabel>
+      <FieldDescription id={`${id}-hint`}>{hint}</FieldDescription>
+      <textarea
+        {...textareaProps}
+        ref={ref}
+        id={id}
+        aria-describedby={`${id}-hint`}
+        data-error={`${id}-error`}
+        // As the text inputs are
+        className={cn(
+          'peer field-sizing-content w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-base transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 aria-invalid:focus-visible:ring-destructive md:text-sm dark:bg-input/30 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40',
+          className,
+        )}
+      />
+      <FieldErrorText id={`${id}-error`} className="peer-user-invalid:flex">
         {message}
       </FieldErrorText>
     </Field>

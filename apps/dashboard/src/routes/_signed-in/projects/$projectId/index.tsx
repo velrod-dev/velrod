@@ -74,17 +74,17 @@ function ProjectPage() {
     <div className="flex min-h-0 flex-1">
       <div className={cn('flex min-w-0 flex-1 flex-col', panel && 'max-lg:hidden')}>
         <ServiceCanvas
-            project={project}
-            services={services}
-            open={search.service}
-            canDeploy={canDeploy}
-            onNotice={setNotice}
-          >
-            {/* Each floats on the canvas as a card of its own */}
-            <div className="flex w-[min(40rem,100%)] flex-col gap-2 *:rounded-lg *:bg-background *:shadow-md [&>p:not(:empty)]:px-3 [&>p:not(:empty)]:py-2">
-              {status}
-            </div>
-          </ServiceCanvas>
+          project={project}
+          services={services}
+          open={search.service}
+          canDeploy={canDeploy}
+          onNotice={setNotice}
+        >
+          {/* Each floats on the canvas as a card of its own */}
+          <div className="flex w-[min(40rem,100%)] flex-col gap-2 *:rounded-lg *:bg-background *:shadow-md [&>p:not(:empty)]:px-3 [&>p:not(:empty)]:py-2">
+            {status}
+          </div>
+        </ServiceCanvas>
       </div>
       {panel ? <Suspense>{panel}</Suspense> : null}
     </div>

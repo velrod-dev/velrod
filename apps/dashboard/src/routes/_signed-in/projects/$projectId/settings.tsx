@@ -94,9 +94,9 @@ function Details({ project, saved, onSaved }: { project: Project; saved: string;
 
   return (
     <section aria-labelledby="details-heading" className="flex flex-col gap-4">
-      <h2 id="details-heading" className="text-sm font-medium">
+      <h3 id="details-heading" className="text-sm font-medium">
         Details
-      </h2>
+      </h3>
       <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-6">
         <FormErrors title="Couldn't save the project" errors={form.errors} />
         <TextField
@@ -142,9 +142,9 @@ function DeleteProject({ project }: { project: Project }) {
   const env = project.environment
   return (
     <section aria-labelledby="delete-heading" className="flex flex-col items-start gap-3 rounded-lg border border-destructive/40 p-4">
-      <h2 id="delete-heading" className="text-sm font-medium">
+      <h3 id="delete-heading" className="text-sm font-medium">
         Delete project
-      </h2>
+      </h3>
       <p className="text-sm text-pretty text-muted-foreground">
         Velrod deletes its namespace, <span className="font-mono text-xs">{env.namespace}</span>, on {env.clusterName},
         with everything running in it, then the project.

@@ -97,7 +97,7 @@ export function LogPanel({
               write((prev) => ({ ...prev, filter: filter ? searchValue(filter) : undefined }))
             }}
             aria-label="Filter the log"
-            placeholder="Filter by a node or any text"
+            placeholder={names.size > 0 ? 'Filter by a node or any text' : 'Filter by any text'}
             autoComplete="off"
             spellCheck={false}
             className="ps-9"

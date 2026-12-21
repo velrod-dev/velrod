@@ -1,5 +1,5 @@
 import { XIcon } from 'lucide-react'
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { Suspense, useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -41,7 +41,7 @@ export function DockedPanel({
     <aside
       aria-labelledby="panel-heading"
       onKeyDown={onKeyDown}
-      className={cn('flex min-h-0 w-full flex-col overflow-y-auto overscroll-contain border-s bg-background lg:shrink-0', className)}
+      className={cn('relative z-10 flex min-h-0 w-full flex-col overflow-y-auto overscroll-contain border-s bg-background lg:shrink-0', className)}
     >
       <div className={cn('sticky top-0 z-20 shrink-0 bg-background', !nav && 'border-b')}>
         <div className="flex items-start gap-2 px-4 pt-3 pb-2">
@@ -59,7 +59,8 @@ export function DockedPanel({
         </div>
         {nav}
       </div>
-      {children}
+      {/* What loads waits in here, so the panel takes its place at once and the canvas fits its cards beside it */}
+      <Suspense fallback={<p className="px-4 py-3 text-sm text-muted-foreground">Loading…</p>}>{children}</Suspense>
     </aside>
   )
 }

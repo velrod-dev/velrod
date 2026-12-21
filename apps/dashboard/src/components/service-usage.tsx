@@ -13,10 +13,13 @@ export function ServiceUsage({
   service: s,
   namespace,
   metrics,
+  heading,
 }: {
   service: Service
   namespace: string
   metrics?: WorkloadMetrics
+  // The charts' headings' level, one below the service's
+  heading?: 'h3' | 'h4'
 }) {
   if (!metrics) return <p className="text-sm text-muted-foreground">Loading the readings…</p>
   const rows = usageRows(metrics, usageOf(metrics, namespace, s)?.points ?? [])
@@ -33,6 +36,7 @@ export function ServiceUsage({
       <UsageCard>
         <MetricChart
           title="CPU"
+          heading={heading}
           description={`What ${per} used, of the ${formatCores(cpu)}${coresUnit} asked for`}
           series={[{ key: 'cpuCores', label: 'Used', color: 'var(--chart-1)', total: cpu, unit: coresUnit }]}
           rows={rows}
@@ -46,6 +50,7 @@ export function ServiceUsage({
       <UsageCard>
         <MetricChart
           title="Memory"
+          heading={heading}
           description={`What ${per} can't free, of the ${formatBytes(memory)} limit, past which a replica is stopped`}
           series={[{ key: 'memory', label: 'Used', color: 'var(--chart-2)', total: memory }]}
           rows={rows}
@@ -59,6 +64,7 @@ export function ServiceUsage({
       <UsageCard>
         <MetricChart
           title="Network"
+          heading={heading}
           description={`What ${per} received and sent, to and from anywhere, a second`}
           series={[
             { key: 'networkReceive', label: 'Received', color: 'var(--chart-1)' },
@@ -68,20 +74,22 @@ export function ServiceUsage({
           from={from}
           to={to}
           step={step}
-          scale={{ least: 1024, base: 1024 }}
+          // A thousand of the smaller unit, which ticks divide into round steps
+          scale={{ least: 1000, base: 1024 }}
           format={formatRate}
         />
       </UsageCard>
       <UsageCard>
         <MetricChart
           title="Disk"
+          heading={heading}
           description={`What ${per} ${replicas === 1 ? 'holds' : 'hold'} on ${replicas === 1 ? "its node's" : "their nodes'"} disk: files written outside volumes, and logs`}
           series={[{ key: 'disk', label: 'Used', color: 'var(--chart-3)' }]}
           rows={rows}
           from={from}
           to={to}
           step={step}
-          scale={{ least: 1024 * 1024, base: 1024 }}
+          scale={{ least: 1000 * 1024, base: 1024 }}
           format={formatBytes}
         />
       </UsageCard>

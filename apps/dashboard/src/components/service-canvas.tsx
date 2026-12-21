@@ -66,6 +66,14 @@ const nodeTypes = { service: ServiceCard }
 const saveAfter = 400
 const fitOptions = { maxZoom: 1, padding: 0.2 }
 
+// How the canvas opens: with every card in view, or on a phone, where they'd be too small to read, with the first of
+// them at a size that reads and the edge of the next beside it
+function openingFit(nodes: ServiceNode[]) {
+  const first = nodes.toSorted((a, b) => a.position.y - b.position.y || a.position.x - b.position.x).at(0)
+  if (!first || !window.matchMedia('(width < 40rem)').matches) return fitOptions
+  return { nodes: [{ id: first.id }], minZoom: 0.85, maxZoom: 0.85 }
+}
+
 const asNode = (s: Service, position: ServicePosition, prev?: ServiceNode): ServiceNode => ({
   ...prev,
   id: s.id,
@@ -135,6 +143,7 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
   const save = useUpdateProjectLayout()
   const scheme = useColorScheme()
   const [nodes, setNodes] = useState<ServiceNode[]>(() => merged([], services, {}))
+  const [opening] = useState(() => openingFit(nodes))
   // Positions sent or about to be, kept over what the server last said until it says them back
   const [unsaved, setUnsaved] = useState<Record<string, ServicePosition>>({})
   const [seen, setSeen] = useState(services)
@@ -264,7 +273,7 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
               onNodeClick={onNodeClick}
               forceColorMode={scheme}
               fitView
-              fitViewOptions={fitOptions}
+              fitViewOptions={opening}
               minZoom={0.25}
               maxZoom={1.5}
               snapToGrid
@@ -392,16 +401,18 @@ function Announcer({ message }: { message: string }) {
   return <p ref={ref} role="status" className="sr-only" />
 }
 
-// Keeps a card in view as focus reaches something on it
+// Keeps a card in view as focus reaches something on it. Where it is comes from the flow, not the page: the browser
+// scrolls what gets focus into view itself, which the flow then undoes
 function useFollowFocus(position: ServicePosition) {
-  const { setCenter, getZoom } = useReactFlow()
+  const { setCenter, getViewport } = useReactFlow()
   return (event: FocusEvent<HTMLElement>) => {
     const pane = event.currentTarget.closest('.react-flow')
     if (!pane) return
-    const card = event.currentTarget.getBoundingClientRect()
-    const view = pane.getBoundingClientRect()
-    const inView = card.left >= view.left && card.right <= view.right && card.top >= view.top && card.bottom <= view.bottom
-    if (!inView) void setCenter(position.x + cardWidth / 2, position.y + cardHeight / 2, { zoom: getZoom() })
+    const { x, y, zoom } = getViewport()
+    const left = position.x * zoom + x
+    const top = position.y * zoom + y
+    const inView = left >= 0 && top >= 0 && left + cardWidth * zoom <= pane.clientWidth && top + cardHeight * zoom <= pane.clientHeight
+    if (!inView) void setCenter(position.x + cardWidth / 2, position.y + cardHeight / 2, { zoom })
   }
 }
 

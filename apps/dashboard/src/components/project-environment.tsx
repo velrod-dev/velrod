@@ -19,9 +19,9 @@ export function ProjectEnvironment({ project }: { project: Project }) {
   const without = withoutUserNamespaces(nodes)
   return (
     <section aria-labelledby="environment-heading" className="flex flex-col gap-3">
-      <h2 id="environment-heading" className="text-sm font-medium">
+      <h3 id="environment-heading" className="text-sm font-medium">
         Where it runs
-      </h2>
+      </h3>
       <Facts
         facts={[
           {

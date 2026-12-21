@@ -1083,6 +1083,295 @@ export interface Session {
 }
 
 /**
+ * Shown as typed, with no line breaks, and unique in its project ignoring case.
+ * @minLength 1
+ * @maxLength 63
+ */
+export type ServiceName = string;
+
+export interface ServicePort {
+  /**
+     * @minimum 1
+     * @maximum 65535
+     */
+  number: number;
+  /** Whether it's open on every node's address too, at a port Kubernetes picks between 30000 and 32767, which the live release says. */
+  onNodes: boolean;
+}
+
+/**
+ * How a service runs, as its draft has them and each of its releases keeps them.
+ */
+export interface ServiceSettings {
+  /**
+     * The image as typed; a deploy pins it to the digest its tag names then.
+     * @maxLength 512
+     */
+  image: string;
+  /**
+     * The ports it listens on, which its project's other services reach it at. The first is where its health is checked.
+     * @maxItems 10
+     */
+  ports: ServicePort[];
+  /**
+     * The HTTP path its first port answers health checks at, such as /healthz; empty, Velrod checks that the port takes connections. Startup has five minutes to pass.
+     * @maxLength 256
+     */
+  health: string;
+  /**
+     * What it's given of a core, in millicores, which Kubernetes places it by; it may use more while the node has room.
+     * @minimum 10
+     * @maximum 64000
+     */
+  cpu: number;
+  /**
+     * What it's given of memory, in MiB, which is also the most it may use.
+     * @minimum 16
+     * @maximum 262144
+     */
+  memory: number;
+  /**
+     * How many copies run, spread across nodes; 0 stops it.
+     * @minimum 0
+     * @maximum 20
+     */
+  replicas: number;
+}
+
+/**
+ * Where a release is: queued, deploying, live, failed, superseded, when a newer release took its place before it ran, or replaced, when it was live until a newer one went live.
+ */
+export type ReleaseStatus = typeof ReleaseStatus[keyof typeof ReleaseStatus];
+
+
+export const ReleaseStatus = {
+  queued: 'queued',
+  deploying: 'deploying',
+  live: 'live',
+  failed: 'failed',
+  superseded: 'superseded',
+  replaced: 'replaced',
+} as const;
+
+export interface NodePort {
+  port: number;
+  nodePort: number;
+}
+
+/**
+ * One deploy of a service: its settings as the draft had them, with the image pinned to its digest.
+ */
+export interface Release {
+  id: string;
+  serviceId: string;
+  /** v1, v2, ... of the service. */
+  number: number;
+  status: ReleaseStatus;
+  settings: ServiceSettings;
+  /** The image pinned to its digest, once the deploy read it. */
+  image?: string;
+  /** The platforms the image is built for, as os/architecture. */
+  platforms: string[];
+  /** The user its image's config runs it as; empty for root. */
+  user?: string;
+  /** The ports on every node its ports opened on. */
+  nodePorts?: NodePort[];
+  /** Why it failed, in a sentence or two. */
+  reason?: string;
+  /** The number of the release it deploys again. */
+  redeployOf?: number;
+  /** The name of whoever deployed it, as it was then. */
+  requestedBy?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+/**
+ * One of a service's Pods.
+ */
+export interface Replica {
+  name: string;
+  /** The node it runs on, absent until it's placed on one. */
+  node?: string;
+  ready: boolean;
+  restarts: number;
+  /** Why it isn't running, as kubectl says it, such as CrashLoopBackOff. */
+  reason?: string;
+  /** The number of the release whose settings it runs. */
+  release: number;
+  startedAt?: string;
+}
+
+/**
+ * What Velrod last read of a service's Deployment and Pods.
+ */
+export interface ServiceStatus {
+  desired: number;
+  ready: number;
+  /** Replicas of its newest template. */
+  updated: number;
+  available: number;
+  replicas: Replica[];
+  /** When Velrod last read them; it follows them as they change, and says each minute they haven't. */
+  readAt: string;
+}
+
+/**
+ * One image with its settings, running in its project's environment: its draft, which a deploy copies into a release, with its releases and replicas.
+ */
+export interface Service {
+  id: string;
+  projectId: string;
+  name: ServiceName;
+  /** Its objects' name in Kubernetes, and the address its project's other services reach it at, with any of its ports, as web:8080. */
+  hostname: string;
+  createdAt: string;
+  /** The name of whoever added it, as it was then. */
+  createdBy?: string;
+  /** Whether Velrod is deleting its objects, or its project, after which it goes. */
+  deleting: boolean;
+  /** Why Velrod's latest try at deleting its objects failed, while it tries again. */
+  problem?: string;
+  settings: ServiceSettings;
+  /** Whether its image is read and pulled with a registry login, which the API never gives out. */
+  login: boolean;
+  /** Whether its draft has changes not deployed: settings, variables or login that differ from its live release's, or no live release. */
+  staged: boolean;
+  live?: Release;
+  latest?: Release;
+  status?: ServiceStatus;
+}
+
+export interface ServiceList {
+  items: Service[];
+}
+
+/**
+ * Its variables, by name: letters, digits and underscores, not starting with a digit.
+ */
+export type NewServiceVariables = {[key: string]: string};
+
+/**
+ * An account on the image's registry, such as a token with read access.
+ */
+export interface RegistryLogin {
+  /**
+     * @minLength 1
+     * @maxLength 256
+     */
+  username: string;
+  /**
+     * @minLength 1
+     * @maxLength 4096
+     */
+  password: string;
+}
+
+/**
+ * A service to add, as its draft starts.
+ */
+export interface NewService {
+  name: ServiceName;
+  settings: ServiceSettings;
+  login?: RegistryLogin;
+  /** Its variables, by name: letters, digits and underscores, not starting with a digit. */
+  variables?: NewServiceVariables;
+  /** Whether to deploy it at once. */
+  deploy?: boolean;
+}
+
+/**
+ * What a service's draft becomes; fields left out stay as they are.
+ */
+export interface ServiceUpdate {
+  name?: ServiceName;
+  settings?: ServiceSettings;
+  login?: RegistryLogin;
+  /** Whether to drop its login, for an image that's public now. */
+  removeLogin?: boolean;
+}
+
+export interface Variable {
+  key: string;
+  /** Its value, absent where it isn't revealed, or, when setting them, kept as it is. */
+  value?: string;
+}
+
+export interface VariableList {
+  /** @maxItems 200 */
+  items: Variable[];
+}
+
+export interface ProjectDeploy {
+  /** The services to deploy; absent, every one with changes not deployed. */
+  serviceIds?: string[];
+}
+
+export interface NewRelease {
+  /** An earlier release of the service, to deploy again. */
+  redeployOf?: string;
+}
+
+export interface ReleaseList {
+  items: Release[];
+}
+
+export interface ImageInspection {
+  /**
+     * @minLength 1
+     * @maxLength 512
+     */
+  image: string;
+  login?: RegistryLogin;
+  /** The cluster it would run on, whose nodes' architecture picks the build Velrod reads. */
+  clusterId?: string;
+}
+
+/**
+ * What Velrod read of an image.
+ */
+export interface ImageDetails {
+  repository: string;
+  /** The tag it was read at, absent for one named by its digest. */
+  tag?: string;
+  digest: string;
+  platforms: string[];
+  /** The TCP ports its config exposes. */
+  ports: number[];
+  user: string;
+  /** Whether it runs as root. */
+  root: boolean;
+  /** Where its config keeps data, which is lost on every restart without a volume. */
+  volumes: string[];
+  /** Its layers' size compressed, in bytes, which each node pulls once. */
+  size: number;
+  title?: string;
+  source?: string;
+}
+
+export type ImageProblemKind = typeof ImageProblemKind[keyof typeof ImageProblemKind];
+
+
+export const ImageProblemKind = {
+  invalid: 'invalid',
+  'not-found': 'not-found',
+  unauthorized: 'unauthorized',
+  'rate-limited': 'rate-limited',
+  unreachable: 'unreachable',
+} as const;
+
+/**
+ * Why Velrod couldn't read an image, as RFC 9457 problem details, with its kind.
+ */
+export interface ImageProblem {
+  title: string;
+  status: number;
+  detail: string;
+  kind: ImageProblemKind;
+}
+
+/**
  * Shown as typed, with no line breaks, and unique ignoring case.
  * @minLength 1
  * @maxLength 50
@@ -12099,4 +12388,2275 @@ export const useVisitProject = <TError = ErrorType<UnauthorizedResponse | NotFou
         TContext
       > => {
       return useMutation(getVisitProjectMutationOptions(options), queryClient);
+    }
+
+export type listServicesResponse200 = {
+  data: ServiceList
+  status: 200
+}
+
+export type listServicesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listServicesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type listServicesResponseSuccess = (listServicesResponse200) & {
+  headers: Headers;
+};
+export type listServicesResponseError = (listServicesResponse401 | listServicesResponse404) & {
+  headers: Headers;
+};
+
+export type listServicesResponse = (listServicesResponseSuccess | listServicesResponseError)
+
+export const getListServicesUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}/services`
+}
+
+/**
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * @summary List a project's services
+ */
+export const listServices = async (projectId: string, options?: Parameters<typeof apiFetch>[1]): Promise<listServicesResponse> => {
+
+  return apiFetch<listServicesResponse>(getListServicesUrl(projectId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListServicesQueryKey = (projectId: string,) => {
+    return [
+    `/api/v1/projects/${projectId}/services`
+    ] as const;
+    }
+
+
+export const getListServicesQueryOptions = <TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListServicesQueryKey(projectId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listServices>>> = ({ signal }) => listServices(projectId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: projectId !== null && projectId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listServices>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListServicesQueryResult = NonNullable<Awaited<ReturnType<typeof listServices>>>
+export type ListServicesQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * @summary List a project's services
+ */
+export function useListServices<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listServices>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listServices>>,
+          TError,
+          Awaited<ReturnType<typeof listServices>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * @summary List a project's services
+ */
+export function useListServices<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listServices>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listServices>>,
+          TError,
+          Awaited<ReturnType<typeof listServices>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * @summary List a project's services
+ */
+export function useListServices<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * @summary List a project's services
+ */
+export function useListServices<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListServicesQueryOptions(projectId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListServicesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListServicesQueryKey(projectId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listServices>>> = ({ signal }) => listServices(projectId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listServices>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListServicesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listServices>>>
+export type ListServicesSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * @summary List a project's services
+ */
+export function useListServicesSuspense<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * @summary List a project's services
+ */
+export function useListServicesSuspense<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * @summary List a project's services
+ */
+export function useListServicesSuspense<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * @summary List a project's services
+ */
+export function useListServicesSuspense<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListServicesSuspenseQueryOptions(projectId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type createServiceResponse201 = {
+  data: Service
+  status: 201
+}
+
+export type createServiceResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type createServiceResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type createServiceResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type createServiceResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type createServiceResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type createServiceResponseSuccess = (createServiceResponse201) & {
+  headers: Headers;
+};
+export type createServiceResponseError = (createServiceResponse400 | createServiceResponse401 | createServiceResponse403 | createServiceResponse404 | createServiceResponse409) & {
+  headers: Headers;
+};
+
+export type createServiceResponse = (createServiceResponseSuccess | createServiceResponseError)
+
+export const getCreateServiceUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}/services`
+}
+
+/**
+ * Adds a service, one image with its settings, variables and registry login, and with deploy, as it is unless set false, queues its first release. Its hostname comes from its name: its objects' name in Kubernetes, and the address its project's other services reach it at.
+ * @summary Add a service to a project
+ */
+export const createService = async (projectId: string,
+    newService: NewService, options?: Parameters<typeof apiFetch>[1]): Promise<createServiceResponse> => {
+
+  return apiFetch<createServiceResponse>(getCreateServiceUrl(projectId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(newService)
+  }
+);}
+
+
+
+
+
+export const getCreateServiceMutationKey = () => ['createService'] as const;
+
+export const getCreateServiceMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createService>>, TError,CreateServiceMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createService>>, TError,CreateServiceMutationVariables, TContext> => {
+
+const mutationKey = getCreateServiceMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createService>>, CreateServiceMutationVariables> = (props) => {
+          const {projectId,data} = props ?? {};
+
+          return  createService(projectId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateServiceMutationResult = NonNullable<Awaited<ReturnType<typeof createService>>>
+    export type CreateServiceMutationBody = NewService
+    export type CreateServiceMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type CreateServiceMutationVariables = {projectId: string;data: NewService}
+
+    /**
+ * Adds a service, one image with its settings, variables and registry login, and with deploy, as it is unless set false, queues its first release. Its hostname comes from its name: its objects' name in Kubernetes, and the address its project's other services reach it at.
+ * @summary Add a service to a project
+ */
+export const useCreateService = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createService>>, TError,CreateServiceMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createService>>,
+        TError,
+        CreateServiceMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateServiceMutationOptions(options), queryClient);
+    }
+
+export type deployProjectResponse202 = {
+  data: ReleaseList
+  status: 202
+}
+
+export type deployProjectResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type deployProjectResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type deployProjectResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type deployProjectResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type deployProjectResponseSuccess = (deployProjectResponse202) & {
+  headers: Headers;
+};
+export type deployProjectResponseError = (deployProjectResponse401 | deployProjectResponse403 | deployProjectResponse404 | deployProjectResponse409) & {
+  headers: Headers;
+};
+
+export type deployProjectResponse = (deployProjectResponseSuccess | deployProjectResponseError)
+
+export const getDeployProjectUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}/deploys`
+}
+
+/**
+ * Queues a release of each of the project's services whose draft has changes not deployed, or of those named, of what their drafts have now.
+ * @summary Deploy a project's changes
+ */
+export const deployProject = async (projectId: string,
+    projectDeploy: ProjectDeploy, options?: Parameters<typeof apiFetch>[1]): Promise<deployProjectResponse> => {
+
+  return apiFetch<deployProjectResponse>(getDeployProjectUrl(projectId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(projectDeploy)
+  }
+);}
+
+
+
+
+
+export const getDeployProjectMutationKey = () => ['deployProject'] as const;
+
+export const getDeployProjectMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deployProject>>, TError,DeployProjectMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deployProject>>, TError,DeployProjectMutationVariables, TContext> => {
+
+const mutationKey = getDeployProjectMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deployProject>>, DeployProjectMutationVariables> = (props) => {
+          const {projectId,data} = props ?? {};
+
+          return  deployProject(projectId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeployProjectMutationResult = NonNullable<Awaited<ReturnType<typeof deployProject>>>
+    export type DeployProjectMutationBody = ProjectDeploy
+    export type DeployProjectMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type DeployProjectMutationVariables = {projectId: string;data: ProjectDeploy}
+
+    /**
+ * Queues a release of each of the project's services whose draft has changes not deployed, or of those named, of what their drafts have now.
+ * @summary Deploy a project's changes
+ */
+export const useDeployProject = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deployProject>>, TError,DeployProjectMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deployProject>>,
+        TError,
+        DeployProjectMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeployProjectMutationOptions(options), queryClient);
+    }
+
+export type listAllServicesResponse200 = {
+  data: ServiceList
+  status: 200
+}
+
+export type listAllServicesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listAllServicesResponseSuccess = (listAllServicesResponse200) & {
+  headers: Headers;
+};
+export type listAllServicesResponseError = (listAllServicesResponse401) & {
+  headers: Headers;
+};
+
+export type listAllServicesResponse = (listAllServicesResponseSuccess | listAllServicesResponseError)
+
+export const getListAllServicesUrl = () => {
+
+
+
+
+  return `/api/v1/services`
+}
+
+/**
+ * Every service of every project, by project and then by name, as listServices gives each project's: for pages that show many projects at once.
+ * @summary List every project's services
+ */
+export const listAllServices = async ( options?: Parameters<typeof apiFetch>[1]): Promise<listAllServicesResponse> => {
+
+  return apiFetch<listAllServicesResponse>(getListAllServicesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListAllServicesQueryKey = () => {
+    return [
+    `/api/v1/services`
+    ] as const;
+    }
+
+
+export const getListAllServicesQueryOptions = <TData = Awaited<ReturnType<typeof listAllServices>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAllServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAllServicesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAllServices>>> = ({ signal }) => listAllServices({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listAllServices>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListAllServicesQueryResult = NonNullable<Awaited<ReturnType<typeof listAllServices>>>
+export type ListAllServicesQueryError = ErrorType<UnauthorizedResponse>
+
+
+/**
+ * Every service of every project, by project and then by name, as listServices gives each project's: for pages that show many projects at once.
+ * @summary List every project's services
+ */
+export function useListAllServices<TData = Awaited<ReturnType<typeof listAllServices>>, TError = ErrorType<UnauthorizedResponse>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAllServices>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAllServices>>,
+          TError,
+          Awaited<ReturnType<typeof listAllServices>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every service of every project, by project and then by name, as listServices gives each project's: for pages that show many projects at once.
+ * @summary List every project's services
+ */
+export function useListAllServices<TData = Awaited<ReturnType<typeof listAllServices>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAllServices>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAllServices>>,
+          TError,
+          Awaited<ReturnType<typeof listAllServices>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every service of every project, by project and then by name, as listServices gives each project's: for pages that show many projects at once.
+ * @summary List every project's services
+ */
+export function useListAllServices<TData = Awaited<ReturnType<typeof listAllServices>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAllServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every service of every project, by project and then by name, as listServices gives each project's: for pages that show many projects at once.
+ * @summary List every project's services
+ */
+export function useListAllServices<TData = Awaited<ReturnType<typeof listAllServices>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAllServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListAllServicesQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListAllServicesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listAllServices>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAllServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAllServicesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAllServices>>> = ({ signal }) => listAllServices({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAllServices>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListAllServicesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listAllServices>>>
+export type ListAllServicesSuspenseQueryError = ErrorType<UnauthorizedResponse>
+
+
+/**
+ * Every service of every project, by project and then by name, as listServices gives each project's: for pages that show many projects at once.
+ * @summary List every project's services
+ */
+export function useListAllServicesSuspense<TData = Awaited<ReturnType<typeof listAllServices>>, TError = ErrorType<UnauthorizedResponse>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAllServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every service of every project, by project and then by name, as listServices gives each project's: for pages that show many projects at once.
+ * @summary List every project's services
+ */
+export function useListAllServicesSuspense<TData = Awaited<ReturnType<typeof listAllServices>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAllServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every service of every project, by project and then by name, as listServices gives each project's: for pages that show many projects at once.
+ * @summary List every project's services
+ */
+export function useListAllServicesSuspense<TData = Awaited<ReturnType<typeof listAllServices>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAllServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Every service of every project, by project and then by name, as listServices gives each project's: for pages that show many projects at once.
+ * @summary List every project's services
+ */
+export function useListAllServicesSuspense<TData = Awaited<ReturnType<typeof listAllServices>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listAllServices>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListAllServicesSuspenseQueryOptions(options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type getServiceResponse200 = {
+  data: Service
+  status: 200
+}
+
+export type getServiceResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getServiceResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getServiceResponseSuccess = (getServiceResponse200) & {
+  headers: Headers;
+};
+export type getServiceResponseError = (getServiceResponse401 | getServiceResponse404) & {
+  headers: Headers;
+};
+
+export type getServiceResponse = (getServiceResponseSuccess | getServiceResponseError)
+
+export const getGetServiceUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}`
+}
+
+/**
+ * @summary Get a service
+ */
+export const getService = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getServiceResponse> => {
+
+  return apiFetch<getServiceResponse>(getGetServiceUrl(serviceId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetServiceQueryKey = (serviceId: string,) => {
+    return [
+    `/api/v1/services/${serviceId}`
+    ] as const;
+    }
+
+
+export const getGetServiceQueryOptions = <TData = Awaited<ReturnType<typeof getService>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getService>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetServiceQueryKey(serviceId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getService>>> = ({ signal }) => getService(serviceId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: serviceId !== null && serviceId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getService>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetServiceQueryResult = NonNullable<Awaited<ReturnType<typeof getService>>>
+export type GetServiceQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/** @summary Get a service */
+export function useGetService<TData = Awaited<ReturnType<typeof getService>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getService>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getService>>,
+          TError,
+          Awaited<ReturnType<typeof getService>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary Get a service */
+export function useGetService<TData = Awaited<ReturnType<typeof getService>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getService>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getService>>,
+          TError,
+          Awaited<ReturnType<typeof getService>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary Get a service */
+export function useGetService<TData = Awaited<ReturnType<typeof getService>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getService>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary Get a service */
+export function useGetService<TData = Awaited<ReturnType<typeof getService>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getService>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetServiceQueryOptions(serviceId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetServiceSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getService>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getService>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetServiceQueryKey(serviceId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getService>>> = ({ signal }) => getService(serviceId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getService>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetServiceSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getService>>>
+export type GetServiceSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/** @summary Get a service */
+export function useGetServiceSuspense<TData = Awaited<ReturnType<typeof getService>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getService>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary Get a service */
+export function useGetServiceSuspense<TData = Awaited<ReturnType<typeof getService>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getService>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary Get a service */
+export function useGetServiceSuspense<TData = Awaited<ReturnType<typeof getService>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getService>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary Get a service */
+export function useGetServiceSuspense<TData = Awaited<ReturnType<typeof getService>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getService>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetServiceSuspenseQueryOptions(serviceId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type updateServiceResponse200 = {
+  data: Service
+  status: 200
+}
+
+export type updateServiceResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type updateServiceResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type updateServiceResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type updateServiceResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type updateServiceResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type updateServiceResponseSuccess = (updateServiceResponse200) & {
+  headers: Headers;
+};
+export type updateServiceResponseError = (updateServiceResponse400 | updateServiceResponse401 | updateServiceResponse403 | updateServiceResponse404 | updateServiceResponse409) & {
+  headers: Headers;
+};
+
+export type updateServiceResponse = (updateServiceResponseSuccess | updateServiceResponseError)
+
+export const getUpdateServiceUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}`
+}
+
+/**
+ * Changes the service's name, its settings or its registry login, in its draft. Nothing changes in the cluster until the draft is deployed. Its hostname stays as it is.
+ * @summary Change a service's draft
+ */
+export const updateService = async (serviceId: string,
+    serviceUpdate: ServiceUpdate, options?: Parameters<typeof apiFetch>[1]): Promise<updateServiceResponse> => {
+
+  return apiFetch<updateServiceResponse>(getUpdateServiceUrl(serviceId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(serviceUpdate)
+  }
+);}
+
+
+
+
+
+export const getUpdateServiceMutationKey = () => ['updateService'] as const;
+
+export const getUpdateServiceMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateService>>, TError,UpdateServiceMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateService>>, TError,UpdateServiceMutationVariables, TContext> => {
+
+const mutationKey = getUpdateServiceMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateService>>, UpdateServiceMutationVariables> = (props) => {
+          const {serviceId,data} = props ?? {};
+
+          return  updateService(serviceId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateServiceMutationResult = NonNullable<Awaited<ReturnType<typeof updateService>>>
+    export type UpdateServiceMutationBody = ServiceUpdate
+    export type UpdateServiceMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type UpdateServiceMutationVariables = {serviceId: string;data: ServiceUpdate}
+
+    /**
+ * Changes the service's name, its settings or its registry login, in its draft. Nothing changes in the cluster until the draft is deployed. Its hostname stays as it is.
+ * @summary Change a service's draft
+ */
+export const useUpdateService = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateService>>, TError,UpdateServiceMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof updateService>>,
+        TError,
+        UpdateServiceMutationVariables,
+        TContext
+      > => {
+      return useMutation(getUpdateServiceMutationOptions(options), queryClient);
+    }
+
+export type deleteServiceResponse202 = {
+  data: Service
+  status: 202
+}
+
+export type deleteServiceResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type deleteServiceResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type deleteServiceResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type deleteServiceResponseSuccess = (deleteServiceResponse202) & {
+  headers: Headers;
+};
+export type deleteServiceResponseError = (deleteServiceResponse401 | deleteServiceResponse403 | deleteServiceResponse404) & {
+  headers: Headers;
+};
+
+export type deleteServiceResponse = (deleteServiceResponseSuccess | deleteServiceResponseError)
+
+export const getDeleteServiceUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}`
+}
+
+/**
+ * Deletes the service's objects in its cluster, its Deployment first, so its replicas stop, then the service with its releases. Velrod does it in the background, trying again until it can; the service shows as deleting meanwhile.
+ * @summary Delete a service
+ */
+export const deleteService = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<deleteServiceResponse> => {
+
+  return apiFetch<deleteServiceResponse>(getDeleteServiceUrl(serviceId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteServiceMutationKey = () => ['deleteService'] as const;
+
+export const getDeleteServiceMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteService>>, TError,DeleteServiceMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteService>>, TError,DeleteServiceMutationVariables, TContext> => {
+
+const mutationKey = getDeleteServiceMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteService>>, DeleteServiceMutationVariables> = (props) => {
+          const {serviceId} = props ?? {};
+
+          return  deleteService(serviceId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteServiceMutationResult = NonNullable<Awaited<ReturnType<typeof deleteService>>>
+
+    export type DeleteServiceMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+    export type DeleteServiceMutationVariables = {serviceId: string}
+
+    /**
+ * Deletes the service's objects in its cluster, its Deployment first, so its replicas stop, then the service with its releases. Velrod does it in the background, trying again until it can; the service shows as deleting meanwhile.
+ * @summary Delete a service
+ */
+export const useDeleteService = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteService>>, TError,DeleteServiceMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteService>>,
+        TError,
+        DeleteServiceMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeleteServiceMutationOptions(options), queryClient);
+    }
+
+export type listVariablesResponse200 = {
+  data: VariableList
+  status: 200
+}
+
+export type listVariablesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listVariablesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type listVariablesResponseSuccess = (listVariablesResponse200) & {
+  headers: Headers;
+};
+export type listVariablesResponseError = (listVariablesResponse401 | listVariablesResponse404) & {
+  headers: Headers;
+};
+
+export type listVariablesResponse = (listVariablesResponseSuccess | listVariablesResponseError)
+
+export const getListVariablesUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/variables`
+}
+
+/**
+ * The names of the service's variables, as its draft has them, without their values.
+ * @summary List a service's variables
+ */
+export const listVariables = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<listVariablesResponse> => {
+
+  return apiFetch<listVariablesResponse>(getListVariablesUrl(serviceId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListVariablesQueryKey = (serviceId: string,) => {
+    return [
+    `/api/v1/services/${serviceId}/variables`
+    ] as const;
+    }
+
+
+export const getListVariablesQueryOptions = <TData = Awaited<ReturnType<typeof listVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListVariablesQueryKey(serviceId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listVariables>>> = ({ signal }) => listVariables(serviceId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: serviceId !== null && serviceId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listVariables>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListVariablesQueryResult = NonNullable<Awaited<ReturnType<typeof listVariables>>>
+export type ListVariablesQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The names of the service's variables, as its draft has them, without their values.
+ * @summary List a service's variables
+ */
+export function useListVariables<TData = Awaited<ReturnType<typeof listVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listVariables>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listVariables>>,
+          TError,
+          Awaited<ReturnType<typeof listVariables>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The names of the service's variables, as its draft has them, without their values.
+ * @summary List a service's variables
+ */
+export function useListVariables<TData = Awaited<ReturnType<typeof listVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listVariables>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listVariables>>,
+          TError,
+          Awaited<ReturnType<typeof listVariables>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The names of the service's variables, as its draft has them, without their values.
+ * @summary List a service's variables
+ */
+export function useListVariables<TData = Awaited<ReturnType<typeof listVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The names of the service's variables, as its draft has them, without their values.
+ * @summary List a service's variables
+ */
+export function useListVariables<TData = Awaited<ReturnType<typeof listVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListVariablesQueryOptions(serviceId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListVariablesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListVariablesQueryKey(serviceId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listVariables>>> = ({ signal }) => listVariables(serviceId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listVariables>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListVariablesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listVariables>>>
+export type ListVariablesSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The names of the service's variables, as its draft has them, without their values.
+ * @summary List a service's variables
+ */
+export function useListVariablesSuspense<TData = Awaited<ReturnType<typeof listVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The names of the service's variables, as its draft has them, without their values.
+ * @summary List a service's variables
+ */
+export function useListVariablesSuspense<TData = Awaited<ReturnType<typeof listVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The names of the service's variables, as its draft has them, without their values.
+ * @summary List a service's variables
+ */
+export function useListVariablesSuspense<TData = Awaited<ReturnType<typeof listVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The names of the service's variables, as its draft has them, without their values.
+ * @summary List a service's variables
+ */
+export function useListVariablesSuspense<TData = Awaited<ReturnType<typeof listVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListVariablesSuspenseQueryOptions(serviceId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type setVariablesResponse200 = {
+  data: VariableList
+  status: 200
+}
+
+export type setVariablesResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type setVariablesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type setVariablesResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type setVariablesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type setVariablesResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type setVariablesResponseSuccess = (setVariablesResponse200) & {
+  headers: Headers;
+};
+export type setVariablesResponseError = (setVariablesResponse400 | setVariablesResponse401 | setVariablesResponse403 | setVariablesResponse404 | setVariablesResponse409) & {
+  headers: Headers;
+};
+
+export type setVariablesResponse = (setVariablesResponseSuccess | setVariablesResponseError)
+
+export const getSetVariablesUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/variables`
+}
+
+/**
+ * Makes the service's variables the ones given, in its draft: one given without a value keeps the value it has, and one not given goes. They reach its replicas once the draft is deployed.
+ * @summary Set a service's variables
+ */
+export const setVariables = async (serviceId: string,
+    variableList: VariableList, options?: Parameters<typeof apiFetch>[1]): Promise<setVariablesResponse> => {
+
+  return apiFetch<setVariablesResponse>(getSetVariablesUrl(serviceId),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(variableList)
+  }
+);}
+
+
+
+
+
+export const getSetVariablesMutationKey = () => ['setVariables'] as const;
+
+export const getSetVariablesMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setVariables>>, TError,SetVariablesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof setVariables>>, TError,SetVariablesMutationVariables, TContext> => {
+
+const mutationKey = getSetVariablesMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof setVariables>>, SetVariablesMutationVariables> = (props) => {
+          const {serviceId,data} = props ?? {};
+
+          return  setVariables(serviceId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SetVariablesMutationResult = NonNullable<Awaited<ReturnType<typeof setVariables>>>
+    export type SetVariablesMutationBody = VariableList
+    export type SetVariablesMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type SetVariablesMutationVariables = {serviceId: string;data: VariableList}
+
+    /**
+ * Makes the service's variables the ones given, in its draft: one given without a value keeps the value it has, and one not given goes. They reach its replicas once the draft is deployed.
+ * @summary Set a service's variables
+ */
+export const useSetVariables = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setVariables>>, TError,SetVariablesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof setVariables>>,
+        TError,
+        SetVariablesMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSetVariablesMutationOptions(options), queryClient);
+    }
+
+export type revealVariablesResponse200 = {
+  data: VariableList
+  status: 200
+}
+
+export type revealVariablesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type revealVariablesResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type revealVariablesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type revealVariablesResponseSuccess = (revealVariablesResponse200) & {
+  headers: Headers;
+};
+export type revealVariablesResponseError = (revealVariablesResponse401 | revealVariablesResponse403 | revealVariablesResponse404) & {
+  headers: Headers;
+};
+
+export type revealVariablesResponse = (revealVariablesResponseSuccess | revealVariablesResponseError)
+
+export const getRevealVariablesUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/variables/reveal`
+}
+
+/**
+ * @summary Read a service's variables with their values
+ */
+export const revealVariables = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<revealVariablesResponse> => {
+
+  return apiFetch<revealVariablesResponse>(getRevealVariablesUrl(serviceId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getRevealVariablesMutationKey = () => ['revealVariables'] as const;
+
+export const getRevealVariablesMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revealVariables>>, TError,RevealVariablesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof revealVariables>>, TError,RevealVariablesMutationVariables, TContext> => {
+
+const mutationKey = getRevealVariablesMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof revealVariables>>, RevealVariablesMutationVariables> = (props) => {
+          const {serviceId} = props ?? {};
+
+          return  revealVariables(serviceId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RevealVariablesMutationResult = NonNullable<Awaited<ReturnType<typeof revealVariables>>>
+
+    export type RevealVariablesMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+    export type RevealVariablesMutationVariables = {serviceId: string}
+
+    /** @summary Read a service's variables with their values */
+export const useRevealVariables = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revealVariables>>, TError,RevealVariablesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof revealVariables>>,
+        TError,
+        RevealVariablesMutationVariables,
+        TContext
+      > => {
+      return useMutation(getRevealVariablesMutationOptions(options), queryClient);
+    }
+
+export type listReleasesResponse200 = {
+  data: ReleaseList
+  status: 200
+}
+
+export type listReleasesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listReleasesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type listReleasesResponseSuccess = (listReleasesResponse200) & {
+  headers: Headers;
+};
+export type listReleasesResponseError = (listReleasesResponse401 | listReleasesResponse404) & {
+  headers: Headers;
+};
+
+export type listReleasesResponse = (listReleasesResponseSuccess | listReleasesResponseError)
+
+export const getListReleasesUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/releases`
+}
+
+/**
+ * The service's releases, newest first, the latest 50.
+ * @summary List a service's releases
+ */
+export const listReleases = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<listReleasesResponse> => {
+
+  return apiFetch<listReleasesResponse>(getListReleasesUrl(serviceId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListReleasesQueryKey = (serviceId: string,) => {
+    return [
+    `/api/v1/services/${serviceId}/releases`
+    ] as const;
+    }
+
+
+export const getListReleasesQueryOptions = <TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listReleases>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListReleasesQueryKey(serviceId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listReleases>>> = ({ signal }) => listReleases(serviceId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: serviceId !== null && serviceId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listReleases>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListReleasesQueryResult = NonNullable<Awaited<ReturnType<typeof listReleases>>>
+export type ListReleasesQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The service's releases, newest first, the latest 50.
+ * @summary List a service's releases
+ */
+export function useListReleases<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listReleases>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listReleases>>,
+          TError,
+          Awaited<ReturnType<typeof listReleases>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The service's releases, newest first, the latest 50.
+ * @summary List a service's releases
+ */
+export function useListReleases<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listReleases>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listReleases>>,
+          TError,
+          Awaited<ReturnType<typeof listReleases>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The service's releases, newest first, the latest 50.
+ * @summary List a service's releases
+ */
+export function useListReleases<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listReleases>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The service's releases, newest first, the latest 50.
+ * @summary List a service's releases
+ */
+export function useListReleases<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listReleases>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListReleasesQueryOptions(serviceId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListReleasesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listReleases>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListReleasesQueryKey(serviceId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listReleases>>> = ({ signal }) => listReleases(serviceId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listReleases>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListReleasesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listReleases>>>
+export type ListReleasesSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The service's releases, newest first, the latest 50.
+ * @summary List a service's releases
+ */
+export function useListReleasesSuspense<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listReleases>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The service's releases, newest first, the latest 50.
+ * @summary List a service's releases
+ */
+export function useListReleasesSuspense<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listReleases>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The service's releases, newest first, the latest 50.
+ * @summary List a service's releases
+ */
+export function useListReleasesSuspense<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listReleases>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The service's releases, newest first, the latest 50.
+ * @summary List a service's releases
+ */
+export function useListReleasesSuspense<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listReleases>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListReleasesSuspenseQueryOptions(serviceId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type createReleaseResponse202 = {
+  data: Release
+  status: 202
+}
+
+export type createReleaseResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type createReleaseResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type createReleaseResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type createReleaseResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type createReleaseResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type createReleaseResponseSuccess = (createReleaseResponse202) & {
+  headers: Headers;
+};
+export type createReleaseResponseError = (createReleaseResponse400 | createReleaseResponse401 | createReleaseResponse403 | createReleaseResponse404 | createReleaseResponse409) & {
+  headers: Headers;
+};
+
+export type createReleaseResponse = (createReleaseResponseSuccess | createReleaseResponseError)
+
+export const getCreateReleaseUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/releases`
+}
+
+/**
+ * Queues a release of the service, of what its draft has now, changed or not, or with redeployOf, of an earlier release's settings, variables and login, pinned to the image it had, as when rolling back to it.
+ * @summary Deploy a service
+ */
+export const createRelease = async (serviceId: string,
+    newRelease: NewRelease, options?: Parameters<typeof apiFetch>[1]): Promise<createReleaseResponse> => {
+
+  return apiFetch<createReleaseResponse>(getCreateReleaseUrl(serviceId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(newRelease)
+  }
+);}
+
+
+
+
+
+export const getCreateReleaseMutationKey = () => ['createRelease'] as const;
+
+export const getCreateReleaseMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createRelease>>, TError,CreateReleaseMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createRelease>>, TError,CreateReleaseMutationVariables, TContext> => {
+
+const mutationKey = getCreateReleaseMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createRelease>>, CreateReleaseMutationVariables> = (props) => {
+          const {serviceId,data} = props ?? {};
+
+          return  createRelease(serviceId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateReleaseMutationResult = NonNullable<Awaited<ReturnType<typeof createRelease>>>
+    export type CreateReleaseMutationBody = NewRelease
+    export type CreateReleaseMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type CreateReleaseMutationVariables = {serviceId: string;data: NewRelease}
+
+    /**
+ * Queues a release of the service, of what its draft has now, changed or not, or with redeployOf, of an earlier release's settings, variables and login, pinned to the image it had, as when rolling back to it.
+ * @summary Deploy a service
+ */
+export const useCreateRelease = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createRelease>>, TError,CreateReleaseMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createRelease>>,
+        TError,
+        CreateReleaseMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateReleaseMutationOptions(options), queryClient);
+    }
+
+export type getReleaseResponse200 = {
+  data: Release
+  status: 200
+}
+
+export type getReleaseResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getReleaseResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getReleaseResponseSuccess = (getReleaseResponse200) & {
+  headers: Headers;
+};
+export type getReleaseResponseError = (getReleaseResponse401 | getReleaseResponse404) & {
+  headers: Headers;
+};
+
+export type getReleaseResponse = (getReleaseResponseSuccess | getReleaseResponseError)
+
+export const getGetReleaseUrl = (releaseId: string,) => {
+
+
+
+
+  return `/api/v1/releases/${releaseId}`
+}
+
+/**
+ * @summary Get a release
+ */
+export const getRelease = async (releaseId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getReleaseResponse> => {
+
+  return apiFetch<getReleaseResponse>(getGetReleaseUrl(releaseId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetReleaseQueryKey = (releaseId: string,) => {
+    return [
+    `/api/v1/releases/${releaseId}`
+    ] as const;
+    }
+
+
+export const getGetReleaseQueryOptions = <TData = Awaited<ReturnType<typeof getRelease>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(releaseId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getRelease>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetReleaseQueryKey(releaseId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getRelease>>> = ({ signal }) => getRelease(releaseId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: releaseId !== null && releaseId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getRelease>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetReleaseQueryResult = NonNullable<Awaited<ReturnType<typeof getRelease>>>
+export type GetReleaseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/** @summary Get a release */
+export function useGetRelease<TData = Awaited<ReturnType<typeof getRelease>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getRelease>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getRelease>>,
+          TError,
+          Awaited<ReturnType<typeof getRelease>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary Get a release */
+export function useGetRelease<TData = Awaited<ReturnType<typeof getRelease>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getRelease>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getRelease>>,
+          TError,
+          Awaited<ReturnType<typeof getRelease>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary Get a release */
+export function useGetRelease<TData = Awaited<ReturnType<typeof getRelease>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getRelease>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary Get a release */
+export function useGetRelease<TData = Awaited<ReturnType<typeof getRelease>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getRelease>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetReleaseQueryOptions(releaseId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetReleaseSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getRelease>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(releaseId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getRelease>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetReleaseQueryKey(releaseId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getRelease>>> = ({ signal }) => getRelease(releaseId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getRelease>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetReleaseSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getRelease>>>
+export type GetReleaseSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/** @summary Get a release */
+export function useGetReleaseSuspense<TData = Awaited<ReturnType<typeof getRelease>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getRelease>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary Get a release */
+export function useGetReleaseSuspense<TData = Awaited<ReturnType<typeof getRelease>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getRelease>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary Get a release */
+export function useGetReleaseSuspense<TData = Awaited<ReturnType<typeof getRelease>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getRelease>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary Get a release */
+export function useGetReleaseSuspense<TData = Awaited<ReturnType<typeof getRelease>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getRelease>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetReleaseSuspenseQueryOptions(releaseId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type streamReleaseLogsResponse200 = {
+  data: string
+  status: 200
+}
+
+export type streamReleaseLogsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type streamReleaseLogsResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type streamReleaseLogsResponseSuccess = (streamReleaseLogsResponse200) & {
+  headers: Headers;
+};
+export type streamReleaseLogsResponseError = (streamReleaseLogsResponse401 | streamReleaseLogsResponse404) & {
+  headers: Headers;
+};
+
+export type streamReleaseLogsResponse = (streamReleaseLogsResponseSuccess | streamReleaseLogsResponseError)
+
+export const getStreamReleaseLogsUrl = (releaseId: string,) => {
+
+
+
+
+  return `/api/v1/releases/${releaseId}/logs`
+}
+
+/**
+ * A Server-Sent Events stream of the release's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <ReleaseStatus>}`, and the stream ends once the release is live, failed, superseded or replaced.
+ * @summary Follow a release's deploy live
+ */
+export const streamReleaseLogs = async (releaseId: string, options?: Parameters<typeof apiFetch>[1]): Promise<streamReleaseLogsResponse> => {
+
+  return apiFetch<streamReleaseLogsResponse>(getStreamReleaseLogsUrl(releaseId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getStreamReleaseLogsQueryKey = (releaseId: string,) => {
+    return [
+    `/api/v1/releases/${releaseId}/logs`
+    ] as const;
+    }
+
+
+export const getStreamReleaseLogsQueryOptions = <TData = Awaited<ReturnType<typeof streamReleaseLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(releaseId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamReleaseLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getStreamReleaseLogsQueryKey(releaseId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof streamReleaseLogs>>> = ({ signal }) => streamReleaseLogs(releaseId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: releaseId !== null && releaseId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof streamReleaseLogs>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type StreamReleaseLogsQueryResult = NonNullable<Awaited<ReturnType<typeof streamReleaseLogs>>>
+export type StreamReleaseLogsQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * A Server-Sent Events stream of the release's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <ReleaseStatus>}`, and the stream ends once the release is live, failed, superseded or replaced.
+ * @summary Follow a release's deploy live
+ */
+export function useStreamReleaseLogs<TData = Awaited<ReturnType<typeof streamReleaseLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamReleaseLogs>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof streamReleaseLogs>>,
+          TError,
+          Awaited<ReturnType<typeof streamReleaseLogs>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the release's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <ReleaseStatus>}`, and the stream ends once the release is live, failed, superseded or replaced.
+ * @summary Follow a release's deploy live
+ */
+export function useStreamReleaseLogs<TData = Awaited<ReturnType<typeof streamReleaseLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamReleaseLogs>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof streamReleaseLogs>>,
+          TError,
+          Awaited<ReturnType<typeof streamReleaseLogs>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the release's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <ReleaseStatus>}`, and the stream ends once the release is live, failed, superseded or replaced.
+ * @summary Follow a release's deploy live
+ */
+export function useStreamReleaseLogs<TData = Awaited<ReturnType<typeof streamReleaseLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamReleaseLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the release's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <ReleaseStatus>}`, and the stream ends once the release is live, failed, superseded or replaced.
+ * @summary Follow a release's deploy live
+ */
+export function useStreamReleaseLogs<TData = Awaited<ReturnType<typeof streamReleaseLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamReleaseLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getStreamReleaseLogsQueryOptions(releaseId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getStreamReleaseLogsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof streamReleaseLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(releaseId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamReleaseLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getStreamReleaseLogsQueryKey(releaseId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof streamReleaseLogs>>> = ({ signal }) => streamReleaseLogs(releaseId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamReleaseLogs>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type StreamReleaseLogsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof streamReleaseLogs>>>
+export type StreamReleaseLogsSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * A Server-Sent Events stream of the release's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <ReleaseStatus>}`, and the stream ends once the release is live, failed, superseded or replaced.
+ * @summary Follow a release's deploy live
+ */
+export function useStreamReleaseLogsSuspense<TData = Awaited<ReturnType<typeof streamReleaseLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamReleaseLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the release's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <ReleaseStatus>}`, and the stream ends once the release is live, failed, superseded or replaced.
+ * @summary Follow a release's deploy live
+ */
+export function useStreamReleaseLogsSuspense<TData = Awaited<ReturnType<typeof streamReleaseLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamReleaseLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the release's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <ReleaseStatus>}`, and the stream ends once the release is live, failed, superseded or replaced.
+ * @summary Follow a release's deploy live
+ */
+export function useStreamReleaseLogsSuspense<TData = Awaited<ReturnType<typeof streamReleaseLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamReleaseLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of the release's log, the same as streamSetupLogs: `log` events carry a LogLine, `status` events carry `{"status": <ReleaseStatus>}`, and the stream ends once the release is live, failed, superseded or replaced.
+ * @summary Follow a release's deploy live
+ */
+export function useStreamReleaseLogsSuspense<TData = Awaited<ReturnType<typeof streamReleaseLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ releaseId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamReleaseLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getStreamReleaseLogsSuspenseQueryOptions(releaseId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type inspectImageResponse200 = {
+  data: ImageDetails
+  status: 200
+}
+
+export type inspectImageResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type inspectImageResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type inspectImageResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type inspectImageResponse422 = {
+  data: ImageProblem
+  status: 422
+}
+
+export type inspectImageResponseSuccess = (inspectImageResponse200) & {
+  headers: Headers;
+};
+export type inspectImageResponseError = (inspectImageResponse400 | inspectImageResponse401 | inspectImageResponse403 | inspectImageResponse422) & {
+  headers: Headers;
+};
+
+export type inspectImageResponse = (inspectImageResponseSuccess | inspectImageResponseError)
+
+export const getInspectImageUrl = () => {
+
+
+
+
+  return `/api/v1/images/inspect`
+}
+
+/**
+ * Reads the image a reference names, with the login when it's given: the digest its tag names, the platforms it's built for, and what its config says of how it runs, of its Linux build for the cluster's nodes' architecture when the cluster is given, else for amd64. It changes nothing.
+ * @summary Read an image from its registry
+ */
+export const inspectImage = async (imageInspection: ImageInspection, options?: Parameters<typeof apiFetch>[1]): Promise<inspectImageResponse> => {
+
+  return apiFetch<inspectImageResponse>(getInspectImageUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(imageInspection)
+  }
+);}
+
+
+
+
+
+export const getInspectImageMutationKey = () => ['inspectImage'] as const;
+
+export const getInspectImageMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ImageProblem>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof inspectImage>>, TError,InspectImageMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof inspectImage>>, TError,InspectImageMutationVariables, TContext> => {
+
+const mutationKey = getInspectImageMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof inspectImage>>, InspectImageMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  inspectImage(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type InspectImageMutationResult = NonNullable<Awaited<ReturnType<typeof inspectImage>>>
+    export type InspectImageMutationBody = ImageInspection
+    export type InspectImageMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ImageProblem>
+    export type InspectImageMutationVariables = {data: ImageInspection}
+
+    /**
+ * Reads the image a reference names, with the login when it's given: the digest its tag names, the platforms it's built for, and what its config says of how it runs, of its Linux build for the cluster's nodes' architecture when the cluster is given, else for amd64. It changes nothing.
+ * @summary Read an image from its registry
+ */
+export const useInspectImage = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ImageProblem>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof inspectImage>>, TError,InspectImageMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof inspectImage>>,
+        TError,
+        InspectImageMutationVariables,
+        TContext
+      > => {
+      return useMutation(getInspectImageMutationOptions(options), queryClient);
     }

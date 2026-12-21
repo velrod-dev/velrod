@@ -1,0 +1,137 @@
+package services
+
+import (
+	"flag"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"sigs.k8s.io/yaml"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/images"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden files")
+
+// manifest is the objects as one manifest, in the order they're applied.
+func manifest(t *testing.T, o objects) string {
+	t.Helper()
+	var all []any
+	for _, s := range o.secrets {
+		all = append(all, s)
+	}
+	for _, s := range o.services {
+		all = append(all, s)
+	}
+	for _, p := range o.policies {
+		all = append(all, p)
+	}
+	all = append(all, o.deployment)
+	for _, b := range o.budgets {
+		all = append(all, b)
+	}
+	docs := make([]string, len(all))
+	for i, obj := range all {
+		doc, err := yaml.Marshal(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs[i] = string(doc)
+	}
+	return strings.Join(docs, "---\n")
+}
+
+func TestRender(t *testing.T) {
+	base := target{
+		project:     uuid.MustParse("01a294e5-e3bc-7e21-a325-412d8105d661"),
+		environment: uuid.MustParse("01a294e5-e3bd-75b4-898b-89e9c23170a2"),
+		service:     uuid.MustParse("01a29500-0000-7000-8000-000000000001"),
+		namespace:   "acme-store-production",
+	}
+	for name, c := range map[string]struct {
+		target func(target) target
+		spec   spec
+	}{
+		// A worker of nothing but an image, as root, on a cluster that can't give it a user namespace
+		"minimal": {
+			target: func(t target) target { t.hostname = "worker"; return t },
+			spec: spec{number: 1, image: "docker.io/library/busybox:1.37@sha256:" + strings.Repeat("a", 64),
+				settings: Settings{Image: "busybox:1.37", CPU: 100, Memory: 64, Replicas: 1, Ports: []Port{}}},
+		},
+		// A web service: a non-root user by number, an HTTP check, variables and two replicas, in user namespaces
+		"web": {
+			target: func(t target) target { t.hostname = "api"; t.userNamespaces = true; return t },
+			spec: spec{number: 13, image: "ghcr.io/acme/api:1.29@sha256:" + strings.Repeat("b", 64), user: "1000:1000",
+				variables: map[string]string{"DATABASE_URL": "postgres://db:5432/shop", "LOG_LEVEL": "info"},
+				settings:  Settings{Image: "ghcr.io/acme/api:1.29", Ports: []Port{{Number: 8080}}, Health: "/healthz", CPU: 250, Memory: 512, Replicas: 2}},
+		},
+		// Open on every node, from a private registry, as a named user, on the architectures its image is built for
+		"open": {
+			target: func(t target) target {
+				t.hostname = "game"
+				t.userNamespaces = true
+				t.archs = []string{"amd64"}
+				return t
+			},
+			spec: spec{number: 2, image: "registry.example.com/acme/game:2@sha256:" + strings.Repeat("c", 64), user: "app",
+				login:    &images.Login{Username: "ada", Password: "token"},
+				settings: Settings{Image: "registry.example.com/acme/game:2", Ports: []Port{{Number: 7777, OnNodes: true}, {Number: 9100}}, CPU: 500, Memory: 1024, Replicas: 1}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := manifest(t, render(c.target(base), c.spec))
+			golden := "testdata/render-" + name + ".yaml"
+			if *update {
+				if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, err := os.ReadFile(golden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != string(want) {
+				t.Errorf("the manifest differs from %s; run go test -update if that's meant:\n%s", golden, got)
+			}
+		})
+	}
+}
+
+// New content is a new Secret, and the same content the same one
+func TestSecretsAreNamedByTheirContent(t *testing.T) {
+	tg := target{hostname: "api", namespace: "shop"}
+	one := render(tg, spec{image: "nginx:1", settings: Settings{Replicas: 1}, variables: map[string]string{"A": "1"}}).secrets[0]
+	same := render(tg, spec{image: "nginx:1", settings: Settings{Replicas: 1}, variables: map[string]string{"A": "1"}}).secrets[0]
+	other := render(tg, spec{image: "nginx:1", settings: Settings{Replicas: 1}, variables: map[string]string{"A": "2"}}).secrets[0]
+	if *one.Name != *same.Name || *one.Name == *other.Name || !strings.HasPrefix(*one.Name, "api-env-") {
+		t.Errorf("names %s, %s, %s", *one.Name, *same.Name, *other.Name)
+	}
+}
+
+func TestHostnameFor(t *testing.T) {
+	for name, want := range map[string]string{
+		"Web":                   "web",
+		"Postgres DB":           "postgres-db",
+		"2FA":                   "service-2fa",
+		"日本":                    "service",
+		strings.Repeat("a", 70): strings.Repeat("a", 57),
+	} {
+		if got := HostnameFor(name); got != want {
+			t.Errorf("HostnameFor(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestTagOf(t *testing.T) {
+	for ref, want := range map[string]string{
+		"docker.io/library/nginx:1.29@sha256:abc": "1.29",
+		"registry.example.com:5000/acme/api":      "",
+		"registry.example.com:5000/acme/api:2":    "2",
+		"ghcr.io/acme/api@sha256:abc":             "",
+	} {
+		if got := tagOf(ref); got != want {
+			t.Errorf("tagOf(%q) = %q, want %q", ref, got, want)
+		}
+	}
+}

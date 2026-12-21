@@ -9,6 +9,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/database"
+	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/metrics"
@@ -16,6 +17,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
+	"github.com/velrod-dev/velrod/apps/server/internal/services"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
 )
@@ -58,13 +60,17 @@ func newWorkerCmd() *cobra.Command {
 			river.AddWorker(workers, setup.NewUpgradeWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, orphans.NewWorker(pool))
 			river.AddWorker(workers, metrics.NewMaintenanceWorker(pool))
-			river.AddWorker(workers, projects.NewDeleteWorker(projects.NewStore(pool, nil, clusters.NewStore(pool),
-				projects.NewNamespaces(kube.NewControlPlanes(pool, keys)))))
+			planes := kube.NewControlPlanes(pool, keys)
+			namespaces := projects.NewNamespaces(planes)
+			river.AddWorker(workers, projects.NewDeleteWorker(projects.NewStore(pool, nil, clusters.NewStore(pool), namespaces)))
+			deployer := services.NewDeployer(services.NewStore(pool, nil, box), clusters.NewStore(pool), namespaces, planes, images.Reader{})
+			river.AddWorker(workers, services.NewDeployWorker(deployer))
+			river.AddWorker(workers, services.NewDeleteWorker(deployer))
 			client, err := jobs.NewClient(pool, workers, orphans.Periodic(), metrics.Periodic())
 			if err != nil {
 				return err
 			}
-			// Ctrl+C or SIGTERM cancels the context, which stops River gracefully, and the metrics collector
+			// Ctrl+C or SIGTERM cancels the context, which stops River gracefully, the metrics collector and the watcher
 			if err := client.Start(cmd.Context()); err != nil {
 				return err
 			}
@@ -73,9 +79,15 @@ func newWorkerCmd() *cobra.Command {
 				defer close(collected)
 				metrics.NewCollector(pool, clusters.NewStore(pool), keys).Run(cmd.Context())
 			}()
+			watched := make(chan struct{})
+			go func() {
+				defer close(watched)
+				services.NewWatcher(pool, clusters.NewStore(pool), planes).Run(cmd.Context())
+			}()
 			slog.Info("worker started")
 			<-client.Stopped()
 			<-collected
+			<-watched
 			slog.Info("worker stopped")
 			return nil
 		},

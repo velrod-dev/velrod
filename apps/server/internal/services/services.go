@@ -1,0 +1,260 @@
+// Package services runs projects' services on their clusters: each is one image with its settings, which a deploy
+// pins to its digest and copies into a release, renders as Kubernetes objects, applies as Velrod's deployer, and
+// follows until every replica is ready, rolling back on its own when one isn't.
+package services
+
+import (
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
+	"github.com/velrod-dev/velrod/apps/server/internal/images"
+	"github.com/velrod-dev/velrod/apps/server/internal/projects"
+	"github.com/velrod-dev/velrod/apps/server/internal/validation"
+)
+
+// Settings are how a service runs, as its draft has them and each of its releases keeps them.
+type Settings struct {
+	// Image is the image as typed, such as nginx:1.29; a deploy pins it to the digest its tag names then
+	Image string `json:"image"`
+	Ports []Port `json:"ports"`
+	// Health is the HTTP path its first port answers health checks at, such as /healthz; empty, Velrod checks that
+	// the port takes connections
+	Health string `json:"health"`
+	// CPU is what it's given of a core, in millicores, and Memory what it's given of memory, in MiB, which is also
+	// the most it may use
+	CPU    int `json:"cpu"`
+	Memory int `json:"memory"`
+	// Replicas is how many copies run; 0 stops it
+	Replicas int `json:"replicas"`
+}
+
+// Port is a port the service listens on, which its other services reach at its hostname.
+type Port struct {
+	Number int `json:"number"`
+	// OnNodes is whether it's open on every node's address too, at a port Kubernetes picks
+	OnNodes bool `json:"onNodes"`
+}
+
+// The settings a service gets unless it's given others
+const (
+	DefaultCPU      = 250
+	DefaultMemory   = 512
+	DefaultReplicas = 1
+)
+
+// Service is a service with its settings, as its draft has them, and where its releases and replicas are.
+type Service struct {
+	ID          uuid.UUID
+	ProjectID   uuid.UUID
+	Environment projects.Environment
+	Name        string
+	// Hostname is its objects' name in Kubernetes and its private address in its project
+	Hostname  string
+	CreatedBy actor.Actor
+	CreatedAt time.Time
+	// Deleting is whether Velrod is deleting its objects, after which it goes, and Problem why its latest try failed
+	Deleting bool
+	Problem  string
+	Settings Settings
+	// Login is whether its image is read and pulled with a registry login, which the API never gives out
+	Login bool
+	// Live is its live release and Latest its newest, of whatever status; nil until it has one
+	Live   *Release
+	Latest *Release
+	// Staged is whether its draft differs from its live release, in its settings, variables or login
+	Staged bool
+	// Status is what Velrod last read of its Deployment and Pods, nil until it has
+	Status *Status
+}
+
+// New is a service as submitted, before it's checked and stored.
+type New struct {
+	Name      string
+	Settings  Settings
+	Login     *images.Login
+	Variables map[string]string
+	// Deploy is whether to deploy it at once
+	Deploy bool
+}
+
+// Change is what a service's draft becomes: each field given is set, and each nil left as it is.
+type Change struct {
+	Name     *string
+	Settings *Settings
+	Login    *images.Login
+	// RemoveLogin drops the login, for an image that's public now
+	RemoveLogin bool
+}
+
+// ReleaseStatus is where a release is.
+type ReleaseStatus string
+
+const (
+	ReleaseQueued    ReleaseStatus = "queued"
+	ReleaseDeploying ReleaseStatus = "deploying"
+	ReleaseLive      ReleaseStatus = "live"
+	ReleaseFailed    ReleaseStatus = "failed"
+	// ReleaseSuperseded is a release a newer one replaced before it ran, and ReleaseReplaced one that was live until
+	// a newer one went live
+	ReleaseSuperseded ReleaseStatus = "superseded"
+	ReleaseReplaced   ReleaseStatus = "replaced"
+)
+
+// Release is one deploy of a service: its settings as the draft had them, with what it read of the image.
+type Release struct {
+	ID        uuid.UUID
+	ServiceID uuid.UUID
+	Number    int
+	Status    ReleaseStatus
+	Settings  Settings
+	// Image is the image pinned to its digest, Platforms the ones it's built for, and User the user its config runs
+	// it as; empty until the deploy reads them
+	Image     string
+	Platforms []string
+	User      string
+	// NodePorts are the ports on every node its ports opened on, by its own port
+	NodePorts  map[int]int
+	Reason     string
+	RedeployOf *uuid.UUID
+	// RedeployOfNumber is the number of the release it deploys again, 0 for none
+	RedeployOfNumber int
+	RequestedBy      actor.Actor
+	CreatedAt        time.Time
+	StartedAt        *time.Time
+	FinishedAt       *time.Time
+}
+
+// Status is what Velrod last read of a service's Deployment and Pods.
+type Status struct {
+	// Desired, Ready, Updated and Available count its Deployment's replicas: wanted, ready, of its latest template,
+	// and available
+	Desired   int       `json:"desired"`
+	Ready     int       `json:"ready"`
+	Updated   int       `json:"updated"`
+	Available int       `json:"available"`
+	Replicas  []Replica `json:"replicas"`
+	ReadAt    time.Time `json:"readAt"`
+}
+
+// Replica is one of a service's Pods.
+type Replica struct {
+	Name string `json:"name"`
+	// Node is the node it runs on, empty until it's placed on one
+	Node     string `json:"node,omitempty"`
+	Ready    bool   `json:"ready"`
+	Restarts int32  `json:"restarts"`
+	// Reason says why it isn't running, as kubectl does, such as CrashLoopBackOff
+	Reason string `json:"reason,omitempty"`
+	// Release is the release whose settings it runs
+	Release   int        `json:"release"`
+	StartedAt *time.Time `json:"startedAt,omitempty"`
+}
+
+const (
+	maxNameLength  = 63
+	maxImageLength = 512
+	maxPorts       = 10
+	maxHealthPath  = 256
+	minCPU         = 10
+	maxCPU         = 64_000
+	minMemory      = 16
+	maxMemory      = 262_144
+	maxReplicas    = 20
+	maxVariables   = 200
+	// A variable's value, and all of them together, which a Secret holds, at most 1 MiB with its keys
+	maxValue         = 32 << 10
+	maxVariablesSize = 512 << 10
+)
+
+// A variable's name, as a process's environment takes it
+var variableKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// maxHostname leaves room for the suffix of the Service that opens its ports on nodes, as Services' names are DNS
+// labels too, of 63 characters at most
+const maxHostname = 63 - len("-nodes")
+
+// HostnameFor is the hostname a service named name gets: the name as a DNS label that starts with a letter.
+func HostnameFor(name string) string {
+	label := projects.Slug(name)
+	if label == "" || label[0] >= '0' && label[0] <= '9' {
+		label = strings.TrimSuffix("service-"+label, "-")
+	}
+	return strings.TrimRight(label[:min(len(label), maxHostname)], "-")
+}
+
+func checkName(name string, errs *validation.Errors) {
+	if n := utf8.RuneCountInString(name); n == 0 || n > maxNameLength || strings.ContainsFunc(name, unicode.IsControl) {
+		errs.Add("name", fmt.Sprintf("must be 1 to %d characters, with no line breaks", maxNameLength))
+	}
+}
+
+// normalize trims and checks the settings, reporting each problem under prefix, such as "settings.".
+func (s Settings) normalize(prefix string, errs *validation.Errors) Settings {
+	s.Image, s.Health = strings.TrimSpace(s.Image), strings.TrimSpace(s.Health)
+	if s.Image == "" || len(s.Image) > maxImageLength || strings.ContainsFunc(s.Image, unicode.IsSpace) {
+		errs.Add(prefix+"image", "must be an image, such as nginx:1.29 or ghcr.io/acme/api:2.1")
+	}
+	if len(s.Ports) > maxPorts {
+		errs.Add(prefix+"ports", fmt.Sprintf("can have at most %d ports", maxPorts))
+	}
+	seen := map[int]bool{}
+	for i, p := range s.Ports {
+		switch {
+		case p.Number < 1 || p.Number > 65535:
+			errs.Add(fmt.Sprintf("%sports[%d].number", prefix, i), "must be between 1 and 65535")
+		case seen[p.Number]:
+			errs.Add(fmt.Sprintf("%sports[%d].number", prefix, i), "is listed already")
+		}
+		seen[p.Number] = true
+	}
+	if s.Health != "" && (!strings.HasPrefix(s.Health, "/") || len(s.Health) > maxHealthPath || strings.ContainsFunc(s.Health, unicode.IsSpace)) {
+		errs.Add(prefix+"health", "must be a path, such as /healthz, with no spaces")
+	}
+	if s.Health != "" && len(s.Ports) == 0 {
+		errs.Add(prefix+"health", "needs a port to check it on")
+	}
+	if s.CPU < minCPU || s.CPU > maxCPU {
+		errs.Add(prefix+"cpu", fmt.Sprintf("must be between %d and %d millicores", minCPU, maxCPU))
+	}
+	if s.Memory < minMemory || s.Memory > maxMemory {
+		errs.Add(prefix+"memory", fmt.Sprintf("must be between %d and %d MiB", minMemory, maxMemory))
+	}
+	if s.Replicas < 0 || s.Replicas > maxReplicas {
+		errs.Add(prefix+"replicas", fmt.Sprintf("must be between 0 and %d", maxReplicas))
+	}
+	if s.Ports == nil {
+		s.Ports = []Port{}
+	}
+	return s
+}
+
+// checkVariables checks every variable's name and value, and all of them together, reporting each problem under
+// variables.
+func checkVariables(vars map[string]string, errs *validation.Errors) {
+	if len(vars) > maxVariables {
+		errs.Add("variables", fmt.Sprintf("can have at most %d variables", maxVariables))
+	}
+	total := 0
+	for _, key := range slices.Sorted(maps.Keys(vars)) {
+		value := vars[key]
+		total += len(key) + len(value)
+		switch {
+		case !variableKey.MatchString(key):
+			errs.Add("variables."+key, "must be letters, digits and underscores, not starting with a digit")
+		case len(value) > maxValue:
+			errs.Add("variables."+key, fmt.Sprintf("can have at most %d KiB", maxValue>>10))
+		}
+	}
+	if total > maxVariablesSize {
+		errs.Add("variables", fmt.Sprintf("can have at most %d KiB together", maxVariablesSize>>10))
+	}
+}

@@ -44,6 +44,11 @@ tags:
     description: >-
       The people who sign in to Velrod, each with one role over everything it manages, and the
       sessions they're signed in with.
+  - name: services
+    description: >-
+      What runs in projects: each service one image with its settings, which each deploy pins to
+      its digest as a release, rolled out with no downtime, and rolled back on its own when its
+      replicas don't come up.
   - name: projects
     description: >-
       Services that belong together, like an app and its database, each project running in its
@@ -1891,6 +1896,408 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/projects/{projectId}/services:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    get:
+      operationId: listServices
+      tags: [services]
+      summary: List a project's services
+      description: >-
+        The project's services, by name, each with its draft settings, its live and newest
+        releases, what Velrod last read of its replicas, and whether its draft has changes not
+        deployed.
+      responses:
+        '200':
+          description: The services.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createService
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Add a service to a project
+      description: >-
+        Adds a service, one image with its settings, variables and registry login, and with
+        deploy, as it is unless set false, queues its first release. Its hostname comes from its
+        name: its objects' name in Kubernetes, and the address its project's other services reach
+        it at.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewService'
+      responses:
+        '201':
+          description: The service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/projects/{projectId}/deploys:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    post:
+      operationId: deployProject
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Deploy a project's changes
+      description: >-
+        Queues a release of each of the project's services whose draft has changes not deployed,
+        or of those named, of what their drafts have now.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectDeploy'
+      responses:
+        '202':
+          description: The releases queued, one for each service; none when nothing has changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleaseList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/services:
+    get:
+      operationId: listAllServices
+      tags: [services]
+      summary: List every project's services
+      description: >-
+        Every service of every project, by project and then by name, as listServices gives each
+        project's: for pages that show many projects at once.
+      responses:
+        '200':
+          description: The services.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/services/{serviceId}:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    get:
+      operationId: getService
+      tags: [services]
+      summary: Get a service
+      responses:
+        '200':
+          description: The service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateService
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Change a service's draft
+      description: >-
+        Changes the service's name, its settings or its registry login, in its draft. Nothing
+        changes in the cluster until the draft is deployed. Its hostname stays as it is.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceUpdate'
+      responses:
+        '200':
+          description: The service, changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      operationId: deleteService
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Delete a service
+      description: >-
+        Deletes the service's objects in its cluster, its Deployment first, so its replicas stop,
+        then the service with its releases. Velrod does it in the background, trying again until
+        it can; the service shows as deleting meanwhile.
+      responses:
+        '202':
+          description: The service, being deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/services/{serviceId}/variables:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    get:
+      operationId: listVariables
+      tags: [services]
+      summary: List a service's variables
+      description: The names of the service's variables, as its draft has them, without their values.
+      responses:
+        '200':
+          description: The variables.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VariableList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: setVariables
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Set a service's variables
+      description: >-
+        Makes the service's variables the ones given, in its draft: one given without a value
+        keeps the value it has, and one not given goes. They reach its replicas once the draft is
+        deployed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VariableList'
+      responses:
+        '200':
+          description: The variables, without their values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VariableList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/services/{serviceId}/variables/reveal:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    post:
+      operationId: revealVariables
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Read a service's variables with their values
+      responses:
+        '200':
+          description: The variables with their values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VariableList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/services/{serviceId}/releases:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    get:
+      operationId: listReleases
+      tags: [services]
+      summary: List a service's releases
+      description: The service's releases, newest first, the latest 50.
+      responses:
+        '200':
+          description: The releases.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleaseList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createRelease
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Deploy a service
+      description: >-
+        Queues a release of the service, of what its draft has now, changed or not, or with
+        redeployOf, of an earlier release's settings, variables and login, pinned to the image it
+        had, as when rolling back to it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewRelease'
+      responses:
+        '202':
+          description: The release, queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Release'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/releases/{releaseId}:
+    parameters:
+      - $ref: '#/components/parameters/ReleaseID'
+    get:
+      operationId: getRelease
+      tags: [services]
+      summary: Get a release
+      responses:
+        '200':
+          description: The release.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Release'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/releases/{releaseId}/logs:
+    parameters:
+      - $ref: '#/components/parameters/ReleaseID'
+    get:
+      operationId: streamReleaseLogs
+      tags: [services]
+      summary: Follow a release's deploy live
+      description: >-
+        A Server-Sent Events stream of the release's log, the same as streamSetupLogs: `log`
+        events carry a LogLine, `status` events carry `{"status": <ReleaseStatus>}`, and the
+        stream ends once the release is live, failed, superseded or replaced.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          description: >-
+            The id of the last line received. An EventSource sends it when it reconnects, and the
+            stream resumes after that line.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The stream of events.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/images/inspect:
+    post:
+      operationId: inspectImage
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Read an image from its registry
+      description: >-
+        Reads the image a reference names, with the login when it's given: the digest its tag
+        names, the platforms it's built for, and what its config says of how it runs, of its
+        Linux build for the cluster's nodes' architecture when the cluster is given, else for
+        amd64. It changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImageInspection'
+      responses:
+        '200':
+          description: The image.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageDetails'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: >-
+            Velrod couldn't read the image. kind says why, as unauthorized for one that takes a
+            login, or a login the registry refused, and detail says what to do.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ImageProblem'
+
 components:
   securitySchemes:
     session:
@@ -3680,6 +4087,436 @@ components:
         Everyone signed in sees every cluster, node and project.
       enum: [operate, deploy, administer]
 
+    ServiceList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Service'
+
+    Service:
+      type: object
+      description: >-
+        One image with its settings, running in its project's environment: its draft, which a
+        deploy copies into a release, with its releases and replicas.
+      required: [id, projectId, name, hostname, createdAt, deleting, settings, login, staged]
+      properties:
+        id:
+          type: string
+          format: uuid
+        projectId:
+          type: string
+          format: uuid
+        name:
+          $ref: '#/components/schemas/ServiceName'
+        hostname:
+          type: string
+          description: >-
+            Its objects' name in Kubernetes, and the address its project's other services reach it
+            at, with any of its ports, as web:8080.
+          examples: [web]
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          description: The name of whoever added it, as it was then.
+        deleting:
+          type: boolean
+          description: Whether Velrod is deleting its objects, or its project, after which it goes.
+        problem:
+          type: string
+          description: Why Velrod's latest try at deleting its objects failed, while it tries again.
+        settings:
+          $ref: '#/components/schemas/ServiceSettings'
+        login:
+          type: boolean
+          description: Whether its image is read and pulled with a registry login, which the API never gives out.
+        staged:
+          type: boolean
+          description: >-
+            Whether its draft has changes not deployed: settings, variables or login that differ
+            from its live release's, or no live release.
+        live:
+          $ref: '#/components/schemas/Release'
+        latest:
+          $ref: '#/components/schemas/Release'
+        status:
+          $ref: '#/components/schemas/ServiceStatus'
+
+    ServiceName:
+      type: string
+      description: Shown as typed, with no line breaks, and unique in its project ignoring case.
+      minLength: 1
+      maxLength: 63
+      examples: [Web]
+
+    ServiceSettings:
+      type: object
+      additionalProperties: false
+      description: How a service runs, as its draft has them and each of its releases keeps them.
+      required: [image, ports, health, cpu, memory, replicas]
+      properties:
+        image:
+          type: string
+          description: >-
+            The image as typed; a deploy pins it to the digest its tag names then.
+          maxLength: 512
+          examples: [nginx:1.29]
+        ports:
+          type: array
+          maxItems: 10
+          description: >-
+            The ports it listens on, which its project's other services reach it at. The first is
+            where its health is checked.
+          items:
+            $ref: '#/components/schemas/ServicePort'
+        health:
+          type: string
+          description: >-
+            The HTTP path its first port answers health checks at, such as /healthz; empty, Velrod
+            checks that the port takes connections. Startup has five minutes to pass.
+          maxLength: 256
+        cpu:
+          type: integer
+          description: >-
+            What it's given of a core, in millicores, which Kubernetes places it by; it may use
+            more while the node has room.
+          minimum: 10
+          maximum: 64000
+          examples: [250]
+        memory:
+          type: integer
+          description: What it's given of memory, in MiB, which is also the most it may use.
+          minimum: 16
+          maximum: 262144
+          examples: [512]
+        replicas:
+          type: integer
+          description: How many copies run, spread across nodes; 0 stops it.
+          minimum: 0
+          maximum: 20
+
+    ServicePort:
+      type: object
+      additionalProperties: false
+      required: [number, onNodes]
+      properties:
+        number:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          examples: [8080]
+        onNodes:
+          type: boolean
+          description: >-
+            Whether it's open on every node's address too, at a port Kubernetes picks between
+            30000 and 32767, which the live release says.
+
+    NewService:
+      type: object
+      additionalProperties: false
+      description: A service to add, as its draft starts.
+      required: [name, settings]
+      properties:
+        name:
+          $ref: '#/components/schemas/ServiceName'
+        settings:
+          $ref: '#/components/schemas/ServiceSettings'
+        login:
+          $ref: '#/components/schemas/RegistryLogin'
+        variables:
+          type: object
+          description: >-
+            Its variables, by name: letters, digits and underscores, not starting with a digit.
+          additionalProperties:
+            type: string
+        deploy:
+          type: boolean
+          description: Whether to deploy it at once.
+          default: true
+
+    ServiceUpdate:
+      type: object
+      additionalProperties: false
+      description: What a service's draft becomes; fields left out stay as they are.
+      minProperties: 1
+      properties:
+        name:
+          $ref: '#/components/schemas/ServiceName'
+        settings:
+          $ref: '#/components/schemas/ServiceSettings'
+        login:
+          $ref: '#/components/schemas/RegistryLogin'
+        removeLogin:
+          type: boolean
+          description: Whether to drop its login, for an image that's public now.
+
+    RegistryLogin:
+      type: object
+      additionalProperties: false
+      description: An account on the image's registry, such as a token with read access.
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 256
+        password:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 4096
+
+    VariableList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/Variable'
+
+    Variable:
+      type: object
+      additionalProperties: false
+      required: [key]
+      properties:
+        key:
+          type: string
+          examples: [DATABASE_URL]
+        value:
+          type: string
+          description: Its value, absent where it isn't revealed, or, when setting them, kept as it is.
+
+    ProjectDeploy:
+      type: object
+      additionalProperties: false
+      properties:
+        serviceIds:
+          type: array
+          description: The services to deploy; absent, every one with changes not deployed.
+          items:
+            type: string
+            format: uuid
+
+    NewRelease:
+      type: object
+      additionalProperties: false
+      properties:
+        redeployOf:
+          type: string
+          format: uuid
+          description: An earlier release of the service, to deploy again.
+
+    ReleaseList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Release'
+
+    ReleaseStatus:
+      type: string
+      description: >-
+        Where a release is: queued, deploying, live, failed, superseded, when a newer release
+        took its place before it ran, or replaced, when it was live until a newer one went live.
+      enum: [queued, deploying, live, failed, superseded, replaced]
+
+    Release:
+      type: object
+      description: >-
+        One deploy of a service: its settings as the draft had them, with the image pinned to its
+        digest.
+      required: [id, serviceId, number, status, settings, platforms, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        serviceId:
+          type: string
+          format: uuid
+        number:
+          type: integer
+          description: v1, v2, ... of the service.
+        status:
+          $ref: '#/components/schemas/ReleaseStatus'
+        settings:
+          $ref: '#/components/schemas/ServiceSettings'
+        image:
+          type: string
+          description: The image pinned to its digest, once the deploy read it.
+          examples: ['docker.io/library/nginx:1.29@sha256:1881968aff6f7cdcc4b888c00a11f4ce241ad7ec957e0cb4a9e19e93a3ff87ea']
+        platforms:
+          type: array
+          description: The platforms the image is built for, as os/architecture.
+          items:
+            type: string
+        user:
+          type: string
+          description: The user its image's config runs it as; empty for root.
+        nodePorts:
+          type: array
+          description: The ports on every node its ports opened on.
+          items:
+            $ref: '#/components/schemas/NodePort'
+        reason:
+          type: string
+          description: Why it failed, in a sentence or two.
+        redeployOf:
+          type: integer
+          description: The number of the release it deploys again.
+        requestedBy:
+          type: string
+          description: The name of whoever deployed it, as it was then.
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+
+    NodePort:
+      type: object
+      required: [port, nodePort]
+      properties:
+        port:
+          type: integer
+        nodePort:
+          type: integer
+
+    ServiceStatus:
+      type: object
+      description: What Velrod last read of a service's Deployment and Pods.
+      required: [desired, ready, updated, available, replicas, readAt]
+      properties:
+        desired:
+          type: integer
+        ready:
+          type: integer
+        updated:
+          type: integer
+          description: Replicas of its newest template.
+        available:
+          type: integer
+        replicas:
+          type: array
+          items:
+            $ref: '#/components/schemas/Replica'
+        readAt:
+          type: string
+          format: date-time
+          description: >-
+            When Velrod last read them; it follows them as they change, and says each minute they
+            haven't.
+
+    Replica:
+      type: object
+      description: One of a service's Pods.
+      required: [name, ready, restarts, release]
+      properties:
+        name:
+          type: string
+        node:
+          type: string
+          description: The node it runs on, absent until it's placed on one.
+        ready:
+          type: boolean
+        restarts:
+          type: integer
+        reason:
+          type: string
+          description: Why it isn't running, as kubectl says it, such as CrashLoopBackOff.
+        release:
+          type: integer
+          description: The number of the release whose settings it runs.
+        startedAt:
+          type: string
+          format: date-time
+
+    ImageInspection:
+      type: object
+      additionalProperties: false
+      required: [image]
+      properties:
+        image:
+          type: string
+          minLength: 1
+          maxLength: 512
+          examples: [nginx:1.29]
+        login:
+          $ref: '#/components/schemas/RegistryLogin'
+        clusterId:
+          type: string
+          format: uuid
+          description: The cluster it would run on, whose nodes' architecture picks the build Velrod reads.
+
+    ImageDetails:
+      type: object
+      description: What Velrod read of an image.
+      required: [repository, digest, platforms, ports, user, root, volumes, size]
+      properties:
+        repository:
+          type: string
+          examples: [docker.io/library/nginx]
+        tag:
+          type: string
+          description: The tag it was read at, absent for one named by its digest.
+        digest:
+          type: string
+        platforms:
+          type: array
+          items:
+            type: string
+        ports:
+          type: array
+          description: The TCP ports its config exposes.
+          items:
+            type: integer
+        user:
+          type: string
+        root:
+          type: boolean
+          description: Whether it runs as root.
+        volumes:
+          type: array
+          description: >-
+            Where its config keeps data, which is lost on every restart without a volume.
+          items:
+            type: string
+        size:
+          type: integer
+          format: int64
+          description: Its layers' size compressed, in bytes, which each node pulls once.
+        title:
+          type: string
+        source:
+          type: string
+
+    ImageProblem:
+      type: object
+      description: Why Velrod couldn't read an image, as RFC 9457 problem details, with its kind.
+      required: [title, status, detail, kind]
+      properties:
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        kind:
+          type: string
+          enum: [invalid, not-found, unauthorized, rate-limited, unreachable]
+
     ProjectList:
       type: object
       required: [items]
@@ -4080,6 +4917,20 @@ components:
         format: uuid
     ProjectID:
       name: projectId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ServiceID:
+      name: serviceId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ReleaseID:
+      name: releaseId
       in: path
       required: true
       schema:

@@ -130,16 +130,16 @@ func namespaceProblem(name string) string {
 // the name as a DNS label, with -production after it, such as acme-store-production for Acme Store.
 func NamespaceFor(name string) string {
 	suffix := "-" + Production
-	label := slug(name)
+	label := Slug(name)
 	if label == "" {
 		label = "project"
 	}
 	return strings.TrimRight(label[:min(len(label), maxNamespaceLength-len(suffix))], "-") + suffix
 }
 
-// slug is s in lowercase ASCII letters and digits, without accents, each run of anything else a hyphen, and none at
-// either end.
-func slug(s string) string {
+// Slug is s in lowercase ASCII letters and digits, without accents, each run of anything else a hyphen, and none at
+// either end, as names in Kubernetes take it.
+func Slug(s string) string {
 	plain, _, _ := transform.String(transform.Chain(norm.NFKD, runes.Remove(runes.In(unicode.Mn))), s)
 	var b strings.Builder
 	hyphen := false

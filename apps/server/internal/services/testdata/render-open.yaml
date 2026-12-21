@@ -1,0 +1,183 @@
+apiVersion: v1
+data:
+  .dockerconfigjson: eyJhdXRocyI6eyJyZWdpc3RyeS5leGFtcGxlLmNvbSI6eyJhdXRoIjoiWVdSaE9uUnZhMlZ1IiwicGFzc3dvcmQiOiJ0b2tlbiIsInVzZXJuYW1lIjoiYWRhIn19fQ==
+immutable: true
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/instance: game
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: game
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: game-pull-fb841718
+  namespace: acme-store-production
+type: kubernetes.io/dockerconfigjson
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: game
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: game
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: game
+  namespace: acme-store-production
+spec:
+  ports:
+  - name: port-7777
+    port: 7777
+    protocol: TCP
+    targetPort: 7777
+  - name: port-9100
+    port: 9100
+    protocol: TCP
+    targetPort: 9100
+  selector:
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: game
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: game
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: game-nodes
+  namespace: acme-store-production
+spec:
+  ports:
+  - name: port-7777
+    port: 7777
+    protocol: TCP
+    targetPort: 7777
+  selector:
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  type: NodePort
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/instance: game
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: game
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: game-nodes
+  namespace: acme-store-production
+spec:
+  ingress:
+  - ports:
+    - port: 7777
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  policyTypes:
+  - Ingress
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    velrod.dev/release: "2"
+  labels:
+    app.kubernetes.io/instance: game
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: game
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: game
+  namespace: acme-store-production
+spec:
+  minReadySeconds: 5
+  progressDeadlineSeconds: 600
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  strategy:
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        velrod.dev/release: "2"
+      labels:
+        app.kubernetes.io/instance: game
+        app.kubernetes.io/managed-by: velrod
+        app.kubernetes.io/name: game
+        app.kubernetes.io/version: "2"
+        velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+        velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+        velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: kubernetes.io/arch
+                operator: In
+                values:
+                - amd64
+      automountServiceAccountToken: false
+      containers:
+      - image: registry.example.com/acme/game:2@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+        name: game
+        ports:
+        - containerPort: 7777
+          name: port-7777
+          protocol: TCP
+        - containerPort: 9100
+          name: port-9100
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          periodSeconds: 5
+          tcpSocket:
+            port: 7777
+          timeoutSeconds: 3
+        resources:
+          limits:
+            memory: 1Gi
+          requests:
+            cpu: 500m
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        startupProbe:
+          failureThreshold: 60
+          periodSeconds: 5
+          tcpSocket:
+            port: 7777
+          timeoutSeconds: 3
+      enableServiceLinks: false
+      hostUsers: false
+      imagePullSecrets:
+      - name: game-pull-fb841718
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30

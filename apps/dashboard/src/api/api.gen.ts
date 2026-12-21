@@ -1283,6 +1283,7 @@ export interface Service {
   /** Whether someone stopped it, so none of its replicas run until it's started or deployed again. */
   stopped: boolean;
   live?: Release;
+  /** Its newest release on its way, or else its newest of any status. */
   latest?: Release;
   status?: ServiceStatus;
 }
@@ -1407,7 +1408,7 @@ export interface ServiceUpdate {
   name?: ServiceName;
   settings?: ServiceSettings;
   login?: RegistryLogin;
-  /** Whether to drop its login, for an image that's public now. */
+  /** Whether to drop its login, for an image that's public now. A login goes too when the image moves to another registry, unless a new one is given. */
   removeLogin?: boolean;
 }
 
@@ -1445,6 +1446,8 @@ export interface ImageInspection {
   login?: RegistryLogin;
   /** The cluster it would run on, whose nodes' architecture picks the build Velrod reads. */
   clusterId?: string;
+  /** The service it's for, whose saved login reads the image when no login is given and the image is on the same registry as the service's. */
+  serviceId?: string;
 }
 
 /**
@@ -15716,7 +15719,7 @@ export const getInspectImageUrl = () => {
 }
 
 /**
- * Reads the image a reference names, with the login when it's given: the digest its tag names, the platforms it's built for, and what its config says of how it runs, of its Linux build for the cluster's nodes' architecture when the cluster is given, else for amd64. It changes nothing.
+ * Reads the image a reference names, with the login when it's given, or else the one the service it's for has saved: the digest its tag names, the platforms it's built for, and what its config says of how it runs, of its Linux build for the cluster's nodes' architecture when the cluster is given, else for amd64. It changes nothing.
  * @summary Read an image from its registry
  */
 export const inspectImage = async (imageInspection: ImageInspection, options?: Parameters<typeof apiFetch>[1]): Promise<inspectImageResponse> => {
@@ -15769,7 +15772,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type InspectImageMutationVariables = {data: ImageInspection}
 
     /**
- * Reads the image a reference names, with the login when it's given: the digest its tag names, the platforms it's built for, and what its config says of how it runs, of its Linux build for the cluster's nodes' architecture when the cluster is given, else for amd64. It changes nothing.
+ * Reads the image a reference names, with the login when it's given, or else the one the service it's for has saved: the digest its tag names, the platforms it's built for, and what its config says of how it runs, of its Linux build for the cluster's nodes' architecture when the cluster is given, else for amd64. It changes nothing.
  * @summary Read an image from its registry
  */
 export const useInspectImage = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ImageProblem>,

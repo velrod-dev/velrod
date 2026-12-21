@@ -65,15 +65,15 @@ func record(ctx context.Context, db execer, serviceID, envID uuid.UUID, e Event)
 	return err
 }
 
-// Events returns the service's events, newest first, at most limit.
+// Events returns the service's events of the last eventsKept, newest first, at most limit.
 func (s *Store) Events(ctx context.Context, serviceID uuid.UUID, limit int) ([]Event, error) {
 	svc, err := s.Get(ctx, serviceID)
 	if err != nil {
 		return nil, err
 	}
 	rows, _ := s.pool.Query(ctx, `SELECT id, at, kind, message, coalesce(release_number, 0), actor_id, coalesce(actor_name, '')
-		FROM service_events WHERE service_id = $1 AND environment_id = $2 ORDER BY at DESC, id DESC LIMIT $3`,
-		serviceID, svc.Environment.ID, limit)
+		FROM service_events WHERE service_id = $1 AND environment_id = $2 AND at >= $3 ORDER BY at DESC, id DESC LIMIT $4`,
+		serviceID, svc.Environment.ID, time.Now().Add(-eventsKept), limit)
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Event, error) {
 		var e Event
 		err := row.Scan(&e.ID, &e.At, &e.Kind, &e.Message, &e.Release, &e.Actor.ID, &e.Actor.Name)

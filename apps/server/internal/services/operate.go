@@ -195,16 +195,18 @@ func (s *Store) Cancel(ctx context.Context, id uuid.UUID) (Release, error) {
 	return s.Release(ctx, id)
 }
 
-// cancelled is a *cancelled once someone asked for the deploying release to be, and nil until then.
+// cancelled is a *cancelled once someone asked for the deploying release to be, or its service or project is being
+// deleted, and nil until then.
 func (s *Store) cancelled(ctx context.Context, id uuid.UUID) error {
-	var by actor.Actor
-	err := s.pool.QueryRow(ctx, `SELECT cancelled_by, coalesce(cancelled_by_name, '') FROM releases WHERE id = $1 AND cancel_requested_at IS NOT NULL`, id).
-		Scan(&by.ID, &by.Name)
+	var c cancelled
+	err := s.pool.QueryRow(ctx, `SELECT r.cancelled_by, coalesce(r.cancelled_by_name, ''), s.deleting OR p.deleting
+		FROM releases r JOIN services s ON s.id = r.service_id JOIN projects p ON p.id = s.project_id
+		WHERE r.id = $1 AND (r.cancel_requested_at IS NOT NULL OR s.deleting OR p.deleting)`, id).Scan(&c.by.ID, &c.by.Name, &c.deleting)
 	if err != nil {
 		// Not asked, or not known this time: the next step asks again
 		return nil
 	}
-	return &cancelled{by}
+	return &c
 }
 
 func cancelledLine(by actor.Actor, when string) string {

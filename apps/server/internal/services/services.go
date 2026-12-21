@@ -72,7 +72,7 @@ type Service struct {
 	Settings Settings
 	// Login is whether its image is read and pulled with a registry login, which the API never gives out
 	Login bool
-	// Live is its live release and Latest its newest, of whatever status; nil until it has one
+	// Live is its live release, and Latest its newest on its way, or else its newest of any status; nil until it has one
 	Live   *Release
 	Latest *Release
 	// Stopped is whether someone stopped it, so none of its replicas run until it's started or deployed again
@@ -200,9 +200,12 @@ const (
 // A variable's name, as a process's environment takes it
 var variableKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// maxHostname leaves room for the suffix of the Service that opens its ports on nodes, as Services' names are DNS
-// labels too, of 63 characters at most
-const maxHostname = 63 - len("-nodes")
+// nodesSuffix ends the name of what opens a service's ports on nodes. No hostname has two hyphens in a row, so it's
+// never another service's.
+const nodesSuffix = "--nodes"
+
+// maxHostname leaves room for nodesSuffix, as Services' names are DNS labels too, of 63 characters at most
+const maxHostname = 63 - len(nodesSuffix)
 
 // HostnameFor is the hostname a service named name gets: the name as a DNS label that starts with a letter.
 func HostnameFor(name string) string {

@@ -92,7 +92,7 @@ spec:
   - name: port-8080
     port: 8080
     protocol: TCP
-    targetPort: 8080
+    targetPort: port-8080
   selector:
     velrod.dev/service: 01a29500-0000-7000-8000-000000000001
   type: ClusterIP

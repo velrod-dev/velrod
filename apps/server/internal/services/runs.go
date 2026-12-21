@@ -62,12 +62,28 @@ func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Begins of one service take turns
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM services WHERE id = $1 FOR UPDATE`, serviceID); err != nil {
+	// Begins of one service take turns, and with deletions of it and its project, which wait for a deploy that began
+	var deleting bool
+	if err := tx.QueryRow(ctx, `SELECT s.deleting OR p.deleting FROM services s JOIN projects p ON p.id = s.project_id
+		WHERE s.id = $1 FOR UPDATE OF s FOR SHARE OF p`, serviceID).Scan(&deleting); err != nil {
 		return nil, err
 	}
 	if status != ReleaseQueued {
 		return nil, errGone
+	}
+	// skip ends the release before it runs, saying why in its log
+	skip := func(as ReleaseStatus, why string) error {
+		if _, err := tx.Exec(ctx, `UPDATE releases SET status = $2, finished_at = now() WHERE id = $1`, id, as); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		ReleaseLogs.Writer(ctx, s.pool, id)(uuid.Nil, runlog.Info, why)
+		return errGone
+	}
+	if deleting {
+		return nil, skip(ReleaseCancelled, deletingLine)
 	}
 	// A newer release of any status was asked for later, so this one is out of date even if its job runs last
 	var newer, deploying bool
@@ -79,14 +95,7 @@ func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
 	}
 	switch {
 	case newer:
-		if _, err := tx.Exec(ctx, `UPDATE releases SET status = 'superseded', finished_at = now() WHERE id = $1`, id); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, err
-		}
-		ReleaseLogs.Writer(ctx, s.pool, id)(uuid.Nil, runlog.Info, "A newer release was asked for before this one ran, so Velrod deploys that one instead.")
-		return nil, errGone
+		return nil, skip(ReleaseSuperseded, "A newer release was asked for before this one ran, so Velrod deploys that one instead.")
 	case deploying:
 		return nil, errBusy
 	}

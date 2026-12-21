@@ -230,10 +230,12 @@ func (s *Store) releaseSecrets(ctx context.Context, id uuid.UUID) (map[string]st
 	return s.openRelease(id, sealedVars, sealedLogin)
 }
 
-// currentReleases are the services' live releases and their newest, of any status, by service.
+// currentReleases are the services' live releases, and their latest, by service: the newest on its way, or else the
+// newest of any status, so one cancelled before it ran doesn't hide one still deploying.
 func (s *Store) currentReleases(ctx context.Context, ids []uuid.UUID) (live, latest map[uuid.UUID]*Release, err error) {
 	rows, _ := s.pool.Query(ctx, releaseColumns+` WHERE r.service_id = ANY($1) AND (r.status = 'live'
-		OR r.number = (SELECT max(number) FROM releases n WHERE n.service_id = r.service_id AND n.environment_id = r.environment_id))`, ids)
+		OR r.id = (SELECT n.id FROM releases n WHERE n.service_id = r.service_id AND n.environment_id = r.environment_id
+			ORDER BY n.status IN ('queued', 'deploying') DESC, n.number DESC LIMIT 1))`, ids)
 	list, err := pgx.CollectRows(rows, scanRelease)
 	if err != nil {
 		return nil, nil, err

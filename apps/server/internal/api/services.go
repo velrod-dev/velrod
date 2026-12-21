@@ -28,6 +28,7 @@ type ServiceStore interface {
 	Delete(ctx context.Context, id uuid.UUID) (services.Service, error)
 	Variables(ctx context.Context, id uuid.UUID) (map[string]string, error)
 	SetVariables(ctx context.Context, id uuid.UUID, items []services.Variable) (map[string]string, error)
+	LoginFor(ctx context.Context, id uuid.UUID, image string) (*images.Login, error)
 	DeployProject(ctx context.Context, projectID uuid.UUID, only []uuid.UUID) ([]services.Release, error)
 	Deploy(ctx context.Context, ids []uuid.UUID) ([]services.Release, error)
 	Redeploy(ctx context.Context, releaseID uuid.UUID) (services.Release, error)
@@ -310,7 +311,8 @@ func (s *server) StreamReleaseLogs(ctx context.Context, req StreamReleaseLogsReq
 	return newLogStream(ctx, req.ReleaseID, req.Params.LastEventID, status, logs, over), nil
 }
 
-// InspectImage reads an image from its registry, for its build for the cluster's nodes when the cluster is given.
+// InspectImage reads an image from its registry, for its build for the cluster's nodes when the cluster is given, with
+// the login given or the one the service it's for has saved.
 func (s *server) InspectImage(ctx context.Context, req InspectImageRequestObject) (InspectImageResponseObject, error) {
 	b := req.Body
 	arch := ""
@@ -327,7 +329,18 @@ func (s *server) InspectImage(ctx context.Context, req InspectImageRequestObject
 			return nil, err
 		}
 	}
-	img, err := s.Images.Read(ctx, b.Image, fromAPILogin(b.Login), arch)
+	login := fromAPILogin(b.Login)
+	if login == nil && b.ServiceID != nil {
+		var err error
+		if login, err = s.Services.LoginFor(ctx, *b.ServiceID, b.Image); errors.Is(err, services.ErrNotFound) {
+			p := problem(http.StatusBadRequest, "Invalid image", "The service doesn't exist.")
+			p.Errors = &[]FieldError{{Field: "serviceId", Message: "doesn't match any service"}}
+			return InspectImage400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	img, err := s.Images.Read(ctx, b.Image, login, arch)
 	if imgErr, ok := errors.AsType[*images.Error](err); ok {
 		return InspectImage422ApplicationProblemPlusJSONResponse{
 			Status: http.StatusUnprocessableEntity, Title: "Couldn't read the image", Detail: imgErr.Reason, Kind: ImageProblemKind(imgErr.Kind),

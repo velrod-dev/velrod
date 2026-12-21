@@ -89,6 +89,13 @@ func (f *fakeServices) SetVariables(_ context.Context, _ uuid.UUID, items []serv
 	return f.vars, f.err
 }
 
+func (f *fakeServices) LoginFor(_ context.Context, id uuid.UUID, _ string) (*images.Login, error) {
+	if len(f.list) == 0 || f.list[0].ID != id {
+		return nil, services.ErrNotFound
+	}
+	return &images.Login{Username: "saved"}, nil
+}
+
 func (f *fakeServices) DeployProject(_ context.Context, _ uuid.UUID, only []uuid.UUID) ([]services.Release, error) {
 	f.only = only
 	return f.releases, f.err
@@ -407,7 +414,8 @@ func TestInspectImage(t *testing.T) {
 		uuid.New(): {},
 	}
 	reader := &fakeImages{image: images.Image{Repository: "docker.io/library/nginx", Tag: "1.29", Digest: "sha256:abc", User: "101"}}
-	h := handler(Stores{Images: reader, Clusters: &fakeClusters{list: []clusters.Cluster{{ID: clusterID}}}, Metrics: &fakeMetrics{nodesHealth: health}})
+	svc := services.Service{ID: uuid.New()}
+	h := handler(Stores{Services: &fakeServices{list: []services.Service{svc}}, Images: reader, Clusters: &fakeClusters{list: []clusters.Cluster{{ID: clusterID}}}, Metrics: &fakeMetrics{nodesHealth: health}})
 
 	rec := do(t, h, http.MethodPost, "/api/v1/images/inspect",
 		`{"image":"nginx:1.29","clusterId":"`+clusterID.String()+`","login":{"username":"ada","password":"s3cret"}}`)
@@ -421,6 +429,17 @@ func TestInspectImage(t *testing.T) {
 	}
 	if do(t, h, http.MethodPost, "/api/v1/images/inspect", `{"image":"nginx:1.29"}`); reader.arch != "" || reader.login != nil {
 		t.Errorf("with no cluster, read for %q with %v", reader.arch, reader.login)
+	}
+	// With none given, the login the service has saved is used
+	for body, want := range map[string]string{`{"image":"acme/api:2","serviceId":"` + svc.ID.String() + `"}`: "saved",
+		`{"image":"acme/api:2","serviceId":"` + svc.ID.String() + `","login":{"username":"ada","password":"s3cret"}}`: "ada"} {
+		if do(t, h, http.MethodPost, "/api/v1/images/inspect", body); reader.login == nil || reader.login.Username != want {
+			t.Errorf("for a service, read with %v, want %s", reader.login, want)
+		}
+	}
+	rec = do(t, h, http.MethodPost, "/api/v1/images/inspect", `{"image":"nginx:1.29","serviceId":"`+uuid.NewString()+`"}`)
+	if p := decodeProblem(t, rec); rec.Code != http.StatusBadRequest || !slices.Equal(fieldNames(p), []string{"serviceId"}) {
+		t.Errorf("an unknown service: status %d, body %s", rec.Code, rec.Body.String())
 	}
 	rec = do(t, h, http.MethodPost, "/api/v1/images/inspect", `{"image":"nginx:1.29","clusterId":"`+uuid.NewString()+`"}`)
 	if p := decodeProblem(t, rec); rec.Code != http.StatusBadRequest || !slices.Equal(fieldNames(p), []string{"clusterId"}) {

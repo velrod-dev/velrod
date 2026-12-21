@@ -317,13 +317,20 @@ func (s *Store) Update(ctx context.Context, id uuid.UUID, c Change) (Service, er
 			return Service{}, err
 		}
 	}
+	// A login is for one registry, so it doesn't follow the image to another
+	movedRegistry := false
 	if c.Settings != nil {
+		var image string
+		if err := tx.QueryRow(ctx, `SELECT settings->>'image' FROM service_settings WHERE service_id = $1`, id).Scan(&image); err != nil {
+			return Service{}, err
+		}
+		movedRegistry = images.RegistryOf(image) != images.RegistryOf(c.Settings.Image)
 		settings, _ := json.Marshal(*c.Settings)
 		if _, err := tx.Exec(ctx, `UPDATE service_settings SET settings = $2, updated_at = now() WHERE service_id = $1`, id, settings); err != nil {
 			return Service{}, err
 		}
 	}
-	if c.Login != nil || c.RemoveLogin {
+	if c.Login != nil || c.RemoveLogin || movedRegistry {
 		var login *images.Login
 		if !c.RemoveLogin {
 			login = c.Login
@@ -336,6 +343,23 @@ func (s *Store) Update(ctx context.Context, id uuid.UUID, c Change) (Service, er
 		return Service{}, err
 	}
 	return s.Get(ctx, id)
+}
+
+// LoginFor returns the login the service's draft has saved, for reading image with, or nil when it has none or image is
+// on another registry than the draft's. ErrNotFound is an unknown service.
+func (s *Store) LoginFor(ctx context.Context, id uuid.UUID, image string) (*images.Login, error) {
+	var saved string
+	var sealed []byte
+	err := s.pool.QueryRow(ctx, `SELECT settings->>'image', login FROM service_settings WHERE service_id = $1`, id).Scan(&saved, &sealed)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, ErrNotFound
+	case err != nil:
+		return nil, err
+	case images.RegistryOf(saved) != images.RegistryOf(image):
+		return nil, nil
+	}
+	return s.openLogin(id, sealed)
 }
 
 // lockService locks the service's row in tx for a change, returning ErrNotFound or ErrDeleting when it can't change.

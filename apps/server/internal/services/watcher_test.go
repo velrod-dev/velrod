@@ -1,13 +1,16 @@
 package services
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 )
 
 func TestStatusOf(t *testing.T) {
@@ -43,6 +46,83 @@ func TestStatusOf(t *testing.T) {
 	}
 	if r := st.Replicas[2]; !r.Ready || r.StartedAt == nil || !r.StartedAt.Equal(started.Time) {
 		t.Errorf("ready %+v", r)
+	}
+}
+
+// A service whose Deployment went while nobody watched stops showing the replicas it had, and what can't be written is
+// tried again, and isn't called fresh
+func TestWatchReconciles(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	projectID := project(t, pool, "shop")
+	live, err := store.Create(ctx, projectID, New{Name: "API", Settings: web("nginx:1.29"), Deploy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.begin(ctx, live.Latest.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.finish(ctx, live.Latest.ID, outcome{}); err != nil {
+		t.Fatal(err)
+	}
+	draft, err := store.Create(ctx, projectID, New{Name: "Draft", Settings: web("nginx:1.29")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	now := before.Add(time.Hour)
+	w := &Watcher{pool: pool, now: func() time.Time { return now }}
+	env := live.Environment
+	for _, id := range []uuid.UUID{live.ID, draft.ID} {
+		if err := w.write(ctx, id, env.ID, Status{Desired: 1, Ready: 1, Replicas: []Replica{{Name: "api-a", Ready: true}}, ReadAt: before}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func(id uuid.UUID) *Status {
+		svc, err := store.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc.Status
+	}
+	cw := &clusterWatch{w: w, cluster: env.ClusterID, pending: map[uuid.UUID]uuid.UUID{}}
+	none := func(labels.Selector) ([]*appsv1.Deployment, error) { return nil, nil }
+	noPods := func(labels.Selector) ([]*corev1.Pod, error) { return nil, nil }
+
+	if err := cw.queueAll(ctx); err != nil || len(cw.pending) != 2 {
+		t.Fatalf("queued %v, %v", cw.pending, err)
+	}
+	cw.flush(ctx, func(labels.Selector) ([]*appsv1.Deployment, error) { return nil, errors.New("not yet") }, noPods)
+	if len(cw.pending) != 2 {
+		t.Errorf("after a flush that failed, %d wait", len(cw.pending))
+	}
+	cw.markFresh(ctx)
+	if st := status(live.ID); !st.ReadAt.Equal(before) {
+		t.Errorf("called fresh at %v before it was written", st.ReadAt)
+	}
+	cw.flush(ctx, none, noPods)
+	if st := status(live.ID); st == nil || st.Desired != 1 || st.Ready != 0 || len(st.Replicas) != 0 || !st.ReadAt.Equal(now) {
+		t.Errorf("with its Deployment gone: %+v", st)
+	}
+	if st := status(draft.ID); st != nil || len(cw.pending) != 0 {
+		t.Errorf("never live: %+v, %d wait", st, len(cw.pending))
+	}
+	now = now.Add(time.Minute)
+	cw.markFresh(ctx)
+	if st := status(live.ID); !st.ReadAt.Equal(now) {
+		t.Errorf("read at %v once it's written, want %v", st.ReadAt, now)
+	}
+
+	// One that isn't this Velrod's is left out, not tried again for good, whatever happens to its replicas
+	crashed := replica("other-a", 1, "w-1", corev1.ContainerStatus{Name: "other", RestartCount: 1,
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1, FinishedAt: metav1.NewTime(now)}}})
+	for range 2 {
+		cw.queue(uuid.New(), env.ID)
+		cw.flush(ctx, func(labels.Selector) ([]*appsv1.Deployment, error) {
+			return []*appsv1.Deployment{deploymentAt(1, appsv1.DeploymentStatus{Replicas: 1})}, nil
+		}, func(labels.Selector) ([]*corev1.Pod, error) { return []*corev1.Pod{crashed}, nil })
+	}
+	if len(cw.pending) != 0 {
+		t.Errorf("%d of another Velrod's wait", len(cw.pending))
 	}
 }
 

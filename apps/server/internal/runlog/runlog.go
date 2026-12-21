@@ -5,6 +5,7 @@ package runlog
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,6 +55,8 @@ func (t Table) Writer(ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID) 
 		if nodeID != uuid.Nil {
 			node = &nodeID
 		}
+		// Commands print any bytes, and Postgres takes neither a NUL nor what isn't UTF-8
+		message = strings.ToValidUTF8(strings.ReplaceAll(message, "\x00", "\uFFFD"), "\uFFFD")
 		if _, err := pool.Exec(ctx, `INSERT INTO `+t.ident()+` (run_id, node_id, level, message) VALUES ($1, $2, $3, $4)`,
 			runID, node, level, message); err != nil {
 			slog.Warn("couldn't write a log line", "table", string(t), "run", runID, "err", err)

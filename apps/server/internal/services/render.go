@@ -121,29 +121,10 @@ func render(t target, r spec) objects {
 		o.job = preDeployJob(t, r, env, pull)
 	}
 
+	o.services, o.policies = reach(t, s.Ports)
 	if len(s.Ports) > 0 {
-		private := corev1ac.ServiceSpec().WithType(corev1.ServiceTypeClusterIP).WithSelector(t.selector())
-		onNodes := corev1ac.ServiceSpec().WithType(corev1.ServiceTypeNodePort).WithSelector(t.selector())
-		open := networkingv1ac.NetworkPolicySpec().WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(t.selector())).
-			WithPolicyTypes(networkingv1.PolicyTypeIngress)
-		anyOnNodes := false
 		for _, p := range s.Ports {
-			name, number := "port-"+strconv.Itoa(p.Number), int32(p.Number)
-			container.WithPorts(corev1ac.ContainerPort().WithName(name).WithContainerPort(number).WithProtocol(corev1.ProtocolTCP))
-			port := corev1ac.ServicePort().WithName(name).WithPort(number).WithTargetPort(intstr.FromInt32(number)).WithProtocol(corev1.ProtocolTCP)
-			private.WithPorts(port)
-			if p.OnNodes {
-				anyOnNodes = true
-				onNodes.WithPorts(corev1ac.ServicePort().WithName(name).WithPort(number).WithTargetPort(intstr.FromInt32(number)).WithProtocol(corev1.ProtocolTCP))
-				// From anywhere: the namespace's own policy lets in only its Pods
-				open.WithIngress(networkingv1ac.NetworkPolicyIngressRule().
-					WithPorts(networkingv1ac.NetworkPolicyPort().WithProtocol(corev1.ProtocolTCP).WithPort(intstr.FromInt32(number))))
-			}
-		}
-		o.services = append(o.services, corev1ac.Service(t.hostname, t.namespace).WithLabels(t.labels()).WithSpec(private))
-		if anyOnNodes {
-			o.services = append(o.services, corev1ac.Service(t.hostname+"-nodes", t.namespace).WithLabels(t.labels()).WithSpec(onNodes))
-			o.policies = append(o.policies, networkingv1ac.NetworkPolicy(t.hostname+"-nodes", t.namespace).WithLabels(t.labels()).WithSpec(open))
+			container.WithPorts(corev1ac.ContainerPort().WithName(portName(p)).WithContainerPort(int32(p.Number)).WithProtocol(corev1.ProtocolTCP))
 		}
 
 		// Checks on the first port: of its HTTP path when it has one, else that it takes connections. Startup has five
@@ -198,6 +179,57 @@ func render(t target, r spec) objects {
 	return o
 }
 
+// reach is how the ports are reached: a Service for the project's own Pods, and for those open on every node, another
+// with a NetworkPolicy letting anyone in. Each port leads to the replicas' port of its name, so only to replicas that
+// have it, whichever releases they run.
+func reach(t target, ports []Port) (services []*corev1ac.ServiceApplyConfiguration, policies []*networkingv1ac.NetworkPolicyApplyConfiguration) {
+	service := func(name string, kind corev1.ServiceType, ports []Port) *corev1ac.ServiceApplyConfiguration {
+		spec := corev1ac.ServiceSpec().WithType(kind).WithSelector(t.selector())
+		for _, p := range ports {
+			spec.WithPorts(corev1ac.ServicePort().WithName(portName(p)).WithPort(int32(p.Number)).
+				WithTargetPort(intstr.FromString(portName(p))).WithProtocol(corev1.ProtocolTCP))
+		}
+		return corev1ac.Service(name, t.namespace).WithLabels(t.labels()).WithSpec(spec)
+	}
+	if len(ports) == 0 {
+		return nil, nil
+	}
+	services = append(services, service(t.hostname, corev1.ServiceTypeClusterIP, ports))
+	var onNodes []Port
+	open := networkingv1ac.NetworkPolicySpec().WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(t.selector())).
+		WithPolicyTypes(networkingv1.PolicyTypeIngress)
+	for _, p := range ports {
+		if p.OnNodes {
+			onNodes = append(onNodes, p)
+			// From anywhere: the namespace's own policy lets in only its Pods
+			open.WithIngress(networkingv1ac.NetworkPolicyIngressRule().
+				WithPorts(networkingv1ac.NetworkPolicyPort().WithProtocol(corev1.ProtocolTCP).WithPort(intstr.FromInt32(int32(p.Number)))))
+		}
+	}
+	if len(onNodes) > 0 {
+		name := t.hostname + nodesSuffix
+		services = append(services, service(name, corev1.ServiceTypeNodePort, onNodes))
+		policies = append(policies, networkingv1ac.NetworkPolicy(name, t.namespace).WithLabels(t.labels()).WithSpec(open))
+	}
+	return services, policies
+}
+
+func portName(p Port) string { return "port-" + strconv.Itoa(p.Number) }
+
+// portsDuring are the ports open while a release with the ports next takes the place of one with was: both's, as the
+// replicas of the one before answer at theirs until the last of them goes.
+func portsDuring(next, was []Port) []Port {
+	ports := slices.Clone(next)
+	for _, p := range was {
+		if i := slices.IndexFunc(ports, func(q Port) bool { return q.Number == p.Number }); i >= 0 {
+			ports[i].OnNodes = ports[i].OnNodes || p.OnNodes
+		} else {
+			ports = append(ports, p)
+		}
+	}
+	return ports
+}
+
 // podFor is a Pod running the release's image as a container named name, as every Pod of the service runs: in a user
 // namespace of its own with seccomp, no API token and no variables of other Services, sized as its settings say, on a
 // node of an architecture its image is built for, with its variables from the Secret env and its image pulled with
@@ -247,7 +279,7 @@ func preDeployJob(t target, r spec, env, pull string) *batchv1ac.JobApplyConfigu
 	podLabels := maps.Clone(labels)
 	delete(podLabels, serviceLabel)
 	podLabels[preDeployLabel] = t.service.String()
-	return batchv1ac.Job(preDeployName(t.hostname, r.number), t.namespace).WithLabels(labels).
+	return batchv1ac.Job(preDeployName(t, r.number), t.namespace).WithLabels(labels).
 		WithSpec(batchv1ac.JobSpec().
 			WithBackoffLimit(0).
 			WithActiveDeadlineSeconds(int64(preDeployTimeout / time.Second)).
@@ -256,11 +288,17 @@ func preDeployJob(t target, r spec, env, pull string) *batchv1ac.JobApplyConfigu
 				WithSpec(pod.WithRestartPolicy(corev1.RestartPolicyNever).WithContainers(container))))
 }
 
-// preDeployName is the release's pre-deploy Job's name: the hostname, cut to fit, and the release's number. A Job's
-// name is a label value of its Pods, so 63 characters at most.
-func preDeployName(hostname string, number int) string {
-	suffix := "-v" + strconv.Itoa(number) + "-pre-deploy"
-	return strings.TrimRight(hostname[:min(len(hostname), validation.LabelValueMaxLength-len(suffix))], "-") + suffix
+// preDeployName is the release's pre-deploy Job's name: the hostname and the release's number. A Job's name is a label
+// value of its Pods, so 63 characters at most: a hostname that doesn't fit is cut, and ends in the service's ID's last
+// digits, so services whose names start the same don't share a Job.
+func preDeployName(t target, number int) string {
+	name, suffix := t.hostname, "-v"+strconv.Itoa(number)+"-pre-deploy"
+	if room := validation.LabelValueMaxLength - len(suffix); len(name) > room {
+		id := t.service.String()
+		id = "-" + id[len(id)-8:]
+		name = strings.TrimRight(name[:room-len(id)], "-") + id
+	}
+	return name + suffix
 }
 
 // containerSecurity is what the container may do: never gain privileges, and, for an image whose user isn't root,

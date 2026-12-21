@@ -122,7 +122,7 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	fail := func(err error) outcome {
 		o.err = err
 		if c, ok := errors.AsType[*cancelled](err); ok {
-			log(runlog.Info, "%s", cancelledLine(c.by, "while it deployed"))
+			log(runlog.Info, "%s", c.line())
 		} else {
 			log(runlog.Error, "%s", reasonOf(err, deployFailed))
 		}
@@ -169,7 +169,11 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	if err := stop(); err != nil {
 		return fail(err)
 	}
-	if o.nodePorts, err = d.put(ctx, conn.Clients, t, s, rolloutTimeout, log, stop); err != nil {
+	var was []Port
+	if r.previous != nil {
+		was = r.previous.release.Settings.Ports
+	}
+	if o.nodePorts, err = d.put(ctx, conn.Clients, t, s, was, rolloutTimeout, log, stop); err != nil {
 		fail(err)
 		d.goBack(context.WithoutCancel(ctx), conn.Clients, t, archs, r, err, log)
 		return o
@@ -179,9 +183,10 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 }
 
 // put makes the service run s: it applies its Secrets, runs its pre-deploy command, if it has one, applies the rest,
-// follows the rollout until its replicas are the only ones, within the time given, and deletes what s doesn't have. It
-// returns the ports on every node its ports opened on. It ends early with stop's error, asked between steps.
-func (d *Deployer) put(ctx context.Context, c kubernetes.Interface, t target, s spec, within time.Duration, log logf,
+// follows the rollout until its replicas are the only ones, within the time given, and deletes what s doesn't have. The
+// ports that were open stay so until then, for the replicas that answer at them. It returns the ports on every node its
+// ports opened on. It ends early with stop's error, asked between steps.
+func (d *Deployer) put(ctx context.Context, c kubernetes.Interface, t target, s spec, was []Port, within time.Duration, log logf,
 	stop func() error) (map[int]int, error) {
 	objs := render(t, s)
 	if err := applySecrets(ctx, c, objs, log); err != nil {
@@ -192,10 +197,13 @@ func (d *Deployer) put(ctx context.Context, c kubernetes.Interface, t target, s 
 			return nil, err
 		}
 	}
-	nodePorts, err := apply(ctx, c, objs, log)
+	during := objs
+	during.services, during.policies = reach(t, portsDuring(s.settings.Ports, was))
+	nodePorts, err := apply(ctx, c, during, log)
 	if err != nil {
 		return nil, err
 	}
+	maps.DeleteFunc(nodePorts, func(port, _ int) bool { return !slices.Contains(s.settings.Ports, Port{Number: port, OnNodes: true}) })
 	for _, port := range slices.Sorted(maps.Keys(nodePorts)) {
 		log(runlog.Info, "Port %d is open on every node's address at port %d.", port, nodePorts[port])
 	}
@@ -206,15 +214,26 @@ func (d *Deployer) put(ctx context.Context, c kubernetes.Interface, t target, s 
 	if err := ro.wait(ctx); err != nil {
 		return nodePorts, err
 	}
-	if err := prune(ctx, c, t, objs); err != nil {
+	_, _, err = applyReach(ctx, c, objs)
+	if err = cmp.Or(err, prune(ctx, c, t, objs)); err != nil {
 		log(runlog.Warning, "Velrod couldn't delete what v%d doesn't have: %s", s.number, prose.Sentence(err))
 	}
 	return nodePorts, nil
 }
 
 // goBack puts the live release back after a deploy that ended with err, stopped if the service was. With no live
-// release, what was cancelled goes, and what failed stays as it is.
+// release, what was cancelled goes, and what failed stays as it is. A service being deleted is left for its deletion,
+// which waits for the deploy.
 func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target, archs []string, r *run, err error, log logf) {
+	deleted := func() error {
+		if c, ok := errors.AsType[*cancelled](d.store.cancelled(ctx, r.release.ID)); ok && c.deleting {
+			return c
+		}
+		return nil
+	}
+	if deleted() != nil {
+		return
+	}
 	if r.previous == nil {
 		if _, ok := errors.AsType[*cancelled](err); !ok {
 			log(runlog.Info, "There's no earlier release to go back to, so this one stays as it is, for you to fix.")
@@ -232,7 +251,7 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 	// Its image ran on them before, whatever they are now
 	t.archs, _ = runsOn(images.Image{Platforms: r.previous.release.Platforms}, archs)
 	log(runlog.Info, "Going back to v%d.", s.number)
-	if _, err := d.put(ctx, c, t, s, rollbackTimeout, log, func() error { return nil }); err != nil {
+	if _, err := d.put(ctx, c, t, s, nil, rollbackTimeout, log, deleted); err != nil {
 		log(runlog.Error, "v%d didn't come back: %s", s.number, reasonOf(err, "Velrod couldn't put it back"))
 		return
 	}
@@ -243,10 +262,23 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 	log(runlog.Info, "v%d is live again; its replicas kept running throughout.", s.number)
 }
 
-// cancelled is a deploy someone cancelled while it ran.
-type cancelled struct{ by actor.Actor }
+// cancelled is a deploy that stopped part way: someone cancelled it, or its service or project is being deleted.
+type cancelled struct {
+	by       actor.Actor
+	deleting bool
+}
 
 func (c *cancelled) Error() string { return "the deploy was cancelled" }
+
+// line says so in the release's log.
+func (c *cancelled) line() string {
+	if c.deleting {
+		return deletingLine
+	}
+	return cancelledLine(c.by, "while it deployed")
+}
+
+const deletingLine = "Cancelled, as the service is being deleted."
 
 // clusterOf is the cluster the environment is on, or a *failure when nothing can run on it any more.
 func (d *Deployer) clusterOf(ctx context.Context, env projects.Environment) (clusters.Cluster, error) {

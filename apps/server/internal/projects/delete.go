@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
@@ -19,6 +20,9 @@ type DeleteArgs struct {
 }
 
 func (DeleteArgs) Kind() string { return "delete_project" }
+
+// busyRetry is how soon a deletion waiting for a deploy to stop looks again
+const busyRetry = 3 * time.Second
 
 // DeleteWorker deletes projects' namespaces, then the projects. A try that fails says why on the project, and River
 // tries again later, as when the cluster can't be reached for a while.
@@ -39,6 +43,13 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 	}
 	if err != nil {
 		return err
+	}
+	// Its services' deploys on their way stop at their next step, and could make the namespace again before then. None
+	// begins any more
+	if deploying, err := w.store.deploying(ctx, id); err != nil {
+		return err
+	} else if deploying {
+		return river.JobSnooze(busyRetry)
 	}
 	cl, err := w.store.clusters.Get(ctx, p.Environment.ClusterID)
 	switch {

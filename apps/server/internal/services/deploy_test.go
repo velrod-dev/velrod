@@ -3,12 +3,14 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/riverqueue/river"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -117,7 +119,7 @@ func TestApplyAndPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	have := objectNames(t, c, tg.namespace)
-	want := []string{"Deployment/api", "NetworkPolicy/api-nodes", "PodDisruptionBudget/api", "Secret/" + *first.secrets[0].Name, "Service/api", "Service/api-nodes"}
+	want := []string{"Deployment/api", "NetworkPolicy/api--nodes", "PodDisruptionBudget/api", "Secret/" + *first.secrets[0].Name, "Service/api", "Service/api--nodes"}
 	if !slices.Equal(have, want) {
 		t.Errorf("after the first release: %v, want %v", have, want)
 	}
@@ -212,10 +214,16 @@ func (prepared) Prepare(context.Context, clusters.Cluster, projects.Project, pro
 	return nil
 }
 
-// readable is an ImageReader that reads every image as one built for amd64, or fails with err.
-type readable struct{ err error }
+// readable is an ImageReader that reads every image as one built for amd64, or fails with err, after meanwhile, if set.
+type readable struct {
+	err       error
+	meanwhile func()
+}
 
 func (r *readable) Read(_ context.Context, ref string, _ *images.Login, _ string) (images.Image, error) {
+	if r.meanwhile != nil {
+		r.meanwhile()
+	}
 	return images.Image{Repository: "docker.io/library/nginx", Tag: "1.29", Digest: "sha256:aaa", Platforms: []string{"linux/amd64"}}, r.err
 }
 
@@ -302,4 +310,92 @@ func TestDeploy(t *testing.T) {
 	deploy(ReleaseFailed, true, 0)
 	stuck = false
 	deploy(ReleaseLive, false, 2)
+
+	// A deploy that moves its port keeps the old one open until its replicas are the only ones, each to its own
+	// replicas by name, and going back never closes it
+	settings.Ports = []Port{{Number: 8080}}
+	if _, err := store.Update(ctx, svc.ID, Change{Settings: &settings}); err != nil {
+		t.Fatal(err)
+	}
+	ports := func() (open []string) {
+		obj, err := c.Tracker().Get(corev1.SchemeGroupVersion.WithResource("services"), "shop-production", "api")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range obj.(*corev1.Service).Spec.Ports {
+			open = append(open, fmt.Sprintf("%d to %s", p.Port, p.TargetPort.String()))
+		}
+		slices.Sort(open)
+		return open
+	}
+	var during []string
+	c.PrependReactor("get", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if during == nil {
+			during = ports()
+		}
+		return false, nil, nil
+	})
+	both := []string{"80 to port-80", "8080 to port-8080"}
+	stuck = true
+	deploy(ReleaseFailed, false, 2)
+	if after := ports(); !slices.Equal(during, both) || !slices.Equal(after, both[:1]) {
+		t.Errorf("a failed move of the port had %v open, then %v", during, after)
+	}
+	during, stuck = nil, false
+	deploy(ReleaseLive, false, 2)
+	if after := ports(); !slices.Equal(during, both) || !slices.Equal(after, both[1:]) {
+		t.Errorf("a move of the port had %v open, then %v", during, after)
+	}
+
+	// Deleted while it deploys, it stops with nothing applied or put back, and its objects go only after it has
+	remove := NewDeleteWorker(d)
+	work := func() error {
+		return remove.Work(ctx, &river.Job[DeleteArgs]{Args: DeleteArgs{ServiceID: svc.ID}})
+	}
+	queue := func() uuid.UUID {
+		t.Helper()
+		queued, err := store.Deploy(ctx, []uuid.UUID{svc.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return queued[0].ID
+	}
+	var next uuid.UUID
+	var waiting error
+	reader.meanwhile = func() {
+		next = queue()
+		if _, err := store.Delete(ctx, svc.ID); err != nil {
+			t.Fatal(err)
+		}
+		waiting = work()
+	}
+	c.ClearActions()
+	ended := func(id uuid.UUID) {
+		t.Helper()
+		if err := d.deploy(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := store.Release(ctx, id); got.Status != ReleaseCancelled {
+			t.Errorf("v%d is %s", got.Number, got.Status)
+		}
+	}
+	ended(queue())
+	ended(next)
+	if _, ok := errors.AsType[*river.JobSnoozeError](waiting); !ok {
+		t.Errorf("deleting beside a deploy: %v", waiting)
+	}
+	for _, a := range c.Actions() {
+		if a.GetVerb() == "patch" || a.GetVerb() == "delete" {
+			t.Errorf("%s of %s while the service was being deleted", a.GetVerb(), a.GetResource().Resource)
+		}
+	}
+	if err := work(); err != nil {
+		t.Fatal(err)
+	}
+	if have := objectNames(t, c, "shop-production"); len(have) != 0 {
+		t.Errorf("left behind: %v", have)
+	}
+	if _, err := store.Get(ctx, svc.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the service: %v", err)
+	}
 }

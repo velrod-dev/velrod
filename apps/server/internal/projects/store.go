@@ -238,6 +238,13 @@ func (s *Store) Delete(ctx context.Context, id uuid.UUID) (Project, error) {
 	return s.Get(ctx, id)
 }
 
+// deploying reports whether a service of the project is being deployed now.
+func (s *Store) deploying(ctx context.Context, id uuid.UUID) (deploying bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM releases r JOIN services s ON s.id = r.service_id
+		WHERE s.project_id = $1 AND r.status = 'deploying')`, id).Scan(&deploying)
+	return deploying, err
+}
+
 // failedDeleting records why deleting the project's namespace failed, for the next try to clear or replace.
 func (s *Store) failedDeleting(ctx context.Context, id uuid.UUID, problem string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE projects SET problem = $2 WHERE id = $1`, id, problem)

@@ -118,6 +118,42 @@ func TestOperate(t *testing.T) {
 	if want := []string{"Ada: Started 3 replicas of v1.", "Ada: Stopped its replicas.", "Ada: Restarted its replicas.", "Ada: Deployed v1."}; !slices.Equal(said, want) {
 		t.Errorf("events %q", said)
 	}
+
+	// v2 deploys on after v3, asked for meanwhile, is cancelled, so nothing else acts on it
+	v2, err := store.Deploy(ctx, []uuid.UUID{svc.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.begin(ctx, v2[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	v3, err := store.Deploy(ctx, []uuid.UUID{svc.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if busy, _ := store.Get(ctx, svc.ID); busy.Latest.Number != 3 {
+		t.Errorf("latest is v%d while v3 waits for v2", busy.Latest.Number)
+	}
+	if _, err := store.Cancel(ctx, v3[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if busy, _ := store.Get(ctx, svc.ID); busy.Latest.Number != 2 || busy.Live.Number != 1 {
+		t.Errorf("latest is v%d and live v%d, with v2 deploying", busy.Latest.Number, busy.Live.Number)
+	}
+	for name, act := range map[string]func(context.Context, uuid.UUID) (Service, error){"restart": d.Restart, "stop": d.Stop, "start": d.Start} {
+		if _, err := act(ctx, svc.ID); !errors.Is(err, ErrDeploying) {
+			t.Errorf("%s while v2 deploys: %v", name, err)
+		}
+	}
+
+	// Events go after 30 days, whether or not another comes
+	if _, err := pool.Exec(ctx, `UPDATE service_events SET at = now() - interval '31 days' WHERE service_id = $1 AND kind <> 'started'`, svc.ID); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := store.Events(ctx, svc.ID, 10); err != nil || len(left) != 1 || left[0].Kind != EventStarted {
+		t.Errorf("after 31 days: %+v, %v", left, err)
+	}
+
 	draft, err := store.Create(ctx, svc.ProjectID, New{Name: "Draft", Settings: web("nginx:1.29")})
 	if err != nil {
 		t.Fatal(err)

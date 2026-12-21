@@ -72,6 +72,12 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 	if err != nil {
 		return err
 	}
+	// A deploy on its way stops at its next step, and would put back what's deleted before then. None begins any more
+	if deploying, err := d.store.deploying(ctx, id); err != nil {
+		return err
+	} else if deploying {
+		return river.JobSnooze(busyRetry)
+	}
 	cl, err := d.clusters.Get(ctx, svc.Environment.ClusterID)
 	switch {
 	case errors.Is(err, clusters.ErrNotFound):
@@ -86,6 +92,12 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 	}
 	// A cluster rolled back has no objects left to delete
 	return d.store.forget(ctx, id)
+}
+
+// deploying reports whether a release of the service is being deployed now.
+func (s *Store) deploying(ctx context.Context, id uuid.UUID) (deploying bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM releases WHERE service_id = $1 AND status = 'deploying')`, id).Scan(&deploying)
+	return deploying, err
 }
 
 // takeDown deletes every object Velrod made for the service in the cluster.

@@ -22,10 +22,11 @@
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
 - **Projects**: Each a namespace of its own on a cluster, with Pod Security, resource defaults, network isolation and an admission policy in place, its services and how many run on its card, and the ones you opened last on the Overview.
 - **Services from an image**: Name an image and Velrod reads it from its registry as you type, with a login for a private one, then deploys it pinned to its digest. You never write YAML: Velrod renders the Deployment with health checks, rollouts that keep every replica serving, resource limits, a disruption budget and, where the nodes can, a user namespace for root in the container. Ports are reached by name in the project, or on every node's address.
-- **Releases with automatic rollback**: Each deploy is a numbered release with a live log. A replica that crashes, runs out of memory, can't pull its image or can't be placed fails the deploy with the reason in plain words, and the release before goes back on while its replicas keep running. Any earlier release can be deployed again with its exact image.
-- **Project canvas**: Each project opens to a canvas of its services in a window of its own, with a rail to its Observability, Logs and Settings. Cards show each service's state, replicas, image, address and latest release; drag them, or move them with the arrow keys or from a card's menu, and where they sit is saved for everyone. Right-click the canvas to add a service, or a card for its releases, metrics, logs, variables, settings, a redeploy or deleting it.
-- **Logs**: What every service's replicas print, live, read from their containers through the cluster's API, to filter by service and text; each service's panel shows its own.
+- **Releases with automatic rollback**: Each deploy is a numbered release with a live log. A replica that crashes, runs out of memory, can't pull its image or can't be placed fails the deploy with the reason in plain words, and the release before goes back on while its replicas keep running. Any earlier release can be deployed again with its exact image, and a deploy on its way can be cancelled, going back to what ran before.
+- **Project canvas**: Each project opens to a canvas of its services in a window of its own, with a rail to its Observability, Logs and Settings. Cards show each service's state, replicas, image, address and latest release; drag them, or move them with the arrow keys or from a card's menu, and where they sit is saved for everyone. Right-click the canvas to add a service, or a card for its releases, metrics, logs, variables, settings, a redeploy, restarting, stopping or starting it, cancelling its deploy or deleting it.
+- **Logs**: What every service's replicas print, live, read from their containers through the cluster's API, with what a crashed replica printed before it stopped and its pre-deploy command's output, to filter by service and text; each service's panel shows its own.
 - **Observability**: Each service's CPU and memory against what it asks for and its limit, the network traffic it receives and sends, and what it holds on disk, over the last hour to 30 days, with its replicas and restarts.
+- **Operating services**: Restart a service's replicas without dropping a request, stop it and start it again, and give it a pre-deploy command, such as its migrations, that each deploy runs with its image and variables before any new replica starts, and that stops the deploy when it fails. Each service's Activity says who did what, how each deploy ended, and which replicas crashed or ran out of memory, with how each last stopped.
 - **Staged changes**: Settings and variables, pasted as a .env file, change a service's draft, and Deploy changes ships every service's changes together.
 - **Clusters**: Each cluster with what it runs and its capacity, its nodes by name with how each is, and Velrod's latest run on it, linking to that run's log.
 - **Nodes**: Every node of every cluster in one table, to search, filter and sort by how each is and what it uses now, each with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release; any worker can be removed, rolled back first or left as it is.
@@ -102,6 +103,11 @@ To build the image yourself, run `docker buildx build -t velrod .` in this repos
 <div align="center">
   <h3> Project canvas </h3>
   <img src="./.github/images/project-canvas.png" alt="A project's canvas filling its window: two service cards, Edge and Web, each running with its replicas, image, private address and latest release, the project's rail on the left and a dock with Add service and zoom" width="100%"/>
+</div>
+
+<div align="center">
+  <h3> A service's activity </h3>
+  <img src="./.github/images/service-activity.png" alt="A service's panel beside the canvas: Restart and Stop buttons, its address, image, size and pre-deploy command, its two ready replicas, and its Activity, with deploys that were cancelled, one whose pre-deploy command failed, and who did each" width="100%"/>
 </div>
 
 <div align="center">

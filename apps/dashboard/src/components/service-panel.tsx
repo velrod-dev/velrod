@@ -1,8 +1,18 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { XIcon } from 'lucide-react'
+import {
+  BanIcon,
+  CirclePlayIcon,
+  CircleStopIcon,
+  CircleXIcon,
+  RefreshCwIcon,
+  RocketIcon,
+  TriangleAlertIcon,
+  XIcon,
+  type LucideIcon,
+} from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import type { MetricsRange, NodeSummary, Project, Service } from '@/api/api.gen'
+import type { MetricsRange, NodeSummary, Project, ReplicaStop, Service, ServiceEventKind } from '@/api/api.gen'
 import { AppLogs } from '@/components/app-logs'
 import { RangePicker } from '@/components/range-picker'
 import { ServiceUsage } from '@/components/service-usage'
@@ -16,7 +26,9 @@ import {
   DataTableRow,
   DataTableRowHeader,
 } from '@/components/data-table'
+import { Notice } from '@/components/notice'
 import { Deploy } from '@/components/operate'
+import { useServiceActions } from '@/components/service-actions'
 import { ServiceIcon } from '@/components/service-icon'
 import { ServiceReleases } from '@/components/service-releases'
 import { ServiceSettingsForm } from '@/components/service-settings'
@@ -25,8 +37,20 @@ import { StateBadge } from '@/components/state-badge'
 import { Facts } from '@/components/status'
 import { Button } from '@/components/ui/button'
 import { TableHead, TableRow } from '@/components/ui/table'
-import { ago, dayFormat } from '@/lib/format'
-import { privateAddress, serviceState, serviceTabs, servicesQuery, shortImage, type ProjectSearch, type ServiceTab } from '@/lib/services'
+import { useAllowed } from '@/hooks/use-allowed'
+import { ago, dayFormat, finishedFormat } from '@/lib/format'
+import {
+  privateAddress,
+  serviceEventsQuery,
+  serviceState,
+  serviceTabs,
+  servicesQuery,
+  shortImage,
+  stopped,
+  type ProjectSearch,
+  type ServiceTab,
+} from '@/lib/services'
+import { cn } from '@/lib/utils'
 import { tabClass, textLink } from '@/lib/styles'
 
 const tabLabels: Record<ServiceTab, string> = {
@@ -148,15 +172,15 @@ export function ServicePanel({
         ) : tab === 'settings' ? (
           <ServiceSettingsForm project={project} service={service} />
         ) : (
-          <ServiceOverview service={service} nodes={nodes} />
+          <ServiceOverview project={project} service={service} nodes={nodes} />
         )}
       </div>
     </aside>
   )
 }
 
-// How the service is: its state with why, where it's reached, what runs, and each replica
-function ServiceOverview({ service: s, nodes }: { service: Service; nodes: NodeSummary[] }) {
+// How the service is: its state with why, what it can do, where it's reached, what runs, each replica, and what happened
+function ServiceOverview({ project, service: s, nodes }: { project: Project; service: Service; nodes: NodeSummary[] }) {
   const state = serviceState(s)
   const address = privateAddress(s)
   const live = s.live
@@ -187,6 +211,14 @@ function ServiceOverview({ service: s, nodes }: { service: Service; nodes: NodeS
       term: 'Size',
       value: `${(live ?? s).settings.cpu} millicores, ${(live ?? s).settings.memory} MiB`,
     },
+    ...((live ?? s).settings.preDeploy
+      ? [
+          {
+            term: 'Before each deploy',
+            value: <span className="font-mono text-xs wrap-anywhere">{(live ?? s).settings.preDeploy}</span>,
+          },
+        ]
+      : []),
     {
       term: 'Created',
       value: (
@@ -199,6 +231,7 @@ function ServiceOverview({ service: s, nodes }: { service: Service; nodes: NodeS
   ]
   return (
     <div className="flex flex-col gap-6 px-4 py-4">
+      <Operations project={project} service={s} />
       {state.detail ? <p className="text-sm text-pretty">{state.detail}</p> : null}
       {s.staged && s.live ? (
         <p className="text-sm text-pretty text-muted-foreground">
@@ -238,8 +271,14 @@ function ServiceOverview({ service: s, nodes }: { service: Service; nodes: NodeS
                       ) : null}
                     </span>
                   </DataTableCell>
-                  <DataTableCell label="Restarts" className="tabular-nums">
-                    {r.restarts}
+                  <DataTableCell label="Restarts">
+                    {/* How it last stopped wraps below the count, so the column stays narrow */}
+                    <span className="flex flex-col">
+                      <span className="tabular-nums">{r.restarts}</span>
+                      {r.lastStop ? (
+                        <span className="max-w-48 text-xs whitespace-normal text-muted-foreground">{lastStopText(r.lastStop)}</span>
+                      ) : null}
+                    </span>
                   </DataTableCell>
                   <DataTableCell label="Release">v{r.release}</DataTableCell>
                 </DataTableRow>
@@ -248,11 +287,104 @@ function ServiceOverview({ service: s, nodes }: { service: Service; nodes: NodeS
           </DataTable>
         ) : (
           <p className="text-sm text-muted-foreground">
-            {live?.settings.replicas === 0 ? 'None: it runs none while stopped.' : 'None running yet.'}
+            {stopped(s) ? 'None: it runs none while stopped.' : 'None running yet.'}
           </p>
         )}
       </section>
+      <Activity service={s} />
     </div>
+  )
+}
+
+// What runs of the service: restarting, stopping or starting it, or cancelling its deploy, for those who may deploy
+function Operations({ project, service }: { project: Project; service: Service }) {
+  const [notice, setNotice] = useState('')
+  const actions = useServiceActions(project, useAllowed('deploy'), setNotice)
+  const operations = actions.operations(service)
+  return (
+    <>
+      <Notice message={notice} />
+      {operations.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {operations.map(({ label, icon: Icon, run }) => (
+            <Button key={label} size="sm" variant="outline" onClick={run}>
+              <Icon aria-hidden="true" />
+              {label}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+      {actions.dialogs}
+    </>
+  )
+}
+
+// How a replica's container last stopped, as "Last stopped with exit code 1, 2 minutes ago"
+function lastStopText(stop: ReplicaStop) {
+  const how =
+    stop.reason === 'OOMKilled'
+      ? 'out of memory'
+      : stop.exitCode === 0
+        ? 'on its own, with exit code 0'
+        : `with exit code ${stop.exitCode}`
+  return `Last stopped ${how}, ${ago(stop.at)}`
+}
+
+const eventIcons: Record<ServiceEventKind, LucideIcon> = {
+  deployed: RocketIcon,
+  deploy_failed: CircleXIcon,
+  deploy_cancelled: BanIcon,
+  restarted: RefreshCwIcon,
+  stopped: CircleStopIcon,
+  started: CirclePlayIcon,
+  replica_crashed: TriangleAlertIcon,
+  replica_out_of_memory: TriangleAlertIcon,
+}
+
+// What went wrong, whose icon takes the danger color beside words that say so
+const troubles = new Set<ServiceEventKind>(['deploy_failed', 'replica_crashed', 'replica_out_of_memory'])
+
+// What happened to the service lately, newest first: what people did, its deploys, and replicas that stopped
+function Activity({ service }: { service: Service }) {
+  const events = useQuery({ ...serviceEventsQuery(service.id), ...useLiveUpdates() })
+  return (
+    <section aria-labelledby="activity-heading" className="flex flex-col gap-3">
+      <h3 id="activity-heading" className="text-sm font-medium">
+        Activity
+      </h3>
+      {events.isError ? (
+        <p className="text-sm text-muted-foreground">Velrod couldn't load what happened. It tries again in a few seconds.</p>
+      ) : !events.data ? (
+        <p className="text-sm text-muted-foreground">Loading what happened…</p>
+      ) : events.data.length === 0 ? (
+        <p className="text-sm text-pretty text-muted-foreground">
+          Nothing yet. Deploys, restarts, stops and replicas that stop on their own show here, for 30 days.
+        </p>
+      ) : (
+        <ol className="flex flex-col">
+          {events.data.map((e) => {
+            const Icon = eventIcons[e.kind]
+            return (
+              <li key={e.id} className="flex gap-3 border-b py-2 text-sm last:border-b-0">
+                <Icon
+                  aria-hidden="true"
+                  className={cn('mt-0.5 size-4 shrink-0', troubles.has(e.kind) ? 'text-destructive' : 'text-muted-foreground')}
+                />
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <p className="text-pretty wrap-anywhere">{e.message}</p>
+                  <p className="text-xs text-muted-foreground">
+                    <time dateTime={e.at} title={finishedFormat.format(new Date(e.at))}>
+                      {ago(e.at)}
+                    </time>
+                    {e.actor ? ` by ${e.actor}` : null}
+                  </p>
+                </div>
+              </li>
+            )
+          })}
+        </ol>
+      )}
+    </section>
   )
 }
 

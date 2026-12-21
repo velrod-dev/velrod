@@ -4,11 +4,13 @@ import {
   getGetServiceQueryKey,
   getListAllServicesQueryKey,
   getListReleasesQueryKey,
+  getListServiceEventsQueryKey,
   getListServicesQueryKey,
   getRelease,
   getService,
   listAllServices,
   listReleases,
+  listServiceEvents,
   listServices,
   type Release,
   type ReleaseStatus,
@@ -49,6 +51,12 @@ export const releasesQuery = (serviceId: string) =>
     queryFn: async ({ signal }) => successData(await listReleases(serviceId, { signal })).items,
   })
 
+export const serviceEventsQuery = (serviceId: string) =>
+  queryOptions({
+    queryKey: getListServiceEventsQueryKey(serviceId),
+    queryFn: async ({ signal }) => successData(await listServiceEvents(serviceId, { signal })).items,
+  })
+
 export const releaseQuery = (releaseId: string) =>
   queryOptions({
     queryKey: getGetReleaseQueryKey(releaseId),
@@ -56,7 +64,7 @@ export const releaseQuery = (releaseId: string) =>
   })
 
 // The statuses a release's deploy ends at
-export const releaseEnds: ReleaseStatus[] = ['live', 'failed', 'superseded', 'replaced']
+export const releaseEnds: ReleaseStatus[] = ['live', 'failed', 'cancelled', 'superseded', 'replaced']
 export const releaseOver = (r: Release) => releaseEnds.includes(r.status)
 
 // Whether Velrod is at work on the service, so its pages ask again as often as they do while a run goes
@@ -96,7 +104,9 @@ const ofReading = (tone: State['tone'], label: string, detail?: string): State =
 export function serviceState(s: Service, now = Date.now()): State {
   const { live, latest, status } = s
   if (s.deleting) return ofRun(s.problem ? 'warning' : 'busy', 'Deleting', s.problem)
-  if (latest && !releaseOver(latest)) return ofRun('busy', `Deploying v${latest.number}`)
+  if (latest && !releaseOver(latest)) {
+    return ofRun('busy', latest.cancelledBy ? `Cancelling v${latest.number}` : `Deploying v${latest.number}`)
+  }
   if (!live) {
     return latest?.status === 'failed'
       ? ofRun('bad', `v${latest.number} failed`, latest.reason)
@@ -105,7 +115,7 @@ export function serviceState(s: Service, now = Date.now()): State {
   if (latest?.status === 'failed' && latest.number > live.number) {
     return ofRun('warning', `v${latest.number} failed, v${live.number} runs`, latest.reason)
   }
-  if (live.settings.replicas === 0) return ofRun('idle', 'Stopped')
+  if (stopped(s)) return ofRun('idle', 'Stopped')
   if (!status) return ofReading('idle', 'Not read yet')
   if (now - Date.parse(status.readAt) > staleAfter) {
     return ofReading('bad', "Can't read it", `Velrod last read its replicas ${ago(status.readAt, now)}.`)
@@ -116,6 +126,9 @@ export function serviceState(s: Service, now = Date.now()): State {
   if (status.ready === 0) return ofReading('bad', why.label, detail)
   return ofReading('warning', `${status.ready} of ${status.desired} ready`, detail)
 }
+
+// Whether none of a service's replicas run on purpose: someone stopped it, or its live release runs none
+export const stopped = (s: Service) => s.stopped || s.live?.settings.replicas === 0
 
 // What a service's image is, by its name, for the glyph it shows: never a brand's logo, which many images' are
 export type ServiceKind = 'database' | 'cache' | 'queue' | 'search' | 'web' | 'worker' | 'app'
@@ -167,11 +180,11 @@ export function privateAddress(s: Service) {
  */
 export function runningCount(services: Service[], now = Date.now()) {
   const counted = services.filter((s) => !s.deleting)
-  const stopped = counted.filter((s) => s.live?.settings.replicas === 0).length
-  const meant = counted.length - stopped
+  const idle = counted.filter((s) => s.live && stopped(s)).length
+  const meant = counted.length - idle
   const running = counted.filter((s) => serviceState(s, now).tone === 'ok').length
   const text = meant > 0 ? `${running} of ${meant} running` : 'None running'
-  return { running, meant, stopped, text: stopped > 0 ? `${text}, ${stopped} stopped` : text }
+  return { running, meant, stopped: idle, text: idle > 0 ? `${text}, ${idle} stopped` : text }
 }
 
 // A release in a few words, as "v13, 3 minutes ago"
@@ -182,20 +195,22 @@ const releaseLabels: Record<ReleaseStatus, string> = {
   deploying: 'Deploying',
   live: 'Live',
   failed: 'Failed',
+  cancelled: 'Cancelled',
   superseded: 'Skipped',
   replaced: 'Replaced',
 }
 
 // A release's status as a state, with why it failed
 export function releaseState(r: Release): State {
-  const tone = { queued: 'busy', deploying: 'busy', live: 'ok', failed: 'bad', superseded: 'idle', replaced: 'idle' } as const
-  const detail =
-    r.status === 'superseded'
-      ? 'A newer release was asked for before this one ran.'
-      : r.status === 'replaced'
-        ? 'A newer release went live in its place.'
-        : r.reason
-  return ofRun(tone[r.status], releaseLabels[r.status], detail)
+  const tone = { queued: 'busy', deploying: 'busy', live: 'ok', failed: 'bad', cancelled: 'idle', superseded: 'idle', replaced: 'idle' } as const
+  const detail = {
+    superseded: 'A newer release was asked for before this one ran.',
+    replaced: 'A newer release went live in its place.',
+    cancelled: r.cancelledBy ? `${r.cancelledBy} cancelled it.` : 'Someone cancelled it.',
+  }[r.status as string]
+  // Asked to stop, it's still deploying until it reaches its next step
+  if (r.cancelledBy && !releaseOver(r)) return ofRun('busy', 'Cancelling', `${r.cancelledBy} cancelled it; it stops at its next step.`)
+  return ofRun(tone[r.status], releaseLabels[r.status], detail ?? r.reason)
 }
 
 // The services whose draft differs from what's deployed, which Deploy changes deploys

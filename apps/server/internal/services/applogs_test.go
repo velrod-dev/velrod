@@ -84,6 +84,14 @@ func TestReadContainer(t *testing.T) {
 	if got := read(true, place{}); len(got) != 3 || asked.Get("previous") != "true" || asked.Get("follow") != "" {
 		t.Errorf("the run before: %q, asked %v", got, asked)
 	}
+	// A tail that's all of one time may have begun part way through its lines, so none of them come again
+	tail := int64(2)
+	body = "2026-12-21T09:00:00.200Z second\n2026-12-21T09:00:00.200Z third\n"
+	next = readContainer(t.Context(), clients, "shop", "web-1", "app", false, place{}, &tail, func(time.Time, string) bool { return true })
+	body = "2026-12-21T09:00:00.200Z first\n" + body + "2026-12-21T09:00:00.300Z fourth\n"
+	if got := read(false, next); !slices.Equal(got, []string{"fourth"}) {
+		t.Errorf("on from a tail that's all of one time: %q", got)
+	}
 	body = "unable to retrieve container logs for containerd://1"
 	if got := read(true, place{}); got != nil {
 		t.Errorf("a log that's gone: %q", got)

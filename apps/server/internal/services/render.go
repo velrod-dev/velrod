@@ -285,7 +285,8 @@ func preDeployJob(t target, r spec, env, pull string) *batchv1ac.JobApplyConfigu
 			WithActiveDeadlineSeconds(int64(preDeployTimeout / time.Second)).
 			WithTTLSecondsAfterFinished(int32(time.Hour / time.Second)).
 			WithTemplate(corev1ac.PodTemplateSpec().WithLabels(podLabels).
-				WithSpec(pod.WithRestartPolicy(corev1.RestartPolicyNever).WithContainers(container))))
+				// The Job's own limit takes the cluster to stop it, and this one, a little after it, only its node
+				WithSpec(pod.WithActiveDeadlineSeconds(int64((preDeployTimeout + 30*time.Second) / time.Second)).WithRestartPolicy(corev1.RestartPolicyNever).WithContainers(container))))
 }
 
 // preDeployName is the release's pre-deploy Job's name: the hostname and the release's number. A Job's name is a label

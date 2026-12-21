@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"strings"
 	"time"
 
@@ -194,6 +195,12 @@ func serviceOf(pod corev1.Pod) uuid.UUID {
 func readContainer(ctx context.Context, clients kubernetes.Interface, namespace, pod, container string, previous bool, from place,
 	tail *int64, line func(at time.Time, text string) bool) (next place) {
 	next = from
+	defer func() {
+		if tail != nil && next.lines >= int(*tail) {
+			// All of one time, so it may have begun part way through that time's lines: none of them are passed on again
+			next.lines = math.MaxInt
+		}
+	}()
 	opts := &corev1.PodLogOptions{Container: container, Previous: previous, Follow: !previous, Timestamps: true, TailLines: tail}
 	if !from.at.IsZero() {
 		opts.SinceTime = &metav1.Time{Time: from.at}

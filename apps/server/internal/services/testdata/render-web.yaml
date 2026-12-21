@@ -43,6 +43,7 @@ spec:
         velrod.dev/pre-deploy-of: 01a29500-0000-7000-8000-000000000001
         velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
     spec:
+      activeDeadlineSeconds: 930
       automountServiceAccountToken: false
       containers:
       - command:

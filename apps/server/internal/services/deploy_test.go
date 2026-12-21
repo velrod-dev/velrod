@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +21,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
@@ -197,15 +200,19 @@ func TestPutCloses(t *testing.T) {
 				failed++
 				return true, nil, errors.New("connection reset by peer")
 			})
-			// Each look that fails is ten seconds after the last
-			now := time.Now()
-			d := &Deployer{poll: time.Millisecond, now: func() time.Time { now = now.Add(10 * time.Second); return now }}
+			d := &Deployer{poll: time.Millisecond, now: time.Now}
 			going := func() error { return nil }
-			if _, err := d.put(t.Context(), c, tg, release(1, was), nil, time.Minute, discard, going); err != nil {
+			within := 5 * time.Second
+			if !tc.live {
+				within = 200 * time.Millisecond
+			}
+			if _, err := d.put(t.Context(), c, tg, release(1, was), nil, discard, going); err != nil {
 				t.Fatal(err)
 			}
-			nodePorts, err := d.put(t.Context(), c, tg, release(2, tc.ports), was, time.Minute, discard, going)
-			if (err == nil) != tc.live || failed == 0 {
+			ctx, cancel := context.WithTimeout(t.Context(), within)
+			defer cancel()
+			nodePorts, err := d.put(ctx, c, tg, release(2, tc.ports), was, discard, going)
+			if (err == nil) != tc.live || failed == 0 || !tc.live && !strings.Contains(err.Error(), "connection reset") {
 				t.Errorf("put = %v, %v, after %d failures", nodePorts, err, failed)
 			}
 			var open []int32
@@ -223,6 +230,43 @@ func TestPutCloses(t *testing.T) {
 				t.Errorf("anyone's let in to %d ports, want %d", len(policy.Spec.Ingress), len(tc.open))
 			}
 		})
+	}
+}
+
+// unanswering is a cluster that takes requests and never answers them, keeping those no deadline ends
+type unanswering struct{ endless []string }
+
+func (u *unanswering) RoundTrip(r *http.Request) (*http.Response, error) {
+	if _, ok := r.Context().Deadline(); !ok {
+		u.endless = append(u.endless, r.Method+" "+r.URL.Path)
+		return nil, errors.New("no deadline")
+	}
+	return nil, context.DeadlineExceeded
+}
+
+// Going back, applying and closing end though the cluster never answers, whatever the worker's own context
+func TestRequestsEnd(t *testing.T) {
+	store, _, ctx := newStore(t)
+	u := &unanswering{}
+	c, err := kubernetes.NewForConfig(&rest.Config{Host: "http://cluster", Transport: u})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg := target{service: uuid.New(), namespace: "shop", hostname: "api"}
+	d := &Deployer{store: store, poll: time.Millisecond, now: time.Now}
+	live := deployed{release: Release{Number: 1, Image: "nginx:1", Settings: Settings{Image: "nginx:1", CPU: 100, Memory: 64, Replicas: 1}}, variables: map[string]string{"A": "1"}}
+	d.goBack(ctx, c, tg, nil, &run{previous: &live}, errors.New("no answer"), discard)
+	d.goBack(ctx, c, tg, nil, &run{}, &cancelled{}, discard)
+	if _, err := d.put(ctx, c, tg, spec{number: 1, image: "nginx:1", settings: live.release.Settings}, nil, discard, func() error { return nil }); err == nil {
+		t.Error("applied to a cluster that never answers")
+	}
+	ending, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if err := d.stopCommands(ending, c, tg, time.Minute, discard); err == nil {
+		t.Error("stopped commands on a cluster that never answers")
+	}
+	if len(u.endless) > 0 {
+		t.Errorf("nothing ends %v", u.endless)
 	}
 }
 

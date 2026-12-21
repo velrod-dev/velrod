@@ -76,6 +76,30 @@ func (w waiter) until(ctx context.Context, look func() (done bool, err error)) e
 	}
 }
 
+// retry looks until it's done, for within at most, requests that never answer included. What fails is tried again, the
+// log saying so once, and is the error in the end.
+func (w waiter) retry(ctx context.Context, within time.Duration, log logf, doing string, look func(context.Context) (done bool, err error)) error {
+	ctx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	var why error
+	err := w.until(ctx, func() (bool, error) {
+		done, err := look(ctx)
+		if err != nil && ctx.Err() != nil {
+			// Cut off as its time ran out, which says less than what failed before
+			return false, nil
+		}
+		if err != nil && why == nil {
+			log(runlog.Warning, "Velrod couldn't %s, so it tries again: %s", doing, prose.Sentence(err))
+		}
+		why = err
+		return done, nil
+	})
+	if _, late := errors.AsType[*failure](err); late {
+		return cmp.Or(why, err)
+	}
+	return err
+}
+
 // gaveUp is why a deploy whose ctx ended stopped waiting.
 func gaveUp(ctx context.Context) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {

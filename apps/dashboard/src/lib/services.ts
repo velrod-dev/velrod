@@ -88,6 +88,7 @@ const reasonWords: Record<string, string> = {
 
 // Why its replicas aren't ready, as the first of them that says
 function notReady(replicas: Replica[]) {
+  if (replicas.length === 0) return { label: 'No replicas', reason: undefined }
   const failing = replicas.find((r) => !r.ready && r.reason)
   if (failing?.reason) return { label: reasonWords[failing.reason] ?? 'Not ready', reason: failing.reason }
   if (replicas.some((r) => !r.node)) return { label: 'Waiting for a node', reason: undefined }
@@ -122,10 +123,17 @@ export function serviceState(s: Service, now = Date.now()): State {
   }
   if (status.ready >= status.desired) return ofReading('ok', 'Running')
   const why = notReady(status.replicas)
-  const detail = why.reason ? `Kubernetes says ${why.reason}.` : undefined
+  const detail = why.reason
+    ? `Kubernetes says ${why.reason}.`
+    : status.replicas.length === 0
+      ? `The cluster has none of its replicas. If someone deleted them there, deploy v${live.number} again to bring them back.`
+      : undefined
   if (status.ready === 0) return ofReading('bad', why.label, detail)
   return ofReading('warning', `${status.ready} of ${status.desired} ready`, detail)
 }
+
+// What a service's replicas run with: its live release's settings, or its draft's until it has one
+export const runningSettings = (s: Pick<Service, 'settings' | 'live'>) => s.live?.settings ?? s.settings
 
 // Whether none of a service's replicas run on purpose: someone stopped it, or its live release runs none
 export const stopped = (s: Service) => s.stopped || s.live?.settings.replicas === 0
@@ -142,9 +150,10 @@ const kindsByName: [RegExp, ServiceKind][] = [
 ]
 
 // What the service is, from its image, or a worker when it listens on no port
-export function serviceKind(s: Pick<Service, 'settings'>): ServiceKind {
-  const name = repositoryName(s.settings.image)
-  return kindsByName.find(([pattern]) => pattern.test(name))?.[1] ?? (s.settings.ports.length === 0 ? 'worker' : 'app')
+export function serviceKind(s: Pick<Service, 'settings' | 'live'>): ServiceKind {
+  const { image, ports } = runningSettings(s)
+  const name = repositoryName(image)
+  return kindsByName.find(([pattern]) => pattern.test(name))?.[1] ?? (ports.length === 0 ? 'worker' : 'app')
 }
 
 // The image's own name, without its registry, tag or digest: postgres for docker.io/library/postgres:17
@@ -170,7 +179,7 @@ export function servicesByProject(services: Service[]) {
 
 // Where the project's other services reach it: its hostname, with its first port
 export function privateAddress(s: Service) {
-  const port = s.settings.ports[0]?.number
+  const port = runningSettings(s).ports[0]?.number
   return port ? `${s.hostname}:${port}` : undefined
 }
 
@@ -219,7 +228,7 @@ export const stagedServices = (services: Service[]) => services.filter((s) => s.
 export const replicasText = (n: number) => plural(n, 'replica', 'replicas')
 
 // The hostname a service named name gets, as the server makes it: the name as a DNS label that starts with a letter,
-// short enough for the Service that opens its ports on nodes to add -nodes
+// short enough for the Service that opens its ports on nodes to add --nodes
 export function hostnameFor(name: string) {
   let label = name
     .normalize('NFKD')
@@ -228,7 +237,7 @@ export function hostnameFor(name: string) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
   if (label === '' || /^[0-9]/.test(label)) label = `service-${label}`.replace(/-+$/, '')
-  return label.slice(0, 63 - '-nodes'.length).replace(/-+$/, '')
+  return label.slice(0, 63 - '--nodes'.length).replace(/-+$/, '')
 }
 
 // The service panel's tabs, in order

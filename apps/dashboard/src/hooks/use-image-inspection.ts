@@ -12,14 +12,15 @@ function quickHash(text: string) {
 
 /**
  * What the registry says of the image as it's typed: read once typing settles, and again only for another image,
- * login or cluster. A problem is its ImageProblem; anything else failing is left for the deploy to say.
+ * login or cluster. With no login, it's read with the one saved for the service serviceId names, if any. A problem is
+ * its ImageProblem; anything else failing is left for the deploy to say.
  */
-export function useImageInspection(image: string, login: RegistryLogin | undefined, clusterId: string | undefined) {
+export function useImageInspection(image: string, login: RegistryLogin | undefined, clusterId: string | undefined, serviceId?: string) {
   const settled = useDeferredValue(useSettled(image.trim(), 600))
   const loginKey = login ? `${login.username}:${quickHash(login.password)}` : ''
   const query = useQuery({
-    queryKey: ['image-inspection', settled, loginKey, clusterId],
-    queryFn: async ({ signal }) => successData(await inspectImage({ image: settled, login, clusterId }, { signal })),
+    queryKey: ['image-inspection', settled, loginKey, clusterId, serviceId],
+    queryFn: async ({ signal }) => successData(await inspectImage({ image: settled, login, clusterId, serviceId }, { signal })),
     enabled: settled !== '',
     retry: false,
     staleTime: 60_000,

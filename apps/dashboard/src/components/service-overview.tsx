@@ -28,7 +28,7 @@ import { TableHead, TableRow } from '@/components/ui/table'
 import { useAllowed } from '@/hooks/use-allowed'
 import { ago, dayFormat, finishedFormat } from '@/lib/format'
 import { useLiveUpdates } from '@/lib/metrics'
-import { privateAddress, serviceEventsQuery, serviceState, shortImage, stopped } from '@/lib/services'
+import { privateAddress, runningSettings, serviceEventsQuery, serviceState, shortImage, stopped } from '@/lib/services'
 import { textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
 
@@ -37,6 +37,7 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
   const state = serviceState(s)
   const address = privateAddress(s)
   const live = s.live
+  const settings = runningSettings(s)
   const facts: { term: string; value: ReactNode }[] = [
     {
       term: 'Address in the project',
@@ -57,18 +58,18 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
           <span className="text-muted-foreground"> at {live.image.split('@')[1]?.slice(0, 19)}</span>
         </span>
       ) : (
-        <span className="font-mono text-xs wrap-anywhere">{shortImage(s.settings.image)}</span>
+        <span className="font-mono text-xs wrap-anywhere">{shortImage(settings.image)}</span>
       ),
     },
     {
       term: 'Size',
-      value: `${(live ?? s).settings.cpu} millicores, ${(live ?? s).settings.memory} MiB`,
+      value: `${settings.cpu} millicores, ${settings.memory} MiB`,
     },
-    ...((live ?? s).settings.preDeploy
+    ...(settings.preDeploy
       ? [
           {
             term: 'Before each deploy',
-            value: <span className="font-mono text-xs wrap-anywhere">{(live ?? s).settings.preDeploy}</span>,
+            value: <span className="font-mono text-xs wrap-anywhere">{settings.preDeploy}</span>,
           },
         ]
       : []),
@@ -140,7 +141,7 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
           </DataTable>
         ) : (
           <p className="text-sm text-muted-foreground">
-            {stopped(s) ? 'None: it runs none while stopped.' : 'None running yet.'}
+            {stopped(s) ? 'None: it runs none while stopped.' : 'None running.'}
           </p>
         )}
       </section>

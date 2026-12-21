@@ -1,6 +1,6 @@
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
-import { Suspense, useState } from 'react'
+import { useState } from 'react'
 import { getGetClusterSuspenseQueryOptions, type Project, type Service } from '@/api/api.gen'
 import { AddServicePanel } from '@/components/add-service'
 import { Notice } from '@/components/notice'
@@ -9,6 +9,7 @@ import { ServicePanel } from '@/components/service-panel'
 import { StagedChanges } from '@/components/staged-changes'
 import { StateBadge } from '@/components/state-badge'
 import { useAllowed } from '@/hooks/use-allowed'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { nodesQuery, useLiveUpdates } from '@/lib/metrics'
 import { projectQuery, projectState } from '@/lib/projects'
 import { serviceBusy, servicesQuery, validateProjectSearch } from '@/lib/services'
@@ -60,6 +61,9 @@ function ProjectPage() {
     <AddServicePanel project={project} />
   ) : null
 
+  // Where there's no room for both, the panel covers the canvas
+  const covered = useMediaQuery('(width < 64rem)') && panel !== null
+
   // What floats over the canvas: the project's state, notices and changes waiting to deploy
   const status = (
     <>
@@ -70,9 +74,10 @@ function ProjectPage() {
   )
 
   return (
-    // The services and the open one sit side by side where there's room; on a phone the open one takes it
-    <div className="flex min-h-0 flex-1">
-      <div className={cn('flex min-w-0 flex-1 flex-col', panel && 'max-lg:hidden')}>
+    // The services and the open one sit side by side where there's room
+    <div className="relative flex min-h-0 flex-1">
+      {/* Covered, it's out of reach but keeps its size, which the canvas places its cards by */}
+      <div inert={covered} className={cn('flex min-w-0 flex-1 flex-col', covered && 'absolute inset-0')}>
         <ServiceCanvas
           project={project}
           services={services}
@@ -86,7 +91,7 @@ function ProjectPage() {
           </div>
         </ServiceCanvas>
       </div>
-      {panel ? <Suspense>{panel}</Suspense> : null}
+      {panel}
     </div>
   )
 }

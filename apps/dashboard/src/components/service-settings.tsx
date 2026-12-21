@@ -139,7 +139,7 @@ function SettingsForm({ project, service, onSaved }: { project: Project; service
 function DeleteService({ service }: { service: Service }) {
   const navigate = useNavigate()
   return (
-    <section aria-labelledby="delete-service-heading" className="flex flex-col gap-3 border-t pt-6">
+    <section aria-labelledby="delete-service-heading" className="flex flex-col items-start gap-3 border-t pt-6">
       <h3 id="delete-service-heading" className="text-sm font-medium">
         Delete the service
       </h3>

@@ -85,7 +85,7 @@ function Observability() {
                     </span>
                   ) : null}
                 </div>
-                <ServiceUsage service={s} namespace={project.environment.namespace} metrics={metrics.data} />
+                <ServiceUsage service={s} namespace={project.environment.namespace} metrics={metrics.data} heading="h4" />
               </section>
             )
           })}

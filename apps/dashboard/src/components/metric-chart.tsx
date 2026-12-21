@@ -19,6 +19,7 @@ export type Series = {
 // first step to its latest, so a node Velrod began reading minutes ago fills the chart, and widens as readings come in.
 export function MetricChart({
   title,
+  heading: Heading = 'h3',
   description,
   series,
   rows,
@@ -29,6 +30,8 @@ export function MetricChart({
   format,
 }: {
   title: string
+  // One level below the heading of what it's about
+  heading?: 'h3' | 'h4'
   description?: string
   series: Series[]
   rows: ChartRow[]
@@ -95,9 +98,9 @@ export function MetricChart({
   return (
     <figure aria-labelledby={headingId} className="flex min-w-0 flex-col gap-2">
       <figcaption className="flex flex-col gap-1">
-        <h3 id={headingId} className="text-sm font-medium">
+        <Heading id={headingId} className="text-sm font-medium">
           {title}
-        </h3>
+        </Heading>
         {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
         <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
           {series.map((s) => (

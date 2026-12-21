@@ -59,7 +59,7 @@ func (d *Deployer) Restart(ctx context.Context, id uuid.UUID) (Service, error) {
 // Stop stops every replica of the service, until it's started or deployed again.
 func (d *Deployer) Stop(ctx context.Context, id uuid.UUID) (Service, error) {
 	return d.operate(ctx, id, nil, func(ctx context.Context, c kubernetes.Interface, svc Service) (bool, Event, error) {
-		return true, Event{Kind: EventStopped, Message: "Stopped it.", Release: svc.Live.Number}, scale(ctx, c, svc, 0)
+		return true, Event{Kind: EventStopped, Message: "Stopped its replicas.", Release: svc.Live.Number}, scale(ctx, c, svc, 0)
 	})
 }
 

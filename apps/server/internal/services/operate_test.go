@@ -115,7 +115,7 @@ func TestOperate(t *testing.T) {
 	for _, e := range events {
 		said = append(said, e.Actor.Name+": "+e.Message)
 	}
-	if want := []string{"Ada: Started 3 replicas of v1.", "Ada: Stopped it.", "Ada: Restarted its replicas.", "Ada: Deployed v1."}; !slices.Equal(said, want) {
+	if want := []string{"Ada: Started 3 replicas of v1.", "Ada: Stopped its replicas.", "Ada: Restarted its replicas.", "Ada: Deployed v1."}; !slices.Equal(said, want) {
 		t.Errorf("events %q", said)
 	}
 	draft, err := store.Create(ctx, svc.ProjectID, New{Name: "Draft", Settings: web("nginx:1.29")})

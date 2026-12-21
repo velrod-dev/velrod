@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from 'react'
+
 // The <meta name="color-scheme"> is the source of truth: "light dark" follows the system, "light"/"dark" pin it.
 const STORAGE_KEY = 'color-scheme'
 
@@ -52,3 +54,20 @@ export function syncColorSchemeAcrossTabs() {
   window.addEventListener('storage', onStorage)
   return () => window.removeEventListener('storage', onStorage)
 }
+
+function subscribeScheme(onChange: () => void) {
+  const query = systemQuery()
+  const observer = new MutationObserver(onChange)
+  const meta = metaElement()
+  if (meta) observer.observe(meta, { attributes: true, attributeFilter: ['content'] })
+  query.addEventListener('change', onChange)
+  return () => {
+    observer.disconnect()
+    query.removeEventListener('change', onChange)
+  }
+}
+
+const renderedScheme = (): ColorScheme => pinnedScheme() ?? (systemQuery().matches ? 'dark' : 'light')
+
+/** The scheme the page renders in, for what can't follow the meta tag in CSS alone. */
+export const useColorScheme = () => useSyncExternalStore(subscribeScheme, renderedScheme)

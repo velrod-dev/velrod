@@ -36,7 +36,7 @@ import { cn } from '@/lib/utils'
 
 // The home page: what needs attention, then every cluster at a glance, each opening to its nodes
 export const Route = createFileRoute('/_signed-in/')({
-  staticData: { title: 'Overview', live: true },
+  staticData: { title: 'Overview' },
   head: () => ({ meta: [{ title: 'Overview | Velrod' }] }),
   loader: ({ context: { queryClient } }) =>
     Promise.all([

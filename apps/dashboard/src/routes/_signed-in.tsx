@@ -1,15 +1,14 @@
-import { useState, type CSSProperties } from 'react'
+import type { CSSProperties } from 'react'
 import { Link, Outlet, createFileRoute, isNotFound, redirect, useMatches } from '@tanstack/react-router'
 import { AppSidebar } from '@/components/app-sidebar'
+import { VelrodLogo } from '@/components/velrod-logo'
 import { ColorSchemeToggle } from '@/components/color-scheme-toggle'
 import { NotFound } from '@/components/not-found'
 import { PageBody } from '@/components/page-body'
-import { PauseToggle } from '@/components/pause-toggle'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useAllowed } from '@/hooks/use-allowed'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
-import { PausedContext } from '@/lib/metrics'
 import { signedInSession } from '@/lib/session'
 import { cn } from '@/lib/utils'
 import { textLink } from '@/lib/styles'
@@ -52,30 +51,35 @@ function usePageName() {
   return { title, cluster }
 }
 
-// What the page asks of the layout: to fill the panel, and, naming its path, to offer pausing its updates. A filling
-// page keeps the layout for its error screen, which pads itself, so it lays out the same whether loading or rendering
-// failed. Not found is this layout's screen, so that one is padded here, and has nothing to pause.
+// What the page asks of the layout: to fill the panel, or to take the window as a workspace. A filling page keeps the
+// layout for its error screen, which pads itself, so it lays out the same whether loading or rendering failed. Not
+// found is this layout's screen, so that one is padded here.
 function usePageLayout() {
   return useMatches({
     select: (matches) => {
       const page = matches.some((match) => match.status === 'notFound' || isNotFound(match.error)) ? undefined : matches.at(-1)
-      return { fill: !!page?.staticData.fill, livePath: page?.staticData.live ? page.pathname : undefined }
+      return { fill: !!page?.staticData.fill, workspace: !!page && matches.some((match) => match.staticData.workspace) }
     },
   })
 }
 
-// Whether the reader paused the page: a pause holds the page it was made on, and ends once another page shows
-function usePause(livePath: string | undefined) {
-  const [pausedOn, setPausedOn] = useState<string>()
-  if (pausedOn !== undefined && pausedOn !== livePath) setPausedOn(undefined)
-  return [pausedOn !== undefined, (paused: boolean) => setPausedOn(paused ? livePath : undefined)] as const
-}
-
 function SignedInLayout() {
   const { title, cluster } = usePageName()
-  const { fill, livePath } = usePageLayout()
-  const [paused, setPaused] = usePause(livePath)
+  const { fill, workspace } = usePageLayout()
   const operate = useAllowed('operate')
+
+  if (workspace) {
+    return (
+      <TooltipProvider>
+        <div className="flex h-dvh flex-col">
+          <TopBar title={title} viewOnly={!operate} workspace />
+          <main className="flex min-h-0 flex-1">
+            <Outlet />
+          </main>
+        </div>
+      </TooltipProvider>
+    )
+  }
 
   return (
     <TooltipProvider>
@@ -88,34 +92,7 @@ function SignedInLayout() {
         <AppSidebar />
         <SidebarInset className={cn('md:border md:shadow-none', fill && 'overflow-clip')}>
           <main className={cn('flex flex-1 flex-col', fill && 'min-h-0')}>
-            <div className="flex min-h-11 shrink-0 items-center gap-2 border-b px-4 py-1.5">
-              {/* On phones the sidebar is a drawer, so its toggle lives here */}
-              <SidebarTrigger className="-ms-1.5 md:hidden" />
-              {/* Focusable from script: the skip link and closing dialogs move focus here */}
-              <h1 id={MAIN_CONTENT_ID} tabIndex={-1} className="min-w-0 text-[0.9375rem] font-medium wrap-anywhere">
-                {title}
-                {cluster ? (
-                  <span className="font-normal text-muted-foreground">
-                    {' '}
-                    in{' '}
-                    <Link
-                      to="/clusters/$clusterId"
-                      params={{ clusterId: cluster.id }}
-                      className={cn(textLink(), 'hover:text-foreground')}
-                    >
-                      {cluster.name}
-                    </Link>
-                  </span>
-                ) : null}
-              </h1>
-              {/* Every page shows a viewer no action they can't take; this says why there are none */}
-              {operate ? null : (
-                <span className="shrink-0 rounded-md border px-1.5 py-0.5 text-xs text-muted-foreground">View only</span>
-              )}
-              {livePath ? <PauseToggle paused={paused} onChange={setPaused} className="ms-auto" /> : null}
-              <ColorSchemeToggle className={cn('-me-1.5', !livePath && 'ms-auto')} />
-            </div>
-            <PausedContext value={paused}>
+            <TopBar title={title} cluster={cluster} viewOnly={!operate} />
               {fill ? (
                 // Its padding at the top keeps what gets focus clear of a page's tabs, which stick there
                 <div className="flex min-h-0 flex-1 scroll-pt-10 flex-col overflow-y-auto">
@@ -126,10 +103,66 @@ function SignedInLayout() {
                   <Outlet />
                 </PageBody>
               )}
-            </PausedContext>
           </main>
         </SidebarInset>
       </SidebarProvider>
     </TooltipProvider>
+  )
+}
+
+// The bar over every page: its name, which the skip link moves focus to, and what the page offers. In a workspace the
+// name follows Velrod's logo and Projects, the way back out, since there's no sidebar.
+function TopBar({
+  title,
+  cluster,
+  viewOnly,
+  workspace = false,
+}: {
+  title: string
+  cluster?: { id: string; name: string }
+  viewOnly: boolean
+  workspace?: boolean
+}) {
+  // A banner of its own in a workspace, which has no sidebar around it; inside the page's main otherwise
+  const Bar = workspace ? 'header' : 'div'
+  return (
+    <Bar className="flex min-h-11 shrink-0 items-center gap-2 border-b px-4 py-1.5">
+      {workspace ? (
+        <nav aria-label="Breadcrumbs" className="flex min-w-0 items-center gap-2 text-[0.9375rem]">
+          <Link to="/" className={cn(textLink(), 'flex shrink-0 items-center')}>
+            <VelrodLogo className="size-5" />
+            <span className="sr-only">Velrod home</span>
+          </Link>
+          <span aria-hidden="true" className="text-muted-foreground">
+            /
+          </span>
+          <Link to="/projects" className={cn(textLink(), 'shrink-0 text-muted-foreground hover:text-foreground')}>
+            Projects
+          </Link>
+          <span aria-hidden="true" className="text-muted-foreground">
+            /
+          </span>
+        </nav>
+      ) : (
+        // On phones the sidebar is a drawer, so its toggle lives here
+        <SidebarTrigger className="-ms-1.5 md:hidden" />
+      )}
+      {/* Focusable from script: the skip link and closing dialogs move focus here */}
+      <h1 id={MAIN_CONTENT_ID} tabIndex={-1} className="min-w-0 text-[0.9375rem] font-medium wrap-anywhere">
+        {title}
+        {cluster ? (
+          <span className="font-normal text-muted-foreground">
+            {' '}
+            in{' '}
+            <Link to="/clusters/$clusterId" params={{ clusterId: cluster.id }} className={cn(textLink(), 'hover:text-foreground')}>
+              {cluster.name}
+            </Link>
+          </span>
+        ) : null}
+      </h1>
+      {/* Every page shows a viewer no action they can't take; this says why there are none */}
+      {viewOnly ? <span className="shrink-0 rounded-md border px-1.5 py-0.5 text-xs text-muted-foreground">View only</span> : null}
+      <ColorSchemeToggle className="ms-auto -me-1.5" />
+    </Bar>
   )
 }

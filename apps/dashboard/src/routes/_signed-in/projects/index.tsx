@@ -18,7 +18,7 @@ import { allServicesQuery, serviceBusy, servicesByProject } from '@/lib/services
 
 // Every project, as a card each, with where it runs
 export const Route = createFileRoute('/_signed-in/projects/')({
-  staticData: { title: 'Projects', live: true },
+  staticData: { title: 'Projects' },
   head: () => ({ meta: [{ title: 'Projects | Velrod' }] }),
   // Set when a project's settings start deleting it, to follow it here until it's gone
   validateSearch: (search: Record<string, unknown>): { deleting?: string } => ({

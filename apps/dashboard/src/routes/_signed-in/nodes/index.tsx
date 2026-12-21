@@ -61,7 +61,7 @@ const oneOf = <K extends string>(keys: Record<K, unknown>, value: unknown) => (t
 
 // Every node of every cluster: how each is, what it uses now, and what runs it, to find one, or compare them
 export const Route = createFileRoute('/_signed-in/nodes/')({
-  staticData: { title: 'Nodes', live: true },
+  staticData: { title: 'Nodes' },
   head: () => ({ meta: [{ title: 'Nodes | Velrod' }] }),
   validateSearch: (search: Record<string, unknown>): NodesSearch => ({
     q: text(search.q),

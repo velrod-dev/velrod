@@ -272,7 +272,8 @@ export function RunFields({
         value={draft.health}
         onChange={(e) => onChange({ health: e.currentTarget.value })}
       />
-      <div className="grid gap-6 sm:grid-cols-3">
+      {/* The three share their rows, label, hint, field and error, so the fields line up whatever their hints' lengths */}
+      <div className="grid gap-6 sm:grid-cols-3 sm:grid-rows-[repeat(4,auto)] sm:gap-y-2 sm:*:row-span-4 sm:*:grid! sm:*:grid-rows-subgrid">
         <TextField
           id={`${id}-cpu`}
           name="settings.cpu"

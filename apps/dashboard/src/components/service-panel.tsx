@@ -1,7 +1,12 @@
+import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { XIcon } from 'lucide-react'
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
-import type { NodeSummary, Project, Service } from '@/api/api.gen'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import type { MetricsRange, NodeSummary, Project, Service } from '@/api/api.gen'
+import { AppLogs } from '@/components/app-logs'
+import { RangePicker } from '@/components/range-picker'
+import { ServiceUsage } from '@/components/service-usage'
+import { useLiveUpdates, workloadMetricsQuery } from '@/lib/metrics'
 import { CopyButton } from '@/components/copy-button'
 import {
   DataTable,
@@ -21,10 +26,17 @@ import { Facts } from '@/components/status'
 import { Button } from '@/components/ui/button'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { ago, dayFormat } from '@/lib/format'
-import { privateAddress, serviceState, shortImage, type ProjectSearch, type ServiceTab } from '@/lib/services'
+import { privateAddress, serviceState, serviceTabs, servicesQuery, shortImage, type ProjectSearch, type ServiceTab } from '@/lib/services'
 import { tabClass, textLink } from '@/lib/styles'
 
-const tabLabels: Record<ServiceTab, string> = { overview: 'Overview', releases: 'Releases', variables: 'Variables', settings: 'Settings' }
+const tabLabels: Record<ServiceTab, string> = {
+  overview: 'Overview',
+  releases: 'Releases',
+  metrics: 'Metrics',
+  logs: 'Logs',
+  variables: 'Variables',
+  settings: 'Settings',
+}
 
 // What closing the panel drops from the URL: everything about the service it showed
 const closed = (prev: ProjectSearch): ProjectSearch => ({ ...prev, service: undefined, tab: undefined, release: undefined, filter: undefined, wrap: undefined })
@@ -102,7 +114,7 @@ export function ServicePanel({
           <nav aria-label={`${service.name}'s sections`} className="border-b px-1">
             {/* Wider than a phone, so it scrolls, fading at each edge with more beyond, as the guide's tabs do */}
             <ul className="scroll-fade-x flex overflow-x-auto [scrollbar-width:none]">
-              {(['overview', 'releases', 'variables', 'settings'] as const).map((t) => {
+              {serviceTabs.map((t) => {
                 const link = (
                   <li key={t} className="shrink-0">
                     <Link
@@ -127,6 +139,10 @@ export function ServicePanel({
           <p className="px-4 py-3 text-sm">The project has no such service. It may have been deleted.</p>
         ) : tab === 'releases' ? (
           <ServiceReleases service={service} search={search} />
+        ) : tab === 'metrics' ? (
+          <ServiceMetrics project={project} service={service} />
+        ) : tab === 'logs' ? (
+          <ServiceLogs project={project} service={service} />
         ) : tab === 'variables' ? (
           <ServiceVariables service={service} />
         ) : tab === 'settings' ? (
@@ -269,5 +285,30 @@ function NodePorts({ service: s, nodes }: { service: Service; nodes: NodeSummary
         ))}
       </ul>
     </section>
+  )
+}
+
+// What the service's replicas used, over a range of its own
+function ServiceMetrics({ project, service }: { project: Project; service: Service }) {
+  const [range, setRange] = useState<MetricsRange>('1h')
+  const metrics = useQuery({ ...workloadMetricsQuery(project.environment.clusterId, range), ...useLiveUpdates() })
+  return (
+    <div className="@container flex flex-col gap-4 px-4 py-3">
+      <RangePicker value={range} onChange={setRange} />
+      {metrics.isError ? (
+        <p className="text-sm text-muted-foreground">Velrod couldn't load the readings. It tries again in a few seconds.</p>
+      ) : null}
+      <ServiceUsage service={service} namespace={project.environment.namespace} metrics={metrics.data} />
+    </div>
+  )
+}
+
+// What the service's replicas print, live, in the panel's height
+function ServiceLogs({ project, service }: { project: Project; service: Service }) {
+  const { data: services } = useSuspenseQuery(servicesQuery(project.id))
+  return (
+    <div className="flex h-[calc(100dvh-11rem)] min-h-80 flex-col">
+      <AppLogs projectId={project.id} services={services} service={service.id} label={`${service.name}'s logs`} />
+    </div>
   )
 }

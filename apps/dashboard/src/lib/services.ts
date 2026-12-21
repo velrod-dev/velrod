@@ -16,6 +16,7 @@ import {
   type ClusterSummary,
   type Project,
   type Service,
+  type WorkloadMetrics,
 } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { plural } from '@/lib/clusters'
@@ -216,19 +217,26 @@ export function hostnameFor(name: string) {
 }
 
 // The service panel's tabs, in order
-export const serviceTabs = ['overview', 'releases', 'variables', 'settings'] as const
+export const serviceTabs = ['overview', 'releases', 'metrics', 'logs', 'variables', 'settings'] as const
 export type ServiceTab = (typeof serviceTabs)[number]
 
 /**
  * What a project's page keeps in its URL, so an open service is a link to share: the service, its tab, the release
  * whose log shows, and that log's filter and wrapping.
  */
-export type ProjectSearch = Pick<LogSearch, 'filter' | 'wrap'> & { service?: string; tab?: ServiceTab; release?: string }
+export type ProjectSearch = Pick<LogSearch, 'filter' | 'wrap'> & {
+  // Adding a service from an image, in the panel beside the canvas, in place of an open one
+  add?: 'image'
+  service?: string
+  tab?: ServiceTab
+  release?: string
+}
 
 export function validateProjectSearch(search: Record<string, unknown>): ProjectSearch {
   const { filter, wrap } = validateLogSearch(search)
   const service = typeof search.service === 'string' ? search.service : undefined
   return {
+    add: !service && search.add === 'image' ? 'image' : undefined,
     service,
     tab: service ? serviceTabs.find((t) => t === search.tab) : undefined,
     release: service && typeof search.release === 'string' ? search.release : undefined,
@@ -250,3 +258,10 @@ export function serviceConcerns(services: Service[], projects: Project[], cluste
     })
   })
 }
+
+// A service's Deployment among the cluster's workloads, which Velrod names by its hostname in its project's namespace
+export const usageOf = (metrics: WorkloadMetrics | undefined, namespace: string, s: Service) =>
+  metrics?.workloads.find((w) => w.kind === 'Deployment' && w.namespace === namespace && w.name === s.hostname)
+
+// Its replicas' restarts together, as Velrod last read them
+export const restartsOf = (s: Service) => s.status?.replicas.reduce((n, r) => n + (r.restarts ?? 0), 0) ?? 0

@@ -39,7 +39,6 @@ import {
   reads,
   stepValues,
   useLiveUpdates,
-  usePausable,
   latestOf,
   type MetricsRow,
 } from '@/lib/metrics'
@@ -49,7 +48,7 @@ import { cn } from '@/lib/utils'
 
 // What Velrod reads of the node every 15 seconds: its health, and its usage over a range
 export const Route = createFileRoute('/_signed-in/nodes/$nodeId/')({
-  staticData: { fill: true, live: true },
+  staticData: { fill: true },
   validateSearch: (search: Record<string, unknown>): { range?: MetricsRange } => ({
     range: isMetricsRange(search.range) ? search.range : undefined,
   }),
@@ -67,7 +66,7 @@ export const Route = createFileRoute('/_signed-in/nodes/$nodeId/')({
 
 function Overview() {
   const { nodeId } = Route.useParams()
-  const { data: node } = useSuspenseQuery({ ...getGetNodeSuspenseQueryOptions(nodeId), select: successData, ...usePausable() })
+  const { data: node } = useSuspenseQuery({ ...getGetNodeSuspenseQueryOptions(nodeId), select: successData })
   const { data: health } = useSuspenseQuery({ ...nodeHealthQuery(nodeId), ...useLiveUpdates() })
   return (
     <div className="flex flex-col">

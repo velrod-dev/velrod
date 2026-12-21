@@ -37,6 +37,12 @@ type deployed struct {
 	login     *images.Login
 }
 
+// spec is what the release renders from.
+func (d deployed) spec() spec {
+	return spec{number: d.release.Number, settings: d.release.Settings, image: d.release.Image, user: d.release.User,
+		variables: d.variables, login: d.login}
+}
+
 // begin starts deploying the release, once no other of its service deploys: it returns errBusy while one does, and
 // errGone for a release that's over already, or that a newer one supersedes, which it marks so.
 func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
@@ -87,10 +93,6 @@ func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
 	if _, err := tx.Exec(ctx, `UPDATE releases SET status = 'deploying', started_at = now() WHERE id = $1`, id); err != nil {
 		return nil, err
 	}
-	// A deploy runs the service, if it was stopped
-	if _, err := tx.Exec(ctx, `UPDATE service_settings SET stopped = false WHERE service_id = $1 AND environment_id = $2`, serviceID, envID); err != nil {
-		return nil, err
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -123,28 +125,55 @@ func (s *Store) opened(ctx context.Context, id uuid.UUID) (deployed, error) {
 	return deployed{release: release, variables: vars, login: login}, err
 }
 
-// outcome is how a deploy ended: what it read of the image, the node ports it opened, why it failed, if it did, and
-// who cancelled it, if someone did.
+// outcome is how a deploy ended: what it read of the image, nil when it didn't, the node ports it opened, and why it
+// isn't live, a *cancelled when someone cancelled it, nil when it is.
 type outcome struct {
-	image       images.Image
-	read        bool
-	nodePorts   map[int]int
-	failure     string
-	cancelled   bool
-	cancelledBy actor.Actor
+	image     *images.Image
+	nodePorts map[int]int
+	err       error
 }
 
-// finish records how the release's deploy ended: live, in place of the one that was, failed, saying why, or
-// cancelled, with the event that says so in its service's feed.
+// finish records how the release's deploy ended: live, in place of the one that was, running the service if it was
+// stopped, or failed, saying why, or cancelled. The event that says so goes in its service's feed.
 func (s *Store) finish(ctx context.Context, id uuid.UUID, o outcome) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var serviceID, envID uuid.UUID
+	var number int
+	var by actor.Actor
+	if err := tx.QueryRow(ctx, `SELECT service_id, environment_id, number, requested_by, coalesce(requested_by_name, '')
+		FROM releases WHERE id = $1 FOR UPDATE`, id).Scan(&serviceID, &envID, &number, &by.ID, &by.Name); err != nil {
+		return err
+	}
+	var status ReleaseStatus
+	var reason *string
+	e := Event{Release: number, Actor: by}
+	c, wasCancelled := errors.AsType[*cancelled](o.err)
+	switch {
+	case wasCancelled:
+		status = ReleaseCancelled
+		e.Kind, e.Actor, e.Message = EventDeployCancelled, c.by, fmt.Sprintf("Cancelled v%d while it deployed.", number)
+	case o.err != nil:
+		why := reasonOf(o.err, deployFailed)
+		status, reason = ReleaseFailed, &why
+		e.Kind, e.Message = EventDeployFailed, fmt.Sprintf("v%d failed: %s", number, why)
+	default:
+		status = ReleaseLive
+		e.Kind, e.Message = EventDeployed, fmt.Sprintf("Deployed v%d.", number)
+		if _, err := tx.Exec(ctx, `UPDATE releases SET status = 'replaced' WHERE status = 'live' AND service_id = $1 AND environment_id = $2`,
+			serviceID, envID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE service_settings SET stopped = false WHERE service_id = $1 AND environment_id = $2`, serviceID, envID); err != nil {
+			return err
+		}
+	}
 	var pinned, user *string
 	var platforms []string
-	if o.read {
+	if o.image != nil {
 		image := o.image.Pinned()
 		pinned, user, platforms = &image, &o.image.User, o.image.Platforms
 	}
@@ -156,34 +185,10 @@ func (s *Store) finish(ctx context.Context, id uuid.UUID, o outcome) error {
 		}
 		nodePorts, _ = json.Marshal(byName)
 	}
-	if o.failure == "" && !o.cancelled {
-		if _, err := tx.Exec(ctx, `UPDATE releases SET status = 'replaced' WHERE status = 'live' AND id <> $1
-			AND (service_id, environment_id) = (SELECT service_id, environment_id FROM releases WHERE id = $1)`, id); err != nil {
-			return err
-		}
-	}
-	status, reason := ReleaseLive, (*string)(nil)
-	switch {
-	case o.cancelled:
-		status = ReleaseCancelled
-	case o.failure != "":
-		status, reason = ReleaseFailed, &o.failure
-	}
-	var serviceID, envID uuid.UUID
-	var number int
-	var requestedBy actor.Actor
-	if err := tx.QueryRow(ctx, `UPDATE releases SET status = $2, reason = $3, finished_at = now(), image = coalesce($4, image),
+	if _, err := tx.Exec(ctx, `UPDATE releases SET status = $2, reason = $3, finished_at = now(), image = coalesce($4, image),
 			platforms = coalesce($5, platforms), image_user = coalesce($6, image_user), node_ports = coalesce($7, node_ports)
-		WHERE id = $1 RETURNING service_id, environment_id, number, requested_by, coalesce(requested_by_name, '')`,
-		id, status, reason, pinned, platforms, user, nodePorts).Scan(&serviceID, &envID, &number, &requestedBy.ID, &requestedBy.Name); err != nil {
+		WHERE id = $1`, id, status, reason, pinned, platforms, user, nodePorts); err != nil {
 		return err
-	}
-	e := Event{Kind: EventDeployed, Release: number, Actor: requestedBy, Message: fmt.Sprintf("Deployed v%d.", number)}
-	switch status {
-	case ReleaseCancelled:
-		e = Event{Kind: EventDeployCancelled, Release: number, Actor: o.cancelledBy, Message: fmt.Sprintf("Cancelled v%d while it deployed.", number)}
-	case ReleaseFailed:
-		e = Event{Kind: EventDeployFailed, Release: number, Actor: requestedBy, Message: fmt.Sprintf("v%d failed: %s", number, o.failure)}
 	}
 	if err := record(ctx, tx, serviceID, envID, e); err != nil {
 		return err

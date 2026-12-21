@@ -49,12 +49,7 @@ type appLogStream struct {
 }
 
 func (l *appLogStream) VisitStreamProjectLogsResponse(w http.ResponseWriter) error {
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-store")
-	h.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	rc := http.NewResponseController(w)
+	rc := startEvents(w)
 	_ = rc.Flush()
 
 	// Once the response has started, a failure is an event in it: an EventSource can't read an error's body

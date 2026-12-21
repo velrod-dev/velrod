@@ -8,14 +8,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
-	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -103,21 +101,21 @@ func (d *Deployer) operate(ctx context.Context, id uuid.UUID, check func(Service
 			return Service{}, err
 		}
 	}
-	cl, err := d.clusters.Get(ctx, svc.Environment.ClusterID)
-	if err != nil {
-		return Service{}, err
+	refused := func(err error) error {
+		return &ClusterError{reasonOf(err, "Velrod couldn't reach "+svc.Environment.ClusterName)}
 	}
-	if !projects.TakesProjects(cl) {
-		return Service{}, &ClusterError{fmt.Sprintf("%s isn't set up any more, so nothing runs on it.", cl.Name)}
+	cl, err := d.clusterOf(ctx, svc.Environment)
+	if err != nil {
+		return Service{}, refused(err)
 	}
 	conn, err := d.connect.Connect(ctx, cl, kube.Deployer)
 	if err != nil {
-		return Service{}, clusterError(cl.Name, err)
+		return Service{}, refused(err)
 	}
 	defer conn.Close()
 	stopped, e, err := act(ctx, conn.Clients, svc)
 	if err != nil {
-		return Service{}, clusterError(cl.Name, err)
+		return Service{}, refused(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE service_settings SET stopped = $3 WHERE service_id = $1 AND environment_id = $2`,
 		id, svc.Environment.ID, stopped); err != nil {
@@ -137,16 +135,6 @@ func (d *Deployer) operate(ctx context.Context, id uuid.UUID, check func(Service
 type ClusterError struct{ Reason string }
 
 func (e *ClusterError) Error() string { return e.Reason }
-
-func clusterError(cluster string, err error) *ClusterError {
-	if e, ok := errors.AsType[*kube.LoginError](err); ok {
-		return &ClusterError{e.Reason}
-	}
-	if status, ok := errors.AsType[*k8serrors.StatusError](err); ok {
-		return &ClusterError{"Kubernetes refused it: " + prose.EndSentence(status.ErrStatus.Message)}
-	}
-	return &ClusterError{fmt.Sprintf("Velrod couldn't reach %s: %s", cluster, prose.Sentence(err))}
-}
 
 // scale sets how many replicas the service's Deployment runs, through its scale, as kubectl scale does.
 func scale(ctx context.Context, c kubernetes.Interface, svc Service, replicas int) error {
@@ -207,13 +195,16 @@ func (s *Store) Cancel(ctx context.Context, id uuid.UUID) (Release, error) {
 	return s.Release(ctx, id)
 }
 
-// cancelledBy is who cancelled the deploying release, once someone has.
-func (s *Store) cancelledBy(ctx context.Context, id uuid.UUID) (actor.Actor, bool) {
+// cancelled is a *cancelled once someone asked for the deploying release to be, and nil until then.
+func (s *Store) cancelled(ctx context.Context, id uuid.UUID) error {
 	var by actor.Actor
-	var requested bool
-	err := s.pool.QueryRow(ctx, `SELECT cancel_requested_at IS NOT NULL, cancelled_by, coalesce(cancelled_by_name, '') FROM releases WHERE id = $1`, id).
-		Scan(&requested, &by.ID, &by.Name)
-	return by, err == nil && requested
+	err := s.pool.QueryRow(ctx, `SELECT cancelled_by, coalesce(cancelled_by_name, '') FROM releases WHERE id = $1 AND cancel_requested_at IS NOT NULL`, id).
+		Scan(&by.ID, &by.Name)
+	if err != nil {
+		// Not asked, or not known this time: the next step asks again
+		return nil
+	}
+	return &cancelled{by}
 }
 
 func cancelledLine(by actor.Actor, when string) string {

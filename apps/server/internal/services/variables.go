@@ -38,7 +38,16 @@ func (s *Store) Variables(ctx context.Context, id uuid.UUID) (map[string]string,
 // SetVariables makes the service's variables the ones given, in its draft: each without a value keeps the one it has,
 // and each not given goes. Invalid input returns a *validation.Error, and a service being deleted ErrDeleting.
 func (s *Store) SetVariables(ctx context.Context, id uuid.UUID, items []Variable) (map[string]string, error) {
-	current, err := s.Variables(ctx, id)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Locked before they're read, so of two saves at once the second keeps what the first set
+	if err := s.lockService(ctx, tx, id); err != nil {
+		return nil, err
+	}
+	current, err := s.variablesIn(ctx, tx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -59,14 +68,6 @@ func (s *Store) SetVariables(ctx context.Context, id uuid.UUID, items []Variable
 	}
 	checkVariables(next, &errs)
 	if err := errs.Err(); err != nil {
-		return nil, err
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := s.lockService(ctx, tx, id); err != nil {
 		return nil, err
 	}
 	var envID uuid.UUID

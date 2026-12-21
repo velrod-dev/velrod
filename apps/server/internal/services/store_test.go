@@ -241,14 +241,14 @@ func TestReleases(t *testing.T) {
 		t.Errorf("while v1 deploys: %v", err)
 	}
 	pinned := images.Image{Repository: "docker.io/library/nginx", Tag: "1.29", Digest: "sha256:aaa", Platforms: []string{"linux/amd64"}, User: "101"}
-	if err := store.finish(ctx, first, outcome{image: pinned, read: true, nodePorts: map[int]int{80: 31080}}); err != nil {
+	if err := store.finish(ctx, first, outcome{image: &pinned, nodePorts: map[int]int{80: 31080}}); err != nil {
 		t.Fatal(err)
 	}
 	third, _ := store.Deploy(ctx, []uuid.UUID{svc.ID})
 	if r, err = store.begin(ctx, third[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.finish(ctx, third[0].ID, outcome{failure: "No node can take it."}); err != nil {
+	if err := store.finish(ctx, third[0].ID, outcome{err: &failure{"No node can take it."}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.begin(ctx, second[0].ID); !errors.Is(err, errGone) {
@@ -322,17 +322,17 @@ func TestCancel(t *testing.T) {
 	if _, err := store.begin(ctx, deploying[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, asked := store.cancelledBy(ctx, deploying[0].ID); asked {
+	if err := store.cancelled(ctx, deploying[0].ID); err != nil {
 		t.Error("asked to stop before anyone cancelled it")
 	}
 	if r, err := store.Cancel(ctx, deploying[0].ID); err != nil || r.Status != ReleaseDeploying {
 		t.Fatalf("cancel deploying = %+v, %v", r, err)
 	}
-	by, asked := store.cancelledBy(ctx, deploying[0].ID)
-	if !asked || by.Name != "Ada" {
-		t.Errorf("asked %v by %+v", asked, by)
+	err = store.cancelled(ctx, deploying[0].ID)
+	if c, ok := errors.AsType[*cancelled](err); !ok || c.by.Name != "Ada" {
+		t.Errorf("asked to stop: %v", err)
 	}
-	if err := store.finish(ctx, deploying[0].ID, outcome{cancelled: true, cancelledBy: by}); err != nil {
+	if err := store.finish(ctx, deploying[0].ID, outcome{err: err}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := store.Get(ctx, svc.ID)
@@ -364,27 +364,6 @@ func TestCancel(t *testing.T) {
 	}
 	if !slices.Equal(said, want) {
 		t.Errorf("events %q", said)
-	}
-}
-
-// A deploy runs a stopped service again
-func TestDeployStarts(t *testing.T) {
-	store, pool, ctx := newStore(t)
-	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29"), Deploy: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE service_settings SET stopped = true WHERE service_id = $1`, svc.ID); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := store.Get(ctx, svc.ID); !got.Stopped {
-		t.Fatal("not stopped")
-	}
-	if _, err := store.begin(ctx, svc.Latest.ID); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := store.Get(ctx, svc.ID); got.Stopped {
-		t.Error("still stopped once deploying")
 	}
 }
 

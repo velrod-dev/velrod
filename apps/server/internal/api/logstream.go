@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strconv"
 	"time"
 
@@ -31,19 +30,30 @@ type logStream struct {
 	runID  uuid.UUID
 	status func(ctx context.Context) (string, error)
 	lines  func(ctx context.Context, after int64, limit int) ([]runlog.Line, error)
-	// ends are the statuses the run ends at, after which no line comes
-	ends []string
+	// over reports whether a run at the status has ended, after which no line comes
+	over func(status string) bool
 	// after is the ID of the last line sent
 	after int64
 }
 
-// runEnds are the statuses checks, setups and rollbacks end at
-var runEnds = []string{"done", "failed"}
+// runOver reports whether checks, a setup or a rollback at the status have ended.
+func runOver(status string) bool { return status == "done" || status == "failed" }
+
+// startEvents starts a response of Server-Sent Events, which no proxy may keep or hold back.
+func startEvents(w http.ResponseWriter) *http.ResponseController {
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-store")
+	// Asks proxies such as nginx to pass each event on as it comes, not buffer them
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	return http.NewResponseController(w)
+}
 
 // newLogStream streams from after the line lastEventID names, which a reconnecting EventSource sends.
 func newLogStream(ctx context.Context, runID uuid.UUID, lastEventID *string, status func(context.Context) (string, error),
-	lines func(context.Context, int64, int) ([]runlog.Line, error), ends []string) *logStream {
-	l := &logStream{ctx: ctx, runID: runID, status: status, lines: lines, ends: ends}
+	lines func(context.Context, int64, int) ([]runlog.Line, error), over func(string) bool) *logStream {
+	l := &logStream{ctx: ctx, runID: runID, status: status, lines: lines, over: over}
 	if lastEventID != nil {
 		l.after, _ = strconv.ParseInt(*lastEventID, 10, 64)
 	}
@@ -59,15 +69,9 @@ func (l *logStream) VisitStreamRollbackLogsResponse(w http.ResponseWriter) error
 func (l *logStream) VisitStreamReleaseLogsResponse(w http.ResponseWriter) error { return l.serve(w) }
 
 func (l *logStream) serve(w http.ResponseWriter) error {
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-store")
-	// Asks proxies such as nginx to pass each event on as it comes, not buffer them
-	h.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-
+	rc := startEvents(w)
 	// Once the response has started, errors can't become a problem response: the stream just ends
-	if err := l.follow(w, http.NewResponseController(w)); err != nil && l.ctx.Err() == nil {
+	if err := l.follow(w, rc); err != nil && l.ctx.Err() == nil {
 		slog.Warn("log stream ended early", "run", l.runID, "err", err)
 	}
 	return nil
@@ -122,7 +126,7 @@ func (l *logStream) follow(w http.ResponseWriter, rc *http.ResponseController) e
 			}
 			lastWrite = time.Now()
 		}
-		if slices.Contains(l.ends, status) {
+		if l.over(status) {
 			return nil
 		}
 		select {

@@ -191,7 +191,7 @@ func (s *server) StreamPrecheckLogs(ctx context.Context, req StreamPrecheckLogsR
 	logs := func(ctx context.Context, after int64, limit int) ([]runlog.Line, error) {
 		return s.Prechecks.Logs(ctx, req.RunID, after, limit)
 	}
-	return newLogStream(ctx, req.RunID, req.Params.LastEventID, status, logs, runEnds), nil
+	return newLogStream(ctx, req.RunID, req.Params.LastEventID, status, logs, runOver), nil
 }
 
 func toAPIRun(r precheck.Run) PrecheckRun {

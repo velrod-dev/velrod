@@ -107,7 +107,10 @@ var sweeps = []sweep{
 		kinds: []string{services.DeployArgs{}.Kind()},
 		query: `WITH failed AS (
 				UPDATE releases r SET status = 'failed', reason = $2, finished_at = now()
-				WHERE r.status IN ('queued', 'deploying') AND ` + noLiveJob("releaseId") + ` RETURNING r.id
+				WHERE r.status IN ('queued', 'deploying') AND ` + noLiveJob("releaseId") + ` RETURNING r.*
+			), events AS (
+				INSERT INTO service_events (service_id, environment_id, kind, message, release_number, actor_id, actor_name)
+				SELECT service_id, environment_id, 'deploy_failed', 'v' || number || ' failed: ' || $2, number, requested_by, requested_by_name FROM failed
 			)
 			INSERT INTO release_logs (run_id, level, message) SELECT id, 'error', $2 FROM failed`,
 		error: "Velrod couldn't finish the deploy",

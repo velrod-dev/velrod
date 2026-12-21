@@ -70,13 +70,20 @@ type stream struct {
 	run   string
 	whole bool
 	// next is where the next read goes on from
-	next    time.Time
+	next    place
 	reading bool
 }
 
 type ended struct {
 	key  string
-	next time.Time
+	next place
+}
+
+// place is how far a container's log was passed on: to a time, and how many of the lines of that time, as lines printed
+// together can share one.
+type place struct {
+	at    time.Time
+	lines int
 }
 
 // followReplicas sends the lines of every container of the services' Pods, or only's, as they print them: each
@@ -93,7 +100,7 @@ func followReplicas(ctx context.Context, clients kubernetes.Interface, namespace
 	streams := map[string]*stream{}
 
 	// read sends the container's lines of its run before, if it has one, and of the one it's on, if it's on one
-	read := func(pod, container string, service uuid.UUID, next time.Time, tail *int64, before, now bool) {
+	read := func(pod, container string, service uuid.UUID, next place, tail *int64, before, now bool) {
 		pass := func(at time.Time, text string) bool {
 			select {
 			case lines <- AppLine{At: at, ServiceID: service, Replica: pod, Text: text}:
@@ -136,7 +143,7 @@ func followReplicas(ctx context.Context, clients kubernetes.Interface, namespace
 				key := pod.Name + "/" + c.Name
 				s, tail := streams[key], (*int64)(nil)
 				if s == nil {
-					s, tail = &stream{next: since}, new(backlogLines)
+					s, tail = &stream{next: place{at: since}}, new(backlogLines)
 					streams[key] = s
 				}
 				if s.reading || s.run == run && s.whole {
@@ -184,12 +191,12 @@ func serviceOf(pod corev1.Pod) uuid.UUID {
 // readContainer passes on the lines of one container's log with their times, from from or its last tail lines, until line
 // says stop or the log ends: of the run it's on, as it prints them, or, with previous, of the one before. It returns
 // where the read after it goes on from.
-func readContainer(ctx context.Context, clients kubernetes.Interface, namespace, pod, container string, previous bool, from time.Time,
-	tail *int64, line func(at time.Time, text string) bool) (next time.Time) {
+func readContainer(ctx context.Context, clients kubernetes.Interface, namespace, pod, container string, previous bool, from place,
+	tail *int64, line func(at time.Time, text string) bool) (next place) {
 	next = from
 	opts := &corev1.PodLogOptions{Container: container, Previous: previous, Follow: !previous, Timestamps: true, TailLines: tail}
-	if !from.IsZero() {
-		opts.SinceTime = &metav1.Time{Time: from}
+	if !from.at.IsZero() {
+		opts.SinceTime = &metav1.Time{Time: from.at}
 	}
 	body, err := clients.CoreV1().Pods(namespace).GetLogs(pod, opts).Stream(ctx)
 	if err != nil {
@@ -197,6 +204,7 @@ func readContainer(ctx context.Context, clients kubernetes.Interface, namespace,
 	}
 	defer func() { _ = body.Close() }()
 	r := bufio.NewReaderSize(body, 64<<10)
+	passed := from.lines
 	for {
 		raw, err := readLine(r)
 		// Cut off as the connection broke, not at the log's end, so the next read has the line whole
@@ -204,10 +212,18 @@ func readContainer(ctx context.Context, clients kubernetes.Interface, namespace,
 			return next
 		}
 		at, text := splitTimestamp(raw)
-		// The API takes from in whole seconds, so what it gives can start with lines from before it
-		if raw != "" && (at.IsZero() || !at.Before(from)) && !noLog(raw) {
+		switch {
+		case raw == "" || noLog(raw):
+		// The API takes from in whole seconds, so what it gives can start with lines passed on already
+		case !at.IsZero() && at.Before(from.at):
+		case passed > 0 && at.Equal(from.at):
+			passed--
+		default:
 			if !at.IsZero() {
-				next = at.Add(time.Nanosecond)
+				if !at.Equal(next.at) {
+					next = place{at: at}
+				}
+				next.lines++
 			}
 			if !line(at, text) {
 				return next

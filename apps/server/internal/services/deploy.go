@@ -80,9 +80,10 @@ type DeployWorker struct {
 // NewDeployWorker returns a DeployWorker that deploys as d.
 func NewDeployWorker(d *Deployer) *DeployWorker { return &DeployWorker{deployer: d} }
 
-// Timeout is past the longest a deploy takes: its pre-deploy command, a rollout's deadline, and a rollback after it.
+// Timeout is past the longest a deploy takes: stopping an earlier command, running its own, a rollout's deadline, and a
+// rollback after it, each rollout with a while to close what it doesn't have.
 func (w *DeployWorker) Timeout(*river.Job[DeployArgs]) time.Duration {
-	return preDeployTimeout + rolloutTimeout + rollbackTimeout + 2*time.Minute
+	return stopTimeout + preDeployTimeout + rolloutTimeout + rollbackTimeout + 2*unreadableFor + 2*time.Minute
 }
 
 func (w *DeployWorker) Work(ctx context.Context, job *river.Job[DeployArgs]) (err error) {
@@ -166,6 +167,10 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	s := r.deployed.spec()
 	s.image, s.user = img.Pinned(), img.User
 	stop := func() error { return d.store.cancelled(ctx, rel.ID) }
+	// One an earlier deploy couldn't stop, or whose worker went, must not run beside this release or its own command
+	if err := d.stopCommands(ctx, conn.Clients, t, log); err != nil {
+		return fail(&failure{reasonOf(err, "Velrod couldn't make sure no earlier pre-deploy command still runs")})
+	}
 	if err := stop(); err != nil {
 		return fail(err)
 	}
@@ -184,8 +189,8 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 
 // put makes the service run s: it applies its Secrets, runs its pre-deploy command, if it has one, applies the rest,
 // follows the rollout until its replicas are the only ones, within the time given, and deletes what s doesn't have. The
-// ports that were open stay so until then, for the replicas that answer at them. It returns the ports on every node its
-// ports opened on. It ends early with stop's error, asked between steps.
+// ports that were open stay so until then, for the replicas that answer at them, and s isn't running until they're
+// closed. It returns the ports on every node its ports opened on. It ends early with stop's error, asked between steps.
 func (d *Deployer) put(ctx context.Context, c kubernetes.Interface, t target, s spec, was []Port, within time.Duration, log logf,
 	stop func() error) (map[int]int, error) {
 	objs := render(t, s)
@@ -193,7 +198,7 @@ func (d *Deployer) put(ctx context.Context, c kubernetes.Interface, t target, s 
 		return nil, err
 	}
 	if objs.job != nil {
-		if err := d.preDeploy(ctx, c, objs.job, s.settings, log, stop); err != nil {
+		if err := d.preDeploy(ctx, c, t, objs.job, s.settings, log, stop); err != nil {
 			return nil, err
 		}
 	}
@@ -207,18 +212,28 @@ func (d *Deployer) put(ctx context.Context, c kubernetes.Interface, t target, s 
 	for _, port := range slices.Sorted(maps.Keys(nodePorts)) {
 		log(runlog.Info, "Port %d is open on every node's address at port %d.", port, nodePorts[port])
 	}
-	ctx, cancel := context.WithTimeout(ctx, within)
+	w := d.waiter(stop)
+	ro := &rollout{podWatch: podWatch{waiter: w, clients: c, namespace: t.namespace, memory: s.settings.Memory, log: log},
+		hostname: t.hostname, service: t.service.String(), number: s.number}
+	rolling, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
-	ro := &rollout{podWatch: podWatch{clients: c, namespace: t.namespace, memory: s.settings.Memory, now: d.now, log: log},
-		hostname: t.hostname, service: t.service.String(), number: s.number, poll: d.poll, stop: stop}
-	if err := ro.wait(ctx); err != nil {
+	if err := ro.wait(rolling); err != nil {
 		return nodePorts, err
 	}
-	_, _, err = applyReach(ctx, c, objs)
-	if err = cmp.Or(err, prune(ctx, c, t, objs)); err != nil {
-		log(runlog.Warning, "Velrod couldn't delete what v%d doesn't have: %s", s.number, prose.Sentence(err))
-	}
-	return nodePorts, nil
+	warned := false
+	return nodePorts, w.until(ctx, func() (bool, error) {
+		_, _, err := applyReach(ctx, c, objs)
+		if err = cmp.Or(err, prune(ctx, c, t, objs)); err != nil && !warned {
+			warned = true
+			log(runlog.Warning, "Velrod couldn't close or delete what v%d doesn't have, so it tries again: %s", s.number, prose.Sentence(err))
+		}
+		return err == nil, err
+	})
+}
+
+// waiter waits as the Deployer does, until stop returns an error.
+func (d *Deployer) waiter(stop func() error) waiter {
+	return waiter{poll: d.poll, now: d.now, stop: stop}
 }
 
 // goBack puts the live release back after a deploy that ended with err, stopped if the service was. With no live
@@ -259,7 +274,7 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 		log(runlog.Info, "v%d is back, stopped as it was.", s.number)
 		return
 	}
-	log(runlog.Info, "v%d is live again; its replicas kept running throughout.", s.number)
+	log(runlog.Info, "v%d is live again; the service kept running throughout.", s.number)
 }
 
 // cancelled is a deploy that stopped part way: someone cancelled it, or its service or project is being deleted.

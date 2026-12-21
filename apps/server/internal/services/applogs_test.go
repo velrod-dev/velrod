@@ -61,26 +61,35 @@ func TestReadContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := func(previous bool, from time.Time) (got []string) {
-		readContainer(t.Context(), clients, "shop", "web-1", "app", previous, from, nil, func(_ time.Time, text string) bool {
+	var next place
+	read := func(previous bool, from place) (got []string) {
+		next = readContainer(t.Context(), clients, "shop", "web-1", "app", previous, from, nil, func(_ time.Time, text string) bool {
 			got = append(got, text)
 			return true
 		})
 		return got
 	}
-	last := time.Date(2026, 12, 21, 9, 0, 0, 200_000_000, time.UTC)
-	if got := read(false, last.Add(time.Nanosecond)); !slices.Equal(got, []string{"next"}) || asked.Get("follow") != "true" || asked.Get("previous") != "" {
+	last := place{at: time.Date(2026, 12, 21, 9, 0, 0, 200_000_000, time.UTC), lines: 1}
+	if got := read(false, last); !slices.Equal(got, []string{"next"}) || asked.Get("follow") != "true" || asked.Get("previous") != "" {
 		t.Errorf("on from the last line: %q, asked %v", got, asked)
 	}
-	if got := read(true, time.Time{}); len(got) != 3 || asked.Get("previous") != "true" || asked.Get("follow") != "" {
+	// Of lines of the same time, only those passed on already are left out
+	body = strings.ReplaceAll(body, ".300Z", ".200Z")
+	if got := read(false, last); !slices.Equal(got, []string{"next"}) || next.lines != 2 || !next.at.Equal(last.at) {
+		t.Errorf("on from the first of two lines at once: %q, to %+v", got, next)
+	}
+	if got := read(false, next); got != nil {
+		t.Errorf("on from both: %q", got)
+	}
+	if got := read(true, place{}); len(got) != 3 || asked.Get("previous") != "true" || asked.Get("follow") != "" {
 		t.Errorf("the run before: %q, asked %v", got, asked)
 	}
 	body = "unable to retrieve container logs for containerd://1"
-	if got := read(true, time.Time{}); got != nil {
+	if got := read(true, place{}); got != nil {
 		t.Errorf("a log that's gone: %q", got)
 	}
 	body = "2026-12-21T09:00:00.100Z sent\n2026-12-21T09:00:00.200Z no newline"
-	if got := read(false, time.Time{}); !slices.Equal(got, []string{"sent", "no newline"}) {
+	if got := read(false, place{}); !slices.Equal(got, []string{"sent", "no newline"}) {
 		t.Errorf("a log that ends without a newline: %q", got)
 	}
 }

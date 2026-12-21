@@ -152,6 +152,80 @@ func TestApplyAndPrune(t *testing.T) {
 	}
 }
 
+// A release is live only once the ports it doesn't have are closed: a moment's failure to is tried again, and a lasting
+// one fails the deploy
+func TestPutCloses(t *testing.T) {
+	tg := target{service: uuid.New(), namespace: "shop", hostname: "api"}
+	was := []Port{{Number: 80, OnNodes: true}, {Number: 81, OnNodes: true}, {Number: 82}}
+	release := func(number int, ports []Port) spec {
+		return spec{number: number, image: "nginx:1@sha256:" + strings.Repeat("a", 64), settings: Settings{Image: "nginx:1", Ports: ports, CPU: 100, Memory: 64, Replicas: 1}}
+	}
+	for _, tc := range []struct {
+		name  string
+		ports []Port
+		// what fails once v2's rollout is done, how many times
+		verb, resource string
+		fails          int
+		live           bool
+		// open is what's open on nodes after
+		open []int32
+	}{
+		{"one port's closed", []Port{{Number: 80, OnNodes: true}, {Number: 81}}, "patch", "services", 2, true, []int32{80}},
+		{"its policy", []Port{{Number: 80, OnNodes: true}, {Number: 81}}, "patch", "networkpolicies", 2, true, []int32{80}},
+		{"none's left open", []Port{{Number: 80}}, "delete", "services", 2, true, nil},
+		{"can't close", []Port{{Number: 80, OnNodes: true}, {Number: 81}}, "patch", "services", 1000, false, []int32{80, 81}},
+		{"can't delete", []Port{{Number: 80}}, "delete", "networkpolicies", 1000, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fake.NewClientset()
+			rolled := false
+			c.PrependReactor("get", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				obj, err := c.Tracker().Get(a.GetResource(), a.GetNamespace(), "api")
+				if err != nil {
+					return true, nil, err
+				}
+				d := obj.(*appsv1.Deployment).DeepCopy()
+				d.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+				rolled = d.Annotations[releaseAnnotation] == "2"
+				return true, d, nil
+			})
+			failed := 0
+			c.PrependReactor(tc.verb, tc.resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+				if !rolled || failed == tc.fails {
+					return false, nil, nil
+				}
+				failed++
+				return true, nil, errors.New("connection reset by peer")
+			})
+			// Each look that fails is ten seconds after the last
+			now := time.Now()
+			d := &Deployer{poll: time.Millisecond, now: func() time.Time { now = now.Add(10 * time.Second); return now }}
+			going := func() error { return nil }
+			if _, err := d.put(t.Context(), c, tg, release(1, was), nil, time.Minute, discard, going); err != nil {
+				t.Fatal(err)
+			}
+			nodePorts, err := d.put(t.Context(), c, tg, release(2, tc.ports), was, time.Minute, discard, going)
+			if (err == nil) != tc.live || failed == 0 {
+				t.Errorf("put = %v, %v, after %d failures", nodePorts, err, failed)
+			}
+			var open []int32
+			if svc, err := c.CoreV1().Services("shop").Get(t.Context(), "api--nodes", metav1.GetOptions{}); err == nil {
+				for _, p := range svc.Spec.Ports {
+					open = append(open, p.Port)
+				}
+			}
+			if slices.Sort(open); !slices.Equal(open, tc.open) {
+				t.Errorf("open on nodes: %v, want %v", open, tc.open)
+			}
+			if policy, err := c.NetworkingV1().NetworkPolicies("shop").Get(t.Context(), "api--nodes", metav1.GetOptions{}); tc.live && (err == nil) != (tc.open != nil) {
+				t.Errorf("the policy that lets anyone in: %v", err)
+			} else if tc.live && err == nil && len(policy.Spec.Ingress) != len(tc.open) {
+				t.Errorf("anyone's let in to %d ports, want %d", len(policy.Spec.Ingress), len(tc.open))
+			}
+		})
+	}
+}
+
 // objectNames lists the kinds of object Velrod makes in the namespace, as Kind/name, sorted.
 func objectNames(t *testing.T, c *fake.Clientset, namespace string) []string {
 	t.Helper()
@@ -242,13 +316,25 @@ func TestDeploy(t *testing.T) {
 		d := obj.(*appsv1.Deployment).DeepCopy()
 		n := *d.Spec.Replicas
 		d.Status = appsv1.DeploymentStatus{Replicas: n, UpdatedReplicas: n, ReadyReplicas: n, AvailableReplicas: n}
-		if stuck && d.Annotations[releaseAnnotation] != "2" {
+		if stuck && d.Annotations[releaseAnnotation] != "3" {
 			d.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Reason: "ProgressDeadlineExceeded", Message: "timed out"}}
 		}
 		return true, d, nil
 	})
-	c.PrependReactor("get", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		return true, &batchv1.Job{Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}}, nil
+	finished := batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
+	c.PrependReactor("get", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &batchv1.Job{Status: finished}, nil
+	})
+	c.PrependReactor("list", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		handled, obj, err := k8stesting.ObjectReaction(c.Tracker())(a)
+		if jobs, ok := obj.(*batchv1.JobList); ok {
+			for i := range jobs.Items {
+				if jobs.Items[i].Name != "api-v0-pre-deploy" {
+					jobs.Items[i].Status = finished
+				}
+			}
+		}
+		return handled, obj, err
 	})
 	reader := &readable{}
 	d := NewDeployer(store, setUp{}, prepared{}, connected{c}, reader)
@@ -298,6 +384,22 @@ func TestDeploy(t *testing.T) {
 	deploy(ReleaseLive, false, 2)
 	if have := objectNames(t, c, "shop-production"); !slices.Contains(have, "Job/api-v2-pre-deploy") {
 		t.Errorf("the pre-deploy command didn't run: %v", have)
+	}
+
+	// One a crashed worker left running is stopped before anything of the next release
+	jobs := batchv1.SchemeGroupVersion.WithResource("jobs")
+	left := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "api-v0-pre-deploy", Namespace: "shop-production", Labels: map[string]string{serviceLabel: svc.ID.String()}}}
+	if err := c.Tracker().Create(jobs, left, "shop-production"); err != nil {
+		t.Fatal(err)
+	}
+	c.ClearActions()
+	deploy(ReleaseLive, false, 2)
+	stopped := slices.IndexFunc(c.Actions(), func(a k8stesting.Action) bool {
+		d, ok := a.(k8stesting.DeleteAction)
+		return ok && d.GetName() == "api-v0-pre-deploy"
+	})
+	if applied := slices.IndexFunc(c.Actions(), func(a k8stesting.Action) bool { return a.GetVerb() == "patch" }); stopped < 0 || applied < stopped {
+		t.Errorf("stopped the command left running at %d, and applied the release at %d", stopped, applied)
 	}
 
 	// Stopped, it stays so through deploys that fail, before anything's applied and after, until one goes live

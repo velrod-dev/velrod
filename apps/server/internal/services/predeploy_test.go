@@ -94,8 +94,8 @@ func TestPreDeploy(t *testing.T) {
 					t.Errorf("log %q", lines)
 				}
 			default:
-				if reasonOf(err) != c.want {
-					t.Errorf("got %q, want %q", reasonOf(err), c.want)
+				if reasonOf(err, deployFailed) != c.want {
+					t.Errorf("got %q, want %q", reasonOf(err, deployFailed), c.want)
 				}
 			}
 		})
@@ -110,14 +110,14 @@ func TestApplySecretsFirst(t *testing.T) {
 	c := fake.NewClientset()
 	var lines []string
 	log := func(_ runlog.Level, format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
-	if _, err := apply(t.Context(), c, objects{secrets: o.secrets}, log); err != nil {
+	if err := applySecrets(t.Context(), c, o, log); err != nil {
 		t.Fatal(err)
 	}
 	if have := objectNames(t, c, "shop"); !slices.Equal(have, []string{"Secret/" + *o.secrets[0].Name}) {
 		t.Errorf("applied %v", have)
 	}
 	// With nothing to apply, the log says nothing
-	if _, err := apply(t.Context(), c, objects{}, log); err != nil || len(lines) != 1 {
+	if err := applySecrets(t.Context(), c, objects{}, log); err != nil || len(lines) != 1 {
 		t.Errorf("log %q, %v", lines, err)
 	}
 }
@@ -125,8 +125,8 @@ func TestApplySecretsFirst(t *testing.T) {
 // A cancel ends the wait for a rollout at its next look
 func TestRolloutStops(t *testing.T) {
 	stopped := &cancelled{}
-	ro := &rollout{clients: fake.NewClientset(deploymentAt(1, appsv1.DeploymentStatus{})), namespace: "shop", hostname: "api",
-		service: rolloutService, number: 2, poll: time.Millisecond, now: time.Now, log: discard, stop: func() error { return stopped }}
+	ro, _, _ := newRollout(deploymentAt(1, appsv1.DeploymentStatus{}))
+	ro.stop = func() error { return stopped }
 	if err := ro.wait(t.Context()); !errors.Is(err, stopped) {
 		t.Errorf("got %v", err)
 	}
@@ -150,7 +150,7 @@ func TestJobsOutlivePrunes(t *testing.T) {
 	if have := objectNames(t, c, "shop"); !slices.Contains(have, "Job/api-v1-pre-deploy") {
 		t.Errorf("after a prune: %v", have)
 	}
-	if err := deleteObjects(t.Context(), c, "shop", tg.service, func(string, string) bool { return true }); err != nil {
+	if err := deleteAll(t.Context(), c, tg); err != nil {
 		t.Fatal(err)
 	}
 	if have := objectNames(t, c, "shop"); slices.Contains(have, "Job/api-v1-pre-deploy") {

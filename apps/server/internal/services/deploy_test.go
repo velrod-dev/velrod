@@ -1,10 +1,12 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	appsv1 "k8s.io/api/apps/v1"
@@ -19,7 +21,9 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
+	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -44,7 +48,7 @@ func TestNodeFacts(t *testing.T) {
 		t.Error("a 5.15 kernel ran user namespaces")
 	}
 
-	if _, _, err := nodeFacts(t.Context(), fake.NewClientset()); reasonOf(err) != "The cluster has no Nodes to run it on." {
+	if _, _, err := nodeFacts(t.Context(), fake.NewClientset()); reasonOf(err, deployFailed) != "The cluster has no Nodes to run it on." {
 		t.Errorf("no nodes: %v", err)
 	}
 }
@@ -68,8 +72,8 @@ func TestRunsOn(t *testing.T) {
 			if !slices.Equal(got, c.want) || (err != nil) != c.fails {
 				t.Errorf("got %v, %v", got, err)
 			}
-			if c.fails && !strings.Contains(reasonOf(err), "isn't built for arm64") {
-				t.Errorf("reason %q", reasonOf(err))
+			if c.fails && !strings.Contains(reasonOf(err, deployFailed), "isn't built for arm64") {
+				t.Errorf("reason %q", reasonOf(err, deployFailed))
 			}
 		})
 	}
@@ -94,10 +98,18 @@ func TestApplyAndPrune(t *testing.T) {
 	})
 	first := render(tg, spec{number: 1, image: "nginx:1@sha256:" + strings.Repeat("a", 64), variables: map[string]string{"A": "1"},
 		settings: Settings{Image: "nginx:1", Ports: []Port{{Number: 7777, OnNodes: true}}, CPU: 100, Memory: 64, Replicas: 2}})
-	nodePorts, err := apply(t.Context(), c, first, discard)
-	if err != nil {
-		t.Fatal(err)
+	put := func(o objects) map[int]int {
+		t.Helper()
+		if err := applySecrets(t.Context(), c, o, discard); err != nil {
+			t.Fatal(err)
+		}
+		nodePorts, err := apply(t.Context(), c, o, discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return nodePorts
 	}
+	nodePorts := put(first)
 	if nodePorts[7777] != 31777 {
 		t.Errorf("node ports %v", nodePorts)
 	}
@@ -113,9 +125,7 @@ func TestApplyAndPrune(t *testing.T) {
 	// The next release closes the port on nodes, drops to one replica and changes a variable: what it no longer has goes
 	next := render(tg, spec{number: 2, image: "nginx:1@sha256:" + strings.Repeat("a", 64), variables: map[string]string{"A": "2"},
 		settings: Settings{Image: "nginx:1", Ports: []Port{{Number: 7777}}, CPU: 100, Memory: 64, Replicas: 1}})
-	if _, err := apply(t.Context(), c, next, discard); err != nil {
-		t.Fatal(err)
-	}
+	put(next)
 	// Until it's live the old Secret stays, for replicas of the release before that still run
 	if have := objectNames(t, c, tg.namespace); !slices.Contains(have, "Secret/"+*first.secrets[0].Name) {
 		t.Errorf("the old Secret went before the rollout: %v", have)
@@ -130,13 +140,11 @@ func TestApplyAndPrune(t *testing.T) {
 
 	// Another service's objects are never touched
 	other := target{service: uuid.New(), namespace: "shop", hostname: "web"}
-	if _, err := apply(t.Context(), c, render(other, spec{number: 1, image: "nginx:1", settings: Settings{Ports: []Port{{Number: 80}}, Replicas: 1}}), discard); err != nil {
+	put(render(other, spec{number: 1, image: "nginx:1", settings: Settings{Ports: []Port{{Number: 80}}, Replicas: 1}}))
+	if err := deleteAll(t.Context(), c, tg); err != nil {
 		t.Fatal(err)
 	}
-	if err := deleteObjects(t.Context(), c, tg.namespace, tg.service, func(string, string) bool { return true }); err != nil {
-		t.Fatal(err)
-	}
-	want = []string{"Deployment/api", "Deployment/web", "Service/web"}
+	want = []string{"Deployment/web", "Service/web"}
 	if have := objectNames(t, c, tg.namespace); !slices.Equal(have, want) {
 		t.Errorf("after deleting one service's objects: %v, want %v", have, want)
 	}
@@ -191,8 +199,107 @@ func TestReasonOf(t *testing.T) {
 		{refused, "Kubernetes refused it: "},
 		{errors.New("connection reset by peer"), "Velrod couldn't finish the deploy: "},
 	} {
-		if got := reasonOf(c.err); !strings.HasPrefix(got, c.want) {
+		if got := reasonOf(c.err, deployFailed); !strings.HasPrefix(got, c.want) {
 			t.Errorf("reasonOf(%v) = %q, want it to start %q", c.err, got, c.want)
 		}
 	}
+}
+
+// prepared is a Preparer whose namespaces are always ready.
+type prepared struct{}
+
+func (prepared) Prepare(context.Context, clusters.Cluster, projects.Project, projects.Environment) error {
+	return nil
+}
+
+// readable is an ImageReader that reads every image as one built for amd64, or fails with err.
+type readable struct{ err error }
+
+func (r *readable) Read(_ context.Context, ref string, _ *images.Login, _ string) (images.Image, error) {
+	return images.Image{Repository: "docker.io/library/nginx", Tag: "1.29", Digest: "sha256:aaa", Platforms: []string{"linux/amd64"}}, r.err
+}
+
+// TestDeploy deploys through every step, from the queued release to its end, on a fake cluster whose rollouts and Jobs
+// finish at once.
+func TestDeploy(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	c := fake.NewClientset(node("w-1", "amd64", "6.12.0", true))
+	deployments := appsv1.SchemeGroupVersion.WithResource("deployments")
+	stuck := false
+	c.PrependReactor("get", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		obj, err := c.Tracker().Get(deployments, a.GetNamespace(), a.(k8stesting.GetAction).GetName())
+		if err != nil {
+			return true, nil, err
+		}
+		d := obj.(*appsv1.Deployment).DeepCopy()
+		n := *d.Spec.Replicas
+		d.Status = appsv1.DeploymentStatus{Replicas: n, UpdatedReplicas: n, ReadyReplicas: n, AvailableReplicas: n}
+		if stuck && d.Annotations[releaseAnnotation] != "2" {
+			d.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Reason: "ProgressDeadlineExceeded", Message: "timed out"}}
+		}
+		return true, d, nil
+	})
+	c.PrependReactor("get", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &batchv1.Job{Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}}, nil
+	})
+	reader := &readable{}
+	d := NewDeployer(store, setUp{}, prepared{}, connected{c}, reader)
+	d.poll = time.Millisecond
+
+	settings := web("nginx:1.29")
+	settings.Replicas, settings.PreDeploy = 2, "./migrate up"
+	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: settings, Variables: map[string]string{"A": "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// deploy makes a release, runs it, and checks how it ended, and the service with it
+	deploy := func(want ReleaseStatus, stopped bool, replicas int32) {
+		t.Helper()
+		queued, err := store.Deploy(ctx, []uuid.UUID{svc.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.deploy(ctx, queued[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		r, _ := store.Release(ctx, queued[0].ID)
+		got, _ := store.Get(ctx, svc.ID)
+		if r.Status != want || got.Stopped != stopped {
+			lines, _ := store.Logs(ctx, r.ID, 0, 100)
+			t.Fatalf("v%d %s (%s), stopped %v; want %s, %v\n%+v", r.Number, r.Status, r.Reason, got.Stopped, want, stopped, lines)
+		}
+		obj, err := c.Tracker().Get(deployments, "shop-production", "api")
+		if replicas < 0 {
+			if err == nil {
+				t.Error("there's a Deployment")
+			}
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := *obj.(*appsv1.Deployment).Spec.Replicas; n != replicas {
+			t.Errorf("v%d left %d replicas, want %d", r.Number, n, replicas)
+		}
+	}
+
+	// v1's image can't be read, so nothing's applied; v2 goes live, its pre-deploy command first
+	reader.err = &images.Error{Kind: images.NotFound, Reason: "No such image."}
+	deploy(ReleaseFailed, false, -1)
+	reader.err = nil
+	deploy(ReleaseLive, false, 2)
+	if have := objectNames(t, c, "shop-production"); !slices.Contains(have, "Job/api-v2-pre-deploy") {
+		t.Errorf("the pre-deploy command didn't run: %v", have)
+	}
+
+	// Stopped, it stays so through deploys that fail, before anything's applied and after, until one goes live
+	if _, err := pool.Exec(ctx, `UPDATE service_settings SET stopped = true WHERE service_id = $1`, svc.ID); err != nil {
+		t.Fatal(err)
+	}
+	reader.err = &images.Error{Kind: images.NotFound, Reason: "No such image."}
+	deploy(ReleaseFailed, true, 2) // As the fake cluster has it: nothing touched it
+	reader.err, stuck = nil, true
+	deploy(ReleaseFailed, true, 0)
+	stuck = false
+	deploy(ReleaseLive, false, 2)
 }

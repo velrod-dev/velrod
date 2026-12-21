@@ -168,6 +168,11 @@ func TestSweepDeploys(t *testing.T) {
 	if r, _ := store.Release(ctx, orphan); r.Reason != "Velrod couldn't finish the deploy: the worker stopped part way, with no tries left." {
 		t.Errorf("reason %q", r.Reason)
 	}
+	r, _ := store.Release(ctx, orphan)
+	if events, _ := store.Events(ctx, r.ServiceID, 10); len(events) != 1 || events[0].Kind != services.EventDeployFailed ||
+		events[0].Message != "v1 failed: "+r.Reason {
+		t.Errorf("events %+v", events)
+	}
 	if lines, _ := store.Logs(ctx, orphan, 0, 10); len(lines) != 1 || lines[0].Level != "error" {
 		t.Errorf("log %+v, want the line saying why", lines)
 	}

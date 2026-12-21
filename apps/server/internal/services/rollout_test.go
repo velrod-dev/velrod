@@ -48,9 +48,8 @@ func (l *logged) log(level runlog.Level, format string, args ...any) {
 func newRollout(objs ...runtime.Object) (*rollout, *logged, *time.Time) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	l := &logged{}
-	r := &rollout{clients: fake.NewClientset(objs...), namespace: "shop", hostname: "api", service: rolloutService, number: 2,
-		memory: 256, poll: time.Millisecond, now: func() time.Time { return now }, log: l.log,
-		said: map[string]string{}, unschedulable: map[string]time.Time{}}
+	r := &rollout{podWatch: podWatch{clients: fake.NewClientset(objs...), namespace: "shop", memory: 256, now: func() time.Time { return now }, log: l.log},
+		hostname: "api", service: rolloutService, number: 2, poll: time.Millisecond, stop: func() error { return nil }, said: map[string]string{}}
 	return r, l, &now
 }
 
@@ -122,7 +121,7 @@ func TestRolloutFails(t *testing.T) {
 			objs := append([]runtime.Object{deploymentAt(1, appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1, AvailableReplicas: 1}), c.pod}, c.extra...)
 			r, _, _ := newRollout(objs...)
 			_, err := r.check(t.Context())
-			if err == nil || !strings.HasPrefix(reasonOf(err), c.want) {
+			if err == nil || !strings.HasPrefix(reasonOf(err, deployFailed), c.want) {
 				t.Errorf("got %v, want %q", err, c.want)
 			}
 		})
@@ -152,8 +151,8 @@ func TestRolloutWaitsOutPassingTrouble(t *testing.T) {
 	// No node takes it for a minute, so it fails
 	*now = now.Add(unschedulableFor)
 	_, err := r.check(t.Context())
-	if want := "No node can take it: 0/3 nodes are available: 3 Insufficient memory."; reasonOf(err) != want {
-		t.Errorf("got %q, want %q", reasonOf(err), want)
+	if want := "No node can take it: 0/3 nodes are available: 3 Insufficient memory."; reasonOf(err, deployFailed) != want {
+		t.Errorf("got %q, want %q", reasonOf(err, deployFailed), want)
 	}
 }
 
@@ -162,7 +161,7 @@ func TestRolloutDeadline(t *testing.T) {
 		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
 		Message: `ReplicaSet "api-7c9" has timed out progressing`}}})
 	r, _, _ := newRollout(d)
-	if err := r.wait(t.Context()); !strings.HasPrefix(reasonOf(err), "Kubernetes stopped waiting for it:") {
+	if err := r.wait(t.Context()); !strings.HasPrefix(reasonOf(err, deployFailed), "Kubernetes stopped waiting for it:") {
 		t.Errorf("got %v", err)
 	}
 }

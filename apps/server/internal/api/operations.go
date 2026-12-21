@@ -20,18 +20,11 @@ type ServiceOperator interface {
 // eventsShown is how many of a service's events its list gives, newest first.
 const eventsShown = 50
 
-// RestartService replaces the service's replicas with new ones, one rollout at a time.
+// RestartService replaces the service's replicas with new ones, as a deploy rolls them out.
 func (s *server) RestartService(ctx context.Context, req RestartServiceRequestObject) (RestartServiceResponseObject, error) {
 	svc, err := s.Operator.Restart(ctx, req.ServiceID)
-	if out, ok := operationProblem(err); ok {
-		switch out.Status {
-		case http.StatusNotFound:
-			return RestartService404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(out)}, nil
-		case http.StatusConflict:
-			return RestartService409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(out)}, nil
-		default:
-			return RestartService422ApplicationProblemPlusJSONResponse{ClusterUnchangedApplicationProblemPlusJSONResponse(out)}, nil
-		}
+	if p, ok := operationProblem(err); ok {
+		return p, nil
 	}
 	if err != nil {
 		return nil, err
@@ -42,15 +35,8 @@ func (s *server) RestartService(ctx context.Context, req RestartServiceRequestOb
 // StopService stops every replica of the service.
 func (s *server) StopService(ctx context.Context, req StopServiceRequestObject) (StopServiceResponseObject, error) {
 	svc, err := s.Operator.Stop(ctx, req.ServiceID)
-	if out, ok := operationProblem(err); ok {
-		switch out.Status {
-		case http.StatusNotFound:
-			return StopService404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(out)}, nil
-		case http.StatusConflict:
-			return StopService409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(out)}, nil
-		default:
-			return StopService422ApplicationProblemPlusJSONResponse{ClusterUnchangedApplicationProblemPlusJSONResponse(out)}, nil
-		}
+	if p, ok := operationProblem(err); ok {
+		return p, nil
 	}
 	if err != nil {
 		return nil, err
@@ -61,15 +47,8 @@ func (s *server) StopService(ctx context.Context, req StopServiceRequestObject) 
 // StartService runs the service's live release again.
 func (s *server) StartService(ctx context.Context, req StartServiceRequestObject) (StartServiceResponseObject, error) {
 	svc, err := s.Operator.Start(ctx, req.ServiceID)
-	if out, ok := operationProblem(err); ok {
-		switch out.Status {
-		case http.StatusNotFound:
-			return StartService404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(out)}, nil
-		case http.StatusConflict:
-			return StartService409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(out)}, nil
-		default:
-			return StartService422ApplicationProblemPlusJSONResponse{ClusterUnchangedApplicationProblemPlusJSONResponse(out)}, nil
-		}
+	if p, ok := operationProblem(err); ok {
+		return p, nil
 	}
 	if err != nil {
 		return nil, err
@@ -77,24 +56,40 @@ func (s *server) StartService(ctx context.Context, req StartServiceRequestObject
 	return StartService200JSONResponse(toAPIService(svc)), nil
 }
 
-// operationProblem is the problem an action on a service answers with, when it's one the caller can act on.
-func operationProblem(err error) (Problem, bool) {
-	conflict := func(title, detail string) (Problem, bool) { return problem(http.StatusConflict, title, detail), true }
+// operationRefused answers any action on a service with why it wasn't taken: every one refuses in the same ways.
+type operationRefused Problem
+
+func (p operationRefused) VisitRestartServiceResponse(w http.ResponseWriter) error { return p.write(w) }
+
+func (p operationRefused) VisitStopServiceResponse(w http.ResponseWriter) error { return p.write(w) }
+
+func (p operationRefused) VisitStartServiceResponse(w http.ResponseWriter) error { return p.write(w) }
+
+func (p operationRefused) write(w http.ResponseWriter) error {
+	writeProblem(w, Problem(p))
+	return nil
+}
+
+// operationProblem is what an action on a service answers with, when it's something the caller can act on.
+func operationProblem(err error) (operationRefused, bool) {
+	refuse := func(status int, title, detail string) (operationRefused, bool) {
+		return operationRefused(problem(status, title, detail)), true
+	}
 	switch clusterErr, isClusterErr := errors.AsType[*services.ClusterError](err); {
 	case errors.Is(err, services.ErrNotFound):
-		return Problem(serviceNotFound()), true
+		return operationRefused(serviceNotFound()), true
 	case errors.Is(err, services.ErrDeleting):
-		return Problem(serviceDeleting()), true
+		return operationRefused(serviceDeleting()), true
 	case errors.Is(err, services.ErrDeploying):
-		return conflict("Deploy on its way", "A release of the service is on its way. Wait for it to finish, or cancel it, and try again.")
+		return refuse(http.StatusConflict, "Deploy on its way", "A release of the service is on its way. Wait for it to finish, or cancel it, and try again.")
 	case errors.Is(err, services.ErrNotDeployed):
-		return conflict("Not deployed", "The service has no live release yet. Deploy it first.")
+		return refuse(http.StatusConflict, "Not deployed", "The service has no live release yet. Deploy it first.")
 	case errors.Is(err, services.ErrStopped):
-		return conflict("Stopped", "The service is stopped, so it has no replicas to restart. Start it instead.")
+		return refuse(http.StatusConflict, "Stopped", "The service is stopped, so it has no replicas to restart. Start it instead.")
 	case isClusterErr:
-		return problem(http.StatusUnprocessableEntity, "Couldn't change the cluster", clusterErr.Reason), true
+		return refuse(http.StatusUnprocessableEntity, "Couldn't change the cluster", clusterErr.Reason)
 	}
-	return Problem{}, false
+	return operationRefused{}, false
 }
 
 // CancelRelease cancels a queued or deploying release.

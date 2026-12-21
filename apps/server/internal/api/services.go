@@ -46,12 +46,6 @@ type ImageReader interface {
 // releasesShown is how many of a service's releases its list gives, newest first.
 const releasesShown = 50
 
-// releaseEnds are the statuses a release's deploy ends at.
-var releaseEnds = []string{
-	string(services.ReleaseLive), string(services.ReleaseFailed), string(services.ReleaseCancelled), string(services.ReleaseSuperseded),
-	string(services.ReleaseReplaced),
-}
-
 // ListServices returns the project's services, by name.
 func (s *server) ListServices(ctx context.Context, req ListServicesRequestObject) (ListServicesResponseObject, error) {
 	if _, err := s.Projects.Get(ctx, req.ProjectID); errors.Is(err, projects.ErrNotFound) {
@@ -312,7 +306,8 @@ func (s *server) StreamReleaseLogs(ctx context.Context, req StreamReleaseLogsReq
 	logs := func(ctx context.Context, after int64, limit int) ([]runlog.Line, error) {
 		return s.Services.Logs(ctx, req.ReleaseID, after, limit)
 	}
-	return newLogStream(ctx, req.ReleaseID, req.Params.LastEventID, status, logs, releaseEnds), nil
+	over := func(status string) bool { return services.ReleaseStatus(status).Done() }
+	return newLogStream(ctx, req.ReleaseID, req.Params.LastEventID, status, logs, over), nil
 }
 
 // InspectImage reads an image from its registry, for its build for the cluster's nodes when the cluster is given.

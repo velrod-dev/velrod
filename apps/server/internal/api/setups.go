@@ -122,7 +122,7 @@ func (s *server) StreamSetupLogs(ctx context.Context, req StreamSetupLogsRequest
 	logs := func(ctx context.Context, after int64, limit int) ([]runlog.Line, error) {
 		return s.Setups.Logs(ctx, req.RunID, after, limit)
 	}
-	return newLogStream(ctx, req.RunID, req.Params.LastEventID, status, logs, runEnds), nil
+	return newLogStream(ctx, req.RunID, req.Params.LastEventID, status, logs, runOver), nil
 }
 
 // optionalTime is t, or nil when it's zero. Times come from the database in UTC, which the API always speaks.

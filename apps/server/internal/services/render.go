@@ -47,11 +47,19 @@ type target struct {
 	archs []string
 }
 
+// targetOf is where the service runs, before anything's read of its cluster.
+func targetOf(svc Service) target {
+	return target{project: svc.ProjectID, environment: svc.Environment.ID, service: svc.ID, namespace: svc.Environment.Namespace,
+		hostname: svc.Hostname}
+}
+
 // spec is what a release renders from: its number and settings, its image pinned to its digest with the user it runs
 // as, and its variables and login.
 type spec struct {
-	number    int
-	settings  Settings
+	number   int
+	settings Settings
+	// stopped is whether none of its replicas run, whatever its settings say, as when its service was stopped
+	stopped   bool
 	image     string
 	user      string
 	variables map[string]string
@@ -165,6 +173,10 @@ func render(t target, r spec) objects {
 				WithUnhealthyPodEvictionPolicy(policyv1.AlwaysAllow).
 				WithSelector(metav1ac.LabelSelector().WithMatchLabels(t.selector()))))
 	}
+	replicas := int32(s.Replicas)
+	if r.stopped {
+		replicas = 0
+	}
 	release := map[string]string{releaseAnnotation: strconv.Itoa(r.number)}
 	podLabels := t.labels()
 	if tag := tagOf(r.image); tag != "" && len(validation.IsValidLabelValue(tag)) == 0 {
@@ -172,7 +184,7 @@ func render(t target, r spec) objects {
 	}
 	o.deployment = appsv1ac.Deployment(t.hostname, t.namespace).WithLabels(t.labels()).WithAnnotations(release).
 		WithSpec(appsv1ac.DeploymentSpec().
-			WithReplicas(int32(s.Replicas)).
+			WithReplicas(replicas).
 			WithRevisionHistoryLimit(3).
 			WithMinReadySeconds(5).
 			WithProgressDeadlineSeconds(600).

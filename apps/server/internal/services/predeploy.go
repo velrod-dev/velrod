@@ -33,7 +33,7 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, job *b
 	stop func() error) error {
 	namespace, name := *job.Namespace, *job.Name
 	jobs := c.BatchV1().Jobs(namespace)
-	if _, err := jobs.Apply(ctx, job, metav1.ApplyOptions{FieldManager: "velrod", Force: true}); err != nil {
+	if _, err := jobs.Apply(ctx, job, applyOptions); err != nil {
 		return err
 	}
 	started := d.now()
@@ -60,7 +60,7 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, job *b
 		background := metav1.DeletePropagationBackground
 		_ = jobs.Delete(context.WithoutCancel(ctx), name, metav1.DeleteOptions{PropagationPolicy: &background})
 	}
-	pods := &rollout{clients: c, namespace: namespace, memory: s.Memory, now: d.now, log: log, unschedulable: map[string]time.Time{}}
+	pods := &podWatch{clients: c, namespace: namespace, memory: s.Memory, now: d.now, log: log}
 	for {
 		if err := stop(); err != nil {
 			discard()

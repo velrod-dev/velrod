@@ -37,36 +37,42 @@ func (f *failure) Error() string { return f.reason }
 // logf writes a line of the release's log.
 type logf func(level runlog.Level, format string, args ...any)
 
-// rollout follows a Deployment until every replica of release number runs its template and is available, as kubectl
-// rollout status does, saying how it goes in the log. It gives up early, with a *failure saying why, when a new
-// replica can't get its image, keeps stopping, runs out of memory, can't start, or no node can take it.
-type rollout struct {
+// podWatch tells when a Pod Velrod started won't run: it can't get its image, keeps stopping, runs out of memory, can't
+// start, or no node can take it.
+type podWatch struct {
 	clients   kubernetes.Interface
 	namespace string
-	hostname  string
-	service   string
-	number    int
-	memory    int
-	poll      time.Duration
-	now       func() time.Time
-	log       logf
-	// stop, when set, returns an error once the deploy is cancelled, which ends the wait
+	// memory is the most its container may use, in MiB
+	memory int
+	now    func() time.Time
+	log    logf
+	// unschedulable is when each Pod first couldn't be placed
+	unschedulable map[string]time.Time
+}
+
+// rollout follows a Deployment until every replica of release number runs its template and is available, as kubectl
+// rollout status does, saying how it goes in the log. It gives up early, with a *failure saying why, when a new
+// replica won't run.
+type rollout struct {
+	podWatch
+	hostname string
+	service  string
+	number   int
+	poll     time.Duration
+	// stop returns an error once the deploy is cancelled, which ends the wait
 	stop func() error
 
-	// What the log said already of each replica, and when one first couldn't be placed
-	said          map[string]string
-	unschedulable map[string]time.Time
-	progress      string
+	// What the log said already of each replica, and of them all
+	said     map[string]string
+	progress string
 }
 
 // wait follows the rollout until it's done, a replica fails it, or ctx ends.
 func (r *rollout) wait(ctx context.Context) error {
-	r.said, r.unschedulable = map[string]string{}, map[string]time.Time{}
+	r.said = map[string]string{}
 	for {
-		if r.stop != nil {
-			if err := r.stop(); err != nil {
-				return err
-			}
+		if err := r.stop(); err != nil {
+			return err
 		}
 		done, err := r.check(ctx)
 		if done || err != nil {
@@ -149,35 +155,38 @@ func (r *rollout) follow(ctx context.Context, p *corev1.Pod) error {
 	return nil
 }
 
-// fails says why a new replica fails the rollout, if it does.
-func (r *rollout) fails(ctx context.Context, p *corev1.Pod) (string, bool) {
+// fails says why the Pod won't run, if it won't.
+func (w *podWatch) fails(ctx context.Context, p *corev1.Pod) (string, bool) {
 	for _, c := range p.Status.Conditions {
 		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable {
-			since, seen := r.unschedulable[p.Name]
+			since, seen := w.unschedulable[p.Name]
 			if !seen {
-				r.unschedulable[p.Name] = r.now()
-			} else if r.now().Sub(since) >= unschedulableFor {
+				if w.unschedulable == nil {
+					w.unschedulable = map[string]time.Time{}
+				}
+				w.unschedulable[p.Name] = w.now()
+			} else if w.now().Sub(since) >= unschedulableFor {
 				return "No node can take it: " + prose.EndSentence(c.Message), true
 			}
 		}
 	}
 	for _, c := range p.Status.ContainerStatuses {
-		if w := c.State.Waiting; w != nil {
-			switch w.Reason {
+		if waiting := c.State.Waiting; waiting != nil {
+			switch waiting.Reason {
 			case "ImagePullBackOff", "ErrImagePull":
 				// The first try may fail for a moment; the kubelet backs off once it's failed again
-				if w.Reason == "ImagePullBackOff" || pullRefused(w.Message) {
-					return "The cluster couldn't pull the image: " + prose.EndSentence(w.Message), true
+				if waiting.Reason == "ImagePullBackOff" || pullRefused(waiting.Message) {
+					return "The cluster couldn't pull the image: " + prose.EndSentence(waiting.Message), true
 				}
 			case "CreateContainerConfigError", "CreateContainerError", "InvalidImageName", "RunContainerError":
-				return "Its container couldn't start: " + prose.EndSentence(cmp.Or(w.Message, w.Reason)), true
+				return "Its container couldn't start: " + prose.EndSentence(cmp.Or(waiting.Message, waiting.Reason)), true
 			}
 		}
 		if t := lastStop(c); t != nil && t.Reason == "OOMKilled" {
-			return fmt.Sprintf("It ran out of memory at %d MiB, so it was stopped. Give it more memory, or find what it holds onto.", r.memory), true
+			return fmt.Sprintf("It ran out of memory at %d MiB, so it was stopped. Give it more memory, or find what it holds onto.", w.memory), true
 		}
 		if c.RestartCount >= maxRestarts {
-			return r.crashed(ctx, p, c), true
+			return w.crashed(ctx, p, c), true
 		}
 	}
 	return "", false
@@ -185,7 +194,7 @@ func (r *rollout) fails(ctx context.Context, p *corev1.Pod) (string, bool) {
 
 // crashed says how a replica that keeps stopping last stopped, with what it printed last, and what Kubernetes warned
 // of it, such as a health check that never passed.
-func (r *rollout) crashed(ctx context.Context, p *corev1.Pod, c corev1.ContainerStatus) string {
+func (w *podWatch) crashed(ctx context.Context, p *corev1.Pod, c corev1.ContainerStatus) string {
 	how := fmt.Sprintf("It stopped %d times", c.RestartCount)
 	switch t := lastStop(c); {
 	case t != nil && t.ExitCode == 0:
@@ -195,20 +204,20 @@ func (r *rollout) crashed(ctx context.Context, p *corev1.Pod, c corev1.Container
 	default:
 		how += "."
 	}
-	if warning := r.lastWarning(ctx, p); warning != "" {
+	if warning := w.lastWarning(ctx, p); warning != "" {
 		how += " Kubernetes: " + prose.EndSentence(warning)
 	}
 	lines := int64(crashLines)
 	// Stopped, its last run is the container itself, whose log the kubelet keeps; restarted, it's the one before
 	opts := &corev1.PodLogOptions{Container: c.Name, Previous: c.State.Terminated == nil, TailLines: &lines}
-	out, err := r.clients.CoreV1().Pods(r.namespace).GetLogs(p.Name, opts).DoRaw(ctx)
+	out, err := w.clients.CoreV1().Pods(w.namespace).GetLogs(p.Name, opts).DoRaw(ctx)
 	if err != nil {
 		slog.Warn("couldn't read what a crashed replica printed", "pod", p.Name, "err", err)
 	}
 	// A log the kubelet no longer has, it answers with an error of its own as the body
 	text := strings.TrimSpace(string(out))
 	if err == nil && text != "" && !strings.HasPrefix(text, "unable to retrieve container logs") {
-		r.log(runlog.Error, "What %s printed last before it stopped:\n%s", p.Name, text)
+		w.log(runlog.Error, "What %s printed last before it stopped:\n%s", p.Name, text)
 	}
 	return how
 }
@@ -223,8 +232,8 @@ func lastStop(c corev1.ContainerStatus) *corev1.ContainerStateTerminated {
 
 // lastWarning is Kubernetes' latest warning about the Pod that says why, such as a health check that failed, empty
 // when it has none. Its back-off between restarts says only that it stopped, which the log says already.
-func (r *rollout) lastWarning(ctx context.Context, p *corev1.Pod) string {
-	events, err := r.clients.CoreV1().Events(r.namespace).List(ctx, metav1.ListOptions{
+func (w *podWatch) lastWarning(ctx context.Context, p *corev1.Pod) string {
+	events, err := w.clients.CoreV1().Events(w.namespace).List(ctx, metav1.ListOptions{
 		FieldSelector: "involvedObject.name=" + p.Name + ",type=Warning",
 	})
 	if err != nil {

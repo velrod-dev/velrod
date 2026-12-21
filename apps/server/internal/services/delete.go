@@ -8,8 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
-	k8serrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
@@ -81,8 +79,8 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 	case err != nil:
 		return err
 	case projects.TakesProjects(cl):
-		if err := d.deleteObjects(ctx, cl, svc); err != nil {
-			d.store.failedDeleting(ctx, id, reasonOf(err)+" Velrod will try again.")
+		if err := d.takeDown(ctx, cl, svc); err != nil {
+			d.store.failedDeleting(ctx, id, reasonOf(err, "Velrod couldn't delete its objects")+" Velrod will try again.")
 			return err
 		}
 	}
@@ -90,19 +88,14 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 	return d.store.forget(ctx, id)
 }
 
-// deleteObjects deletes every object Velrod made for the service, its Deployment first, so its replicas stop.
-func (d *Deployer) deleteObjects(ctx context.Context, cl clusters.Cluster, svc Service) error {
+// takeDown deletes every object Velrod made for the service in the cluster.
+func (d *Deployer) takeDown(ctx context.Context, cl clusters.Cluster, svc Service) error {
 	conn, err := d.connect.Connect(ctx, cl, kube.Deployer)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	ns := svc.Environment.Namespace
-	err = conn.Clients.AppsV1().Deployments(ns).Delete(ctx, svc.Hostname, metav1.DeleteOptions{})
-	if err != nil && !k8serrors.IsNotFound(err) {
-		return err
-	}
-	return deleteObjects(ctx, conn.Clients, ns, svc.ID, func(string, string) bool { return true })
+	return deleteAll(ctx, conn.Clients, targetOf(svc))
 }
 
 // failedDeleting records why deleting the service's objects failed, for the next try to clear or replace.

@@ -1,0 +1,168 @@
+package services
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+)
+
+const rolloutService = "01a29500-0000-7000-8000-000000000001"
+
+// deploymentAt is the service's Deployment wanting replicas, as its controller last reported it.
+func deploymentAt(replicas int32, st appsv1.DeploymentStatus) *appsv1.Deployment {
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "shop", Generation: 2}}
+	d.Spec.Replicas = &replicas
+	st.ObservedGeneration = cmp.Or(st.ObservedGeneration, 2)
+	d.Status = st
+	return d
+}
+
+// replica is a Pod of release number, placed on a node unless node is empty.
+func replica(name string, number int, node string, containers ...corev1.ContainerStatus) *corev1.Pod {
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop",
+		Labels:      map[string]string{serviceLabel: rolloutService},
+		Annotations: map[string]string{releaseAnnotation: fmt.Sprint(number)}}}
+	p.Spec.NodeName = node
+	p.Spec.Containers = []corev1.Container{{Name: "api"}}
+	p.Status.ContainerStatuses = containers
+	return p
+}
+
+type logged struct{ lines []string }
+
+func (l *logged) log(level runlog.Level, format string, args ...any) {
+	l.lines = append(l.lines, string(level)+": "+fmt.Sprintf(format, args...))
+}
+
+func newRollout(objs ...runtime.Object) (*rollout, *logged, *time.Time) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	l := &logged{}
+	r := &rollout{clients: fake.NewClientset(objs...), namespace: "shop", hostname: "api", service: rolloutService, number: 2,
+		memory: 256, poll: time.Millisecond, now: func() time.Time { return now }, log: l.log,
+		said: map[string]string{}, unschedulable: map[string]time.Time{}}
+	return r, l, &now
+}
+
+func TestRolloutDone(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		d    *appsv1.Deployment
+		want bool
+	}{
+		{"every replica new and available", deploymentAt(2, appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 2, AvailableReplicas: 2}), true},
+		{"not seen by its controller yet", deploymentAt(2, appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 2, UpdatedReplicas: 2, AvailableReplicas: 2}), false},
+		{"one new replica to come", deploymentAt(2, appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1, AvailableReplicas: 2}), false},
+		{"an old replica still running", deploymentAt(2, appsv1.DeploymentStatus{Replicas: 3, UpdatedReplicas: 2, AvailableReplicas: 3}), false},
+		{"a new replica not available yet", deploymentAt(2, appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 2, AvailableReplicas: 1}), false},
+		{"stopped", deploymentAt(0, appsv1.DeploymentStatus{}), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, _, _ := newRollout(c.d)
+			done, err := r.check(t.Context())
+			if done != c.want || err != nil {
+				t.Errorf("done %v, err %v", done, err)
+			}
+		})
+	}
+}
+
+func TestRolloutFails(t *testing.T) {
+	waiting := func(reason, message string, restarts int32) corev1.ContainerStatus {
+		return corev1.ContainerStatus{Name: "api", RestartCount: restarts,
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: message}}}
+	}
+	oom := waiting("CrashLoopBackOff", "back-off", 1)
+	oom.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}
+	crashed := waiting("CrashLoopBackOff", "back-off 40s", 3)
+	crashed.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1}
+	// Stopped this time, not yet restarted: how it stopped is its state now
+	exited := corev1.ContainerStatus{Name: "api", RestartCount: 3,
+		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Completed", ExitCode: 0}}}
+	stoppedOOM := corev1.ContainerStatus{Name: "api", RestartCount: 1,
+		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}}
+	warning := &corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "api-1.warn", Namespace: "shop"}, Type: "Warning", Reason: "Unhealthy",
+		InvolvedObject: corev1.ObjectReference{Name: "api-1"}, Message: "Readiness probe failed: connection refused",
+		LastTimestamp: metav1.NewTime(time.Date(2026, 12, 21, 11, 59, 0, 0, time.UTC))}
+	// Newer, but saying only that it stopped
+	backOff := &corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "api-1.backoff", Namespace: "shop"}, Type: "Warning", Reason: "BackOff",
+		InvolvedObject: corev1.ObjectReference{Name: "api-1"}, Message: "Back-off restarting failed container api in pod api-1",
+		LastTimestamp: metav1.NewTime(time.Date(2026, 12, 21, 11, 59, 30, 0, time.UTC))}
+
+	for _, c := range []struct {
+		name  string
+		pod   *corev1.Pod
+		extra []runtime.Object
+		want  string
+	}{
+		{"a pull refused", replica("api-1", 2, "w-1", waiting("ErrImagePull", "failed to pull: manifest unknown", 0)),
+			nil, "The cluster couldn't pull the image: failed to pull: manifest unknown."},
+		{"a pull backing off", replica("api-1", 2, "w-1", waiting("ImagePullBackOff", "Back-off pulling image", 0)),
+			nil, "The cluster couldn't pull the image: Back-off pulling image."},
+		{"a container that can't start", replica("api-1", 2, "w-1", waiting("CreateContainerConfigError", "secret \"api-env-1\" not found", 0)),
+			nil, `Its container couldn't start: secret "api-env-1" not found.`},
+		{"out of memory", replica("api-1", 2, "w-1", oom), nil, "It ran out of memory at 256 MiB"},
+		{"out of memory, not yet restarted", replica("api-1", 2, "w-1", stoppedOOM), nil, "It ran out of memory at 256 MiB"},
+		{"stopping again and again", replica("api-1", 2, "w-1", crashed), []runtime.Object{warning, backOff},
+			"It stopped 3 times, the last with exit code 1. Kubernetes: Readiness probe failed: connection refused."},
+		{"done as soon as it starts", replica("api-1", 2, "w-1", exited), nil,
+			"It stopped 3 times, the last on its own, with exit code 0. A service has to keep running, as a server does."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			objs := append([]runtime.Object{deploymentAt(1, appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1, AvailableReplicas: 1}), c.pod}, c.extra...)
+			r, _, _ := newRollout(objs...)
+			_, err := r.check(t.Context())
+			if err == nil || !strings.HasPrefix(reasonOf(err), c.want) {
+				t.Errorf("got %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestRolloutWaitsOutPassingTrouble(t *testing.T) {
+	d := deploymentAt(2, appsv1.DeploymentStatus{Replicas: 3, UpdatedReplicas: 2, AvailableReplicas: 1})
+	// A first pull failing for a moment, an old release's replica crashing, and one not yet placed: none fails it yet
+	flaky := replica("api-1", 2, "w-1", corev1.ContainerStatus{Name: "api",
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "i/o timeout"}}})
+	old := replica("api-0", 1, "w-1", corev1.ContainerStatus{Name: "api", RestartCount: 9})
+	unplaced := replica("api-2", 2, "")
+	unplaced.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse,
+		Reason: corev1.PodReasonUnschedulable, Message: "0/3 nodes are available: 3 Insufficient memory."}}
+	r, l, now := newRollout(d, flaky, old, unplaced)
+
+	if done, err := r.check(t.Context()); done || err != nil {
+		t.Fatalf("done %v, err %v", done, err)
+	}
+	// The old release's replica is available, but none of this release's is ready yet
+	for _, want := range []string{"info: api-2 is waiting for a node to take it.", "info: 0 of 2 replicas of v2 ready."} {
+		if !slices.Contains(l.lines, want) {
+			t.Errorf("log %q, want %q", l.lines, want)
+		}
+	}
+	// No node takes it for a minute, so it fails
+	*now = now.Add(unschedulableFor)
+	_, err := r.check(t.Context())
+	if want := "No node can take it: 0/3 nodes are available: 3 Insufficient memory."; reasonOf(err) != want {
+		t.Errorf("got %q, want %q", reasonOf(err), want)
+	}
+}
+
+func TestRolloutDeadline(t *testing.T) {
+	d := deploymentAt(1, appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1, Conditions: []appsv1.DeploymentCondition{{
+		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
+		Message: `ReplicaSet "api-7c9" has timed out progressing`}}})
+	r, _, _ := newRollout(d)
+	if err := r.wait(t.Context()); !strings.HasPrefix(reasonOf(err), "Kubernetes stopped waiting for it:") {
+		t.Errorf("got %v", err)
+	}
+}

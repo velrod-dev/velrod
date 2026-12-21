@@ -3,8 +3,9 @@ package metrics
 import (
 	"net"
 	"strconv"
-	"strings"
 	"time"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 )
 
 // kubeNode is the part of a Node Velrod reads, under the API server's names.
@@ -106,9 +107,7 @@ func resources(list map[string]string) Resources {
 	}
 }
 
-// userNamespaces reports whether the node can run Pods in user namespaces of their own: its runtime's default handler
-// supports them, as the kubelet reports, on Linux 6.3 or later, the first to idmap the tmpfs mounts Secrets come in
-// (kubernetes.io/docs/concepts/workloads/pods/user-namespaces, checked 2026-12-20).
+// userNamespaces reports whether the node can run Pods in user namespaces of their own.
 func (k kubeNode) userNamespaces() bool {
 	supported := false
 	for _, h := range k.Status.RuntimeHandlers {
@@ -116,23 +115,5 @@ func (k kubeNode) userNamespaces() bool {
 			supported = h.Features.UserNamespaces
 		}
 	}
-	return supported && linuxAtLeast(k.Status.NodeInfo.KernelVersion, 6, 3)
-}
-
-// linuxAtLeast reports whether a kernel's release, such as 6.12.118+deb13-cloud-amd64, is major.minor or later.
-func linuxAtLeast(release string, major, minor int) bool {
-	parts := strings.SplitN(release, ".", 3)
-	if len(parts) < 2 {
-		return false
-	}
-	gotMajor, err1 := strconv.Atoi(parts[0])
-	digits := parts[1]
-	if end := strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }); end >= 0 {
-		digits = digits[:end]
-	}
-	gotMinor, err2 := strconv.Atoi(digits)
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	return gotMajor > major || gotMajor == major && gotMinor >= minor
+	return kube.UserNamespaces(supported, k.Status.NodeInfo.KernelVersion)
 }

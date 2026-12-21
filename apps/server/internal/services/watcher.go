@@ -1,0 +1,340 @@
+package services
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"maps"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/informers"
+	"k8s.io/client-go/tools/cache"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
+	"github.com/velrod-dev/velrod/apps/server/internal/projects"
+)
+
+const (
+	// watcherLock is the Postgres advisory lock the worker watching services holds, so no two do: "velrodsw" in ASCII
+	watcherLock int64 = 0x76656c726f647377
+	// lockRetry is how often a worker that doesn't hold it tries for it again
+	lockRetry = 30 * time.Second
+	// reconcileEvery is how often the watcher looks for clusters that gained or lost their services
+	reconcileEvery = 30 * time.Second
+	// flushEvery is how often it writes what changed, and freshEvery how often it says what it reads is still so
+	flushEvery = time.Second
+	freshEvery = time.Minute
+	// writeTimeout bounds each write
+	writeTimeout = 10 * time.Second
+)
+
+// ClusterLister lists the clusters Velrod knows, as *clusters.Store does.
+type ClusterLister interface {
+	List(ctx context.Context) ([]clusters.Cluster, error)
+}
+
+// Watcher keeps what Velrod reads of services' Deployments and Pods, from every cluster with services, as they
+// change: informers through the deployer's connection to each, which a write turns into service_status.
+type Watcher struct {
+	pool     *pgxpool.Pool
+	clusters ClusterLister
+	connect  Connector
+	now      func() time.Time
+}
+
+// NewWatcher returns a Watcher of the services in pool, on the clusters lists, connecting as connect does.
+func NewWatcher(pool *pgxpool.Pool, clusters ClusterLister, connect Connector) *Watcher {
+	return &Watcher{pool: pool, clusters: clusters, connect: connect, now: time.Now}
+}
+
+// Run watches until ctx ends. Only one worker watches at a time: the one holding the lock, which the others wait for.
+func (w *Watcher) Run(ctx context.Context) {
+	for {
+		if err := w.lead(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("stopped watching services", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(lockRetry):
+		}
+	}
+}
+
+// lead watches while this worker holds the lock, on a connection of its own, which keeps the lock until it closes.
+func (w *Watcher) lead(ctx context.Context) error {
+	pooled, err := w.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	conn := pooled.Hijack()
+	defer conn.Close(context.Background())
+	var held bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, watcherLock).Scan(&held); err != nil || !held {
+		return err
+	}
+	slog.Info("watching services")
+	watching := map[uuid.UUID]*clusterWatch{}
+	defer func() {
+		for _, cw := range watching {
+			cw.stop()
+		}
+	}()
+	tick := time.NewTicker(reconcileEvery)
+	defer tick.Stop()
+	for {
+		if err := conn.Ping(ctx); err != nil {
+			return err
+		}
+		w.reconcile(ctx, watching)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+		}
+	}
+}
+
+// reconcile starts watching each cluster that has services and takes projects, and stops watching the rest.
+func (w *Watcher) reconcile(ctx context.Context, watching map[uuid.UUID]*clusterWatch) {
+	list, err := w.clusters.List(ctx)
+	if err != nil {
+		slog.Warn("couldn't list the clusters to watch", "err", err)
+		return
+	}
+	rows, _ := w.pool.Query(ctx, `SELECT DISTINCT e.cluster_id FROM services s
+		JOIN environments e ON e.project_id = s.project_id AND e.name = '`+projects.Production+`'`)
+	withServices, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		slog.Warn("couldn't read which clusters have services", "err", err)
+		return
+	}
+	want := map[uuid.UUID]clusters.Cluster{}
+	for _, cl := range list {
+		if projects.TakesProjects(cl) && slices.Contains(withServices, cl.ID) {
+			want[cl.ID] = cl
+		}
+	}
+	for id, cw := range watching {
+		if _, ok := want[id]; !ok || cw.failed() {
+			cw.stop()
+			delete(watching, id)
+		}
+	}
+	for id, cl := range want {
+		if watching[id] == nil {
+			watching[id] = w.watch(ctx, cl)
+		}
+	}
+}
+
+// clusterWatch is one cluster's informers, and the services whose status changed since the last write.
+type clusterWatch struct {
+	w       *Watcher
+	cluster uuid.UUID
+	cancel  context.CancelFunc
+	done    chan struct{}
+
+	mu      sync.Mutex
+	pending map[uuid.UUID]uuid.UUID
+	err     error
+	// lastError is when a watch last failed, which keeps what it read from counting as fresh
+	lastError time.Time
+}
+
+// watch starts watching the cluster: it connects, then runs informers until stopped.
+func (w *Watcher) watch(parent context.Context, cl clusters.Cluster) *clusterWatch {
+	ctx, cancel := context.WithCancel(parent)
+	cw := &clusterWatch{w: w, cluster: cl.ID, cancel: cancel, done: make(chan struct{}), pending: map[uuid.UUID]uuid.UUID{}}
+	go func() {
+		defer close(cw.done)
+		if err := cw.run(ctx, cl); err != nil && ctx.Err() == nil {
+			slog.Warn("stopped watching a cluster's services", "cluster", cl.Name, "err", err)
+			cw.mu.Lock()
+			cw.err = err
+			cw.mu.Unlock()
+		}
+	}()
+	return cw
+}
+
+func (cw *clusterWatch) stop() {
+	cw.cancel()
+	<-cw.done
+}
+
+// failed reports whether the watch ended on an error, as when Velrod couldn't log in, so the next reconcile starts it
+// again.
+func (cw *clusterWatch) failed() bool {
+	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	return cw.err != nil
+}
+
+func (cw *clusterWatch) run(ctx context.Context, cl clusters.Cluster) error {
+	conn, err := cw.w.connect.Connect(ctx, cl, kube.Deployer)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	factory := informers.NewSharedInformerFactoryWithOptions(conn.Clients, 0,
+		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = "app.kubernetes.io/managed-by=velrod" }))
+	deployments, pods := factory.Apps().V1().Deployments(), factory.Core().V1().Pods()
+	handler := cache.ResourceEventHandlerFuncs{
+		AddFunc:    cw.changed,
+		UpdateFunc: func(_, obj any) { cw.changed(obj) },
+		DeleteFunc: cw.changed,
+	}
+	for _, inf := range []cache.SharedIndexInformer{deployments.Informer(), pods.Informer()} {
+		if _, err := inf.AddEventHandler(handler); err != nil {
+			return err
+		}
+		if err := inf.SetWatchErrorHandler(func(_ *cache.Reflector, err error) {
+			cw.mu.Lock()
+			cw.lastError = cw.w.now()
+			cw.mu.Unlock()
+			slog.Debug("a watch of services failed", "cluster", cl.Name, "err", err)
+		}); err != nil {
+			return err
+		}
+	}
+	factory.Start(ctx.Done())
+	defer factory.Shutdown()
+	for typ, synced := range factory.WaitForCacheSync(ctx.Done()) {
+		if !synced && ctx.Err() == nil {
+			slog.Warn("couldn't list a cluster's services", "cluster", cl.Name, "kind", typ)
+		}
+	}
+	flush, fresh := time.NewTicker(flushEvery), time.NewTicker(freshEvery)
+	defer flush.Stop()
+	defer fresh.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-flush.C:
+			cw.flush(ctx, deployments.Lister().List, pods.Lister().List)
+		case <-fresh.C:
+			cw.markFresh(ctx)
+		}
+	}
+}
+
+// changed queues the service a Deployment or Pod belongs to, by its labels, for the next flush.
+func (cw *clusterWatch) changed(obj any) {
+	if tomb, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tomb.Obj
+	}
+	meta, ok := obj.(metav1.Object)
+	if !ok {
+		return
+	}
+	service, err1 := uuid.Parse(meta.GetLabels()[serviceLabel])
+	env, err2 := uuid.Parse(meta.GetLabels()["velrod.dev/environment"])
+	if err1 != nil || err2 != nil {
+		return
+	}
+	cw.mu.Lock()
+	cw.pending[service] = env
+	cw.mu.Unlock()
+}
+
+type (
+	listDeployments func(labels.Selector) ([]*appsv1.Deployment, error)
+	listPods        func(labels.Selector) ([]*corev1.Pod, error)
+)
+
+// flush writes the status of each service that changed, from what the informers hold.
+func (cw *clusterWatch) flush(ctx context.Context, deployments listDeployments, pods listPods) {
+	cw.mu.Lock()
+	pending := cw.pending
+	cw.pending = map[uuid.UUID]uuid.UUID{}
+	cw.mu.Unlock()
+	if len(pending) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	for _, service := range slices.SortedFunc(maps.Keys(pending), func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) }) {
+		sel := labels.SelectorFromSet(labels.Set{serviceLabel: service.String()})
+		deps, err1 := deployments(sel)
+		replicas, err2 := pods(sel)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		var err error
+		if len(deps) == 0 {
+			_, err = cw.w.pool.Exec(ctx, `DELETE FROM service_status WHERE service_id = $1`, service)
+		} else {
+			err = cw.w.write(ctx, service, pending[service], statusOf(deps[0], replicas, cw.w.now()))
+		}
+		if err != nil {
+			slog.Warn("couldn't store a service's status", "service", service, "err", err)
+		}
+	}
+}
+
+// markFresh says what Velrod holds of the cluster's services is still so, unless a watch failed lately.
+func (cw *clusterWatch) markFresh(ctx context.Context) {
+	cw.mu.Lock()
+	stale := cw.w.now().Sub(cw.lastError) < freshEvery
+	cw.mu.Unlock()
+	if stale {
+		return
+	}
+	// The flush writes what changes; what didn't is as Velrod read it, now too
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	if _, err := cw.w.pool.Exec(ctx, `UPDATE service_status SET read_at = $1 WHERE read_at < $1
+		AND environment_id IN (SELECT id FROM environments WHERE cluster_id = $2)`, cw.w.now(), cw.cluster); err != nil {
+		slog.Warn("couldn't mark services' status as read", "err", err)
+	}
+}
+
+// write stores the service's status.
+func (w *Watcher) write(ctx context.Context, service, env uuid.UUID, st Status) error {
+	replicas, _ := json.Marshal(st.Replicas)
+	_, err := w.pool.Exec(ctx, `INSERT INTO service_status (service_id, environment_id, desired, ready, updated, available, replicas, read_at)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE EXISTS (SELECT 1 FROM services WHERE id = $1)
+		ON CONFLICT (service_id, environment_id) DO UPDATE SET desired = excluded.desired, ready = excluded.ready,
+			updated = excluded.updated, available = excluded.available, replicas = excluded.replicas, read_at = excluded.read_at`,
+		service, env, st.Desired, st.Ready, st.Updated, st.Available, replicas, st.ReadAt)
+	return err
+}
+
+// statusOf is a service's status, from its Deployment and Pods.
+func statusOf(d *appsv1.Deployment, pods []*corev1.Pod, now time.Time) Status {
+	st := Status{Ready: int(d.Status.ReadyReplicas), Updated: int(d.Status.UpdatedReplicas), Available: int(d.Status.AvailableReplicas),
+		Replicas: []Replica{}, ReadAt: now}
+	st.Desired = 1
+	if d.Spec.Replicas != nil {
+		st.Desired = int(*d.Spec.Replicas)
+	}
+	for _, p := range pods {
+		if p.DeletionTimestamp != nil {
+			continue
+		}
+		state := kube.Explain(kube.ViewOf(p))
+		number, _ := strconv.Atoi(p.Annotations[releaseAnnotation])
+		r := Replica{Name: p.Name, Node: p.Spec.NodeName, Ready: podReady(p), Restarts: state.Restarts, Reason: state.Reason, Release: number}
+		if p.Status.StartTime != nil {
+			started := p.Status.StartTime.UTC()
+			r.StartedAt = &started
+		}
+		st.Replicas = append(st.Replicas, r)
+	}
+	slices.SortFunc(st.Replicas, func(a, b Replica) int { return cmp.Or(b.Release-a.Release, cmp.Compare(a.Name, b.Name)) })
+	return st
+}

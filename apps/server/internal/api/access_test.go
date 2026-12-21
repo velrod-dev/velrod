@@ -42,11 +42,14 @@ func TestEveryChangeNeedsAPermission(t *testing.T) {
 			if method != http.MethodGet && !rule.public && !slices.Contains(ownAccount, strings.ToLower(op.OperationID)) && len(rule.needs) != 1 {
 				t.Errorf("%s %s changes something, so it needs operate, deploy or administer; it needs %v", method, path, rule.needs)
 			}
-			if method == http.MethodGet && (slices.Contains(op.Tags, "clusters") || slices.Contains(op.Tags, "projects")) && len(rule.needs) > 0 {
+			if method == http.MethodGet && slices.ContainsFunc(op.Tags, func(tag string) bool {
+				return tag == "clusters" || tag == "projects" || tag == "services"
+			}) && len(rule.needs) > 0 {
 				t.Errorf("%s only reads, which everyone signed in may, but it needs %v", op.OperationID, rule.needs)
 			}
-			if slices.Contains(op.Tags, "projects") && len(rule.needs) > 0 && !slices.Equal(rule.needs, []users.Permission{users.PermissionDeploy}) {
-				t.Errorf("%s changes projects, so it needs deploy; it needs %v", op.OperationID, rule.needs)
+			if (slices.Contains(op.Tags, "projects") || slices.Contains(op.Tags, "services")) && len(rule.needs) > 0 &&
+				!slices.Equal(rule.needs, []users.Permission{users.PermissionDeploy}) {
+				t.Errorf("%s changes projects or their services, so it needs deploy; it needs %v", op.OperationID, rule.needs)
 			}
 		}
 	}

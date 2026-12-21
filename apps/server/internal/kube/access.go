@@ -36,6 +36,8 @@ type Access struct {
 	// control plane, as kubectl there does
 	Server *url.URL
 	CA     *x509.CertPool
+	// CAData is the CA's certificate in PEM, as client-go takes it
+	CAData []byte
 }
 
 // ReadAccess gets a new token for the account, through the control plane's login, with how to reach the API server.
@@ -60,8 +62,8 @@ func parseAccess(out string) (*Access, error) {
 	if a.Server, err = url.Parse(server); err != nil || a.Server.Scheme != "https" || a.Server.Host == "" {
 		return nil, fmt.Errorf("admin.conf names no API server Velrod can read: %q", server)
 	}
-	a.CA = x509.NewCertPool()
-	if !a.CA.AppendCertsFromPEM([]byte(s["ca"])) {
+	a.CA, a.CAData = x509.NewCertPool(), []byte(s["ca"])
+	if !a.CA.AppendCertsFromPEM(a.CAData) {
 		return nil, errors.New("admin.conf holds no CA certificate Velrod can read")
 	}
 	return a, nil

@@ -12,6 +12,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/services"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
 
@@ -101,9 +102,19 @@ var sweeps = []sweep{
 			INSERT INTO rollback_logs (run_id, level, message) SELECT id, 'error', $2 FROM failed`,
 		error: "Velrod couldn't finish the rollback",
 	},
+	{
+		what:  "deploys",
+		kinds: []string{services.DeployArgs{}.Kind()},
+		query: `WITH failed AS (
+				UPDATE releases r SET status = 'failed', reason = $2, finished_at = now()
+				WHERE r.status IN ('queued', 'deploying') AND ` + noLiveJob("releaseId") + ` RETURNING r.id
+			)
+			INSERT INTO release_logs (run_id, level, message) SELECT id, 'error', $2 FROM failed`,
+		error: "Velrod couldn't finish the deploy",
+	},
 }
 
-// Sweep fails every run and rollback waiting or running that no job can still work.
+// Sweep fails every run, rollback and release waiting or running that no job can still work.
 func Sweep(ctx context.Context, pool *pgxpool.Pool) error {
 	for _, s := range sweeps {
 		tag, err := pool.Exec(ctx, s.query, s.kinds, s.error+": the worker stopped part way, with no tries left.")

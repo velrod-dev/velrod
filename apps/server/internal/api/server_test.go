@@ -113,6 +113,12 @@ func testStores(s Stores) Stores {
 	if s.Projects == nil {
 		s.Projects = &fakeProjects{}
 	}
+	if s.Services == nil {
+		s.Services = &fakeServices{}
+	}
+	if s.Images == nil {
+		s.Images = &fakeImages{}
+	}
 	return s
 }
 

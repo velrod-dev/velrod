@@ -1,0 +1,355 @@
+package services
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
+	"github.com/velrod-dev/velrod/apps/server/internal/images"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
+	"github.com/velrod-dev/velrod/apps/server/internal/validation"
+)
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func newStore(t *testing.T) (*Store, *pgxpool.Pool, context.Context) {
+	t.Helper()
+	pool := databasetest.NewMigrated(t)
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := secrets.New(bytes.Repeat([]byte{7}, secrets.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := actor.With(t.Context(), databasetest.Requester(t, pool, "Ada"))
+	return NewStore(pool, inserter, box), pool, ctx
+}
+
+// project adds a project with its production environment on a cluster of its own, as the projects store makes them.
+func project(t *testing.T, pool *pgxpool.Pool, name string) uuid.UUID {
+	t.Helper()
+	cl, err := clusters.NewStore(pool).Create(t.Context(), clusters.New{
+		Name: name, KubernetesVersion: "1.37", ContainerRuntime: clusters.RuntimeContainerd, CNI: clusters.CNIFlannel,
+		PodNetworkCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12", DNSDomain: "cluster.local",
+		Nodes: []nodes.New{{Role: nodes.RoleControlPlane, Name: "cp-1", Address: name + "-cp.example.com", SSHPort: 22, SSHUser: "root"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.New()
+	if _, err := pool.Exec(t.Context(), `INSERT INTO projects (id, name) VALUES ($1, $2)`, id, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `INSERT INTO environments (project_id, name, cluster_id, namespace) VALUES ($1, 'production', $2, $3)`,
+		id, cl.ID, name+"-production"); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func web(image string) Settings {
+	return Settings{Image: image, Ports: []Port{{Number: 80}}, CPU: DefaultCPU, Memory: DefaultMemory, Replicas: DefaultReplicas}
+}
+
+func jobsQueued(t *testing.T, pool *pgxpool.Pool, kind string) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM river.river_job WHERE kind = $1`, kind).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestCreate(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	shop := project(t, pool, "shop")
+
+	svc, err := store.Create(ctx, shop, New{Name: " Web API ", Settings: web(" nginx:1.29 "), Variables: map[string]string{"MODE": "live"},
+		Login: &images.Login{Username: "ada", Password: "s3cret"}, Deploy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.Name != "Web API" || svc.Hostname != "web-api" || svc.Settings.Image != "nginx:1.29" || !svc.Login || svc.CreatedBy.Name != "Ada" ||
+		svc.Environment.Namespace != "shop-production" {
+		t.Errorf("created %+v", svc)
+	}
+	// Deployed at once: its first release is on the way with everything the draft has, so nothing's left to deploy
+	if svc.Latest == nil || svc.Latest.Number != 1 || svc.Latest.Status != ReleaseQueued || svc.Live != nil || svc.Staged {
+		t.Errorf("latest %+v, live %+v, staged %v", svc.Latest, svc.Live, svc.Staged)
+	}
+	if n := jobsQueued(t, pool, DeployArgs{}.Kind()); n != 1 {
+		t.Errorf("%d deploys queued", n)
+	}
+	vars, login, err := store.releaseSecrets(ctx, svc.Latest.ID)
+	if err != nil || vars["MODE"] != "live" || login == nil || login.Password != "s3cret" {
+		t.Errorf("the release holds %v, %+v, %v", vars, login, err)
+	}
+
+	// A name taken in any case, or one making the same hostname, clashes; another project may have it
+	for _, name := range []string{"web api", "Web-API"} {
+		if _, err := store.Create(ctx, shop, New{Name: name, Settings: web("nginx:1.29")}); !errors.Is(err, ErrNameTaken) {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	blog, err := store.Create(ctx, project(t, pool, "blog"), New{Name: "Web API", Settings: web("nginx:1.29")})
+	if err != nil {
+		t.Errorf("another project's: %v", err)
+	}
+	if all, err := store.All(ctx); err != nil || len(all) != 2 || !slices.ContainsFunc(all, func(s Service) bool { return s.ID == blog.ID }) {
+		t.Errorf("every project's: %d, %v", len(all), err)
+	}
+	if _, err := store.Create(ctx, uuid.New(), New{Name: "API", Settings: web("nginx:1.29")}); !errors.Is(err, ErrProjectNotFound) {
+		t.Errorf("no such project: %v", err)
+	}
+
+	bad := web("nginx 1.29")
+	bad.Memory, bad.Ports = 0, []Port{{Number: 80}, {Number: 80}}
+	_, err = store.Create(ctx, shop, New{Name: "Bad", Settings: bad, Variables: map[string]string{"1X": "a"}})
+	invalid, ok := errors.AsType[*validation.Error](err)
+	if !ok {
+		t.Fatalf("invalid settings: %v", err)
+	}
+	var fields []string
+	for _, f := range invalid.Fields {
+		fields = append(fields, f.Field)
+	}
+	if want := []string{"settings.image", "settings.ports[1].number", "settings.memory", "variables.1X"}; !slices.Equal(fields, want) {
+		t.Errorf("invalid fields %v, want %v", fields, want)
+	}
+}
+
+func TestStaged(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	shop := project(t, pool, "shop")
+	svc, err := store.Create(ctx, shop, New{Name: "API", Settings: web("nginx:1.29"), Variables: map[string]string{"MODE": "live"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := func(want bool, when string) {
+		t.Helper()
+		got, err := store.Get(ctx, svc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Staged != want {
+			t.Errorf("%s: staged %v, want %v", when, got.Staged, want)
+		}
+	}
+	staged(true, "never deployed")
+	goLive := func() {
+		t.Helper()
+		list, err := store.Deploy(ctx, []uuid.UUID{svc.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.begin(ctx, list[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.finish(ctx, list[0].ID, outcome{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	goLive()
+	staged(false, "live")
+
+	bigger := web("nginx:1.29")
+	bigger.Replicas = 3
+	if _, err := store.Update(ctx, svc.ID, Change{Settings: &bigger}); err != nil {
+		t.Fatal(err)
+	}
+	staged(true, "more replicas")
+	if _, err := store.Update(ctx, svc.ID, Change{Settings: new(web("nginx:1.29"))}); err != nil {
+		t.Fatal(err)
+	}
+	staged(false, "the replicas changed back")
+
+	changed := "test"
+	if _, err := store.SetVariables(ctx, svc.ID, []Variable{{Key: "MODE", Value: &changed}}); err != nil {
+		t.Fatal(err)
+	}
+	staged(true, "a variable changed")
+	live := "live"
+	if _, err := store.SetVariables(ctx, svc.ID, []Variable{{Key: "MODE", Value: &live}}); err != nil {
+		t.Fatal(err)
+	}
+	staged(false, "the variable changed back")
+
+	if _, err := store.Update(ctx, svc.ID, Change{Login: &images.Login{Username: "ada", Password: "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	staged(true, "a login added")
+	goLive()
+	if _, err := store.Update(ctx, svc.ID, Change{RemoveLogin: true}); err != nil {
+		t.Fatal(err)
+	}
+	staged(true, "the login removed")
+}
+
+func TestVariables(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29"),
+		Variables: map[string]string{"TOKEN": "t0k3n", "MODE": "live"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// TOKEN sent masked keeps its value, MODE goes, and DEBUG is new
+	on := "1"
+	got, err := store.SetVariables(ctx, svc.ID, []Variable{{Key: "TOKEN"}, {Key: "DEBUG", Value: &on}})
+	if want := map[string]string{"TOKEN": "t0k3n", "DEBUG": "1"}; err != nil || !maps.Equal(got, want) {
+		t.Errorf("got %v, %v, want %v", got, err, want)
+	}
+	if read, _ := store.Variables(ctx, svc.ID); !maps.Equal(read, got) {
+		t.Errorf("read back %v", read)
+	}
+
+	_, err = store.SetVariables(ctx, svc.ID, []Variable{{Key: "NEW"}, {Key: "DEBUG", Value: &on}, {Key: "DEBUG", Value: &on}, {Key: "bad-key", Value: &on}})
+	invalid, ok := errors.AsType[*validation.Error](err)
+	if !ok || len(invalid.Fields) != 3 {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := store.Variables(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such service: %v", err)
+	}
+}
+
+func TestReleases(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29"), Deploy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := svc.Latest.ID
+	r, err := store.begin(ctx, first)
+	if err != nil || r.previous != nil || r.release.Number != 1 {
+		t.Fatalf("begin = %+v, %v", r, err)
+	}
+	// Another release waits while one deploys, and a newer one makes it out of date, even once that's over
+	second, _ := store.Deploy(ctx, []uuid.UUID{svc.ID})
+	if _, err := store.begin(ctx, second[0].ID); !errors.Is(err, errBusy) {
+		t.Errorf("while v1 deploys: %v", err)
+	}
+	pinned := images.Image{Repository: "docker.io/library/nginx", Tag: "1.29", Digest: "sha256:aaa", Platforms: []string{"linux/amd64"}, User: "101"}
+	if err := store.finish(ctx, first, outcome{image: pinned, read: true, nodePorts: map[int]int{80: 31080}}); err != nil {
+		t.Fatal(err)
+	}
+	third, _ := store.Deploy(ctx, []uuid.UUID{svc.ID})
+	if r, err = store.begin(ctx, third[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.finish(ctx, third[0].ID, outcome{failure: "No node can take it."}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.begin(ctx, second[0].ID); !errors.Is(err, errGone) {
+		t.Errorf("v2, after v3 ran: %v", err)
+	}
+
+	list, err := store.Releases(ctx, svc.ID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statuses []ReleaseStatus
+	for _, rel := range list {
+		statuses = append(statuses, rel.Status)
+	}
+	if want := []ReleaseStatus{ReleaseFailed, ReleaseSuperseded, ReleaseLive}; !slices.Equal(statuses, want) {
+		t.Errorf("statuses %v, want %v", statuses, want)
+	}
+	if v1 := list[2]; v1.Image != "docker.io/library/nginx:1.29@sha256:aaa" || v1.User != "101" || v1.NodePorts[80] != 31080 {
+		t.Errorf("v1 %+v", v1)
+	}
+	if v3 := list[0]; v3.Reason != "No node can take it." || v3.Image != "" || r.previous == nil || r.previous.release.ID != first {
+		t.Errorf("v3 %+v, going back to %+v", v3, r.previous)
+	}
+
+	// Deploying v1 again pins the image it had, whatever its tag names now, and goes live in its place
+	again, err := store.Redeploy(ctx, first)
+	if err != nil || again.Number != 4 || again.RedeployOfNumber != 1 || again.Image != list[2].Image {
+		t.Fatalf("redeploy = %+v, %v", again, err)
+	}
+	if _, err := store.begin(ctx, again.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.finish(ctx, again.ID, outcome{}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := store.Get(ctx, svc.ID)
+	if v1, _ := store.Release(ctx, first); got.Live == nil || got.Live.ID != again.ID || v1.Status != ReleaseReplaced {
+		t.Errorf("live %+v, v1 %s", got.Live, v1.Status)
+	}
+	if _, err := store.Redeploy(ctx, uuid.New()); !errors.Is(err, ErrReleaseNotFound) {
+		t.Errorf("no such release: %v", err)
+	}
+}
+
+func TestDeployProject(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	shop := project(t, pool, "shop")
+	changed, _ := store.Create(ctx, shop, New{Name: "API", Settings: web("nginx:1.29")})
+	deployed, _ := store.Create(ctx, shop, New{Name: "Web", Settings: web("nginx:1.29"), Deploy: true})
+	gone, _ := store.Create(ctx, shop, New{Name: "Old", Settings: web("nginx:1.29")})
+	if _, err := store.Delete(ctx, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := store.Create(ctx, project(t, pool, "blog"), New{Name: "API", Settings: web("nginx:1.29")})
+
+	// Absent a list, each service with changes, but not one being deleted
+	list, err := store.DeployProject(ctx, shop, nil)
+	if err != nil || len(list) != 1 || list[0].ServiceID != changed.ID {
+		t.Errorf("deployed %+v, %v", list, err)
+	}
+	if list, err := store.DeployProject(ctx, shop, []uuid.UUID{deployed.ID}); err != nil || len(list) != 1 || list[0].ServiceID != deployed.ID {
+		t.Errorf("named: %+v, %v", list, err)
+	}
+	if list, err := store.DeployProject(ctx, shop, []uuid.UUID{}); err != nil || len(list) != 0 {
+		t.Errorf("none named: %+v, %v", list, err)
+	}
+	if _, err := store.DeployProject(ctx, shop, []uuid.UUID{other.ID}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("another project's service: %v", err)
+	}
+	if _, err := store.DeployProject(ctx, shop, []uuid.UUID{gone.ID}); !errors.Is(err, ErrDeleting) {
+		t.Errorf("one being deleted: %v", err)
+	}
+	if _, err := store.DeployProject(ctx, uuid.New(), nil); !errors.Is(err, ErrProjectNotFound) {
+		t.Errorf("no such project: %v", err)
+	}
+}
+
+func TestDelete(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	svc, _ := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29")})
+
+	deleting, err := store.Delete(ctx, svc.ID)
+	if err != nil || !deleting.Deleting || jobsQueued(t, pool, DeleteArgs{}.Kind()) != 1 {
+		t.Fatalf("Delete = %+v, %v", deleting, err)
+	}
+	if _, err := store.Delete(ctx, svc.ID); err != nil || jobsQueued(t, pool, DeleteArgs{}.Kind()) != 1 {
+		t.Errorf("asked again: %v", err)
+	}
+	if _, err := store.Update(ctx, svc.ID, Change{Name: new("Late")}); !errors.Is(err, ErrDeleting) {
+		t.Errorf("update: %v", err)
+	}
+	if _, err := store.Deploy(ctx, []uuid.UUID{svc.ID}); !errors.Is(err, ErrDeleting) {
+		t.Errorf("deploy: %v", err)
+	}
+	if _, err := store.Delete(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such service: %v", err)
+	}
+	if err := store.forget(ctx, svc.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Get(ctx, svc.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("after it's gone: %v", err)
+	}
+}

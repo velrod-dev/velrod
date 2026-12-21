@@ -16,6 +16,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/connect"
 	"github.com/velrod-dev/velrod/apps/server/internal/database"
 	"github.com/velrod-dev/velrod/apps/server/internal/deletion"
+	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/metrics"
@@ -24,6 +25,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
+	"github.com/velrod-dev/velrod/apps/server/internal/services"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
 	"github.com/velrod-dev/velrod/apps/server/internal/tlscerts"
@@ -103,6 +105,7 @@ func newAPICmd() *cobra.Command {
 				slog.Info("this binary was built without the dashboard, so it serves a page saying so in its place")
 			}
 			clusterStore, setups := clusters.NewStore(pool), setup.NewStore(pool, jobClient)
+			planes := kube.NewControlPlanes(pool, keys)
 			return api.Serve(cmd.Context(), addr, api.NewHandler(api.Stores{
 				DB:          pool,
 				Clusters:    clusterStore,
@@ -119,7 +122,9 @@ func newAPICmd() *cobra.Command {
 				Credentials: users.NewSignIn(accounts),
 				Users:       accounts,
 				Metrics:     metrics.NewStore(pool),
-				Projects:    projects.NewStore(pool, jobClient, clusterStore, projects.NewNamespaces(kube.NewControlPlanes(pool, keys))),
+				Projects:    projects.NewStore(pool, jobClient, clusterStore, projects.NewNamespaces(planes)),
+				Services:    services.NewStore(pool, jobClient, box),
+				Images:      images.NewCache(images.Reader{}),
 			}, web.Handler(dashboard), hostnames(hosts)), tlsConfig)
 		},
 	}

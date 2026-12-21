@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -30,14 +31,19 @@ type logStream struct {
 	runID  uuid.UUID
 	status func(ctx context.Context) (string, error)
 	lines  func(ctx context.Context, after int64, limit int) ([]runlog.Line, error)
+	// ends are the statuses the run ends at, after which no line comes
+	ends []string
 	// after is the ID of the last line sent
 	after int64
 }
 
+// runEnds are the statuses checks, setups and rollbacks end at
+var runEnds = []string{"done", "failed"}
+
 // newLogStream streams from after the line lastEventID names, which a reconnecting EventSource sends.
 func newLogStream(ctx context.Context, runID uuid.UUID, lastEventID *string, status func(context.Context) (string, error),
-	lines func(context.Context, int64, int) ([]runlog.Line, error)) *logStream {
-	l := &logStream{ctx: ctx, runID: runID, status: status, lines: lines}
+	lines func(context.Context, int64, int) ([]runlog.Line, error), ends []string) *logStream {
+	l := &logStream{ctx: ctx, runID: runID, status: status, lines: lines, ends: ends}
 	if lastEventID != nil {
 		l.after, _ = strconv.ParseInt(*lastEventID, 10, 64)
 	}
@@ -49,6 +55,8 @@ func (l *logStream) VisitStreamPrecheckLogsResponse(w http.ResponseWriter) error
 func (l *logStream) VisitStreamSetupLogsResponse(w http.ResponseWriter) error { return l.serve(w) }
 
 func (l *logStream) VisitStreamRollbackLogsResponse(w http.ResponseWriter) error { return l.serve(w) }
+
+func (l *logStream) VisitStreamReleaseLogsResponse(w http.ResponseWriter) error { return l.serve(w) }
 
 func (l *logStream) serve(w http.ResponseWriter) error {
 	h := w.Header()
@@ -114,8 +122,7 @@ func (l *logStream) follow(w http.ResponseWriter, rc *http.ResponseController) e
 			}
 			lastWrite = time.Now()
 		}
-		// Both kinds of run end the same way
-		if status == "done" || status == "failed" {
+		if slices.Contains(l.ends, status) {
 			return nil
 		}
 		select {

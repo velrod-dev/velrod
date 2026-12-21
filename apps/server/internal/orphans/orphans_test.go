@@ -1,6 +1,7 @@
 package orphans
 
 import (
+	"bytes"
 	"context"
 	"testing"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
+	"github.com/velrod-dev/velrod/apps/server/internal/services"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
 
@@ -107,6 +110,66 @@ func TestSweep(t *testing.T) {
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM `+table+` WHERE run_id = $1 AND level = 'error'`, id).Scan(&lines); err != nil || lines != 1 {
 			t.Errorf("%s: %d error lines, %v, want the one saying why", table, lines, err)
 		}
+	}
+}
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestSweepDeploys(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := clusters.NewStore(pool).Create(ctx, clusters.New{
+		Name: "prod", KubernetesVersion: "1.37", ContainerRuntime: clusters.RuntimeContainerd, CNI: clusters.CNIFlannel,
+		PodNetworkCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12", DNSDomain: "cluster.local",
+		Nodes: []nodes.New{{Role: nodes.RoleControlPlane, Name: "cp-1", Address: "cp.example.com", SSHPort: 22, SSHUser: "root"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO projects (id, name) VALUES ($1, 'shop')`, project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO environments (project_id, name, cluster_id, namespace) VALUES ($1, 'production', $2, 'shop')`, project, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	box, err := secrets.New(bytes.Repeat([]byte{7}, secrets.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := services.NewStore(pool, inserter, box)
+	settings := services.Settings{Image: "nginx:1.29", CPU: 100, Memory: 64, Replicas: 1}
+	queued := func(name string) uuid.UUID {
+		t.Helper()
+		svc, err := store.Create(ctx, project, services.New{Name: name, Settings: settings, Deploy: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc.Latest.ID
+	}
+	orphan, waiting := queued("api"), queued("web")
+	// River's cleaner deleted one release's job
+	if _, err := pool.Exec(ctx, `DELETE FROM `+jobs.Schema+`.river_job WHERE args->>'releaseId' = $1`, orphan.String()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Sweep(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[uuid.UUID]services.ReleaseStatus{orphan: services.ReleaseFailed, waiting: services.ReleaseQueued} {
+		r, err := store.Release(ctx, id)
+		if err != nil || r.Status != want {
+			t.Errorf("release %s: %s, %v; want %s", id, r.Status, err, want)
+		}
+	}
+	if r, _ := store.Release(ctx, orphan); r.Reason != "Velrod couldn't finish the deploy: the worker stopped part way, with no tries left." {
+		t.Errorf("reason %q", r.Reason)
+	}
+	if lines, _ := store.Logs(ctx, orphan, 0, 10); len(lines) != 1 || lines[0].Level != "error" {
+		t.Errorf("log %+v, want the line saying why", lines)
 	}
 }
 

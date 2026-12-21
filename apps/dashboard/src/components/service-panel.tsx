@@ -13,6 +13,7 @@ import { ServiceSettingsForm } from '@/components/service-settings'
 import { ServiceUsage } from '@/components/service-usage'
 import { ServiceVariables } from '@/components/service-variables'
 import { StateBadge } from '@/components/state-badge'
+import { useAllowed } from '@/hooks/use-allowed'
 import { useLiveUpdates, workloadMetricsQuery } from '@/lib/metrics'
 import { serviceState, serviceTabs, servicesQuery, type ProjectSearch, type ServiceTab } from '@/lib/services'
 import { tabClass } from '@/lib/styles'
@@ -50,6 +51,9 @@ export function ServicePanel({
   nodes: NodeSummary[]
 }) {
   const navigate = useNavigate()
+  // Settings are only for those who may change them, whoever a link to them reaches
+  const canDeploy = useAllowed('deploy')
+  const shown = tab === 'settings' && !canDeploy ? 'overview' : tab
 
   const close = () => {
     void navigate({ to: '/projects/$projectId', params: { projectId: project.id }, search: closed, replace: false }).then(() =>
@@ -85,7 +89,7 @@ export function ServicePanel({
                       search={(prev) => ({ ...prev, tab: t === 'overview' ? undefined : t, release: undefined })}
                       // Exactly: Overview's search is part of every other tab's, which would mark it current too
                       activeOptions={{ exact: true }}
-                      aria-current={t === tab ? 'page' : undefined}
+                      aria-current={t === shown ? 'page' : undefined}
                       className={tabClass}
                     >
                       {tabLabels[t]}
@@ -99,18 +103,19 @@ export function ServicePanel({
         ) : null
       }
     >
-      <div className="flex flex-1 flex-col">
+      {/* Each service's own, so nothing typed or revealed for one is there for the next */}
+      <div key={serviceId} className="flex flex-1 flex-col">
         {!service ? (
           <p className="px-4 py-3 text-sm">The project has no such service. It may have been deleted.</p>
-        ) : tab === 'releases' ? (
+        ) : shown === 'releases' ? (
           <ServiceReleases service={service} search={search} />
-        ) : tab === 'metrics' ? (
+        ) : shown === 'metrics' ? (
           <ServiceMetrics project={project} service={service} />
-        ) : tab === 'logs' ? (
+        ) : shown === 'logs' ? (
           <ServiceLogs project={project} service={service} />
-        ) : tab === 'variables' ? (
+        ) : shown === 'variables' ? (
           <ServiceVariables service={service} />
-        ) : tab === 'settings' ? (
+        ) : shown === 'settings' ? (
           <ServiceSettingsForm project={project} service={service} />
         ) : (
           <ServiceOverview project={project} service={service} nodes={nodes} />

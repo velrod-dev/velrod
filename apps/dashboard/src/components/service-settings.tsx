@@ -38,10 +38,10 @@ function SettingsForm({ project, service, onSaved }: { project: Project; service
   const [removeLogin, setRemoveLogin] = useState(false)
   const form = useApiForm({ ...settingsLabels, ...portLabels(draft.ports.length) })
   const newLogin = login.username && login.password ? login : undefined
-  // Read once it's changed, as each read counts against a registry's allowance; a saved login can't be read back, so
-  // a new one is used, or none
+  // Read once it's changed, as each read counts against a registry's allowance, with the login its deploy would use
   const changed = draft.image.trim() !== service.settings.image || newLogin !== undefined
-  const inspection = useImageInspection(changed ? draft.image : '', newLogin, project.environment.clusterId)
+  const savedLogin = service.login && !removeLogin
+  const inspection = useImageInspection(changed ? draft.image : '', newLogin, project.environment.clusterId, savedLogin ? service.id : undefined)
   const [loginOpen, setLoginOpen] = useLoginFold(inspection.problem?.kind === 'unauthorized')
 
   const submit = (e: FormEvent<HTMLFormElement>) => {

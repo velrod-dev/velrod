@@ -22,7 +22,7 @@ import {
   PlusIcon,
   type LucideIcon,
 } from 'lucide-react'
-import { createContext, use, useEffect, useRef, useState, type ComponentProps, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, use, useEffect, useEffectEvent, useRef, useState, type ComponentProps, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
 import {
   getListServicesQueryKey,
   useUpdateProjectLayout,
@@ -50,7 +50,7 @@ import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { canvasExtent, cardHeight, cardWidth, grid, moved, snap, type Direction } from '@/lib/canvas'
 import { useColorScheme } from '@/lib/color-scheme'
 import type { Tone } from '@/lib/states'
-import { privateAddress, releaseSummary, serviceState, shortImage, stopped, type ProjectSearch } from '@/lib/services'
+import { privateAddress, releaseSummary, runningSettings, serviceState, shortImage, stopped, type ProjectSearch } from '@/lib/services'
 import { focusRing, textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
 
@@ -128,7 +128,8 @@ export function ServiceCanvas(props: CanvasProps) {
   return (
     // Around the menus too, which render outside the flow but fit and zoom it
     <ReactFlowProvider>
-      <CanvasBody {...props} />
+      {/* Each project's own, so one's moves are never saved as another's */}
+      <CanvasBody key={props.project.id} {...props} />
     </ReactFlowProvider>
   )
 }
@@ -140,7 +141,8 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
   const refresh = useRefreshServices(projectId)
   const navigate = useNavigate()
   const flow = useReactFlow()
-  const save = useUpdateProjectLayout()
+  // On the mutation itself, so a save still going as the canvas closes is read back too
+  const save = useUpdateProjectLayout({ mutation: { onSuccess: () => refresh() } })
   const scheme = useColorScheme()
   const [nodes, setNodes] = useState<ServiceNode[]>(() => merged([], services, {}))
   const [opening] = useState(() => openingFit(nodes))
@@ -168,19 +170,15 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
     setNodes((prev) => merged(prev, services, pending))
   }
 
-  useEffect(() => () => window.clearTimeout(timer.current), [])
-
   const flush = () => {
+    window.clearTimeout(timer.current)
     const items = [...queued.current.values()]
     queued.current.clear()
     if (items.length === 0) return
     save.mutate(
       { projectId, data: { items } },
       {
-        onSuccess: () => {
-          setFailed('')
-          refresh()
-        },
+        onSuccess: () => setFailed(''),
         onError: (error) => {
           // Back to where the server has them, since that's where everyone else sees them
           const ids = new Set(items.map((i) => i.serviceId))
@@ -192,6 +190,10 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
       },
     )
   }
+
+  // Leaving the canvas saves what still waits
+  const flushLast = useEffectEvent(flush)
+  useEffect(() => () => flushLast(), [])
 
   const queue = (items: ServicePlacement[]) => {
     for (const item of items) queued.current.set(item.serviceId, item)
@@ -431,6 +433,7 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
   const s = data.service
   const state = serviceState(s)
   const address = privateAddress(s)
+  const { image } = runningSettings(s)
   const isOpen = canvas.open === s.id
   const follow = useFollowFocus({ x: positionAbsoluteX, y: positionAbsoluteY })
 
@@ -469,8 +472,8 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
       </div>
       <dl className="mt-auto grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
         <dt className="text-muted-foreground">Image</dt>
-        <dd className="truncate font-mono" title={s.settings.image}>
-          {shortImage(s.settings.image)}
+        <dd className="truncate font-mono" title={image}>
+          {shortImage(image)}
         </dd>
         <dt className="text-muted-foreground">Address</dt>
         <dd className="truncate font-mono">{address ?? <span className="font-sans text-muted-foreground">No ports</span>}</dd>

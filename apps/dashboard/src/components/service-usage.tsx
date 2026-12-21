@@ -3,7 +3,7 @@ import type { Service, WorkloadMetrics } from '@/api/api.gen'
 import { MetricChart } from '@/components/metric-chart'
 import { coresUnit, formatBytes, formatCores, formatRate } from '@/lib/format'
 import { usageRows } from '@/lib/metrics'
-import { usageOf } from '@/lib/services'
+import { runningSettings, usageOf } from '@/lib/services'
 
 /**
  * What a service's replicas used together over the range: its CPU against what each asks for, its memory against the
@@ -26,9 +26,10 @@ export function ServiceUsage({
   const from = Date.parse(metrics.from)
   const to = Date.parse(metrics.to)
   const step = metrics.step * 1000
-  const replicas = Math.max(1, s.settings.replicas)
-  const cpu = (s.settings.cpu / 1000) * replicas
-  const memory = s.settings.memory * 1024 * 1024 * replicas
+  const size = runningSettings(s)
+  const replicas = Math.max(1, size.replicas)
+  const cpu = (size.cpu / 1000) * replicas
+  const memory = size.memory * 1024 * 1024 * replicas
   const per = replicas === 1 ? 'its replica' : `its ${replicas} replicas`
   return (
     // A card a measure, two across wherever two fit

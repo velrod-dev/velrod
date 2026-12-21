@@ -33,6 +33,8 @@ export function useAppLogs(projectId: string, { service, since }: { service?: st
     )
     source.addEventListener('log', (e: MessageEvent<string>) => {
       pending.push(JSON.parse(e.data) as AppLogLine)
+      // No frame comes while the tab's in the background, so what waits for one is kept in bounds here
+      if (pending.length >= 2 * keep) pending = pending.slice(-keep)
       frame ||= requestAnimationFrame(flush)
     })
     source.addEventListener('problem', (e: MessageEvent<string>) => {

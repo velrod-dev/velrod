@@ -371,7 +371,7 @@ export function LoginFields({
         <div className="flex flex-col gap-4 pt-1">
           <p className="text-sm text-muted-foreground">
             {saved
-              ? 'Velrod has a login for this registry. A new one replaces it.'
+              ? "Velrod has a login for the image's registry. A new one replaces it, and moving the image to another registry removes it."
               : 'A username, with a token that may read the image, such as a GitHub token with read:packages for ghcr.io.'}
           </p>
           <TextField

@@ -212,15 +212,16 @@ func (cw *clusterWatch) run(ctx context.Context, cl clusters.Cluster) error {
 			return err
 		}
 	}
+	// Before the informers start, as Shutdown waits for them until ctx ends
+	if err := cw.queueAll(ctx); err != nil {
+		return err
+	}
 	factory.Start(ctx.Done())
 	defer factory.Shutdown()
 	for typ, synced := range factory.WaitForCacheSync(ctx.Done()) {
 		if !synced && ctx.Err() == nil {
 			slog.Warn("couldn't list a cluster's services", "cluster", cl.Name, "kind", typ)
 		}
-	}
-	if err := cw.queueAll(ctx); err != nil {
-		return err
 	}
 	flush, fresh := time.NewTicker(flushEvery), time.NewTicker(freshEvery)
 	defer flush.Stop()

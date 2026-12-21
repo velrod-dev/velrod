@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,7 +80,7 @@ func TestPreDeploy(t *testing.T) {
 			log := func(_ runlog.Level, format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 			d := &Deployer{poll: time.Millisecond, now: time.Now}
 			o := render(tg, spec{number: 4, image: "acme/api:1@sha256:" + strings.Repeat("a", 64), settings: settings})
-			err := d.preDeploy(t.Context(), client, o.job, settings, log, func() error { return c.stop })
+			err := d.preDeploy(t.Context(), client, tg, o.job, settings, log, func() error { return c.stop })
 
 			switch {
 			case c.stop != nil:
@@ -125,7 +126,7 @@ func TestPreDeployUnread(t *testing.T) {
 		now := time.Now()
 		d := &Deployer{poll: time.Millisecond, now: func() time.Time { now = now.Add(10 * time.Second); return now }}
 		o := render(tg, spec{number: 4, image: "acme/api:1@sha256:" + strings.Repeat("a", 64), settings: settings})
-		return d.preDeploy(t.Context(), c, o.job, settings, discard, func() error { return nil }), c
+		return d.preDeploy(t.Context(), c, tg, o.job, settings, discard, func() error { return nil }), c
 	}
 	there := func(c *fake.Clientset) bool {
 		_, err := c.Tracker().Get(batchv1.SchemeGroupVersion.WithResource("jobs"), "shop", "api-v4-pre-deploy")
@@ -139,21 +140,38 @@ func TestPreDeployUnread(t *testing.T) {
 	}
 }
 
-// Stopping a command waits for its Pod to end, as the next deploy's could run beside it
-func TestStopJobWaits(t *testing.T) {
+// Stopping commands stops those that still run, waits for their Pods to end, and keeps what ended, for Logs
+func TestStopCommands(t *testing.T) {
+	tg := target{service: uuid.New(), namespace: "shop", hostname: "api"}
+	job := func(name string, service uuid.UUID, conditions ...batchv1.JobCondition) *batchv1.Job {
+		return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop", Labels: map[string]string{serviceLabel: service.String()}},
+			Status: batchv1.JobStatus{Conditions: conditions}}
+	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "api-v4-pre-deploy-x", Namespace: "shop",
-		Labels: map[string]string{batchv1.JobNameLabel: "api-v4-pre-deploy"}}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
-	c := fake.NewClientset(pod)
-	lists := 0
+		Labels: map[string]string{preDeployLabel: tg.service.String()}}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	c := fake.NewClientset(pod, job("api-v3-pre-deploy", tg.service, batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}),
+		job("api-v4-pre-deploy", tg.service), job("web-v1-pre-deploy", uuid.New()))
+	lists, ends := 0, 3
 	c.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
-		if lists++; lists == 3 {
-			pod.Status.Phase = corev1.PodFailed
+		listed := *pod
+		if lists++; lists >= ends {
+			listed.Status.Phase = corev1.PodFailed
 		}
-		return true, &corev1.PodList{Items: []corev1.Pod{*pod}}, nil
+		return true, &corev1.PodList{Items: []corev1.Pod{listed}}, nil
 	})
 	d := &Deployer{poll: time.Millisecond, now: time.Now}
-	if err := d.stopJob(t.Context(), c, "shop", "api-v4-pre-deploy"); err != nil || lists != 3 {
-		t.Errorf("stopJob = %v, after %d looks", err, lists)
+	if err := d.stopCommands(t.Context(), c, tg, discard); err != nil || lists != 3 {
+		t.Errorf("stopCommands = %v, after %d looks", err, lists)
+	}
+	if have := objectNames(t, c, "shop"); !slices.Equal(have, []string{"Job/api-v3-pre-deploy", "Job/web-v1-pre-deploy"}) {
+		t.Errorf("left %v", have)
+	}
+
+	lists, ends = 0, 1<<30
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := d.stopCommands(ctx, c, tg, discard); err == nil || !strings.Contains(err.Error(), "its Pod api-v4-pre-deploy-x hasn't ended") {
+		t.Errorf("one that never ends: %v", err)
 	}
 }
 
@@ -213,9 +231,10 @@ func TestJobsOutlivePrunes(t *testing.T) {
 	}
 }
 
-// What the command prints is read on from where a broken connection left off, each line once and whole
+// What the command prints is read on from where a broken connection left off, each line once and whole, two of them
+// printed at once
 func TestFollowOutputGoesOn(t *testing.T) {
-	const one, two, last = "2026-12-21T09:00:00.1Z step 1\n", "2026-12-21T09:00:00.2Z step 2\n", "2026-12-21T09:00:01.3Z done\n"
+	const one, two, last = "2026-12-21T09:00:00.1Z step 1\n", "2026-12-21T09:00:00.1Z step 2\n", "2026-12-21T09:00:01.3Z done\n"
 	reads := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/log") {

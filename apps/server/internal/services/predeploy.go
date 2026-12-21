@@ -1,7 +1,6 @@
 package services
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -35,10 +34,9 @@ const (
 // preDeploy runs the release's pre-deploy command as its Job and follows it until it ends, writing what it prints to
 // the log. It returns a *failure saying why when the command fails, or stop's error when the deploy is cancelled. It
 // never leaves the command running: whatever ends the wait before the command does stops it first.
-func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, job *batchv1ac.JobApplyConfiguration, s Settings, log logf,
+func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t target, job *batchv1ac.JobApplyConfiguration, s Settings, log logf,
 	stop func() error) error {
-	namespace, name := *job.Namespace, *job.Name
-	jobs := c.BatchV1().Jobs(namespace)
+	name, jobs := *job.Name, c.BatchV1().Jobs(t.namespace)
 	started := d.now()
 	readCtx, cancelRead := context.WithCancel(ctx)
 	defer cancelRead()
@@ -59,13 +57,13 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, job *b
 	quit := func(err error) error {
 		cancelRead()
 		output.Wait()
-		if err := d.stopJob(ctx, c, namespace, name); err != nil {
+		if err := d.stopCommands(context.WithoutCancel(ctx), c, t, log); err != nil {
 			log(runlog.Warning, "Velrod couldn't stop the pre-deploy command, which may run until it's %d minutes old: %s",
 				int(preDeployTimeout.Minutes()), prose.Sentence(err))
 		}
 		return err
 	}
-	pods := &podWatch{clients: c, namespace: namespace, memory: s.Memory, now: d.now, log: log}
+	pods := &podWatch{waiter: d.waiter(stop), clients: c, namespace: t.namespace, memory: s.Memory, log: log}
 	// look reads the Job and its Pod once, and reports whether the command ended, with a *failure when it failed or won't
 	// run
 	look := func() (ended bool, err error) {
@@ -73,7 +71,7 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, job *b
 		if err != nil {
 			return false, err
 		}
-		list, err := c.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: batchv1.JobNameLabel + "=" + name})
+		list, err := c.CoreV1().Pods(t.namespace).List(ctx, metav1.ListOptions{LabelSelector: batchv1.JobNameLabel + "=" + name})
 		if err != nil {
 			return false, err
 		}
@@ -84,7 +82,7 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, job *b
 			}
 			if !reading && hasRun(p) {
 				reading = true
-				output.Go(func() { d.followOutput(readCtx, c, namespace, p.Name, log) })
+				output.Go(func() { d.followOutput(readCtx, c, t.namespace, p.Name, log) })
 			}
 		}
 		for _, cond := range j.Status.Conditions {
@@ -106,51 +104,62 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, job *b
 		return quit(err)
 	}
 	log(runlog.Info, "Running the pre-deploy command: %s", s.PreDeploy)
-	for {
-		if err := stop(); err != nil {
-			return quit(err)
-		}
-		ended, err := look()
-		_, failed := errors.AsType[*failure](err)
-		switch {
-		case ended:
-			drain()
-			if err == nil {
-				log(runlog.Info, "The pre-deploy command finished, after %s.", d.now().Sub(started).Round(time.Second))
-			}
-			return err
-		case failed || pods.lost(err):
-			return quit(err)
-		}
-		select {
-		case <-ctx.Done():
-			return quit(gaveUp(ctx))
-		case <-time.After(d.poll):
-		}
+	ended := false
+	err := pods.until(ctx, func() (_ bool, err error) {
+		ended, err = look()
+		return ended, err
+	})
+	if !ended {
+		return quit(err)
 	}
+	drain()
+	if err == nil {
+		log(runlog.Info, "The pre-deploy command finished, after %s.", d.now().Sub(started).Round(time.Second))
+	}
+	return err
 }
 
-// stopJob deletes the Job and waits for its Pods to end, trying again while the cluster can't be reached, for
-// stopTimeout at most.
-func (d *Deployer) stopJob(ctx context.Context, c kubernetes.Interface, namespace, name string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+// stopCommands stops the service's pre-deploy commands that still run and waits for their Pods to end, trying again while
+// the cluster can't be reached, for stopTimeout at most.
+func (d *Deployer) stopCommands(ctx context.Context, c kubernetes.Interface, t target, log logf) error {
+	ctx, cancel := context.WithTimeout(ctx, stopTimeout)
 	defer cancel()
+	jobs, pods := c.BatchV1().Jobs(t.namespace), c.CoreV1().Pods(t.namespace)
 	background := metav1.DeletePropagationBackground
-	for {
-		err := c.BatchV1().Jobs(namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &background})
-		if err == nil || k8serrors.IsNotFound(err) {
-			var pods *corev1.PodList
-			pods, err = c.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: batchv1.JobNameLabel + "=" + name})
-			if err == nil && !slices.ContainsFunc(pods.Items, func(p corev1.Pod) bool { return !hasEnded(&p) }) {
-				return nil
+	running := ""
+	err := d.waiter(func() error { return nil }).until(ctx, func() (bool, error) {
+		made, err := jobs.List(ctx, metav1.ListOptions{LabelSelector: serviceLabel + "=" + t.service.String()})
+		if err != nil {
+			return false, err
+		}
+		for _, j := range made.Items {
+			if slices.ContainsFunc(j.Status.Conditions, jobEnded) {
+				continue
 			}
+			if err := jobs.Delete(ctx, j.Name, metav1.DeleteOptions{PropagationPolicy: &background}); err != nil && !k8serrors.IsNotFound(err) {
+				return false, err
+			}
+			log(runlog.Info, "Stopping the pre-deploy command of the Job %s.", j.Name)
 		}
-		select {
-		case <-ctx.Done():
-			return cmp.Or(err, ctx.Err())
-		case <-time.After(d.poll):
+		list, err := pods.List(ctx, metav1.ListOptions{LabelSelector: preDeployLabel + "=" + t.service.String()})
+		if err != nil {
+			return false, err
 		}
+		running = ""
+		if i := slices.IndexFunc(list.Items, func(p corev1.Pod) bool { return !hasEnded(&p) }); i >= 0 {
+			running = list.Items[i].Name
+		}
+		return running == "", nil
+	})
+	if running != "" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("its Pod %s hasn't ended, as when its node is down", running)
 	}
+	return err
+}
+
+// jobEnded reports whether the condition says its Job is over.
+func jobEnded(c batchv1.JobCondition) bool {
+	return c.Status == corev1.ConditionTrue && (c.Type == batchv1.JobComplete || c.Type == batchv1.JobFailed)
 }
 
 // hasEnded reports whether the Pod's container has stopped for good, as a Job's never starts again.
@@ -172,7 +181,7 @@ func hasRun(p *corev1.Pod) bool {
 // followOutput writes what the pre-deploy command's Pod prints to the log as it prints it, up to preDeployLines. Reads
 // that break off, as when the tunnel drops, are gone on from, until one that began once the command had ended.
 func (d *Deployer) followOutput(ctx context.Context, c kubernetes.Interface, namespace, pod string, log logf) {
-	var from time.Time
+	var from place
 	printed := 0
 	for {
 		p, err := c.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})

@@ -7,10 +7,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 )
 
 func TestStatusOf(t *testing.T) {
@@ -160,5 +164,25 @@ func TestStops(t *testing.T) {
 	// The same reads again: nothing new
 	if again := stops(now, now); len(again) != 0 {
 		t.Errorf("again %+v", again)
+	}
+}
+
+// A watch that can't read what Velrod has ends with its error, for the next reconcile to start it again
+func TestWatchEndsOnErrors(t *testing.T) {
+	_, pool, ctx := newStore(t)
+	closed, err := pgxpool.NewWithConfig(ctx, pool.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed.Close()
+	w := &Watcher{pool: closed, connect: connected{fake.NewClientset()}, now: time.Now}
+	cw := w.watch(ctx, clusters.Cluster{ID: uuid.New(), Name: "Lab"})
+	select {
+	case <-cw.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still watching")
+	}
+	if !cw.failed() {
+		t.Error("it ended with no error")
 	}
 }

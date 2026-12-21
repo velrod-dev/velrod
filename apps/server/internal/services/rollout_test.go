@@ -50,8 +50,9 @@ func (l *logged) log(level runlog.Level, format string, args ...any) {
 func newRollout(objs ...runtime.Object) (*rollout, *logged, *time.Time) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	l := &logged{}
-	r := &rollout{podWatch: podWatch{clients: fake.NewClientset(objs...), namespace: "shop", memory: 256, now: func() time.Time { return now }, log: l.log},
-		hostname: "api", service: rolloutService, number: 2, poll: time.Millisecond, stop: func() error { return nil }, said: map[string]string{}}
+	r := &rollout{podWatch: podWatch{clients: fake.NewClientset(objs...), namespace: "shop", memory: 256, log: l.log,
+		waiter: waiter{poll: time.Millisecond, now: func() time.Time { return now }, stop: func() error { return nil }}},
+		hostname: "api", service: rolloutService, number: 2, said: map[string]string{}}
 	return r, l, &now
 }
 

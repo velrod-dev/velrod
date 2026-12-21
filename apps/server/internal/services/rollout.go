@@ -40,66 +40,38 @@ func (f *failure) Error() string { return f.reason }
 // logf writes a line of the release's log.
 type logf func(level runlog.Level, format string, args ...any)
 
-// podWatch tells when a Pod Velrod started won't run: it can't get its image, keeps stopping, runs out of memory, can't
-// start, or no node can take it.
-type podWatch struct {
-	clients   kubernetes.Interface
-	namespace string
-	// memory is the most its container may use, in MiB
-	memory int
-	now    func() time.Time
-	log    logf
-	// unschedulable is when each Pod first couldn't be placed
-	unschedulable map[string]time.Time
-	// unreadSince is since when the cluster can't be read, zero while it can
-	unreadSince time.Time
-}
-
-// lost takes how the latest read of the cluster went, and reports whether it's failed for so long that the deploy can't
-// go on. A moment's failure, as while the tunnel to it dials again, is waited out.
-func (w *podWatch) lost(err error) bool {
-	if err == nil {
-		w.unreadSince = time.Time{}
-		return false
-	}
-	if w.unreadSince.IsZero() {
-		w.unreadSince = w.now()
-	}
-	return w.now().Sub(w.unreadSince) >= unreadableFor
-}
-
-// rollout follows a Deployment until every replica of release number runs its template and is available, as kubectl
-// rollout status does, saying how it goes in the log. It gives up early, with a *failure saying why, when a new
-// replica won't run.
-type rollout struct {
-	podWatch
-	hostname string
-	service  string
-	number   int
-	poll     time.Duration
+// waiter waits for something on the cluster, looking again every poll.
+type waiter struct {
+	poll time.Duration
+	now  func() time.Time
 	// stop returns an error once the deploy is cancelled, which ends the wait
 	stop func() error
-
-	// What the log said already of each replica, and of them all
-	said     map[string]string
-	progress string
 }
 
-// wait follows the rollout until it's done, a replica fails it, or ctx ends.
-func (r *rollout) wait(ctx context.Context) error {
-	r.said = map[string]string{}
+// until looks until it's done, or fails with a *failure, or the deploy is stopped or ctx ends. Any other error is
+// waited out, as while the tunnel to the cluster dials again, but for unreadableFor at most.
+func (w waiter) until(ctx context.Context, look func() (done bool, err error)) error {
+	var since time.Time
 	for {
-		if err := r.stop(); err != nil {
+		if err := w.stop(); err != nil {
 			return err
 		}
-		done, err := r.check(ctx)
-		if _, failed := errors.AsType[*failure](err); done || failed || r.lost(err) {
+		done, err := look()
+		_, failed := errors.AsType[*failure](err)
+		switch {
+		case done || failed:
+			return err
+		case err == nil:
+			since = time.Time{}
+		case since.IsZero():
+			since = w.now()
+		case w.now().Sub(since) >= unreadableFor:
 			return err
 		}
 		select {
 		case <-ctx.Done():
 			return gaveUp(ctx)
-		case <-time.After(r.poll):
+		case <-time.After(w.poll):
 		}
 	}
 }
@@ -110,6 +82,39 @@ func gaveUp(ctx context.Context) error {
 		return &failure{"It took longer than Velrod waits for a deploy."}
 	}
 	return &failure{"Velrod's worker stopped while it deployed."}
+}
+
+// podWatch waits for Pods Velrod started, and tells when one won't run: it can't get its image, keeps stopping, runs
+// out of memory, can't start, or no node can take it.
+type podWatch struct {
+	waiter
+	clients   kubernetes.Interface
+	namespace string
+	// memory is the most its container may use, in MiB
+	memory int
+	log    logf
+	// unschedulable is when each Pod first couldn't be placed
+	unschedulable map[string]time.Time
+}
+
+// rollout follows a Deployment until every replica of release number runs its template and is available, as kubectl
+// rollout status does, saying how it goes in the log. It gives up early, with a *failure saying why, when a new
+// replica won't run.
+type rollout struct {
+	podWatch
+	hostname string
+	service  string
+	number   int
+
+	// What the log said already of each replica, and of them all
+	said     map[string]string
+	progress string
+}
+
+// wait follows the rollout until it's done, a replica fails it, or ctx ends.
+func (r *rollout) wait(ctx context.Context) error {
+	r.said = map[string]string{}
+	return r.until(ctx, func() (bool, error) { return r.check(ctx) })
 }
 
 // check reads the Deployment and its new replicas once, and reports whether the rollout is done.

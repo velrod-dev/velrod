@@ -36,7 +36,6 @@ import {
   reads,
   stepValues,
   useLiveUpdates,
-  usePausable,
   workloadMetricsQuery,
   workloadReady,
 } from '@/lib/metrics'
@@ -47,7 +46,7 @@ import { cn } from '@/lib/utils'
 // What Velrod reads of the cluster: once a minute its control plane, workloads and warnings, and every 15 seconds
 // each node's usage, over a range
 export const Route = createFileRoute('/_signed-in/clusters/$clusterId/')({
-  staticData: { fill: true, live: true },
+  staticData: { fill: true },
   validateSearch: (search: Record<string, unknown>): { range?: MetricsRange } => ({
     range: isMetricsRange(search.range) ? search.range : undefined,
   }),
@@ -67,7 +66,7 @@ export const Route = createFileRoute('/_signed-in/clusters/$clusterId/')({
 
 function Overview() {
   const { clusterId } = Route.useParams()
-  const { data: cluster } = useSuspenseQuery({ ...getGetClusterSuspenseQueryOptions(clusterId), select: successData, ...usePausable() })
+  const { data: cluster } = useSuspenseQuery({ ...getGetClusterSuspenseQueryOptions(clusterId), select: successData })
   const { data: state } = useSuspenseQuery({ ...clusterStateQuery(clusterId), ...useLiveUpdates() })
   return (
     <div className="flex flex-col">

@@ -2,20 +2,29 @@ import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router'
 import { Trash2Icon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
-import { getListProjectsQueryKey, useDeleteProject, useUpdateProject, type Project } from '@/api/api.gen'
+import { getGetClusterSuspenseQueryOptions, getListProjectsQueryKey, useDeleteProject, useUpdateProject, type Project } from '@/api/api.gen'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { FormErrors, TextField } from '@/components/form-field'
 import { Notice } from '@/components/notice'
-import { PageBody } from '@/components/page-body'
+import { Deploy } from '@/components/operate'
+import { ProjectEnvironment } from '@/components/project-environment'
 import { StateBadge } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { projectQuery, projectState } from '@/lib/projects'
-import { requirePermission } from '@/lib/session'
+import { nodesQuery } from '@/lib/metrics'
 
+// The project's settings, and where it runs, which anyone can read; its name, description and deletion, for people who
+// may deploy
 export const Route = createFileRoute('/_signed-in/projects/$projectId/settings')({
-  beforeLoad: ({ context }) => requirePermission(context.permissions, 'deploy', '/projects'),
-  staticData: { fill: true },
+  loader: async ({ context: { queryClient }, params: { projectId } }) => {
+    const project = await queryClient.query(projectQuery(projectId))
+    await Promise.all([
+      queryClient.query(getGetClusterSuspenseQueryOptions(project.environment.clusterId)),
+      queryClient.query(nodesQuery()),
+    ])
+  },
+  head: () => ({ meta: [{ title: 'Settings | Velrod' }] }),
   component: ProjectSettings,
 })
 
@@ -26,22 +35,26 @@ function ProjectSettings() {
   // Kept here, as the form starts afresh once what it saved comes back
   const [saved, setSaved] = useState('')
   return (
-    <PageBody>
-      <div className="flex max-w-2xl flex-col gap-8">
+    <div className="flex max-w-2xl flex-col gap-8">
+      <h2 className="text-[0.9375rem] font-medium">Settings</h2>
         {state ? (
           <section aria-label="State" className="flex flex-col gap-1 text-sm">
             <StateBadge state={state} />
             <p className="text-muted-foreground">{state.detail ?? "Its settings can't change while Velrod deletes it."}</p>
           </section>
         ) : (
-          <>
+          <Deploy>
             {/* A new form for each version of the project, so what's saved shows as it is */}
             <Details key={`${project.name}\n${project.description}`} project={project} saved={saved} onSaved={setSaved} />
-            <DeleteProject project={project} />
-          </>
+          </Deploy>
         )}
-      </div>
-    </PageBody>
+        <ProjectEnvironment project={project} />
+        {state ? null : (
+          <Deploy>
+            <DeleteProject project={project} />
+          </Deploy>
+        )}
+    </div>
   )
 }
 

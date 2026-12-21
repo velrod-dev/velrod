@@ -23,12 +23,15 @@
 - **Projects**: Each a namespace of its own on a cluster, with Pod Security, resource defaults, network isolation and an admission policy in place, its services and how many run on its card, and the ones you opened last on the Overview.
 - **Services from an image**: Name an image and Velrod reads it from its registry as you type, with a login for a private one, then deploys it pinned to its digest. You never write YAML: Velrod renders the Deployment with health checks, rollouts that keep every replica serving, resource limits, a disruption budget and, where the nodes can, a user namespace for root in the container. Ports are reached by name in the project, or on every node's address.
 - **Releases with automatic rollback**: Each deploy is a numbered release with a live log. A replica that crashes, runs out of memory, can't pull its image or can't be placed fails the deploy with the reason in plain words, and the release before goes back on while its replicas keep running. Any earlier release can be deployed again with its exact image.
+- **Project canvas**: Each project opens to a canvas of its services in a window of its own, with a rail to its Observability, Logs and Settings. Cards show each service's state, replicas, image, address and latest release; drag them, or move them with the arrow keys or from a card's menu, and where they sit is saved for everyone. Right-click the canvas to add a service, or a card for its releases, metrics, logs, variables, settings, a redeploy or deleting it.
+- **Logs**: What every service's replicas print, live, read from their containers through the cluster's API, to filter by service and text; each service's panel shows its own.
+- **Observability**: Each service's CPU and memory against what it asks for and its limit, the network traffic it receives and sends, and what it holds on disk, over the last hour to 30 days, with its replicas and restarts.
 - **Staged changes**: Settings and variables, pasted as a .env file, change a service's draft, and Deploy changes ships every service's changes together.
 - **Clusters**: Each cluster with what it runs and its capacity, its nodes by name with how each is, and Velrod's latest run on it, linking to that run's log.
 - **Nodes**: Every node of every cluster in one table, to search, filter and sort by how each is and what it uses now, each with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release; any worker can be removed, rolled back first or left as it is.
 - **Overview**: The home page says what needs attention, down to the node, then shows every cluster's status, workloads, warnings and CPU and memory over the last hour, each opening to its nodes and what each uses now.
 - **Node metrics**: Each node's health, its filesystems and Pods, and charts of its CPU, load, memory, disk space and I/O, network and pressure, read every 15 seconds over SSH: from its kubelet, as a read-only account, and from the node itself, without sudo.
-- **Cluster overview**: Each cluster's control plane, nodes, workloads and warnings of the last hour, read once a minute, with each node's CPU and memory over time. These pages and the Nodes table update as Velrod reads, and each can be paused, to read it as it is.
+- **Cluster overview**: Each cluster's control plane, nodes, workloads and warnings of the last hour, read once a minute, with each node's CPU and memory over time. These pages and the Nodes table update as Velrod reads.
 - **Its own SSH key**: An Ed25519 key, stored encrypted and authorized on a server with one command.
 - **Sign-in and roles**: Accounts by invitation link, each an admin, operator or viewer, with reset links for forgotten passwords and a record of who asked for each run.
 - **HTTPS built in**: A certificate Velrod makes and keeps for itself, or yours, read again whenever it's renewed.
@@ -94,6 +97,21 @@ To build the image yourself, run `docker buildx build -t velrod .` in this repos
 <div align="center">
   <h3> Overview </h3>
   <img src="./.github/images/overview.png" alt="The home page: everything ready, and two clusters, each with its status, nodes, workloads, warnings and CPU and memory over the last hour, opened to its nodes and what each uses now" width="100%"/>
+</div>
+
+<div align="center">
+  <h3> Project canvas </h3>
+  <img src="./.github/images/project-canvas.png" alt="A project's canvas filling its window: two service cards, Edge and Web, each running with its replicas, image, private address and latest release, the project's rail on the left and a dock with Add service and zoom" width="100%"/>
+</div>
+
+<div align="center">
+  <h3> Project observability </h3>
+  <img src="./.github/images/project-observability.png" alt="A project's Observability: for each service, its state, replicas and restarts, and charts of its CPU and memory against what it asks for and its limit, its network traffic received and sent, and its disk use, over the last hour" width="100%"/>
+</div>
+
+<div align="center">
+  <h3> Project logs </h3>
+  <img src="./.github/images/project-logs.png" alt="A project's Logs: every service's replica lines with time and source, filterable by service and text, following new lines live" width="100%"/>
 </div>
 
 <div align="center">

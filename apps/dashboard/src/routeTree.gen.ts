@@ -34,8 +34,9 @@ import { Route as SignedInClustersClusterIdOperationsRouteImport } from './route
 import { Route as SignedInNodesNodeIdIndexRouteImport } from './routes/_signed-in/nodes/$nodeId/index'
 import { Route as SignedInNodesNodeIdOperationsRouteImport } from './routes/_signed-in/nodes/$nodeId/operations'
 import { Route as SignedInProjectsProjectIdIndexRouteImport } from './routes/_signed-in/projects/$projectId/index'
+import { Route as SignedInProjectsProjectIdLogsRouteImport } from './routes/_signed-in/projects/$projectId/logs'
+import { Route as SignedInProjectsProjectIdObservabilityRouteImport } from './routes/_signed-in/projects/$projectId/observability'
 import { Route as SignedInProjectsProjectIdSettingsRouteImport } from './routes/_signed-in/projects/$projectId/settings'
-import { Route as SignedInProjectsProjectIdServicesNewRouteImport } from './routes/_signed-in/projects/$projectId_/services/new'
 
 const SignedInRoute = SignedInRouteImport.update({
   id: '/_signed-in',
@@ -168,17 +169,23 @@ const SignedInProjectsProjectIdIndexRoute =
     path: '/',
     getParentRoute: () => SignedInProjectsProjectIdRoute,
   } as any)
+const SignedInProjectsProjectIdLogsRoute =
+  SignedInProjectsProjectIdLogsRouteImport.update({
+    id: '/logs',
+    path: '/logs',
+    getParentRoute: () => SignedInProjectsProjectIdRoute,
+  } as any)
+const SignedInProjectsProjectIdObservabilityRoute =
+  SignedInProjectsProjectIdObservabilityRouteImport.update({
+    id: '/observability',
+    path: '/observability',
+    getParentRoute: () => SignedInProjectsProjectIdRoute,
+  } as any)
 const SignedInProjectsProjectIdSettingsRoute =
   SignedInProjectsProjectIdSettingsRouteImport.update({
     id: '/settings',
     path: '/settings',
     getParentRoute: () => SignedInProjectsProjectIdRoute,
-  } as any)
-const SignedInProjectsProjectIdServicesNewRoute =
-  SignedInProjectsProjectIdServicesNewRouteImport.update({
-    id: '/projects/$projectId_/services/new',
-    path: '/projects/$projectId/services/new',
-    getParentRoute: () => SignedInRoute,
   } as any)
 
 export interface FileRoutesByFullPath {
@@ -203,11 +210,12 @@ export interface FileRoutesByFullPath {
   '/users/': typeof SignedInUsersIndexRoute
   '/clusters/$clusterId/operations': typeof SignedInClustersClusterIdOperationsRoute
   '/nodes/$nodeId/operations': typeof SignedInNodesNodeIdOperationsRoute
+  '/projects/$projectId/logs': typeof SignedInProjectsProjectIdLogsRoute
+  '/projects/$projectId/observability': typeof SignedInProjectsProjectIdObservabilityRoute
   '/projects/$projectId/settings': typeof SignedInProjectsProjectIdSettingsRoute
   '/clusters/$clusterId/': typeof SignedInClustersClusterIdIndexRoute
   '/nodes/$nodeId/': typeof SignedInNodesNodeIdIndexRoute
   '/projects/$projectId/': typeof SignedInProjectsProjectIdIndexRoute
-  '/projects/$projectId/services/new': typeof SignedInProjectsProjectIdServicesNewRoute
 }
 export interface FileRoutesByTo {
   '/join': typeof JoinRoute
@@ -228,11 +236,12 @@ export interface FileRoutesByTo {
   '/users': typeof SignedInUsersIndexRoute
   '/clusters/$clusterId/operations': typeof SignedInClustersClusterIdOperationsRoute
   '/nodes/$nodeId/operations': typeof SignedInNodesNodeIdOperationsRoute
+  '/projects/$projectId/logs': typeof SignedInProjectsProjectIdLogsRoute
+  '/projects/$projectId/observability': typeof SignedInProjectsProjectIdObservabilityRoute
   '/projects/$projectId/settings': typeof SignedInProjectsProjectIdSettingsRoute
   '/clusters/$clusterId': typeof SignedInClustersClusterIdIndexRoute
   '/nodes/$nodeId': typeof SignedInNodesNodeIdIndexRoute
   '/projects/$projectId': typeof SignedInProjectsProjectIdIndexRoute
-  '/projects/$projectId/services/new': typeof SignedInProjectsProjectIdServicesNewRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -258,11 +267,12 @@ export interface FileRoutesById {
   '/_signed-in/users/': typeof SignedInUsersIndexRoute
   '/_signed-in/clusters/$clusterId/operations': typeof SignedInClustersClusterIdOperationsRoute
   '/_signed-in/nodes/$nodeId/operations': typeof SignedInNodesNodeIdOperationsRoute
+  '/_signed-in/projects/$projectId/logs': typeof SignedInProjectsProjectIdLogsRoute
+  '/_signed-in/projects/$projectId/observability': typeof SignedInProjectsProjectIdObservabilityRoute
   '/_signed-in/projects/$projectId/settings': typeof SignedInProjectsProjectIdSettingsRoute
   '/_signed-in/clusters/$clusterId/': typeof SignedInClustersClusterIdIndexRoute
   '/_signed-in/nodes/$nodeId/': typeof SignedInNodesNodeIdIndexRoute
   '/_signed-in/projects/$projectId/': typeof SignedInProjectsProjectIdIndexRoute
-  '/_signed-in/projects/$projectId_/services/new': typeof SignedInProjectsProjectIdServicesNewRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -288,11 +298,12 @@ export interface FileRouteTypes {
     | '/users/'
     | '/clusters/$clusterId/operations'
     | '/nodes/$nodeId/operations'
+    | '/projects/$projectId/logs'
+    | '/projects/$projectId/observability'
     | '/projects/$projectId/settings'
     | '/clusters/$clusterId/'
     | '/nodes/$nodeId/'
     | '/projects/$projectId/'
-    | '/projects/$projectId/services/new'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/join'
@@ -313,11 +324,12 @@ export interface FileRouteTypes {
     | '/users'
     | '/clusters/$clusterId/operations'
     | '/nodes/$nodeId/operations'
+    | '/projects/$projectId/logs'
+    | '/projects/$projectId/observability'
     | '/projects/$projectId/settings'
     | '/clusters/$clusterId'
     | '/nodes/$nodeId'
     | '/projects/$projectId'
-    | '/projects/$projectId/services/new'
   id:
     | '__root__'
     | '/_signed-in'
@@ -342,11 +354,12 @@ export interface FileRouteTypes {
     | '/_signed-in/users/'
     | '/_signed-in/clusters/$clusterId/operations'
     | '/_signed-in/nodes/$nodeId/operations'
+    | '/_signed-in/projects/$projectId/logs'
+    | '/_signed-in/projects/$projectId/observability'
     | '/_signed-in/projects/$projectId/settings'
     | '/_signed-in/clusters/$clusterId/'
     | '/_signed-in/nodes/$nodeId/'
     | '/_signed-in/projects/$projectId/'
-    | '/_signed-in/projects/$projectId_/services/new'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -534,19 +547,26 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignedInProjectsProjectIdIndexRouteImport
       parentRoute: typeof SignedInProjectsProjectIdRoute
     }
+    '/_signed-in/projects/$projectId/logs': {
+      id: '/_signed-in/projects/$projectId/logs'
+      path: '/logs'
+      fullPath: '/projects/$projectId/logs'
+      preLoaderRoute: typeof SignedInProjectsProjectIdLogsRouteImport
+      parentRoute: typeof SignedInProjectsProjectIdRoute
+    }
+    '/_signed-in/projects/$projectId/observability': {
+      id: '/_signed-in/projects/$projectId/observability'
+      path: '/observability'
+      fullPath: '/projects/$projectId/observability'
+      preLoaderRoute: typeof SignedInProjectsProjectIdObservabilityRouteImport
+      parentRoute: typeof SignedInProjectsProjectIdRoute
+    }
     '/_signed-in/projects/$projectId/settings': {
       id: '/_signed-in/projects/$projectId/settings'
       path: '/settings'
       fullPath: '/projects/$projectId/settings'
       preLoaderRoute: typeof SignedInProjectsProjectIdSettingsRouteImport
       parentRoute: typeof SignedInProjectsProjectIdRoute
-    }
-    '/_signed-in/projects/$projectId_/services/new': {
-      id: '/_signed-in/projects/$projectId_/services/new'
-      path: '/projects/$projectId/services/new'
-      fullPath: '/projects/$projectId/services/new'
-      preLoaderRoute: typeof SignedInProjectsProjectIdServicesNewRouteImport
-      parentRoute: typeof SignedInRoute
     }
   }
 }
@@ -582,12 +602,17 @@ const SignedInNodesNodeIdRouteWithChildren =
   SignedInNodesNodeIdRoute._addFileChildren(SignedInNodesNodeIdRouteChildren)
 
 interface SignedInProjectsProjectIdRouteChildren {
+  SignedInProjectsProjectIdLogsRoute: typeof SignedInProjectsProjectIdLogsRoute
+  SignedInProjectsProjectIdObservabilityRoute: typeof SignedInProjectsProjectIdObservabilityRoute
   SignedInProjectsProjectIdSettingsRoute: typeof SignedInProjectsProjectIdSettingsRoute
   SignedInProjectsProjectIdIndexRoute: typeof SignedInProjectsProjectIdIndexRoute
 }
 
 const SignedInProjectsProjectIdRouteChildren: SignedInProjectsProjectIdRouteChildren =
   {
+    SignedInProjectsProjectIdLogsRoute: SignedInProjectsProjectIdLogsRoute,
+    SignedInProjectsProjectIdObservabilityRoute:
+      SignedInProjectsProjectIdObservabilityRoute,
     SignedInProjectsProjectIdSettingsRoute:
       SignedInProjectsProjectIdSettingsRoute,
     SignedInProjectsProjectIdIndexRoute: SignedInProjectsProjectIdIndexRoute,
@@ -614,7 +639,6 @@ interface SignedInRouteChildren {
   SignedInNodesIndexRoute: typeof SignedInNodesIndexRoute
   SignedInProjectsIndexRoute: typeof SignedInProjectsIndexRoute
   SignedInUsersIndexRoute: typeof SignedInUsersIndexRoute
-  SignedInProjectsProjectIdServicesNewRoute: typeof SignedInProjectsProjectIdServicesNewRoute
 }
 
 const SignedInRouteChildren: SignedInRouteChildren = {
@@ -633,8 +657,6 @@ const SignedInRouteChildren: SignedInRouteChildren = {
   SignedInNodesIndexRoute: SignedInNodesIndexRoute,
   SignedInProjectsIndexRoute: SignedInProjectsIndexRoute,
   SignedInUsersIndexRoute: SignedInUsersIndexRoute,
-  SignedInProjectsProjectIdServicesNewRoute:
-    SignedInProjectsProjectIdServicesNewRoute,
 }
 
 const SignedInRouteWithChildren = SignedInRoute._addFileChildren(

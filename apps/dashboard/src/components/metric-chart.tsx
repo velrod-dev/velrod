@@ -2,10 +2,10 @@ import { useId } from 'react'
 import { Area, AreaChart, CartesianGrid, Line, LineChart, XAxis, YAxis, type DotItemDotProps, type TooltipContentProps } from 'recharts'
 import { ChartContainer, ChartTooltip, type ChartConfig } from '@/components/ui/chart'
 import { ofTotal, stepFormat } from '@/lib/format'
-import { latestOf, type MetricsRow } from '@/lib/metrics'
+import { latestOf, type ChartRow } from '@/lib/metrics'
 
 export type Series = {
-  key: keyof Omit<MetricsRow, 't'>
+  key: string
   label: string
   // A theme chart color, such as var(--chart-1)
   color: string
@@ -31,7 +31,7 @@ export function MetricChart({
   title: string
   description?: string
   series: Series[]
-  rows: MetricsRow[]
+  rows: ChartRow[]
   from: number
   to: number
   // Milliseconds each row averages
@@ -164,7 +164,7 @@ function Tooltip({
   format,
 }: {
   active: boolean
-  row?: MetricsRow
+  row?: ChartRow
   series: Series[]
   step: number
   format: (value: number) => string
@@ -205,7 +205,7 @@ function niceTicks(max: number, base: 1000 | 1024, cover = false) {
 }
 
 // A reading with none on either side, which no line reaches, so it shows as a dot
-const loneDot = (rows: MetricsRow[], key: Series['key']) =>
+const loneDot = (rows: ChartRow[], key: Series['key']) =>
   function LoneDot({ index, cx, cy }: DotItemDotProps) {
     const lone = rows[index]?.[key] !== undefined && rows[index - 1]?.[key] === undefined && rows[index + 1]?.[key] === undefined
     return lone ? <circle key={index} cx={cx} cy={cy} r={4} fill={`var(--color-${key})`} /> : null

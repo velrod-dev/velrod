@@ -23,7 +23,7 @@ import { useFollowed, type Leaving, type LeavingSays } from '@/hooks/use-followe
 
 // Every cluster: how it's built, its nodes and capacity, and what Velrod last ran on it, with what can be done to it
 export const Route = createFileRoute('/_signed-in/clusters/')({
-  staticData: { title: 'Clusters', live: true },
+  staticData: { title: 'Clusters' },
   head: () => ({ meta: [{ title: 'Clusters | Velrod' }] }),
   // Set when a cluster's page sees it deleted, to confirm it on the list
   validateSearch: (search: Record<string, unknown>): { deleted?: string } => ({

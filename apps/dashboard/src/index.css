@@ -1,4 +1,8 @@
+/* React Flow's styles sit below Tailwind's components and utilities, so Velrod's classes win over them */
+@layer theme, base, xyflow, components, utilities;
+
 @import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/dm-sans";
@@ -295,5 +299,15 @@
 @keyframes hide-fade-end {
   from {
     --fade-end: var(--fade-size);
+  }
+}
+
+/* React Flow's attribution, which stays, at the dashboard's contrast for small text */
+@layer components {
+  .react-flow__attribution {
+    background: var(--background);
+  }
+  .react-flow__attribution a {
+    color: var(--muted-foreground);
   }
 }

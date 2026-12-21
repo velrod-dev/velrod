@@ -1,5 +1,4 @@
 import { keepPreviousData, queryOptions } from '@tanstack/react-query'
-import { createContext, useContext } from 'react'
 import {
   getClusterMetrics,
   getClusterState,
@@ -16,6 +15,7 @@ import {
   getNodePods,
   getOverview,
   getWorkloadMetrics,
+  type UsagePoint,
   listNodes,
   type MetricsRange,
   type NodeMetrics,
@@ -28,28 +28,15 @@ import { runPoll } from '@/lib/setups'
 // How often Velrod reads each node, so how often its pages ask again
 const readInterval = 15_000
 
-// Whether the reader paused the page they're on, to read it as it is; the layout offers that on a page that updates
-export const PausedContext = createContext(false)
-export const usePaused = () => useContext(PausedContext)
-
-// Holds a page's query still while the page is paused: it asks again neither when the reader comes back to the tab
-// nor when the network does, as it otherwise would. Each query a paused page shows takes this, so the pause holds all.
-export function usePausable() {
-  const live = !usePaused()
-  return { refetchOnWindowFocus: live, refetchOnReconnect: live }
-}
-
-type Live = { refetchOnWindowFocus: boolean; refetchOnReconnect: boolean }
 type Every<T> = (query: { state: { data?: T } }) => number
 
-// How a page's readings keep up: asked again every read as well, or as often as a run is while busy says Velrod runs
-// something on what they show, unless the page is paused
-export function useLiveUpdates(): Live & { refetchInterval: number | false }
-export function useLiveUpdates<T>(busy: (data: T) => boolean): Live & { refetchInterval: false | Every<T> }
-export function useLiveUpdates<T>(busy?: (data: T) => boolean): Live & { refetchInterval: number | false | Every<T> } {
-  const paused = usePaused()
+// How a page's readings keep up: asked again every read, or as often as a run is while busy says Velrod runs something
+// on what they show
+export function useLiveUpdates(): { refetchInterval: number }
+export function useLiveUpdates<T>(busy: (data: T) => boolean): { refetchInterval: Every<T> }
+export function useLiveUpdates<T>(busy?: (data: T) => boolean): { refetchInterval: number | Every<T> } {
   const every: Every<T> = (query) => (query.state.data !== undefined && busy?.(query.state.data) ? runPoll : readInterval)
-  return { ...usePausable(), refetchInterval: paused ? (false as const) : busy ? every : readInterval }
+  return { refetchInterval: busy ? every : readInterval }
 }
 
 export const nodeHealthQuery = (nodeId: string) =>
@@ -111,6 +98,18 @@ function steps<P extends { time: string }>(bounds: Bounds, points: P[]) {
   return list
 }
 
+// A chart's rows of what a workload used: each of its steps, with its CPU, memory, network and disk where it has a
+// reading
+export const usageRows = (bounds: Bounds, points: UsagePoint[]): ChartRow[] =>
+  steps(bounds, points).map(({ t, point }) => ({
+    t,
+    cpuCores: point?.cpuCores,
+    memory: point?.memory,
+    networkReceive: point?.networkReceive,
+    networkTransmit: point?.networkTransmit,
+    disk: point?.disk,
+  }))
+
 // A series' value at each of its steps, none where it has no point
 export const stepValues = <P extends { time: string }>(bounds: Bounds, points: P[], value: (point: P) => number | undefined) =>
   steps(bounds, points).map(({ point }) => (point ? value(point) : undefined))
@@ -145,6 +144,9 @@ export const isMetricsRange = (value: unknown): value is MetricsRange => metrics
 // A chart's row: a step's start, in milliseconds, with its averages, none where Velrod has no sample for it
 export type MetricsRow = { t: number } & Omit<NodeMetricsPoint, 'time'>
 
+// A chart's row: the step's start, and each series' value in it
+export type ChartRow = { t: number } & { [key: string]: number | undefined }
+
 // A chart's rows: every step of the node's series, with its averages where it has them
 export const metricsRows = (m: NodeMetrics): MetricsRow[] =>
   steps(m, m.points).map(({ t, point }) => {
@@ -154,7 +156,7 @@ export const metricsRows = (m: NodeMetrics): MetricsRow[] =>
   })
 
 // The latest reading of key in rows, from the newest step that has one
-export function latestOf(rows: MetricsRow[], key: keyof Omit<MetricsRow, 't'>) {
+export function latestOf(rows: ChartRow[], key: string) {
   for (let i = rows.length - 1; i >= 0; i--) {
     const v = rows[i][key]
     if (v !== undefined) return v

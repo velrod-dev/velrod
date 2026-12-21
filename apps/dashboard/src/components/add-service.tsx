@@ -1,40 +1,29 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Link, createFileRoute, notFound, useNavigate } from '@tanstack/react-router'
-import { useState, type FormEvent } from 'react'
-import { getListAllServicesQueryKey, getListServicesQueryKey, useCreateService, type RegistryLogin } from '@/api/api.gen'
-import { ApiError, successData } from '@/api/fetch'
+import { useNavigate } from '@tanstack/react-router'
+import { XIcon } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { getListAllServicesQueryKey, getListServicesQueryKey, useCreateService, type Project, type RegistryLogin } from '@/api/api.gen'
+import { successData } from '@/api/fetch'
 import { FormErrors, TextField } from '@/components/form-field'
-import { LoadError } from '@/components/load-error'
 import { EnvField, ImageField, LoginFields, PortsField, RunFields } from '@/components/service-fields'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useImageInspection, useLoginFold } from '@/hooks/use-image-inspection'
 import { parseEnv } from '@/lib/env'
-import { projectQuery } from '@/lib/projects'
 import { newDraft, portLabels, portRow, settingsLabels, settingsOf, type SettingsDraft } from '@/lib/service-draft'
-import { hostnameFor } from '@/lib/services'
-import { requirePermission } from '@/lib/session'
+import { hostnameFor, type ProjectSearch } from '@/lib/services'
 
-// A new service of the project, from an image, deployed as soon as it's added
-export const Route = createFileRoute('/_signed-in/projects/$projectId_/services/new')({
-  beforeLoad: ({ context }) => requirePermission(context.permissions, 'deploy', '/projects'),
-  loader: async ({ context: { queryClient }, params: { projectId } }) => {
-    const project = await queryClient.query(projectQuery(projectId)).catch((err: unknown) => {
-      if (err instanceof ApiError && err.status === 404) throw notFound()
-      throw err
-    })
-    return { title: `Add a service to ${project.name}`, project }
-  },
-  head: ({ loaderData }) => ({ meta: [{ title: `${loaderData?.title ?? 'Add a service'} | Velrod` }] }),
-  errorComponent: ({ error }) => <LoadError title="Couldn't load the project." error={error} />,
-  component: AddServicePage,
-})
-
-function AddServicePage() {
-  const { project } = Route.useLoaderData()
+/**
+ * A new service of the project, from an image, deployed as soon as it's added: docked beside the canvas, where its card
+ * lands. Close, or Esc outside a field, puts focus back on the canvas.
+ */
+export function AddServicePanel({ project }: { project: Project }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const create = useCreateService()
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  // Opening moves focus to its heading, as a page would
+  useEffect(() => headingRef.current?.focus(), [])
   const [name, setName] = useState('')
   const [draft, setDraft] = useState<SettingsDraft>(newDraft)
   const [login, setLogin] = useState<RegistryLogin>({ username: '', password: '' })
@@ -55,8 +44,15 @@ function AddServicePage() {
   const settings = { ...draft, ports }
   const form = useApiForm({ ...settingsLabels, ...portLabels(ports.length) })
 
-  if (project.deleting) {
-    return <p className="text-sm">{project.name} is being deleted, so it can't take new services.</p>
+  const close = () => {
+    void navigate({ to: '/projects/$projectId', params: { projectId: project.id }, search: (prev: ProjectSearch) => ({ ...prev, add: undefined }) }).then(
+      () => document.getElementById('services-heading')?.focus(),
+    )
+  }
+  const onKeyDown = (e: KeyboardEvent) => {
+    const target = e.target as Element
+    if (e.key !== 'Escape' || e.defaultPrevented || target.closest('dialog, input, textarea, select')) return
+    close()
   }
 
   const portErrors = Object.fromEntries(
@@ -84,7 +80,7 @@ function AddServicePage() {
           void navigate({
             to: '/projects/$projectId',
             params: { projectId: project.id },
-            search: { service: successData(res).id, tab: 'releases' },
+            search: (prev: ProjectSearch) => ({ ...prev, add: undefined, service: successData(res).id, tab: 'releases' as const }),
           })
         },
         onError: form.fail,
@@ -93,7 +89,24 @@ function AddServicePage() {
   }
 
   return (
-    <form ref={form.formRef} onSubmit={submit} className="flex max-w-2xl flex-col gap-6">
+    <aside
+      aria-labelledby="add-service-heading"
+      onKeyDown={onKeyDown}
+      className="flex min-h-0 w-full flex-col overflow-y-auto overscroll-contain border-s bg-background lg:w-[min(36rem,50%)] lg:shrink-0"
+    >
+      <div className="sticky top-0 z-20 flex shrink-0 items-start gap-2 border-b bg-background px-4 pt-3 pb-2">
+        <h2 id="add-service-heading" ref={headingRef} tabIndex={-1} className="min-w-0 flex-1 text-[0.9375rem] font-medium outline-none">
+          Add a service
+        </h2>
+        <Button type="button" variant="ghost" size="icon-sm" onClick={close} className="-me-1.5 pointer-coarse:size-10">
+          <XIcon aria-hidden="true" />
+          <span className="sr-only">Close Add a service</span>
+        </Button>
+      </div>
+      {project.deleting ? (
+        <p className="px-4 py-3 text-sm">{project.name} is being deleted, so it can't take new services.</p>
+      ) : (
+    <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-6 px-4 py-4">
       <p className="text-sm text-pretty text-muted-foreground">
         It runs in {project.name}'s namespace on {project.environment.clusterName}, and Velrod deploys it as soon as
         it's added. Other settings, such as more variables, can change once it runs.
@@ -157,9 +170,9 @@ function AddServicePage() {
       />
       {/* Secondary first, so the primary action sits at the end of the row, as in dialogs */}
       <div className="flex flex-wrap gap-2">
-        <Link to="/projects/$projectId" params={{ projectId: project.id }} className={buttonVariants({ variant: 'outline' })}>
+        <Button type="button" variant="outline" onClick={close}>
           Cancel
-        </Link>
+        </Button>
         {/* Not disabled while it's added, which would drop focus: a second submit waits instead */}
         <Button type="submit" aria-disabled={create.isPending} className="aria-disabled:opacity-50">
           {create.isPending ? 'Adding the service…' : 'Add and deploy'}
@@ -167,5 +180,7 @@ function AddServicePage() {
       </div>
       <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
     </form>
+      )}
+    </aside>
   )
 }

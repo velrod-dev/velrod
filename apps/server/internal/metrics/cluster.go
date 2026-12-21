@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 )
 
 // StateInterval is how often Velrod reads each cluster as a whole.
@@ -386,58 +388,21 @@ func (kp kubePod) pod(deploymentOf map[PodKey]string, usage map[PodKey]podUsage)
 	if kp.Status.StartTime != nil {
 		p.StartedAt = *kp.Status.StartTime
 	}
-	initialized := false
+	view := kube.PodView{Phase: kp.Status.Phase, Sidecars: map[string]bool{}}
 	for _, c := range kp.Status.Conditions {
 		switch c.Type {
 		case "Ready":
 			p.Ready = c.Status == "True"
 		case "Initialized":
-			initialized = c.Status == "True"
+			view.Initialized = c.Status == "True"
 		}
 	}
-	// As kubectl has it, a Pod is initializing until each init container has run, or, for a sidecar, has started. The
-	// first that hasn't says why, as Init:ImagePullBackOff, Init:CrashLoopBackOff or Init:Error: while the Pod
-	// initializes, and after, for a sidecar that crashed, unless a container says more. While it initializes, its
-	// restarts are its init containers'; after, they're its containers' and its sidecars'.
-	sidecars := map[string]bool{}
 	for _, c := range kp.Spec.InitContainers {
-		sidecars[c.Name] = c.RestartPolicy == "Always"
+		view.Sidecars[c.Name] = c.RestartPolicy == "Always"
 	}
-	initializing, initReason := false, ""
-	var initRestarts, sidecarRestarts, restarts int32
-	for _, c := range kp.Status.InitContainerStatuses {
-		initRestarts += c.RestartCount
-		if sidecars[c.Name] {
-			sidecarRestarts += c.RestartCount
-		}
-		if t := c.State.Terminated; (t != nil && t.ExitCode == 0) || (sidecars[c.Name] && c.Started != nil && *c.Started) {
-			continue
-		}
-		if w := c.State.Waiting; w != nil && w.Reason != "" && w.Reason != "PodInitializing" {
-			initReason = "Init:" + w.Reason
-		} else if t := c.State.Terminated; t != nil {
-			initReason = "Init:" + cmp.Or(t.Reason, "Error")
-		}
-		initializing = !initialized
-		break
-	}
-	for _, c := range kp.Status.ContainerStatuses {
-		restarts += c.RestartCount
-		if c.Ready {
-			p.ReadyContainers++
-		}
-		if w := c.State.Waiting; w != nil && w.Reason != "" && p.Reason == "" {
-			p.Reason = w.Reason
-		} else if t := c.State.Terminated; t != nil && t.Reason != "" && p.Reason == "" && kp.Status.Phase == "Running" {
-			p.Reason = t.Reason
-		}
-	}
-	p.Restarts = sidecarRestarts + restarts
-	if initializing {
-		p.Restarts, p.Reason = initRestarts, cmp.Or(initReason, p.Reason)
-	} else if p.Reason == "" {
-		p.Reason = initReason
-	}
+	view.Init, view.Containers = containerStates(kp.Status.InitContainerStatuses), containerStates(kp.Status.ContainerStatuses)
+	state := kube.Explain(view)
+	p.ReadyContainers, p.Restarts, p.Reason = state.ReadyContainers, state.Restarts, state.Reason
 	p.WorkloadKind, p.WorkloadName = controller(kp.Metadata)
 	if p.WorkloadKind == "ReplicaSet" {
 		if d, ok := deploymentOf[PodKey{p.Namespace, p.WorkloadName}]; ok {
@@ -448,6 +413,21 @@ func (kp kubePod) pod(deploymentOf map[PodKey]string, usage map[PodKey]podUsage)
 		p.CPUCores, p.Memory = u.cpuCores, u.memory
 	}
 	return p
+}
+
+// containerStates are the containers as kube.Explain reads them.
+func containerStates(list []kubeContainerStatus) []kube.ContainerState {
+	states := make([]kube.ContainerState, len(list))
+	for i, c := range list {
+		states[i] = kube.ContainerState{Name: c.Name, Ready: c.Ready, Started: c.Started, Restarts: c.RestartCount}
+		if w := c.State.Waiting; w != nil {
+			states[i].Waiting = w.Reason
+		}
+		if t := c.State.Terminated; t != nil {
+			states[i].Terminated = &kube.Termination{Reason: t.Reason, ExitCode: t.ExitCode}
+		}
+	}
+	return states
 }
 
 // warnings are the cluster's warnings of the last eventWindow, newest first, at most maxEvents.

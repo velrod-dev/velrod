@@ -34,6 +34,8 @@ type ServiceStore interface {
 	Releases(ctx context.Context, serviceID uuid.UUID, limit int) ([]services.Release, error)
 	Release(ctx context.Context, id uuid.UUID) (services.Release, error)
 	Logs(ctx context.Context, id uuid.UUID, after int64, limit int) ([]runlog.Line, error)
+	Cancel(ctx context.Context, id uuid.UUID) (services.Release, error)
+	Events(ctx context.Context, serviceID uuid.UUID, limit int) ([]services.Event, error)
 }
 
 // ImageReader reads images from their registries.
@@ -46,7 +48,8 @@ const releasesShown = 50
 
 // releaseEnds are the statuses a release's deploy ends at.
 var releaseEnds = []string{
-	string(services.ReleaseLive), string(services.ReleaseFailed), string(services.ReleaseSuperseded), string(services.ReleaseReplaced),
+	string(services.ReleaseLive), string(services.ReleaseFailed), string(services.ReleaseCancelled), string(services.ReleaseSuperseded),
+	string(services.ReleaseReplaced),
 }
 
 // ListServices returns the project's services, by name.
@@ -384,7 +387,8 @@ func fromAPISettings(s ServiceSettings) services.Settings {
 	for i, p := range s.Ports {
 		ports[i] = services.Port{Number: p.Number, OnNodes: p.OnNodes}
 	}
-	return services.Settings{Image: s.Image, Ports: ports, Health: s.Health, CPU: s.CPU, Memory: s.Memory, Replicas: s.Replicas}
+	return services.Settings{Image: s.Image, Ports: ports, Health: s.Health, CPU: s.CPU, Memory: s.Memory, Replicas: s.Replicas,
+		PreDeploy: valueOr(s.PreDeploy, "")}
 }
 
 func toAPISettings(s services.Settings) ServiceSettings {
@@ -392,7 +396,8 @@ func toAPISettings(s services.Settings) ServiceSettings {
 	for i, p := range s.Ports {
 		ports[i] = ServicePort{Number: p.Number, OnNodes: p.OnNodes}
 	}
-	return ServiceSettings{Image: s.Image, Ports: ports, Health: s.Health, CPU: s.CPU, Memory: s.Memory, Replicas: s.Replicas}
+	return ServiceSettings{Image: s.Image, Ports: ports, Health: s.Health, CPU: s.CPU, Memory: s.Memory, Replicas: s.Replicas,
+		PreDeploy: omitEmpty(s.PreDeploy)}
 }
 
 func fromAPILogin(l *RegistryLogin) *images.Login {
@@ -415,7 +420,7 @@ func toAPIService(svc services.Service) Service {
 		ID: svc.ID, ProjectID: svc.ProjectID, Name: svc.Name, Hostname: svc.Hostname,
 		Position:  ServicePosition{X: svc.Position.X, Y: svc.Position.Y},
 		CreatedAt: svc.CreatedAt, CreatedBy: requestedBy(svc.CreatedBy), Deleting: svc.Deleting, Problem: omitEmpty(svc.Problem),
-		Settings: toAPISettings(svc.Settings), Login: svc.Login, Staged: svc.Staged,
+		Settings: toAPISettings(svc.Settings), Login: svc.Login, Staged: svc.Staged, Stopped: svc.Stopped,
 	}
 	if svc.Live != nil {
 		live := toAPIRelease(*svc.Live)
@@ -430,6 +435,9 @@ func toAPIService(svc services.Service) Service {
 		for i, r := range st.Replicas {
 			replicas[i] = Replica{Name: r.Name, Node: omitEmpty(r.Node), Ready: r.Ready, Restarts: int(r.Restarts),
 				Reason: omitEmpty(r.Reason), Release: r.Release, StartedAt: r.StartedAt}
+			if stop := r.LastStop; stop != nil {
+				replicas[i].LastStop = &ReplicaStop{Reason: omitEmpty(stop.Reason), ExitCode: int(stop.ExitCode), At: stop.At}
+			}
 		}
 		out.Status = &ServiceStatus{Desired: st.Desired, Ready: st.Ready, Updated: st.Updated, Available: st.Available,
 			Replicas: replicas, ReadAt: st.ReadAt}
@@ -449,7 +457,7 @@ func toAPIRelease(r services.Release) Release {
 	out := Release{
 		ID: r.ID, ServiceID: r.ServiceID, Number: r.Number, Status: ReleaseStatus(r.Status), Settings: toAPISettings(r.Settings),
 		Image: omitEmpty(r.Image), Platforms: orEmpty(r.Platforms), User: omitEmpty(r.User), Reason: omitEmpty(r.Reason),
-		RequestedBy: requestedBy(r.RequestedBy), CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
+		RequestedBy: requestedBy(r.RequestedBy), CancelledBy: requestedBy(r.CancelledBy), CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
 	}
 	if r.RedeployOfNumber > 0 {
 		out.RedeployOf = &r.RedeployOfNumber

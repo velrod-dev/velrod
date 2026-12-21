@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	appsv1 "k8s.io/api/apps/v1"
@@ -19,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
 	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
+	batchv1ac "k8s.io/client-go/applyconfigurations/batch/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
@@ -29,7 +31,9 @@ import (
 
 // The labels and annotations Velrod reads back
 const (
-	serviceLabel      = "velrod.dev/service"
+	serviceLabel = "velrod.dev/service"
+	// preDeployLabel is the service a pre-deploy command's Pod runs for
+	preDeployLabel    = "velrod.dev/pre-deploy-of"
 	releaseAnnotation = "velrod.dev/release"
 )
 
@@ -62,6 +66,8 @@ type objects struct {
 	policies   []*networkingv1ac.NetworkPolicyApplyConfiguration
 	deployment *appsv1ac.DeploymentApplyConfiguration
 	budgets    []*policyv1ac.PodDisruptionBudgetApplyConfiguration
+	// job runs the pre-deploy command, after the Secrets and before the rest; nil without one
+	job *batchv1ac.JobApplyConfiguration
 }
 
 // labels are what each of the service's objects carries: the recommended ones, and its project, environment and
@@ -90,33 +96,21 @@ func (t target) selector() map[string]string {
 func render(t target, r spec) objects {
 	var o objects
 	s := r.settings
-	pod := corev1ac.PodSpec().
-		WithAutomountServiceAccountToken(false).
-		WithEnableServiceLinks(false).
-		WithTerminationGracePeriodSeconds(30).
-		WithSecurityContext(corev1ac.PodSecurityContext().WithSeccompProfile(corev1ac.SeccompProfile().WithType(corev1.SeccompProfileTypeRuntimeDefault)))
-	if t.userNamespaces {
-		pod.WithHostUsers(false)
-	}
-	container := corev1ac.Container().WithName(t.hostname).WithImage(r.image).
-		WithResources(corev1ac.ResourceRequirements().
-			WithRequests(corev1.ResourceList{
-				corev1.ResourceCPU:    *resource.NewMilliQuantity(int64(s.CPU), resource.DecimalSI),
-				corev1.ResourceMemory: mebibytes(s.Memory),
-			}).
-			WithLimits(corev1.ResourceList{corev1.ResourceMemory: mebibytes(s.Memory)})).
-		WithSecurityContext(containerSecurity(r.user))
-
+	var env, pull string
 	if len(r.variables) > 0 {
 		secret := hashed(t, t.hostname+"-env", corev1.SecretTypeOpaque, variableData(r.variables))
 		o.secrets = append(o.secrets, secret)
-		container.WithEnvFrom(corev1ac.EnvFromSource().WithSecretRef(corev1ac.SecretEnvSource().WithName(*secret.Name)))
+		env = *secret.Name
 	}
 	if r.login != nil {
 		secret := hashed(t, t.hostname+"-pull", corev1.SecretTypeDockerConfigJson,
 			map[string][]byte{corev1.DockerConfigJsonKey: dockerConfig(r.image, *r.login)})
 		o.secrets = append(o.secrets, secret)
-		pod.WithImagePullSecrets(corev1ac.LocalObjectReference().WithName(*secret.Name))
+		pull = *secret.Name
+	}
+	pod, container := podFor(t, r, t.hostname, env, pull)
+	if s.PreDeploy != "" {
+		o.job = preDeployJob(t, r, env, pull)
 	}
 
 	if len(s.Ports) > 0 {
@@ -171,13 +165,6 @@ func render(t target, r spec) objects {
 				WithUnhealthyPodEvictionPolicy(policyv1.AlwaysAllow).
 				WithSelector(metav1ac.LabelSelector().WithMatchLabels(t.selector()))))
 	}
-	if t.archs != nil {
-		pod.WithAffinity(corev1ac.Affinity().WithNodeAffinity(corev1ac.NodeAffinity().
-			WithRequiredDuringSchedulingIgnoredDuringExecution(corev1ac.NodeSelector().WithNodeSelectorTerms(
-				corev1ac.NodeSelectorTerm().WithMatchExpressions(corev1ac.NodeSelectorRequirement().
-					WithKey(corev1.LabelArchStable).WithOperator(corev1.NodeSelectorOpIn).WithValues(t.archs...))))))
-	}
-
 	release := map[string]string{releaseAnnotation: strconv.Itoa(r.number)}
 	podLabels := t.labels()
 	if tag := tagOf(r.image); tag != "" && len(validation.IsValidLabelValue(tag)) == 0 {
@@ -197,6 +184,71 @@ func render(t target, r spec) objects {
 			WithTemplate(corev1ac.PodTemplateSpec().WithLabels(podLabels).WithAnnotations(release).
 				WithSpec(pod.WithContainers(container))))
 	return o
+}
+
+// podFor is a Pod running the release's image as a container named name, as every Pod of the service runs: in a user
+// namespace of its own with seccomp, no API token and no variables of other Services, sized as its settings say, on a
+// node of an architecture its image is built for, with its variables from the Secret env and its image pulled with
+// the Secret pull, each when named.
+func podFor(t target, r spec, name, env, pull string) (*corev1ac.PodSpecApplyConfiguration, *corev1ac.ContainerApplyConfiguration) {
+	s := r.settings
+	pod := corev1ac.PodSpec().
+		WithAutomountServiceAccountToken(false).
+		WithEnableServiceLinks(false).
+		WithTerminationGracePeriodSeconds(30).
+		WithSecurityContext(corev1ac.PodSecurityContext().WithSeccompProfile(corev1ac.SeccompProfile().WithType(corev1.SeccompProfileTypeRuntimeDefault)))
+	if t.userNamespaces {
+		pod.WithHostUsers(false)
+	}
+	container := corev1ac.Container().WithName(name).WithImage(r.image).
+		WithResources(corev1ac.ResourceRequirements().
+			WithRequests(corev1.ResourceList{
+				corev1.ResourceCPU:    *resource.NewMilliQuantity(int64(s.CPU), resource.DecimalSI),
+				corev1.ResourceMemory: mebibytes(s.Memory),
+			}).
+			WithLimits(corev1.ResourceList{corev1.ResourceMemory: mebibytes(s.Memory)})).
+		WithSecurityContext(containerSecurity(r.user))
+	if env != "" {
+		container.WithEnvFrom(corev1ac.EnvFromSource().WithSecretRef(corev1ac.SecretEnvSource().WithName(env)))
+	}
+	if pull != "" {
+		pod.WithImagePullSecrets(corev1ac.LocalObjectReference().WithName(pull))
+	}
+	if t.archs != nil {
+		pod.WithAffinity(corev1ac.Affinity().WithNodeAffinity(corev1ac.NodeAffinity().
+			WithRequiredDuringSchedulingIgnoredDuringExecution(corev1ac.NodeSelector().WithNodeSelectorTerms(
+				corev1ac.NodeSelectorTerm().WithMatchExpressions(corev1ac.NodeSelectorRequirement().
+					WithKey(corev1.LabelArchStable).WithOperator(corev1.NodeSelectorOpIn).WithValues(t.archs...))))))
+	}
+	return pod, container
+}
+
+// preDeployJob is the Job that runs the release's pre-deploy command once, with /bin/sh, in a Pod like its replicas'
+// but for ports and checks. It never retries, stops after preDeployTimeout, and goes an hour after it ends, its output
+// in the release's log by then.
+func preDeployJob(t target, r spec, env, pull string) *batchv1ac.JobApplyConfiguration {
+	pod, container := podFor(t, r, "pre-deploy", env, pull)
+	container.WithCommand("/bin/sh", "-c", r.settings.PreDeploy)
+	labels := t.labels()
+	labels["app.kubernetes.io/component"] = "pre-deploy"
+	// Its Pod has a label of its own in place of the service's, which picks the replicas its Services send traffic to
+	podLabels := maps.Clone(labels)
+	delete(podLabels, serviceLabel)
+	podLabels[preDeployLabel] = t.service.String()
+	return batchv1ac.Job(preDeployName(t.hostname, r.number), t.namespace).WithLabels(labels).
+		WithSpec(batchv1ac.JobSpec().
+			WithBackoffLimit(0).
+			WithActiveDeadlineSeconds(int64(preDeployTimeout / time.Second)).
+			WithTTLSecondsAfterFinished(int32(time.Hour / time.Second)).
+			WithTemplate(corev1ac.PodTemplateSpec().WithLabels(podLabels).
+				WithSpec(pod.WithRestartPolicy(corev1.RestartPolicyNever).WithContainers(container))))
+}
+
+// preDeployName is the release's pre-deploy Job's name: the hostname, cut to fit, and the release's number. A Job's
+// name is a label value of its Pods, so 63 characters at most.
+func preDeployName(hostname string, number int) string {
+	suffix := "-v" + strconv.Itoa(number) + "-pre-deploy"
+	return strings.TrimRight(hostname[:min(len(hostname), validation.LabelValueMaxLength-len(suffix))], "-") + suffix
 }
 
 // containerSecurity is what the container may do: never gain privileges, and, for an image whose user isn't root,

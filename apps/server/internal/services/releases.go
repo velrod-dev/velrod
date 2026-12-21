@@ -37,14 +37,14 @@ func (r ReleaseStatus) Done() bool { return r != ReleaseQueued && r != ReleaseDe
 
 const releaseColumns = `SELECT r.id, r.service_id, r.number, r.status, r.settings, coalesce(r.image, ''), coalesce(r.platforms, '{}'),
 		coalesce(r.image_user, ''), r.node_ports, coalesce(r.reason, ''), r.redeploy_of, coalesce(o.number, 0), r.requested_by,
-		coalesce(r.requested_by_name, ''), r.created_at, r.started_at, r.finished_at
+		coalesce(r.requested_by_name, ''), r.cancelled_by, coalesce(r.cancelled_by_name, ''), r.created_at, r.started_at, r.finished_at
 	FROM releases r LEFT JOIN releases o ON o.id = r.redeploy_of`
 
 func scanRelease(row pgx.CollectableRow) (Release, error) {
 	var r Release
 	var settings, nodePorts []byte
 	err := row.Scan(&r.ID, &r.ServiceID, &r.Number, &r.Status, &settings, &r.Image, &r.Platforms, &r.User, &nodePorts, &r.Reason,
-		&r.RedeployOf, &r.RedeployOfNumber, &r.RequestedBy.ID, &r.RequestedBy.Name, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
+		&r.RedeployOf, &r.RedeployOfNumber, &r.RequestedBy.ID, &r.RequestedBy.Name, &r.CancelledBy.ID, &r.CancelledBy.Name, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
 	if err != nil {
 		return r, err
 	}

@@ -56,7 +56,7 @@ func releaseLabel(releaseID uuid.UUID, what string) string {
 // serviceColumns read a service with its production environment's draft
 const serviceColumns = `SELECT s.id, s.project_id, e.id, e.name, e.cluster_id, c.name, e.namespace, s.name, s.hostname,
 		s.canvas_x, s.canvas_y, s.created_by, coalesce(s.created_by_name, ''), s.created_at, s.deleting OR p.deleting,
-		coalesce(s.problem, ''), st.settings, st.login
+		coalesce(s.problem, ''), st.settings, st.login, st.stopped
 	FROM services s
 	JOIN projects p ON p.id = s.project_id
 	JOIN environments e ON e.project_id = s.project_id AND e.name = '` + projects.Production + `'
@@ -74,7 +74,7 @@ func scanService(row pgx.CollectableRow) (draft, error) {
 	e := &d.Environment
 	var settings []byte
 	err := row.Scan(&d.ID, &d.ProjectID, &e.ID, &e.Name, &e.ClusterID, &e.ClusterName, &e.Namespace, &d.Name, &d.Hostname,
-		&d.Position.X, &d.Position.Y, &d.CreatedBy.ID, &d.CreatedBy.Name, &d.CreatedAt, &d.Deleting, &d.Problem, &settings, &d.login)
+		&d.Position.X, &d.Position.Y, &d.CreatedBy.ID, &d.CreatedBy.Name, &d.CreatedAt, &d.Deleting, &d.Problem, &settings, &d.login, &d.Stopped)
 	if err == nil {
 		err = json.Unmarshal(settings, &d.Settings)
 	}

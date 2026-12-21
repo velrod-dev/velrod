@@ -35,6 +35,9 @@ type Settings struct {
 	Memory int `json:"memory"`
 	// Replicas is how many copies run; 0 stops it
 	Replicas int `json:"replicas"`
+	// PreDeploy is a command each deploy runs once, with the image and variables it deploys, before any replica of
+	// it starts, such as a database's migrations; a deploy whose command fails goes no further. Empty runs none
+	PreDeploy string `json:"preDeploy,omitempty"`
 }
 
 // Port is a port the service listens on, which its other services reach at its hostname.
@@ -72,6 +75,8 @@ type Service struct {
 	// Live is its live release and Latest its newest, of whatever status; nil until it has one
 	Live   *Release
 	Latest *Release
+	// Stopped is whether someone stopped it, so none of its replicas run until it's started or deployed again
+	Stopped bool
 	// Staged is whether its draft differs from its live release, in its settings, variables or login
 	Staged bool
 	// Status is what Velrod last read of its Deployment and Pods, nil until it has
@@ -105,6 +110,8 @@ const (
 	ReleaseDeploying ReleaseStatus = "deploying"
 	ReleaseLive      ReleaseStatus = "live"
 	ReleaseFailed    ReleaseStatus = "failed"
+	// ReleaseCancelled is a release someone cancelled, before it ran or while it deployed
+	ReleaseCancelled ReleaseStatus = "cancelled"
 	// ReleaseSuperseded is a release a newer one replaced before it ran, and ReleaseReplaced one that was live until
 	// a newer one went live
 	ReleaseSuperseded ReleaseStatus = "superseded"
@@ -130,9 +137,11 @@ type Release struct {
 	// RedeployOfNumber is the number of the release it deploys again, 0 for none
 	RedeployOfNumber int
 	RequestedBy      actor.Actor
-	CreatedAt        time.Time
-	StartedAt        *time.Time
-	FinishedAt       *time.Time
+	// CancelledBy is who cancelled it, once someone has
+	CancelledBy actor.Actor
+	CreatedAt   time.Time
+	StartedAt   *time.Time
+	FinishedAt  *time.Time
 }
 
 // Status is what Velrod last read of a service's Deployment and Pods.
@@ -159,6 +168,16 @@ type Replica struct {
 	// Release is the release whose settings it runs
 	Release   int        `json:"release"`
 	StartedAt *time.Time `json:"startedAt,omitempty"`
+	// LastStop is how its container last stopped, nil while it never has
+	LastStop *Stop `json:"lastStop,omitempty"`
+}
+
+// Stop is how a replica's container stopped.
+type Stop struct {
+	// Reason is the runtime's, such as Error, Completed or OOMKilled
+	Reason   string    `json:"reason,omitempty"`
+	ExitCode int32     `json:"exitCode"`
+	At       time.Time `json:"at"`
 }
 
 const (
@@ -166,6 +185,7 @@ const (
 	maxImageLength = 512
 	maxPorts       = 10
 	maxHealthPath  = 256
+	maxPreDeploy   = 4096
 	minCPU         = 10
 	maxCPU         = 64_000
 	minMemory      = 16
@@ -201,7 +221,7 @@ func checkName(name string, errs *validation.Errors) {
 
 // normalize trims and checks the settings, reporting each problem under prefix, such as "settings.".
 func (s Settings) normalize(prefix string, errs *validation.Errors) Settings {
-	s.Image, s.Health = strings.TrimSpace(s.Image), strings.TrimSpace(s.Health)
+	s.Image, s.Health, s.PreDeploy = strings.TrimSpace(s.Image), strings.TrimSpace(s.Health), strings.TrimSpace(s.PreDeploy)
 	if s.Image == "" || len(s.Image) > maxImageLength || strings.ContainsFunc(s.Image, unicode.IsSpace) {
 		errs.Add(prefix+"image", "must be an image, such as nginx:1.29 or ghcr.io/acme/api:2.1")
 	}
@@ -223,6 +243,9 @@ func (s Settings) normalize(prefix string, errs *validation.Errors) Settings {
 	}
 	if s.Health != "" && len(s.Ports) == 0 {
 		errs.Add(prefix+"health", "needs a port to check it on")
+	}
+	if len(s.PreDeploy) > maxPreDeploy || strings.ContainsRune(s.PreDeploy, 0) {
+		errs.Add(prefix+"preDeploy", fmt.Sprintf("can have at most %d characters", maxPreDeploy))
 	}
 	if s.CPU < minCPU || s.CPU > maxCPU {
 		errs.Add(prefix+"cpu", fmt.Sprintf("must be between %d and %d millicores", minCPU, maxCPU))

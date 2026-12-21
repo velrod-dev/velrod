@@ -1,0 +1,131 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/google/uuid"
+	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
+)
+
+// setUp is a ClusterGetter of clusters that are set up, whatever their ID.
+type setUp struct{}
+
+func (setUp) Get(_ context.Context, id uuid.UUID) (clusters.Cluster, error) {
+	return clusters.Cluster{ID: id, Name: "Lab", SetUp: true}, nil
+}
+
+// connected is a Connector to one fake API server.
+type connected struct{ clients *fake.Clientset }
+
+func (c connected) Connect(context.Context, clusters.Cluster, kube.Account) (*kube.Conn, error) {
+	return &kube.Conn{Clients: c.clients}, nil
+}
+
+func TestOperate(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: Settings{Image: "nginx:1.29", Ports: []Port{},
+		CPU: 100, Memory: 64, Replicas: 3}, Deploy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replicas := int32(3)
+	c := fake.NewClientset(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "shop-production"},
+		Spec: appsv1.DeploymentSpec{Replicas: &replicas}})
+	// The fake API server has no scale subresource, so this one reads and sets the Deployment's replicas, as Kubernetes does
+	c.PrependReactor("get", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "scale" {
+			return false, nil, nil
+		}
+		d, err := c.Tracker().Get(appsv1.SchemeGroupVersion.WithResource("deployments"), "shop-production", "api")
+		if err != nil {
+			return true, nil, err
+		}
+		return true, &autoscalingv1.Scale{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "shop-production"},
+			Spec: autoscalingv1.ScaleSpec{Replicas: *d.(*appsv1.Deployment).Spec.Replicas}}, nil
+	})
+	c.PrependReactor("update", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "scale" {
+			return false, nil, nil
+		}
+		s := a.(k8stesting.UpdateAction).GetObject().(*autoscalingv1.Scale)
+		obj, _ := c.Tracker().Get(appsv1.SchemeGroupVersion.WithResource("deployments"), "shop-production", "api")
+		d := obj.(*appsv1.Deployment)
+		d.Spec.Replicas = &s.Spec.Replicas
+		return true, s, c.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), d, "shop-production")
+	})
+	d := NewDeployer(store, setUp{}, nil, connected{c}, nil)
+	want := func(n int32) {
+		t.Helper()
+		got, _ := c.AppsV1().Deployments("shop-production").Get(ctx, "api", metav1.GetOptions{})
+		if *got.Spec.Replicas != n {
+			t.Errorf("%d replicas, want %d", *got.Spec.Replicas, n)
+		}
+	}
+
+	// Nothing's live while v1 is on its way
+	if _, err := d.Restart(ctx, svc.ID); !errors.Is(err, ErrDeploying) {
+		t.Errorf("restart while deploying: %v", err)
+	}
+	if _, err := store.begin(ctx, svc.Latest.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.finish(ctx, svc.Latest.ID, outcome{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A restart changes the Pods' template, so every replica is replaced
+	if _, err := d.Restart(ctx, svc.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := c.AppsV1().Deployments("shop-production").Get(ctx, "api", metav1.GetOptions{})
+	if got.Spec.Template.Annotations[restartedAnnotation] == "" {
+		t.Errorf("template annotations %v", got.Spec.Template.Annotations)
+	}
+
+	stopped, err := d.Stop(ctx, svc.ID)
+	if err != nil || !stopped.Stopped {
+		t.Fatalf("stop = %+v, %v", stopped.Stopped, err)
+	}
+	want(0)
+	if _, err := d.Restart(ctx, svc.ID); !errors.Is(err, ErrStopped) {
+		t.Errorf("restart while stopped: %v", err)
+	}
+	started, err := d.Start(ctx, svc.ID)
+	if err != nil || started.Stopped {
+		t.Fatalf("start = %+v, %v", started.Stopped, err)
+	}
+	want(3)
+
+	events, err := store.Events(ctx, svc.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	for _, e := range events {
+		said = append(said, e.Actor.Name+": "+e.Message)
+	}
+	if want := []string{"Ada: Started 3 replicas of v1.", "Ada: Stopped it.", "Ada: Restarted its replicas.", "Ada: Deployed v1."}; !slices.Equal(said, want) {
+		t.Errorf("events %q", said)
+	}
+	draft, err := store.Create(ctx, svc.ProjectID, New{Name: "Draft", Settings: web("nginx:1.29")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Stop(ctx, draft.ID); !errors.Is(err, ErrNotDeployed) {
+		t.Errorf("stop of a service never deployed: %v", err)
+	}
+	if _, err := d.Stop(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("stop unknown: %v", err)
+	}
+}

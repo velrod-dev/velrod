@@ -58,7 +58,9 @@ type Service struct {
 	Environment projects.Environment
 	Name        string
 	// Hostname is its objects' name in Kubernetes and its private address in its project
-	Hostname  string
+	Hostname string
+	// Position is where its card sits on its project's canvas
+	Position  Position
 	CreatedBy actor.Actor
 	CreatedAt time.Time
 	// Deleting is whether Velrod is deleting its objects, after which it goes, and Problem why its latest try failed

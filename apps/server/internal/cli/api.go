@@ -125,6 +125,7 @@ func newAPICmd() *cobra.Command {
 				Projects:    projects.NewStore(pool, jobClient, clusterStore, projects.NewNamespaces(planes)),
 				Services:    services.NewStore(pool, jobClient, box),
 				Images:      images.NewCache(images.Reader{}),
+				AppLogs:     services.NewTailer(clusterStore, planes),
 			}, web.Handler(dashboard), hostnames(hosts)), tlsConfig)
 		},
 	}

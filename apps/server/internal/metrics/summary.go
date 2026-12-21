@@ -59,14 +59,36 @@ type summary struct {
 		Memory *struct {
 			WorkingSetBytes *int64 `json:"workingSetBytes"`
 		} `json:"memory"`
+		Network *struct {
+			Time       time.Time `json:"time"`
+			Interfaces []struct {
+				RxBytes *uint64 `json:"rxBytes"`
+				TxBytes *uint64 `json:"txBytes"`
+			} `json:"interfaces"`
+		} `json:"network"`
+		// EphemeralStorage is what it holds on the node's disk: its containers' writable layers and logs, and its
+		// emptyDir volumes
+		EphemeralStorage *struct {
+			UsedBytes *int64 `json:"usedBytes"`
+		} `json:"ephemeral-storage"`
 	} `json:"pods"`
 }
 
-// pods is what each of the node's Pods uses now: the CPU the kubelet saw over its last stats window, and the memory it
-// can't free.
-func (s summary) pods() map[PodKey]podUsage {
+// podCounters are a Pod's running totals of bytes it received and sent, over all its interfaces, and the rates they
+// gave, which a read that finds the kubelet hasn't read the Pod again since says again.
+type podCounters struct {
+	received, transmitted counter
+	rates                 [2]*float64
+}
+
+// pods is what each of the node's Pods uses now: the CPU the kubelet saw over its last stats window, the memory it
+// can't free, what it holds on disk, and how fast it received and sent since prev, its totals at the last read. It
+// returns its totals now, for the next read's rates.
+func (s summary) pods(prev map[PodKey]podCounters) (map[PodKey]podUsage, map[PodKey]podCounters) {
 	usage := make(map[PodKey]podUsage, len(s.Pods))
+	totals := make(map[PodKey]podCounters, len(s.Pods))
 	for _, p := range s.Pods {
+		key := PodKey{p.PodRef.Namespace, p.PodRef.Name}
 		var u podUsage
 		if p.CPU != nil && p.CPU.UsageNanoCores != nil {
 			u.cpuCores = new(float64(*p.CPU.UsageNanoCores) / 1e9)
@@ -74,9 +96,28 @@ func (s summary) pods() map[PodKey]podUsage {
 		if p.Memory != nil {
 			u.memory = p.Memory.WorkingSetBytes
 		}
-		usage[PodKey{p.PodRef.Namespace, p.PodRef.Name}] = u
+		if p.EphemeralStorage != nil {
+			u.disk = p.EphemeralStorage.UsedBytes
+		}
+		if p.Network != nil && len(p.Network.Interfaces) > 0 {
+			cur := podCounters{received: counter{p.Network.Time, 0, true}, transmitted: counter{p.Network.Time, 0, true}}
+			for _, i := range p.Network.Interfaces {
+				add(&cur.received, i.RxBytes)
+				add(&cur.transmitted, i.TxBytes)
+			}
+			before := prev[key]
+			if before.received.ok && cur.received.at.Equal(before.received.at) {
+				// The kubelet refreshes a Pod's network every 10 to 20 seconds, so a read can find the same totals
+				cur = before
+			} else {
+				cur.rates = [2]*float64{cur.received.perSecond(before.received, 1), cur.transmitted.perSecond(before.transmitted, 1)}
+			}
+			u.received, u.transmitted = cur.rates[0], cur.rates[1]
+			totals[key] = cur
+		}
+		usage[key] = u
 	}
-	return usage
+	return usage, totals
 }
 
 // psiStats is Linux's pressure stall information for a resource; Velrod reads how long some tasks waited, in

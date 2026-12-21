@@ -119,6 +119,9 @@ func testStores(s Stores) Stores {
 	if s.Images == nil {
 		s.Images = &fakeImages{}
 	}
+	if s.AppLogs == nil {
+		s.AppLogs = &fakeTailer{}
+	}
 	return s
 }
 

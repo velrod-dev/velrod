@@ -307,7 +307,8 @@ func (s *server) GetWorkloadMetrics(ctx context.Context, req GetWorkloadMetricsR
 func toAPIUsage(points []metrics.UsagePoint) []UsagePoint {
 	out := make([]UsagePoint, len(points))
 	for i, p := range points {
-		out[i] = UsagePoint{Time: p.At, CPUCores: p.CPUCores, Memory: p.Memory}
+		out[i] = UsagePoint{Time: p.At, CPUCores: p.CPUCores, Memory: p.Memory, NetworkReceive: p.NetworkReceive,
+			NetworkTransmit: p.NetworkTransmit, Disk: p.Disk}
 	}
 	return out
 }

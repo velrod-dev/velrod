@@ -2,7 +2,7 @@ import { useSuspenseQuery } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { BoxesIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { getListClustersSuspenseQueryOptions, type Project } from '@/api/api.gen'
+import { getListClustersSuspenseQueryOptions, type Project, type Service } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { LoadError } from '@/components/load-error'
 import { Notice } from '@/components/notice'
@@ -14,6 +14,7 @@ import { useAllowed } from '@/hooks/use-allowed'
 import { useFollowed, type Leaving, type LeavingSays } from '@/hooks/use-followed'
 import { useLiveUpdates } from '@/lib/metrics'
 import { projectsQuery } from '@/lib/projects'
+import { allServicesQuery, serviceBusy, servicesByProject } from '@/lib/services'
 
 // Every project, as a card each, with where it runs
 export const Route = createFileRoute('/_signed-in/projects/')({
@@ -24,7 +25,11 @@ export const Route = createFileRoute('/_signed-in/projects/')({
     deleting: typeof search.deleting === 'string' ? search.deleting : undefined,
   }),
   loader: ({ context: { queryClient } }) =>
-    Promise.all([queryClient.query(projectsQuery()), queryClient.query({ ...getListClustersSuspenseQueryOptions(), staleTime: 'static' })]),
+    Promise.all([
+      queryClient.query(projectsQuery()),
+      queryClient.query(allServicesQuery()),
+      queryClient.query({ ...getListClustersSuspenseQueryOptions(), staleTime: 'static' }),
+    ]),
   errorComponent: ({ error }) => <LoadError title="Couldn't load the projects." error={error} />,
   component: ProjectsPage,
 })
@@ -40,6 +45,8 @@ function ProjectsPage() {
   const { deleting: deletingName } = Route.useSearch()
   // Sooner while Velrod deletes a project
   const { data: projects } = useSuspenseQuery({ ...projectsQuery(), ...useLiveUpdates((list: Project[]) => list.some((p) => p.deleting)) })
+  const { data: services } = useSuspenseQuery({ ...allServicesQuery(), ...useLiveUpdates((list: Service[]) => list.some(serviceBusy)) })
+  const byProject = servicesByProject(services)
   const [notice, setNotice] = useState(
     deletingName ? `Deleting ${deletingName}: Velrod deletes its namespace on its cluster, with everything in it, first.` : '',
   )
@@ -60,7 +67,7 @@ function ProjectsPage() {
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,20rem),1fr))] gap-4">
           {projects.map((p) => (
             <li key={p.id} className="row-span-4 grid grid-rows-subgrid">
-              <ProjectCard project={p} heading="h2" />
+              <ProjectCard project={p} services={byProject.get(p.id) ?? []} heading="h2" />
             </li>
           ))}
           <Deploy>

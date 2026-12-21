@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { CheckIcon, InfoIcon, PlusIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
+import { InfoIcon, PlusIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
 import { useRef, useState, type FormEvent, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import {
@@ -16,14 +16,13 @@ import {
 import { successData } from '@/api/fetch'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { ClusterNameField, clusterNameLabel } from '@/components/cluster-name-field'
-import { FormErrors, TextField } from '@/components/form-field'
+import { CheckboxField, FormErrors, TextField } from '@/components/form-field'
 import { LoadError } from '@/components/load-error'
 import { NodeFields } from '@/components/node-fields'
 import { Mono, ReviewSection } from '@/components/review-section'
 import { SSHKeySection } from '@/components/ssh-key-section'
 import { Step, Stepper } from '@/components/stepper'
 import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { useServerErrors } from '@/hooks/use-server-errors'
 import { useSteps } from '@/hooks/use-steps'
@@ -32,7 +31,7 @@ import { formSearch, type FormSearch } from '@/lib/form-search'
 import { identifierInput, nodeFieldLabels } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 import { requirePermission } from '@/lib/session'
-import { focusRing, textLink } from '@/lib/styles'
+import { textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
 
 export const Route = createFileRoute('/_signed-in/clusters/new')({
@@ -660,35 +659,6 @@ function Review({ draft, onEdit }: { draft: NewCluster; onEdit: (step: number) =
             : 'None, and workloads are kept off the control plane, so Pods would have nowhere to run.'
         }
       />
-    </div>
-  )
-}
-
-// A native checkbox drawn by hand, so it follows the theme everywhere; forced colors get the system one back. The box
-// and its label are one target, tall enough for a finger on touch screens.
-function CheckboxField({ id, name, label, hint }: { id: string; name: string; label: string; hint: string }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <Label htmlFor={id} className="min-h-6 cursor-pointer gap-3 pointer-coarse:min-h-11">
-        <span className="relative flex size-4 shrink-0">
-          <input
-            type="checkbox"
-            id={id}
-            name={name}
-            aria-describedby={`${id}-hint`}
-            className={cn(focusRing, 'peer size-4 appearance-none rounded-[4px] border border-input bg-background checked:border-primary checked:bg-primary focus-visible:border-ring dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto')}
-          />
-          <CheckIcon
-            aria-hidden="true"
-            strokeWidth={3}
-            className="pointer-events-none absolute inset-0 m-auto hidden size-3 text-primary-foreground peer-checked:block forced-colors:hidden"
-          />
-        </span>
-        {label}
-      </Label>
-      <p id={`${id}-hint`} className="ps-7 text-sm text-muted-foreground">
-        {hint}
-      </p>
     </div>
   )
 }

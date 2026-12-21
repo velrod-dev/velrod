@@ -26,9 +26,10 @@ import { plural } from '@/lib/clusters'
 import { coresUnit, formatBytes, formatCores, ofTotal } from '@/lib/format'
 import { nodesQuery, overviewQuery, stepValues, useLiveUpdates } from '@/lib/metrics'
 import { projectsQuery } from '@/lib/projects'
+import { allServicesQuery, serviceConcerns } from '@/lib/services'
 import { useAllowed } from '@/hooks/use-allowed'
 import { roleLabels } from '@/lib/nodes'
-import { clusterViews, concerns, nodeState, type ClusterView, type Concern } from '@/lib/states'
+import { clusterViews, concerns, nodeState, worstFirst, type ClusterView, type Concern } from '@/lib/states'
 import { cpuUsage, diskUsage, memoryUsage } from '@/lib/usage'
 import { textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
@@ -38,7 +39,12 @@ export const Route = createFileRoute('/_signed-in/')({
   staticData: { title: 'Overview', live: true },
   head: () => ({ meta: [{ title: 'Overview | Velrod' }] }),
   loader: ({ context: { queryClient } }) =>
-    Promise.all([queryClient.query(overviewQuery()), queryClient.query(nodesQuery()), queryClient.query(projectsQuery())]),
+    Promise.all([
+      queryClient.query(overviewQuery()),
+      queryClient.query(nodesQuery()),
+      queryClient.query(projectsQuery()),
+      queryClient.query(allServicesQuery()),
+    ]),
   errorComponent: ({ error }) => <LoadError title="Couldn't load the overview." error={error} />,
   component: Overview,
 })
@@ -48,12 +54,13 @@ function Overview() {
   const { data: overview } = useSuspenseQuery({ ...overviewQuery(), ...live })
   const { data: nodes } = useSuspenseQuery({ ...nodesQuery(), ...live })
   const { data: projects } = useSuspenseQuery({ ...projectsQuery(), ...live })
+  const { data: services } = useSuspenseQuery({ ...allServicesQuery(), ...live })
   if (overview.clusters.length === 0) return <EmptyClusters />
   const views = clusterViews(overview.clusters, nodes)
-  const list = concerns(views)
+  const list = worstFirst([...concerns(views), ...serviceConcerns(services, projects, overview.clusters)])
   return (
     <div className="flex flex-col gap-6">
-      {projects.length > 0 ? <RecentProjects projects={projects} /> : <FirstProject ready={overview.clusters.some((c) => c.setUp && !c.deleting)} />}
+      {projects.length > 0 ? <RecentProjects projects={projects} services={services} /> : <FirstProject ready={overview.clusters.some((c) => c.setUp && !c.deleting)} />}
       <Status views={views} concerns={list} />
       <Clusters overview={overview} views={views} concerns={list} />
     </div>
@@ -108,7 +115,7 @@ function Status({ views, concerns }: { views: ClusterView[]; concerns: Concern[]
         {concerns.length > 0 ? (
           <ul className="flex flex-col gap-1.5 text-sm">
             {concerns.map((c) => (
-              <ConcernItem key={c.node?.id ?? c.cluster.id} concern={c} />
+              <ConcernItem key={c.service?.id ?? c.node?.id ?? c.cluster.id} concern={c} />
             ))}
           </ul>
         ) : null}
@@ -119,10 +126,23 @@ function Status({ views, concerns }: { views: ClusterView[]; concerns: Concern[]
 
 const linkClass = cn(textLink(), 'font-medium')
 
-// A node's or cluster's trouble, linking to where it's seen to: its page, or its Operations for a run that failed
-function ConcernItem({ concern: { state, cluster, node } }: { concern: Concern }) {
+// A node's, cluster's or service's trouble, linking to where it's seen to: its page, or where its runs show for a run
+// that failed: a node's or cluster's Operations, or a service's Releases
+function ConcernItem({ concern: { state, cluster, node, service } }: { concern: Concern }) {
   const operations = state.about === 'run'
-  const subject = node ? (
+  const subject = service ? (
+    <>
+      <Link
+        to="/projects/$projectId"
+        params={{ projectId: service.projectId }}
+        search={{ service: service.id, tab: operations ? 'releases' : undefined }}
+        className={linkClass}
+      >
+        {service.name}
+      </Link>{' '}
+      in {service.projectName}
+    </>
+  ) : node ? (
     <>
       <Link to={operations ? '/nodes/$nodeId/operations' : '/nodes/$nodeId'} params={{ nodeId: node.id }} className={linkClass}>
         {node.name}

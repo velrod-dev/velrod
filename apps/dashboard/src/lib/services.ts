@@ -1,0 +1,252 @@
+import { queryOptions } from '@tanstack/react-query'
+import {
+  getGetReleaseQueryKey,
+  getGetServiceQueryKey,
+  getListAllServicesQueryKey,
+  getListReleasesQueryKey,
+  getListServicesQueryKey,
+  getRelease,
+  getService,
+  listAllServices,
+  listReleases,
+  listServices,
+  type Release,
+  type ReleaseStatus,
+  type Replica,
+  type ClusterSummary,
+  type Project,
+  type Service,
+} from '@/api/api.gen'
+import { successData } from '@/api/fetch'
+import { plural } from '@/lib/clusters'
+import { ago } from '@/lib/format'
+import { validateLogSearch, type LogSearch } from '@/lib/logs'
+import type { Concern, State } from '@/lib/states'
+
+export const servicesQuery = (projectId: string) =>
+  queryOptions({
+    queryKey: getListServicesQueryKey(projectId),
+    queryFn: async ({ signal }) => successData(await listServices(projectId, { signal })).items,
+  })
+
+// Every project's services, which pages showing many projects at once share
+export const allServicesQuery = () =>
+  queryOptions({
+    queryKey: getListAllServicesQueryKey(),
+    queryFn: async ({ signal }) => successData(await listAllServices({ signal })).items,
+  })
+
+export const serviceQuery = (serviceId: string) =>
+  queryOptions({
+    queryKey: getGetServiceQueryKey(serviceId),
+    queryFn: async ({ signal }) => successData(await getService(serviceId, { signal })),
+  })
+
+export const releasesQuery = (serviceId: string) =>
+  queryOptions({
+    queryKey: getListReleasesQueryKey(serviceId),
+    queryFn: async ({ signal }) => successData(await listReleases(serviceId, { signal })).items,
+  })
+
+export const releaseQuery = (releaseId: string) =>
+  queryOptions({
+    queryKey: getGetReleaseQueryKey(releaseId),
+    queryFn: async ({ signal }) => successData(await getRelease(releaseId, { signal })),
+  })
+
+// The statuses a release's deploy ends at
+export const releaseEnds: ReleaseStatus[] = ['live', 'failed', 'superseded', 'replaced']
+export const releaseOver = (r: Release) => releaseEnds.includes(r.status)
+
+// Whether Velrod is at work on the service, so its pages ask again as often as they do while a run goes
+export const serviceBusy = (s: Service) => s.deleting || (s.latest !== undefined && !releaseOver(s.latest))
+
+// Past this, what Velrod last read of a service's replicas counts as out of date: it reads them as they change, and
+// marks them read every minute while it can
+const staleAfter = 3 * 60_000
+
+// What a replica's reason says of it, in words, for the reasons a service's replicas fail by most
+const reasonWords: Record<string, string> = {
+  CrashLoopBackOff: 'Crashed',
+  Error: 'Crashed',
+  ImagePullBackOff: "Can't pull its image",
+  ErrImagePull: "Can't pull its image",
+  OOMKilled: 'Out of memory',
+  CreateContainerConfigError: "Can't start",
+  CreateContainerError: "Can't start",
+  RunContainerError: "Can't start",
+}
+
+// Why its replicas aren't ready, as the first of them that says
+function notReady(replicas: Replica[]) {
+  const failing = replicas.find((r) => !r.ready && r.reason)
+  if (failing?.reason) return { label: reasonWords[failing.reason] ?? 'Not ready', reason: failing.reason }
+  if (replicas.some((r) => !r.node)) return { label: 'Waiting for a node', reason: undefined }
+  return { label: 'Not ready', reason: undefined }
+}
+
+const ofRun = (tone: State['tone'], label: string, detail?: string): State => ({ tone, label, detail, about: 'run' })
+const ofReading = (tone: State['tone'], label: string, detail?: string): State => ({ tone, label, detail, about: 'reading' })
+
+/**
+ * How a service is, in a word or two: being deleted or deployed first, then how its latest deploy went, then its
+ * replicas as Velrod last read them. A run's state is seen to on its Releases tab, and a reading's on its Overview.
+ */
+export function serviceState(s: Service, now = Date.now()): State {
+  const { live, latest, status } = s
+  if (s.deleting) return ofRun(s.problem ? 'warning' : 'busy', 'Deleting', s.problem)
+  if (latest && !releaseOver(latest)) return ofRun('busy', `Deploying v${latest.number}`)
+  if (!live) {
+    return latest?.status === 'failed'
+      ? ofRun('bad', `v${latest.number} failed`, latest.reason)
+      : ofRun('idle', 'Not deployed')
+  }
+  if (latest?.status === 'failed' && latest.number > live.number) {
+    return ofRun('warning', `v${latest.number} failed, v${live.number} runs`, latest.reason)
+  }
+  if (live.settings.replicas === 0) return ofRun('idle', 'Stopped')
+  if (!status) return ofReading('idle', 'Not read yet')
+  if (now - Date.parse(status.readAt) > staleAfter) {
+    return ofReading('bad', "Can't read it", `Velrod last read its replicas ${ago(status.readAt, now)}.`)
+  }
+  if (status.ready >= status.desired) return ofReading('ok', 'Running')
+  const why = notReady(status.replicas)
+  const detail = why.reason ? `Kubernetes says ${why.reason}.` : undefined
+  if (status.ready === 0) return ofReading('bad', why.label, detail)
+  return ofReading('warning', `${status.ready} of ${status.desired} ready`, detail)
+}
+
+// What a service's image is, by its name, for the glyph it shows: never a brand's logo, which many images' are
+export type ServiceKind = 'database' | 'cache' | 'queue' | 'search' | 'web' | 'worker' | 'app'
+
+const kindsByName: [RegExp, ServiceKind][] = [
+  [/(postgres|mysql|mariadb|mongo|cockroach|clickhouse|cassandra|scylla|couchdb|timescale|influx|questdb)/, 'database'],
+  [/(redis|valkey|memcached|keydb|dragonfly)/, 'cache'],
+  [/(rabbitmq|nats|kafka|redpanda|activemq|mosquitto|emqx)/, 'queue'],
+  [/(elasticsearch|opensearch|meilisearch|typesense|solr)/, 'search'],
+  [/(nginx|caddy|httpd|apache|traefik|envoy|haproxy|varnish)/, 'web'],
+]
+
+// What the service is, from its image, or a worker when it listens on no port
+export function serviceKind(s: Pick<Service, 'settings'>): ServiceKind {
+  const name = repositoryName(s.settings.image)
+  return kindsByName.find(([pattern]) => pattern.test(name))?.[1] ?? (s.settings.ports.length === 0 ? 'worker' : 'app')
+}
+
+// The image's own name, without its registry, tag or digest: postgres for docker.io/library/postgres:17
+function repositoryName(image: string) {
+  const path = image.split('@')[0].split('/').at(-1) ?? ''
+  return path.split(':')[0].toLowerCase()
+}
+
+// An image as people read it: as typed, without Docker Hub's prefixes or the digest it was pinned to
+export function shortImage(image: string) {
+  return image
+    .split('@')[0]
+    .replace(/^(docker\.io|index\.docker\.io)\//, '')
+    .replace(/^library\//, '')
+}
+
+// Each project's services, by project
+export function servicesByProject(services: Service[]) {
+  const byProject = new Map<string, Service[]>()
+  for (const s of services) byProject.set(s.projectId, [...(byProject.get(s.projectId) ?? []), s])
+  return byProject
+}
+
+// Where the project's other services reach it: its hostname, with its first port
+export function privateAddress(s: Service) {
+  const port = s.settings.ports[0]?.number
+  return port ? `${s.hostname}:${port}` : undefined
+}
+
+/**
+ * How a group of services runs: those running out of those meant to, with those stopped on purpose apart, as in "4 of
+ * 5 running, 1 stopped". Services being deleted count for neither.
+ */
+export function runningCount(services: Service[], now = Date.now()) {
+  const counted = services.filter((s) => !s.deleting)
+  const stopped = counted.filter((s) => s.live?.settings.replicas === 0).length
+  const meant = counted.length - stopped
+  const running = counted.filter((s) => serviceState(s, now).tone === 'ok').length
+  const text = meant > 0 ? `${running} of ${meant} running` : 'None running'
+  return { running, meant, stopped, text: stopped > 0 ? `${text}, ${stopped} stopped` : text }
+}
+
+// A release in a few words, as "v13, 3 minutes ago"
+export const releaseSummary = (r: Release, now = Date.now()) => `v${r.number}, ${ago(r.createdAt, now)}`
+
+const releaseLabels: Record<ReleaseStatus, string> = {
+  queued: 'Queued',
+  deploying: 'Deploying',
+  live: 'Live',
+  failed: 'Failed',
+  superseded: 'Skipped',
+  replaced: 'Replaced',
+}
+
+// A release's status as a state, with why it failed
+export function releaseState(r: Release): State {
+  const tone = { queued: 'busy', deploying: 'busy', live: 'ok', failed: 'bad', superseded: 'idle', replaced: 'idle' } as const
+  const detail =
+    r.status === 'superseded'
+      ? 'A newer release was asked for before this one ran.'
+      : r.status === 'replaced'
+        ? 'A newer release went live in its place.'
+        : r.reason
+  return ofRun(tone[r.status], releaseLabels[r.status], detail)
+}
+
+// The services whose draft differs from what's deployed, which Deploy changes deploys
+export const stagedServices = (services: Service[]) => services.filter((s) => s.staged && !s.deleting)
+
+export const replicasText = (n: number) => plural(n, 'replica', 'replicas')
+
+// The hostname a service named name gets, as the server makes it: the name as a DNS label that starts with a letter,
+// short enough for the Service that opens its ports on nodes to add -nodes
+export function hostnameFor(name: string) {
+  let label = name
+    .normalize('NFKD')
+    .replace(/\p{Mn}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  if (label === '' || /^[0-9]/.test(label)) label = `service-${label}`.replace(/-+$/, '')
+  return label.slice(0, 63 - '-nodes'.length).replace(/-+$/, '')
+}
+
+// The service panel's tabs, in order
+export const serviceTabs = ['overview', 'releases', 'variables', 'settings'] as const
+export type ServiceTab = (typeof serviceTabs)[number]
+
+/**
+ * What a project's page keeps in its URL, so an open service is a link to share: the service, its tab, the release
+ * whose log shows, and that log's filter and wrapping.
+ */
+export type ProjectSearch = Pick<LogSearch, 'filter' | 'wrap'> & { service?: string; tab?: ServiceTab; release?: string }
+
+export function validateProjectSearch(search: Record<string, unknown>): ProjectSearch {
+  const { filter, wrap } = validateLogSearch(search)
+  const service = typeof search.service === 'string' ? search.service : undefined
+  return {
+    service,
+    tab: service ? serviceTabs.find((t) => t === search.tab) : undefined,
+    release: service && typeof search.release === 'string' ? search.release : undefined,
+    filter,
+    wrap,
+  }
+}
+
+// The services that need attention, each with its project and the cluster that runs it, in the projects' order
+export function serviceConcerns(services: Service[], projects: Project[], clusters: ClusterSummary[]): Concern[] {
+  const byProject = servicesByProject(services)
+  return projects.flatMap((p) => {
+    const cluster = clusters.find((c) => c.id === p.environment.clusterId)
+    if (!cluster || p.deleting) return []
+    return (byProject.get(p.id) ?? []).flatMap((s): Concern[] => {
+      const state = serviceState(s)
+      if (state.tone !== 'bad' && state.tone !== 'warning') return []
+      return [{ state, cluster, service: { id: s.id, name: s.name, projectId: p.id, projectName: p.name } }]
+    })
+  })
+}

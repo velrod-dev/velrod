@@ -119,7 +119,17 @@ export function clusterViews(clusters: ClusterSummary[], nodes: NodeSummary[]): 
 }
 
 // Something that needs a person: a cluster's or node's state that is bad or a warning
-export type Concern = { state: State; cluster: ClusterSummary; node?: Node }
+// What needs attention: a cluster, one of its nodes, or a service of a project on it
+export type Concern = {
+  state: State
+  cluster: ClusterSummary
+  node?: Node
+  service?: { id: string; name: string; projectId: string; projectName: string }
+}
+
+// Concerns, worst first, keeping each tone's in the order given
+export const worstFirst = (list: Concern[]) =>
+  list.filter((c) => c.state.tone === 'bad').concat(list.filter((c) => c.state.tone === 'warning'))
 
 const asks = (s: State) => s.tone === 'bad' || s.tone === 'warning'
 
@@ -143,7 +153,7 @@ export function concerns(views: ClusterView[]): Concern[] {
     if (asks(state) && !(state.about === 'nodes' && ownNotReady >= notReady)) list.push({ state, cluster: summary })
     list.push(...own)
   }
-  return list.filter((c) => c.state.tone === 'bad').concat(list.filter((c) => c.state.tone === 'warning'))
+  return worstFirst(list)
 }
 
 // A node's concern, unless it's a failed upgrade, which its cluster's speaks for

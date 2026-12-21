@@ -1,6 +1,7 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,9 +24,12 @@ import (
 const (
 	// preDeployTimeout is the longest a pre-deploy command may run
 	preDeployTimeout = 15 * time.Minute
+	// preDeployOver is how long after it started a pre-deploy command has ended for sure, as its node stops it even while
+	// it's cut off from the cluster, with a while for its last seconds and clocks that differ
+	preDeployOver = preDeployTimeout + 2*time.Minute
 	// preDeployLines is the most of what a pre-deploy command prints that its release's log keeps
 	preDeployLines = 1000
-	// stopTimeout bounds stopping a pre-deploy command, past the 30 seconds its Pod gets to end on its own
+	// stopTimeout bounds stopping an earlier pre-deploy command, past the 30 seconds its Pod gets to end on its own
 	stopTimeout = time.Minute
 	// drainTimeout bounds waiting for the last of a pre-deploy command's output once it's ended
 	drainTimeout = 10 * time.Second
@@ -33,9 +37,12 @@ const (
 
 // preDeploy runs the release's pre-deploy command as its Job and follows it until it ends, writing what it prints to
 // the log. It returns a *failure saying why when the command fails, or stop's error when the deploy is cancelled. It
-// never leaves the command running: whatever ends the wait before the command does stops it first.
+// never leaves the command running: whatever ends the wait before the command does stops it first, for as long as it
+// could still run.
 func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t target, job *batchv1ac.JobApplyConfiguration, s Settings, log logf,
 	stop func() error) error {
+	ctx, cancel := context.WithTimeout(ctx, preDeployOver)
+	defer cancel()
 	name, jobs := *job.Name, c.BatchV1().Jobs(t.namespace)
 	started := d.now()
 	readCtx, cancelRead := context.WithCancel(ctx)
@@ -57,8 +64,13 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t targ
 	quit := func(err error) error {
 		cancelRead()
 		output.Wait()
-		if err := d.stopCommands(context.WithoutCancel(ctx), c, t, log); err != nil {
-			log(runlog.Warning, "Velrod couldn't stop the pre-deploy command, which may run until it's %d minutes old: %s",
+		within := max(stopTimeout, started.Add(preDeployOver).Sub(d.now()))
+		if errors.Is(ctx.Err(), context.Canceled) {
+			// The worker can't stay that long as it stops, so the next deploy sees to what's left
+			within = stopTimeout
+		}
+		if err := d.stopCommands(context.WithoutCancel(ctx), c, t, within, log); err != nil {
+			log(runlog.Warning, "Velrod couldn't stop the pre-deploy command, which its node stops when it's %d minutes old: %s",
 				int(preDeployTimeout.Minutes()), prose.Sentence(err))
 		}
 		return err
@@ -119,15 +131,14 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t targ
 	return err
 }
 
-// stopCommands stops the service's pre-deploy commands that still run and waits for their Pods to end, trying again while
-// the cluster can't be reached, for stopTimeout at most.
-func (d *Deployer) stopCommands(ctx context.Context, c kubernetes.Interface, t target, log logf) error {
-	ctx, cancel := context.WithTimeout(ctx, stopTimeout)
-	defer cancel()
+// stopCommands stops the service's pre-deploy commands that could still run and waits for their Pods to end, for within
+// at most.
+func (d *Deployer) stopCommands(ctx context.Context, c kubernetes.Interface, t target, within time.Duration, log logf) error {
 	jobs, pods := c.BatchV1().Jobs(t.namespace), c.CoreV1().Pods(t.namespace)
 	background := metav1.DeletePropagationBackground
 	running := ""
-	err := d.waiter(func() error { return nil }).until(ctx, func() (bool, error) {
+	err := d.waiter(func() error { return nil }).retry(ctx, within, log, "stop pre-deploy commands", func(ctx context.Context) (bool, error) {
+		running = ""
 		made, err := jobs.List(ctx, metav1.ListOptions{LabelSelector: serviceLabel + "=" + t.service.String()})
 		if err != nil {
 			return false, err
@@ -145,13 +156,14 @@ func (d *Deployer) stopCommands(ctx context.Context, c kubernetes.Interface, t t
 		if err != nil {
 			return false, err
 		}
-		running = ""
-		if i := slices.IndexFunc(list.Items, func(p corev1.Pod) bool { return !hasEnded(&p) }); i >= 0 {
-			running = list.Items[i].Name
+		for _, p := range list.Items {
+			if since := cmp.Or(p.Status.StartTime, &p.CreationTimestamp); !hasEnded(&p) && d.now().Sub(since.Time) < preDeployOver {
+				running = p.Name
+			}
 		}
 		return running == "", nil
 	})
-	if running != "" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if err != nil && running != "" {
 		return fmt.Errorf("its Pod %s hasn't ended, as when its node is down", running)
 	}
 	return err

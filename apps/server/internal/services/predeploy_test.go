@@ -1,7 +1,6 @@
 package services
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -159,8 +158,9 @@ func TestStopCommands(t *testing.T) {
 		}
 		return true, &corev1.PodList{Items: []corev1.Pod{listed}}, nil
 	})
+	pod.CreationTimestamp = metav1.Now()
 	d := &Deployer{poll: time.Millisecond, now: time.Now}
-	if err := d.stopCommands(t.Context(), c, tg, discard); err != nil || lists != 3 {
+	if err := d.stopCommands(t.Context(), c, tg, time.Minute, discard); err != nil || lists != 3 {
 		t.Errorf("stopCommands = %v, after %d looks", err, lists)
 	}
 	if have := objectNames(t, c, "shop"); !slices.Equal(have, []string{"Job/api-v3-pre-deploy", "Job/web-v1-pre-deploy"}) {
@@ -168,10 +168,13 @@ func TestStopCommands(t *testing.T) {
 	}
 
 	lists, ends = 0, 1<<30
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	if err := d.stopCommands(ctx, c, tg, discard); err == nil || !strings.Contains(err.Error(), "its Pod api-v4-pre-deploy-x hasn't ended") {
+	if err := d.stopCommands(t.Context(), c, tg, 20*time.Millisecond, discard); err == nil || !strings.Contains(err.Error(), "its Pod api-v4-pre-deploy-x hasn't ended") {
 		t.Errorf("one that never ends: %v", err)
+	}
+	// Its node, cut off, has stopped it by its limit, though its Pod can't say so
+	pod.Status.StartTime = new(metav1.NewTime(time.Now().Add(-preDeployOver)))
+	if err := d.stopCommands(t.Context(), c, tg, 20*time.Millisecond, discard); err != nil {
+		t.Errorf("one past its limit: %v", err)
 	}
 }
 

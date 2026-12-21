@@ -55,13 +55,9 @@ func (t *Tailer) Tail(ctx context.Context, env projects.Environment, only *uuid.
 	if err != nil {
 		return nil, err
 	}
-	selector := "app.kubernetes.io/managed-by=velrod"
-	if only != nil {
-		selector += "," + serviceLabel + "=" + only.String()
-	}
 	return func(send func(AppLine) error) error {
 		defer conn.Close()
-		return followReplicas(ctx, conn.Clients, env.Namespace, selector, since, send)
+		return followReplicas(ctx, conn.Clients, env.Namespace, only, since, send)
 	}, nil
 }
 
@@ -78,11 +74,12 @@ type ended struct {
 	last time.Time
 }
 
-// followReplicas sends the lines of every container of the Pods selector picks, as they print them: each container's
-// lines from since, or its last backlogLines, then each new one. It lists the Pods every few seconds, so a new replica,
-// or a container that restarted, is followed from where the last read left off. Lines of different replicas arrive as
+// followReplicas sends the lines of every container of the services' Pods, or only's, as they print them: each
+// container's lines from since, or its last backlogLines, then each new one. Pre-deploy commands' Pods count as their
+// service's. It lists the Pods every few seconds, so a new replica, or a container that restarted, is followed from
+// where the last read left off, and one that crashed since has its last run read. Lines of different replicas arrive as
 // they're read, not in time order. It returns once ctx ends or send fails.
-func followReplicas(ctx context.Context, clients kubernetes.Interface, namespace, selector string, since time.Time,
+func followReplicas(ctx context.Context, clients kubernetes.Interface, namespace string, only *uuid.UUID, since time.Time,
 	send func(AppLine) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -90,8 +87,7 @@ func followReplicas(ctx context.Context, clients kubernetes.Interface, namespace
 	done := make(chan ended)
 	streams := map[string]*stream{}
 
-	read := func(pod corev1.Pod, container string, from time.Time, tail *int64) {
-		service, _ := uuid.Parse(pod.Labels[serviceLabel])
+	read := func(pod corev1.Pod, service uuid.UUID, container string, from time.Time, tail *int64) {
 		last := readContainer(ctx, clients, namespace, pod.Name, container, from, tail, func(at time.Time, text string) bool {
 			select {
 			case lines <- AppLine{At: at, ServiceID: service, Replica: pod.Name, Text: text}:
@@ -107,28 +103,40 @@ func followReplicas(ctx context.Context, clients kubernetes.Interface, namespace
 	}
 
 	look := func() error {
-		pods, err := clients.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+		pods, err := clients.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/managed-by=velrod"})
 		if err != nil {
 			return err
 		}
 		for _, pod := range pods.Items {
+			service := serviceOf(pod)
+			if service == uuid.Nil || only != nil && service != *only {
+				continue
+			}
 			for _, c := range pod.Status.ContainerStatuses {
-				// Waiting, as for its image or after a crash, has nothing new to read
-				if c.ContainerID == "" || c.State.Waiting != nil {
+				id := c.ContainerID
+				// Waiting for its image has nothing to read; waiting after a crash, its last run's log is still there
+				if c.State.Waiting != nil {
+					if last := c.LastTerminationState.Terminated; last != nil {
+						id = last.ContainerID
+					} else {
+						id = ""
+					}
+				}
+				if id == "" {
 					continue
 				}
 				key := pod.Name + "/" + c.Name
 				s := streams[key]
 				switch {
 				case s == nil:
-					s = &stream{containerID: c.ContainerID, reading: true}
+					s = &stream{containerID: id, reading: true}
 					streams[key] = s
 					tail := backlogLines
-					go read(pod, c.Name, since, &tail)
-				case !s.reading && (s.containerID != c.ContainerID || c.State.Running != nil):
-					// Restarted, or the read of a running one dropped: on from the last line it sent
-					s.containerID, s.reading = c.ContainerID, true
-					go read(pod, c.Name, s.last.Add(time.Nanosecond), nil)
+					go read(pod, service, c.Name, since, &tail)
+				case !s.reading && (s.containerID != id || c.State.Running != nil):
+					// Restarted or crashed since, or the read of a running one dropped: on from the last line it sent
+					s.containerID, s.reading = id, true
+					go read(pod, service, c.Name, s.last.Add(time.Nanosecond), nil)
 				}
 			}
 		}
@@ -160,6 +168,16 @@ func followReplicas(ctx context.Context, clients kubernetes.Interface, namespace
 			_ = look()
 		}
 	}
+}
+
+// serviceOf is the service a Pod runs for, as a replica or its pre-deploy command, uuid.Nil for none.
+func serviceOf(pod corev1.Pod) uuid.UUID {
+	for _, label := range []string{serviceLabel, preDeployLabel} {
+		if id, err := uuid.Parse(pod.Labels[label]); err == nil {
+			return id
+		}
+	}
+	return uuid.Nil
 }
 
 // readContainer follows one container's log with timestamps, from from or its last tail lines, passing each line on

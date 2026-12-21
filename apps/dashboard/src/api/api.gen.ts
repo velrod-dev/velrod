@@ -1158,10 +1158,15 @@ export interface ServiceSettings {
      * @maximum 20
      */
   replicas: number;
+  /**
+     * A command each deploy runs once with /bin/sh, with the image and variables it deploys, before any of its replicas start, such as a database's migrations. A deploy whose command fails, or runs longer than 15 minutes, goes no further. Absent or empty runs none.
+     * @maxLength 4096
+     */
+  preDeploy?: string;
 }
 
 /**
- * Where a release is: queued, deploying, live, failed, superseded, when a newer release took its place before it ran, or replaced, when it was live until a newer one went live.
+ * Where a release is: queued, deploying, live, failed, cancelled, superseded, when a newer release took its place before it ran, or replaced, when it was live until a newer one went live.
  */
 export type ReleaseStatus = typeof ReleaseStatus[keyof typeof ReleaseStatus];
 
@@ -1171,6 +1176,7 @@ export const ReleaseStatus = {
   deploying: 'deploying',
   live: 'live',
   failed: 'failed',
+  cancelled: 'cancelled',
   superseded: 'superseded',
   replaced: 'replaced',
 } as const;
@@ -1204,9 +1210,21 @@ export interface Release {
   redeployOf?: number;
   /** The name of whoever deployed it, as it was then. */
   requestedBy?: string;
+  /** The name of whoever cancelled it, as it was then. Set while it deploys, it's stopping at its next step. */
+  cancelledBy?: string;
   createdAt: string;
   startedAt?: string;
   finishedAt?: string;
+}
+
+/**
+ * How a replica's container last stopped.
+ */
+export interface ReplicaStop {
+  /** The container runtime's, such as Error, Completed or OOMKilled. */
+  reason?: string;
+  exitCode: number;
+  at: string;
 }
 
 /**
@@ -1223,6 +1241,7 @@ export interface Replica {
   /** The number of the release whose settings it runs. */
   release: number;
   startedAt?: string;
+  lastStop?: ReplicaStop;
 }
 
 /**
@@ -1261,6 +1280,8 @@ export interface Service {
   login: boolean;
   /** Whether its draft has changes not deployed: settings, variables or login that differ from its live release's, or no live release. */
   staged: boolean;
+  /** Whether someone stopped it, so none of its replicas run until it's started or deployed again. */
+  stopped: boolean;
   live?: Release;
   latest?: Release;
   status?: ServiceStatus;
@@ -1268,6 +1289,42 @@ export interface Service {
 
 export interface ServiceList {
   items: Service[];
+}
+
+/**
+ * What happened: a deploy that went live, failed or was cancelled; a restart, stop or start; or a replica that stopped on its own and was started again, or ran out of memory.
+ */
+export type ServiceEventKind = typeof ServiceEventKind[keyof typeof ServiceEventKind];
+
+
+export const ServiceEventKind = {
+  deployed: 'deployed',
+  deploy_failed: 'deploy_failed',
+  deploy_cancelled: 'deploy_cancelled',
+  restarted: 'restarted',
+  stopped: 'stopped',
+  started: 'started',
+  replica_crashed: 'replica_crashed',
+  replica_out_of_memory: 'replica_out_of_memory',
+} as const;
+
+/**
+ * Something that happened to a service, kept for 30 days.
+ */
+export interface ServiceEvent {
+  id: string;
+  at: string;
+  kind: ServiceEventKind;
+  /** What happened, in a sentence. */
+  message: string;
+  /** The number of the release it's about. */
+  release?: number;
+  /** The name of whoever did it, as it was then; absent for what Velrod or the cluster did. */
+  actor?: string;
+}
+
+export interface ServiceEventList {
+  items: ServiceEvent[];
 }
 
 export type LogsSince = typeof LogsSince[keyof typeof LogsSince];
@@ -13828,6 +13885,556 @@ export const useDeleteService = <TError = ErrorType<UnauthorizedResponse | Forbi
       return useMutation(getDeleteServiceMutationOptions(options), queryClient);
     }
 
+export type restartServiceResponse202 = {
+  data: Service
+  status: 202
+}
+
+export type restartServiceResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type restartServiceResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type restartServiceResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type restartServiceResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type restartServiceResponse422 = {
+  data: ClusterUnchangedResponse
+  status: 422
+}
+
+export type restartServiceResponseSuccess = (restartServiceResponse202) & {
+  headers: Headers;
+};
+export type restartServiceResponseError = (restartServiceResponse401 | restartServiceResponse403 | restartServiceResponse404 | restartServiceResponse409 | restartServiceResponse422) & {
+  headers: Headers;
+};
+
+export type restartServiceResponse = (restartServiceResponseSuccess | restartServiceResponseError)
+
+export const getRestartServiceUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/restart`
+}
+
+/**
+ * Replaces each of its live release's replicas with a new one, as a deploy rolls them out: the old keep serving until the new are ready. 409 while a release of it is on its way, before it has a live release, or while it's stopped.
+ * @summary Restart a service
+ */
+export const restartService = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<restartServiceResponse> => {
+
+  return apiFetch<restartServiceResponse>(getRestartServiceUrl(serviceId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getRestartServiceMutationKey = () => ['restartService'] as const;
+
+export const getRestartServiceMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof restartService>>, TError,RestartServiceMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof restartService>>, TError,RestartServiceMutationVariables, TContext> => {
+
+const mutationKey = getRestartServiceMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof restartService>>, RestartServiceMutationVariables> = (props) => {
+          const {serviceId} = props ?? {};
+
+          return  restartService(serviceId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RestartServiceMutationResult = NonNullable<Awaited<ReturnType<typeof restartService>>>
+
+    export type RestartServiceMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>
+    export type RestartServiceMutationVariables = {serviceId: string}
+
+    /**
+ * Replaces each of its live release's replicas with a new one, as a deploy rolls them out: the old keep serving until the new are ready. 409 while a release of it is on its way, before it has a live release, or while it's stopped.
+ * @summary Restart a service
+ */
+export const useRestartService = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof restartService>>, TError,RestartServiceMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof restartService>>,
+        TError,
+        RestartServiceMutationVariables,
+        TContext
+      > => {
+      return useMutation(getRestartServiceMutationOptions(options), queryClient);
+    }
+
+export type stopServiceResponse200 = {
+  data: Service
+  status: 200
+}
+
+export type stopServiceResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type stopServiceResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type stopServiceResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type stopServiceResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type stopServiceResponse422 = {
+  data: ClusterUnchangedResponse
+  status: 422
+}
+
+export type stopServiceResponseSuccess = (stopServiceResponse200) & {
+  headers: Headers;
+};
+export type stopServiceResponseError = (stopServiceResponse401 | stopServiceResponse403 | stopServiceResponse404 | stopServiceResponse409 | stopServiceResponse422) & {
+  headers: Headers;
+};
+
+export type stopServiceResponse = (stopServiceResponseSuccess | stopServiceResponseError)
+
+export const getStopServiceUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/stop`
+}
+
+/**
+ * Stops every replica of its live release, until it's started or deployed again. 409 while a release of it is on its way, or before it has a live release.
+ * @summary Stop a service
+ */
+export const stopService = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<stopServiceResponse> => {
+
+  return apiFetch<stopServiceResponse>(getStopServiceUrl(serviceId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getStopServiceMutationKey = () => ['stopService'] as const;
+
+export const getStopServiceMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof stopService>>, TError,StopServiceMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof stopService>>, TError,StopServiceMutationVariables, TContext> => {
+
+const mutationKey = getStopServiceMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof stopService>>, StopServiceMutationVariables> = (props) => {
+          const {serviceId} = props ?? {};
+
+          return  stopService(serviceId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StopServiceMutationResult = NonNullable<Awaited<ReturnType<typeof stopService>>>
+
+    export type StopServiceMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>
+    export type StopServiceMutationVariables = {serviceId: string}
+
+    /**
+ * Stops every replica of its live release, until it's started or deployed again. 409 while a release of it is on its way, or before it has a live release.
+ * @summary Stop a service
+ */
+export const useStopService = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof stopService>>, TError,StopServiceMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof stopService>>,
+        TError,
+        StopServiceMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStopServiceMutationOptions(options), queryClient);
+    }
+
+export type startServiceResponse200 = {
+  data: Service
+  status: 200
+}
+
+export type startServiceResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type startServiceResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type startServiceResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startServiceResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startServiceResponse422 = {
+  data: ClusterUnchangedResponse
+  status: 422
+}
+
+export type startServiceResponseSuccess = (startServiceResponse200) & {
+  headers: Headers;
+};
+export type startServiceResponseError = (startServiceResponse401 | startServiceResponse403 | startServiceResponse404 | startServiceResponse409 | startServiceResponse422) & {
+  headers: Headers;
+};
+
+export type startServiceResponse = (startServiceResponseSuccess | startServiceResponseError)
+
+export const getStartServiceUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/start`
+}
+
+/**
+ * Runs its live release's replicas again, after it was stopped. 409 while a release of it is on its way, or before it has a live release.
+ * @summary Start a service
+ */
+export const startService = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startServiceResponse> => {
+
+  return apiFetch<startServiceResponse>(getStartServiceUrl(serviceId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getStartServiceMutationKey = () => ['startService'] as const;
+
+export const getStartServiceMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startService>>, TError,StartServiceMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startService>>, TError,StartServiceMutationVariables, TContext> => {
+
+const mutationKey = getStartServiceMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startService>>, StartServiceMutationVariables> = (props) => {
+          const {serviceId} = props ?? {};
+
+          return  startService(serviceId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartServiceMutationResult = NonNullable<Awaited<ReturnType<typeof startService>>>
+
+    export type StartServiceMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>
+    export type StartServiceMutationVariables = {serviceId: string}
+
+    /**
+ * Runs its live release's replicas again, after it was stopped. 409 while a release of it is on its way, or before it has a live release.
+ * @summary Start a service
+ */
+export const useStartService = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startService>>, TError,StartServiceMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startService>>,
+        TError,
+        StartServiceMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartServiceMutationOptions(options), queryClient);
+    }
+
+export type listServiceEventsResponse200 = {
+  data: ServiceEventList
+  status: 200
+}
+
+export type listServiceEventsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listServiceEventsResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type listServiceEventsResponseSuccess = (listServiceEventsResponse200) & {
+  headers: Headers;
+};
+export type listServiceEventsResponseError = (listServiceEventsResponse401 | listServiceEventsResponse404) & {
+  headers: Headers;
+};
+
+export type listServiceEventsResponse = (listServiceEventsResponseSuccess | listServiceEventsResponseError)
+
+export const getListServiceEventsUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/events`
+}
+
+/**
+ * Its events, newest first, the latest 50: what people did, how its deploys ended, and replicas that stopped on their own, from the last 30 days.
+ * @summary List what happened to a service
+ */
+export const listServiceEvents = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<listServiceEventsResponse> => {
+
+  return apiFetch<listServiceEventsResponse>(getListServiceEventsUrl(serviceId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListServiceEventsQueryKey = (serviceId: string,) => {
+    return [
+    `/api/v1/services/${serviceId}/events`
+    ] as const;
+    }
+
+
+export const getListServiceEventsQueryOptions = <TData = Awaited<ReturnType<typeof listServiceEvents>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listServiceEvents>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListServiceEventsQueryKey(serviceId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listServiceEvents>>> = ({ signal }) => listServiceEvents(serviceId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: serviceId !== null && serviceId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listServiceEvents>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListServiceEventsQueryResult = NonNullable<Awaited<ReturnType<typeof listServiceEvents>>>
+export type ListServiceEventsQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * Its events, newest first, the latest 50: what people did, how its deploys ended, and replicas that stopped on their own, from the last 30 days.
+ * @summary List what happened to a service
+ */
+export function useListServiceEvents<TData = Awaited<ReturnType<typeof listServiceEvents>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listServiceEvents>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listServiceEvents>>,
+          TError,
+          Awaited<ReturnType<typeof listServiceEvents>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Its events, newest first, the latest 50: what people did, how its deploys ended, and replicas that stopped on their own, from the last 30 days.
+ * @summary List what happened to a service
+ */
+export function useListServiceEvents<TData = Awaited<ReturnType<typeof listServiceEvents>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listServiceEvents>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listServiceEvents>>,
+          TError,
+          Awaited<ReturnType<typeof listServiceEvents>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Its events, newest first, the latest 50: what people did, how its deploys ended, and replicas that stopped on their own, from the last 30 days.
+ * @summary List what happened to a service
+ */
+export function useListServiceEvents<TData = Awaited<ReturnType<typeof listServiceEvents>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listServiceEvents>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Its events, newest first, the latest 50: what people did, how its deploys ended, and replicas that stopped on their own, from the last 30 days.
+ * @summary List what happened to a service
+ */
+export function useListServiceEvents<TData = Awaited<ReturnType<typeof listServiceEvents>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listServiceEvents>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListServiceEventsQueryOptions(serviceId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListServiceEventsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listServiceEvents>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listServiceEvents>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListServiceEventsQueryKey(serviceId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listServiceEvents>>> = ({ signal }) => listServiceEvents(serviceId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listServiceEvents>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListServiceEventsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listServiceEvents>>>
+export type ListServiceEventsSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * Its events, newest first, the latest 50: what people did, how its deploys ended, and replicas that stopped on their own, from the last 30 days.
+ * @summary List what happened to a service
+ */
+export function useListServiceEventsSuspense<TData = Awaited<ReturnType<typeof listServiceEvents>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listServiceEvents>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Its events, newest first, the latest 50: what people did, how its deploys ended, and replicas that stopped on their own, from the last 30 days.
+ * @summary List what happened to a service
+ */
+export function useListServiceEventsSuspense<TData = Awaited<ReturnType<typeof listServiceEvents>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listServiceEvents>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Its events, newest first, the latest 50: what people did, how its deploys ended, and replicas that stopped on their own, from the last 30 days.
+ * @summary List what happened to a service
+ */
+export function useListServiceEventsSuspense<TData = Awaited<ReturnType<typeof listServiceEvents>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listServiceEvents>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Its events, newest first, the latest 50: what people did, how its deploys ended, and replicas that stopped on their own, from the last 30 days.
+ * @summary List what happened to a service
+ */
+export function useListServiceEventsSuspense<TData = Awaited<ReturnType<typeof listServiceEvents>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ serviceId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listServiceEvents>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListServiceEventsSuspenseQueryOptions(serviceId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
 export type listVariablesResponse200 = {
   data: VariableList
   status: 200
@@ -14750,6 +15357,116 @@ export function useGetReleaseSuspense<TData = Awaited<ReturnType<typeof getRelea
 
 
 
+
+export type cancelReleaseResponse202 = {
+  data: Release
+  status: 202
+}
+
+export type cancelReleaseResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type cancelReleaseResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type cancelReleaseResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type cancelReleaseResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type cancelReleaseResponseSuccess = (cancelReleaseResponse202) & {
+  headers: Headers;
+};
+export type cancelReleaseResponseError = (cancelReleaseResponse401 | cancelReleaseResponse403 | cancelReleaseResponse404 | cancelReleaseResponse409) & {
+  headers: Headers;
+};
+
+export type cancelReleaseResponse = (cancelReleaseResponseSuccess | cancelReleaseResponseError)
+
+export const getCancelReleaseUrl = (releaseId: string,) => {
+
+
+
+
+  return `/api/v1/releases/${releaseId}/cancel`
+}
+
+/**
+ * A queued release never runs. One deploying stops at its next step and goes back to the live release, or, with none, deletes what it applied; its log says when it has. 409 once it's over.
+ * @summary Cancel a release
+ */
+export const cancelRelease = async (releaseId: string, options?: Parameters<typeof apiFetch>[1]): Promise<cancelReleaseResponse> => {
+
+  return apiFetch<cancelReleaseResponse>(getCancelReleaseUrl(releaseId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getCancelReleaseMutationKey = () => ['cancelRelease'] as const;
+
+export const getCancelReleaseMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof cancelRelease>>, TError,CancelReleaseMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof cancelRelease>>, TError,CancelReleaseMutationVariables, TContext> => {
+
+const mutationKey = getCancelReleaseMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof cancelRelease>>, CancelReleaseMutationVariables> = (props) => {
+          const {releaseId} = props ?? {};
+
+          return  cancelRelease(releaseId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CancelReleaseMutationResult = NonNullable<Awaited<ReturnType<typeof cancelRelease>>>
+
+    export type CancelReleaseMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type CancelReleaseMutationVariables = {releaseId: string}
+
+    /**
+ * A queued release never runs. One deploying stops at its next step and goes back to the live release, or, with none, deletes what it applied; its log says when it has. 409 once it's over.
+ * @summary Cancel a release
+ */
+export const useCancelRelease = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof cancelRelease>>, TError,CancelReleaseMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof cancelRelease>>,
+        TError,
+        CancelReleaseMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCancelReleaseMutationOptions(options), queryClient);
+    }
 
 export type streamReleaseLogsResponse200 = {
   data: string

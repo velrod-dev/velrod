@@ -50,6 +50,8 @@ type rollout struct {
 	poll      time.Duration
 	now       func() time.Time
 	log       logf
+	// stop, when set, returns an error once the deploy is cancelled, which ends the wait
+	stop func() error
 
 	// What the log said already of each replica, and when one first couldn't be placed
 	said          map[string]string
@@ -61,6 +63,11 @@ type rollout struct {
 func (r *rollout) wait(ctx context.Context) error {
 	r.said, r.unschedulable = map[string]string{}, map[string]time.Time{}
 	for {
+		if r.stop != nil {
+			if err := r.stop(); err != nil {
+				return err
+			}
+		}
 		done, err := r.check(ctx)
 		if done || err != nil {
 			return err

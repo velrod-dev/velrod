@@ -173,6 +173,7 @@ type Stores struct {
 	Services    ServiceStore
 	Images      ImageReader
 	AppLogs     AppLogTailer
+	Operator    ServiceOperator
 }
 
 // server implements the operations of the OpenAPI contract.

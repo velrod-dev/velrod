@@ -106,6 +106,7 @@ func newAPICmd() *cobra.Command {
 			}
 			clusterStore, setups := clusters.NewStore(pool), setup.NewStore(pool, jobClient)
 			planes := kube.NewControlPlanes(pool, keys)
+			namespaces, serviceStore := projects.NewNamespaces(planes), services.NewStore(pool, jobClient, box)
 			return api.Serve(cmd.Context(), addr, api.NewHandler(api.Stores{
 				DB:          pool,
 				Clusters:    clusterStore,
@@ -122,10 +123,11 @@ func newAPICmd() *cobra.Command {
 				Credentials: users.NewSignIn(accounts),
 				Users:       accounts,
 				Metrics:     metrics.NewStore(pool),
-				Projects:    projects.NewStore(pool, jobClient, clusterStore, projects.NewNamespaces(planes)),
-				Services:    services.NewStore(pool, jobClient, box),
+				Projects:    projects.NewStore(pool, jobClient, clusterStore, namespaces),
+				Services:    serviceStore,
 				Images:      images.NewCache(images.Reader{}),
 				AppLogs:     services.NewTailer(clusterStore, planes),
+				Operator:    services.NewDeployer(serviceStore, clusterStore, namespaces, planes, images.Reader{}),
 			}, web.Handler(dashboard), hostnames(hosts)), tlsConfig)
 		},
 	}

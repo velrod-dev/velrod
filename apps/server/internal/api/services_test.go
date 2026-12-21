@@ -35,6 +35,8 @@ type fakeServices struct {
 	redeployed uuid.UUID
 	placements []services.Placement
 	layoutFor  uuid.UUID
+	cancelled  uuid.UUID
+	events     []services.Event
 }
 
 func (f *fakeServices) Create(_ context.Context, projectID uuid.UUID, n services.New) (services.Service, error) {
@@ -121,6 +123,19 @@ func (f *fakeServices) Release(_ context.Context, id uuid.UUID) (services.Releas
 
 func (f *fakeServices) Logs(context.Context, uuid.UUID, int64, int) ([]runlog.Line, error) {
 	return nil, nil
+}
+
+func (f *fakeServices) Cancel(_ context.Context, id uuid.UUID) (services.Release, error) {
+	f.cancelled = id
+	if f.err != nil {
+		return services.Release{}, f.err
+	}
+	return f.Release(context.Background(), id)
+}
+
+func (f *fakeServices) Events(ctx context.Context, serviceID uuid.UUID, _ int) ([]services.Event, error) {
+	_, err := f.Get(ctx, serviceID)
+	return f.events, err
 }
 
 type fakeImages struct {

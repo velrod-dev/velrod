@@ -21,6 +21,9 @@ func manifest(t *testing.T, o objects) string {
 	for _, s := range o.secrets {
 		all = append(all, s)
 	}
+	if o.job != nil {
+		all = append(all, o.job)
+	}
 	for _, s := range o.services {
 		all = append(all, s)
 	}
@@ -59,12 +62,14 @@ func TestRender(t *testing.T) {
 			spec: spec{number: 1, image: "docker.io/library/busybox:1.37@sha256:" + strings.Repeat("a", 64),
 				settings: Settings{Image: "busybox:1.37", CPU: 100, Memory: 64, Replicas: 1, Ports: []Port{}}},
 		},
-		// A web service: a non-root user by number, an HTTP check, variables and two replicas, in user namespaces
+		// A web service: a non-root user by number, an HTTP check, variables, two replicas and a pre-deploy command, in
+		// user namespaces
 		"web": {
 			target: func(t target) target { t.hostname = "api"; t.userNamespaces = true; return t },
 			spec: spec{number: 13, image: "ghcr.io/acme/api:1.29@sha256:" + strings.Repeat("b", 64), user: "1000:1000",
 				variables: map[string]string{"DATABASE_URL": "postgres://db:5432/shop", "LOG_LEVEL": "info"},
-				settings:  Settings{Image: "ghcr.io/acme/api:1.29", Ports: []Port{{Number: 8080}}, Health: "/healthz", CPU: 250, Memory: 512, Replicas: 2}},
+				settings: Settings{Image: "ghcr.io/acme/api:1.29", Ports: []Port{{Number: 8080}}, Health: "/healthz", CPU: 250, Memory: 512, Replicas: 2,
+					PreDeploy: "npm run migrate"}},
 		},
 		// Open on every node, from a private registry, as a named user, on the architectures its image is built for
 		"open": {
@@ -106,6 +111,19 @@ func TestSecretsAreNamedByTheirContent(t *testing.T) {
 	other := render(tg, spec{image: "nginx:1", settings: Settings{Replicas: 1}, variables: map[string]string{"A": "2"}}).secrets[0]
 	if *one.Name != *same.Name || *one.Name == *other.Name || !strings.HasPrefix(*one.Name, "api-env-") {
 		t.Errorf("names %s, %s, %s", *one.Name, *same.Name, *other.Name)
+	}
+}
+
+// A pre-deploy Job's name fits a label value, whatever the hostname's length
+func TestPreDeployName(t *testing.T) {
+	for hostname, want := range map[string]string{
+		"web":                          "web-v3-pre-deploy",
+		strings.Repeat("a", 57):        strings.Repeat("a", 49) + "-v3-pre-deploy",
+		strings.Repeat("a", 48) + "-b": strings.Repeat("a", 48) + "-v3-pre-deploy",
+	} {
+		if got := preDeployName(hostname, 3); got != want || len(got) > 63 {
+			t.Errorf("preDeployName(%q) = %q, want %q", hostname, got, want)
+		}
 	}
 }
 

@@ -2148,6 +2148,119 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/services/{serviceId}/restart:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    post:
+      operationId: restartService
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Restart a service
+      description: >-
+        Replaces each of its live release's replicas with a new one, as a deploy rolls them out: the
+        old keep serving until the new are ready. 409 while a release of it is on its way, before it
+        has a live release, or while it's stopped.
+      responses:
+        '202':
+          description: The service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ClusterUnchanged'
+
+  /api/v1/services/{serviceId}/stop:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    post:
+      operationId: stopService
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Stop a service
+      description: >-
+        Stops every replica of its live release, until it's started or deployed again. 409 while a
+        release of it is on its way, or before it has a live release.
+      responses:
+        '200':
+          description: The service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ClusterUnchanged'
+
+  /api/v1/services/{serviceId}/start:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    post:
+      operationId: startService
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Start a service
+      description: >-
+        Runs its live release's replicas again, after it was stopped. 409 while a release of it is
+        on its way, or before it has a live release.
+      responses:
+        '200':
+          description: The service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ClusterUnchanged'
+
+  /api/v1/services/{serviceId}/events:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    get:
+      operationId: listServiceEvents
+      tags: [services]
+      summary: List what happened to a service
+      description: >-
+        Its events, newest first, the latest 50: what people did, how its deploys ended, and
+        replicas that stopped on their own, from the last 30 days.
+      responses:
+        '200':
+          description: The events.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceEventList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/v1/services/{serviceId}/variables:
     parameters:
       - $ref: '#/components/parameters/ServiceID'
@@ -2295,6 +2408,35 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/releases/{releaseId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/ReleaseID'
+    post:
+      operationId: cancelRelease
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Cancel a release
+      description: >-
+        A queued release never runs. One deploying stops at its next step and goes back to the
+        live release, or, with none, deletes what it applied; its log says when it has. 409 once
+        it's over.
+      responses:
+        '202':
+          description: The release, cancelled or stopping.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Release'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/releases/{releaseId}/logs:
     parameters:
@@ -4184,7 +4326,7 @@ components:
       description: >-
         One image with its settings, running in its project's environment: its draft, which a
         deploy copies into a release, with its releases and replicas.
-      required: [id, projectId, name, hostname, position, createdAt, deleting, settings, login, staged]
+      required: [id, projectId, name, hostname, position, createdAt, deleting, settings, login, staged, stopped]
       properties:
         id:
           type: string
@@ -4224,12 +4366,57 @@ components:
           description: >-
             Whether its draft has changes not deployed: settings, variables or login that differ
             from its live release's, or no live release.
+        stopped:
+          type: boolean
+          description: >-
+            Whether someone stopped it, so none of its replicas run until it's started or deployed
+            again.
         live:
           $ref: '#/components/schemas/Release'
         latest:
           $ref: '#/components/schemas/Release'
         status:
           $ref: '#/components/schemas/ServiceStatus'
+
+    ServiceEventList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceEvent'
+
+    ServiceEventKind:
+      type: string
+      description: >-
+        What happened: a deploy that went live, failed or was cancelled; a restart, stop or
+        start; or a replica that stopped on its own and was started again, or ran out of memory.
+      enum: [deployed, deploy_failed, deploy_cancelled, restarted, stopped, started, replica_crashed, replica_out_of_memory]
+
+    ServiceEvent:
+      type: object
+      description: Something that happened to a service, kept for 30 days.
+      required: [id, at, kind, message]
+      properties:
+        id:
+          type: string
+          format: uuid
+        at:
+          type: string
+          format: date-time
+        kind:
+          $ref: '#/components/schemas/ServiceEventKind'
+        message:
+          type: string
+          description: What happened, in a sentence.
+          examples: [Restarted its replicas.]
+        release:
+          type: integer
+          description: The number of the release it's about.
+        actor:
+          type: string
+          description: The name of whoever did it, as it was then; absent for what Velrod or the cluster did.
 
     LogsSince:
       type: string
@@ -4355,6 +4542,15 @@ components:
           description: How many copies run, spread across nodes; 0 stops it.
           minimum: 0
           maximum: 20
+        preDeploy:
+          type: string
+          description: >-
+            A command each deploy runs once with /bin/sh, with the image and variables it
+            deploys, before any of its replicas start, such as a database's migrations. A deploy
+            whose command fails, or runs longer than 15 minutes, goes no further. Absent or empty
+            runs none.
+          maxLength: 4096
+          examples: [npm run migrate]
 
     ServicePort:
       type: object
@@ -4482,9 +4678,10 @@ components:
     ReleaseStatus:
       type: string
       description: >-
-        Where a release is: queued, deploying, live, failed, superseded, when a newer release
-        took its place before it ran, or replaced, when it was live until a newer one went live.
-      enum: [queued, deploying, live, failed, superseded, replaced]
+        Where a release is: queued, deploying, live, failed, cancelled, superseded, when a newer
+        release took its place before it ran, or replaced, when it was live until a newer one went
+        live.
+      enum: [queued, deploying, live, failed, cancelled, superseded, replaced]
 
     Release:
       type: object
@@ -4532,6 +4729,11 @@ components:
         requestedBy:
           type: string
           description: The name of whoever deployed it, as it was then.
+        cancelledBy:
+          type: string
+          description: >-
+            The name of whoever cancelled it, as it was then. Set while it deploys, it's stopping
+            at its next step.
         createdAt:
           type: string
           format: date-time
@@ -4597,6 +4799,22 @@ components:
           type: integer
           description: The number of the release whose settings it runs.
         startedAt:
+          type: string
+          format: date-time
+        lastStop:
+          $ref: '#/components/schemas/ReplicaStop'
+
+    ReplicaStop:
+      type: object
+      description: How a replica's container last stopped.
+      required: [exitCode, at]
+      properties:
+        reason:
+          type: string
+          description: The container runtime's, such as Error, Completed or OOMKilled.
+        exitCode:
+          type: integer
+        at:
           type: string
           format: date-time
 

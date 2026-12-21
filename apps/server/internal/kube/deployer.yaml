@@ -13,8 +13,8 @@ metadata:
     velrod.dev/revision: "REVISION"
 ---
 # What the account may do in a project's namespace, where a RoleBinding grants it: run services, with their variables
-# in Secrets, read and restart their Pods and logs, open ports on every node to them, and keep two or more replicas up
-# through drains
+# in Secrets, read and restart their Pods and logs, stop and start them, run their pre-deploy commands as Jobs, open
+# ports on every node to them, and keep two or more replicas up through drains
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -40,8 +40,14 @@ rules:
     resources: [deployments]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [get, update, patch]
+  - apiGroups: [apps]
     resources: [replicasets]
     verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [policy]
     resources: [poddisruptionbudgets]
     verbs: [get, list, watch, create, update, patch, delete]

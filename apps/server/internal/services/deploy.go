@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
@@ -79,9 +80,9 @@ type DeployWorker struct {
 // NewDeployWorker returns a DeployWorker that deploys as d.
 func NewDeployWorker(d *Deployer) *DeployWorker { return &DeployWorker{deployer: d} }
 
-// Timeout is past the longest a deploy takes: a rollout's deadline, and a rollback after it.
+// Timeout is past the longest a deploy takes: its pre-deploy command, a rollout's deadline, and a rollback after it.
 func (w *DeployWorker) Timeout(*river.Job[DeployArgs]) time.Duration {
-	return rolloutTimeout + rollbackTimeout + 2*time.Minute
+	return preDeployTimeout + rolloutTimeout + rollbackTimeout + 2*time.Minute
 }
 
 func (w *DeployWorker) Work(ctx context.Context, job *river.Job[DeployArgs]) (err error) {
@@ -108,7 +109,8 @@ func (d *Deployer) deploy(ctx context.Context, id uuid.UUID) error {
 	return d.store.finish(context.WithoutCancel(ctx), id, o)
 }
 
-// roll deploys the release, and on a failure applies the live release again, whose replicas kept running.
+// roll deploys the release, and on a failure applies the live release again, whose replicas kept running. Cancelled
+// with no live release, it deletes what it applied.
 func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	started := d.now()
 	rel := r.release
@@ -119,9 +121,20 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	}
 	var o outcome
 	fail := func(err error) outcome {
+		if c, ok := errors.AsType[*cancelled](err); ok {
+			o.cancelled, o.cancelledBy = true, c.by
+			log(runlog.Info, "%s", cancelledLine(c.by, "while it deployed"))
+			return o
+		}
 		o.failure = reasonOf(err)
 		log(runlog.Error, "%s", o.failure)
 		return o
+	}
+	stop := func() error {
+		if by, ok := d.store.cancelledBy(ctx, rel.ID); ok {
+			return &cancelled{by}
+		}
+		return nil
 	}
 	cl, err := d.clusters.Get(ctx, r.service.Environment.ClusterID)
 	if err != nil {
@@ -162,14 +175,37 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	if !userNamespaces {
 		log(runlog.Warning, "Not every node of %s can run containers in user namespaces of their own, so root in its containers is root on their node.", cl.Name)
 	}
+	if err := stop(); err != nil {
+		return fail(err)
+	}
 
 	objs := render(t, spec{number: rel.Number, settings: rel.Settings, image: img.Pinned(), user: img.User,
 		variables: r.deployed.variables, login: r.deployed.login})
-	// A refused object may follow others applied already, which going back undoes
-	if o.nodePorts, err = apply(ctx, conn.Clients, objs, log); err != nil {
+	// What's applied may follow others applied already, which going back undoes
+	undo := func(err error) outcome {
 		fail(err)
-		d.rollBack(ctx, conn.Clients, t, archs, r.previous, log)
+		if o.cancelled && r.previous == nil {
+			d.discard(context.WithoutCancel(ctx), conn.Clients, t, log)
+		} else {
+			d.rollBack(context.WithoutCancel(ctx), conn.Clients, t, archs, r.previous, log)
+		}
 		return o
+	}
+	// The pre-deploy command reads the variables, so their Secret goes first, and the rest after it
+	if objs.job != nil {
+		if _, err := apply(ctx, conn.Clients, objects{secrets: objs.secrets}, log); err != nil {
+			return undo(err)
+		}
+		if err := d.preDeploy(ctx, conn.Clients, objs.job, rel.Settings, log, stop); err != nil {
+			return undo(err)
+		}
+	}
+	rest := objs
+	if objs.job != nil {
+		rest.secrets = nil
+	}
+	if o.nodePorts, err = apply(ctx, conn.Clients, rest, log); err != nil {
+		return undo(err)
 	}
 	if len(o.nodePorts) > 0 {
 		for _, port := range slices.Sorted(maps.Keys(o.nodePorts)) {
@@ -179,17 +215,33 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	waitCtx, cancel := context.WithTimeout(ctx, rolloutTimeout)
 	defer cancel()
 	ro := &rollout{clients: conn.Clients, namespace: env.Namespace, hostname: t.hostname, service: t.service.String(), number: rel.Number,
-		memory: rel.Settings.Memory, poll: d.poll, now: d.now, log: log}
+		memory: rel.Settings.Memory, poll: d.poll, now: d.now, log: log, stop: stop}
 	if err := ro.wait(waitCtx); err != nil {
-		fail(err)
-		d.rollBack(ctx, conn.Clients, t, archs, r.previous, log)
-		return o
+		return undo(err)
 	}
 	if err := prune(ctx, conn.Clients, t, objs); err != nil {
 		log(runlog.Warning, "Velrod couldn't delete what the last release had and this one doesn't: %s", prose.Sentence(err))
 	}
 	log(runlog.Success, "v%d is live, after %s.", rel.Number, d.now().Sub(started).Round(time.Second))
 	return o
+}
+
+// cancelled is a deploy someone cancelled while it ran.
+type cancelled struct{ by actor.Actor }
+
+func (c *cancelled) Error() string { return "the deploy was cancelled" }
+
+// discard deletes what a cancelled first release applied, so nothing of it runs.
+func (d *Deployer) discard(ctx context.Context, c kubernetes.Interface, t target, log logf) {
+	err := c.AppsV1().Deployments(t.namespace).Delete(ctx, t.hostname, metav1.DeleteOptions{})
+	if err == nil || k8serrors.IsNotFound(err) {
+		err = deleteObjects(ctx, c, t.namespace, t.service, func(string, string) bool { return true })
+	}
+	if err != nil {
+		log(runlog.Warning, "Velrod couldn't delete what it applied: %s", prose.Sentence(err))
+		return
+	}
+	log(runlog.Info, "There's no earlier release to go back to, so Velrod deleted what this one applied.")
 }
 
 // rollBack applies the live release again after a failed one, and follows it until its replicas are the only ones.
@@ -267,7 +319,7 @@ func runsOn(img images.Image, archs []string) ([]string, error) {
 }
 
 // apply applies the objects in order, as Velrod's field manager, whose settings win over any made since, and returns
-// the ports on every node Kubernetes assigned the service's ports.
+// the ports on every node Kubernetes assigned the service's ports. Its pre-deploy command's Job isn't among them.
 func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (map[int]int, error) {
 	opts := metav1.ApplyOptions{FieldManager: "velrod", Force: true}
 	var applied []string
@@ -296,17 +348,21 @@ func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (ma
 		}
 		applied = append(applied, "NetworkPolicy "+*p.Name)
 	}
-	if _, err := c.AppsV1().Deployments(*o.deployment.Namespace).Apply(ctx, o.deployment, opts); err != nil {
-		return nil, err
+	if o.deployment != nil {
+		if _, err := c.AppsV1().Deployments(*o.deployment.Namespace).Apply(ctx, o.deployment, opts); err != nil {
+			return nil, err
+		}
+		applied = append(applied, "Deployment "+*o.deployment.Name)
 	}
-	applied = append(applied, "Deployment "+*o.deployment.Name)
 	for _, b := range o.budgets {
 		if _, err := c.PolicyV1().PodDisruptionBudgets(*b.Namespace).Apply(ctx, b, opts); err != nil {
 			return nil, err
 		}
 		applied = append(applied, "PodDisruptionBudget "+*b.Name)
 	}
-	log(runlog.Info, "Applied %s.", prose.JoinAnd(applied))
+	if len(applied) > 0 {
+		log(runlog.Info, "Applied %s.", prose.JoinAnd(applied))
+	}
 	return nodePorts, nil
 }
 
@@ -326,10 +382,12 @@ func prune(ctx context.Context, c kubernetes.Interface, t target, o objects) err
 	for _, b := range o.budgets {
 		keep["PodDisruptionBudget/"+*b.Name] = true
 	}
-	return deleteObjects(ctx, c, t.namespace, t.service, func(kind, name string) bool { return !keep[kind+"/"+name] })
+	// A finished pre-deploy command's Job goes on its own, an hour after, so Logs keeps its output that long
+	return deleteObjects(ctx, c, t.namespace, t.service, func(kind, name string) bool { return kind != "Job" && !keep[kind+"/"+name] })
 }
 
-// deleteObjects deletes the service's objects that drop says to, of each kind Velrod makes for it but its Deployment.
+// deleteObjects deletes the service's objects that drop says to, of each kind Velrod makes for it but its Deployment, a
+// Job with its Pod.
 func deleteObjects(ctx context.Context, c kubernetes.Interface, namespace string, service uuid.UUID, drop func(kind, name string) bool) error {
 	sel := metav1.ListOptions{LabelSelector: serviceLabel + "=" + service.String()}
 	gone := func(err error) error {
@@ -367,6 +425,18 @@ func deleteObjects(ctx context.Context, c kubernetes.Interface, namespace string
 	for _, p := range policies.Items {
 		if drop("NetworkPolicy", p.Name) {
 			if err := gone(c.NetworkingV1().NetworkPolicies(namespace).Delete(ctx, p.Name, metav1.DeleteOptions{})); err != nil {
+				return err
+			}
+		}
+	}
+	jobs, err := c.BatchV1().Jobs(namespace).List(ctx, sel)
+	if err != nil {
+		return err
+	}
+	background := metav1.DeletePropagationBackground
+	for _, j := range jobs.Items {
+		if drop("Job", j.Name) {
+			if err := gone(c.BatchV1().Jobs(namespace).Delete(ctx, j.Name, metav1.DeleteOptions{PropagationPolicy: &background})); err != nil {
 				return err
 			}
 		}

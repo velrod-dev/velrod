@@ -122,6 +122,9 @@ func testStores(s Stores) Stores {
 	if s.AppLogs == nil {
 		s.AppLogs = &fakeTailer{}
 	}
+	if s.Operator == nil {
+		s.Operator = &fakeOperator{}
+	}
 	return s
 }
 

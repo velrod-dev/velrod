@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -85,6 +87,10 @@ func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
 	if _, err := tx.Exec(ctx, `UPDATE releases SET status = 'deploying', started_at = now() WHERE id = $1`, id); err != nil {
 		return nil, err
 	}
+	// A deploy runs the service, if it was stopped
+	if _, err := tx.Exec(ctx, `UPDATE service_settings SET stopped = false WHERE service_id = $1 AND environment_id = $2`, serviceID, envID); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -117,15 +123,19 @@ func (s *Store) opened(ctx context.Context, id uuid.UUID) (deployed, error) {
 	return deployed{release: release, variables: vars, login: login}, err
 }
 
-// outcome is how a deploy ended: what it read of the image, the node ports it opened, and why it failed, if it did.
+// outcome is how a deploy ended: what it read of the image, the node ports it opened, why it failed, if it did, and
+// who cancelled it, if someone did.
 type outcome struct {
-	image     images.Image
-	read      bool
-	nodePorts map[int]int
-	failure   string
+	image       images.Image
+	read        bool
+	nodePorts   map[int]int
+	failure     string
+	cancelled   bool
+	cancelledBy actor.Actor
 }
 
-// finish records how the release's deploy ended: live, in place of the one that was, or failed, saying why.
+// finish records how the release's deploy ended: live, in place of the one that was, failed, saying why, or
+// cancelled, with the event that says so in its service's feed.
 func (s *Store) finish(ctx context.Context, id uuid.UUID, o outcome) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -146,19 +156,36 @@ func (s *Store) finish(ctx context.Context, id uuid.UUID, o outcome) error {
 		}
 		nodePorts, _ = json.Marshal(byName)
 	}
-	if o.failure == "" {
+	if o.failure == "" && !o.cancelled {
 		if _, err := tx.Exec(ctx, `UPDATE releases SET status = 'replaced' WHERE status = 'live' AND id <> $1
 			AND (service_id, environment_id) = (SELECT service_id, environment_id FROM releases WHERE id = $1)`, id); err != nil {
 			return err
 		}
 	}
 	status, reason := ReleaseLive, (*string)(nil)
-	if o.failure != "" {
+	switch {
+	case o.cancelled:
+		status = ReleaseCancelled
+	case o.failure != "":
 		status, reason = ReleaseFailed, &o.failure
 	}
-	if _, err := tx.Exec(ctx, `UPDATE releases SET status = $2, reason = $3, finished_at = now(), image = coalesce($4, image),
+	var serviceID, envID uuid.UUID
+	var number int
+	var requestedBy actor.Actor
+	if err := tx.QueryRow(ctx, `UPDATE releases SET status = $2, reason = $3, finished_at = now(), image = coalesce($4, image),
 			platforms = coalesce($5, platforms), image_user = coalesce($6, image_user), node_ports = coalesce($7, node_ports)
-		WHERE id = $1`, id, status, reason, pinned, platforms, user, nodePorts); err != nil {
+		WHERE id = $1 RETURNING service_id, environment_id, number, requested_by, coalesce(requested_by_name, '')`,
+		id, status, reason, pinned, platforms, user, nodePorts).Scan(&serviceID, &envID, &number, &requestedBy.ID, &requestedBy.Name); err != nil {
+		return err
+	}
+	e := Event{Kind: EventDeployed, Release: number, Actor: requestedBy, Message: fmt.Sprintf("Deployed v%d.", number)}
+	switch status {
+	case ReleaseCancelled:
+		e = Event{Kind: EventDeployCancelled, Release: number, Actor: o.cancelledBy, Message: fmt.Sprintf("Cancelled v%d while it deployed.", number)}
+	case ReleaseFailed:
+		e = Event{Kind: EventDeployFailed, Release: number, Actor: requestedBy, Message: fmt.Sprintf("v%d failed: %s", number, o.failure)}
+	}
+	if err := record(ctx, tx, serviceID, envID, e); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

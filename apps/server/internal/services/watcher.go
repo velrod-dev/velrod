@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -303,15 +305,69 @@ func (cw *clusterWatch) markFresh(ctx context.Context) {
 	}
 }
 
-// write stores the service's status.
+// write stores the service's status, and adds an event for each replica that stopped since the last.
 func (w *Watcher) write(ctx context.Context, service, env uuid.UUID, st Status) error {
+	tx, err := w.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var before []Replica
+	var raw []byte
+	err = tx.QueryRow(ctx, `SELECT replicas FROM service_status WHERE service_id = $1 AND environment_id = $2 FOR UPDATE`, service, env).Scan(&raw)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(raw, &before); err != nil {
+			return err
+		}
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
+	}
 	replicas, _ := json.Marshal(st.Replicas)
-	_, err := w.pool.Exec(ctx, `INSERT INTO service_status (service_id, environment_id, desired, ready, updated, available, replicas, read_at)
+	if _, err := tx.Exec(ctx, `INSERT INTO service_status (service_id, environment_id, desired, ready, updated, available, replicas, read_at)
 		SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE EXISTS (SELECT 1 FROM services WHERE id = $1)
 		ON CONFLICT (service_id, environment_id) DO UPDATE SET desired = excluded.desired, ready = excluded.ready,
 			updated = excluded.updated, available = excluded.available, replicas = excluded.replicas, read_at = excluded.read_at`,
-		service, env, st.Desired, st.Ready, st.Updated, st.Available, replicas, st.ReadAt)
-	return err
+		service, env, st.Desired, st.Ready, st.Updated, st.Available, replicas, st.ReadAt); err != nil {
+		return err
+	}
+	for _, e := range stops(before, st.Replicas) {
+		if err := record(ctx, tx, service, env, e); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// stops are the events of the replicas that stopped on their own since the last read: each stop whose time is newer
+// than the one read before, as the kubelet can count a restart before it reports the stop that caused it. A replica
+// being deleted is left out of the reads, so a stop it's told to make never counts.
+func stops(before, now []Replica) []Event {
+	last := map[string]time.Time{}
+	seen := map[string]bool{}
+	for _, r := range before {
+		seen[r.Name] = true
+		if r.LastStop != nil {
+			last[r.Name] = r.LastStop.At
+		}
+	}
+	var events []Event
+	for _, r := range now {
+		if !seen[r.Name] || r.LastStop == nil || !r.LastStop.At.After(last[r.Name]) {
+			continue
+		}
+		e := Event{At: r.LastStop.At, Release: r.Release, Kind: EventReplicaCrashed}
+		switch {
+		case r.LastStop.Reason == "OOMKilled":
+			e.Kind, e.Message = EventReplicaOutOfMemory, r.Name+" used all its memory, so it was stopped; Kubernetes starts it again."
+		case r.LastStop.ExitCode == 0:
+			e.Message = r.Name + " stopped on its own, with exit code 0; Kubernetes starts it again."
+		default:
+			e.Message = fmt.Sprintf("%s stopped with exit code %d; Kubernetes starts it again.", r.Name, r.LastStop.ExitCode)
+		}
+		events = append(events, e)
+	}
+	return events
 }
 
 // statusOf is a service's status, from its Deployment and Pods.
@@ -332,6 +388,11 @@ func statusOf(d *appsv1.Deployment, pods []*corev1.Pod, now time.Time) Status {
 		if p.Status.StartTime != nil {
 			started := p.Status.StartTime.UTC()
 			r.StartedAt = &started
+		}
+		for _, c := range p.Status.ContainerStatuses {
+			if t := lastStop(c); t != nil {
+				r.LastStop = &Stop{Reason: t.Reason, ExitCode: t.ExitCode, At: t.FinishedAt.UTC()}
+			}
 		}
 		st.Replicas = append(st.Replicas, r)
 	}

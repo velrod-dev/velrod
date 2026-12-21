@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -164,6 +165,8 @@ func objectNames(t *testing.T, c *fake.Clientset, namespace string) []string {
 	add("PodDisruptionBudget", err, namesOf(budgets.Items, func(b policyv1.PodDisruptionBudget) string { return b.Name })...)
 	deps, err := c.AppsV1().Deployments(namespace).List(ctx, opts)
 	add("Deployment", err, namesOf(deps.Items, func(d appsv1.Deployment) string { return d.Name })...)
+	jobs, err := c.BatchV1().Jobs(namespace).List(ctx, opts)
+	add("Job", err, namesOf(jobs.Items, func(j batchv1.Job) string { return j.Name })...)
 	slices.Sort(names)
 	return names
 }

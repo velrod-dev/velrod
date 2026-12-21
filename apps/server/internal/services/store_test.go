@@ -293,6 +293,101 @@ func TestReleases(t *testing.T) {
 	}
 }
 
+func TestCancel(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29"), Deploy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1 := svc.Latest.ID
+	if _, err := store.begin(ctx, v1); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.finish(ctx, v1, outcome{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Queued, it never runs
+	queued, _ := store.Deploy(ctx, []uuid.UUID{svc.ID})
+	r, err := store.Cancel(ctx, queued[0].ID)
+	if err != nil || r.Status != ReleaseCancelled || r.CancelledBy.Name != "Ada" || r.FinishedAt == nil {
+		t.Fatalf("cancel queued = %+v, %v", r, err)
+	}
+	if _, err := store.begin(ctx, queued[0].ID); !errors.Is(err, errGone) {
+		t.Errorf("begin of a cancelled release: %v", err)
+	}
+
+	// Deploying, it's asked to stop, which its deploy sees, and ends cancelled
+	deploying, _ := store.Deploy(ctx, []uuid.UUID{svc.ID})
+	if _, err := store.begin(ctx, deploying[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, asked := store.cancelledBy(ctx, deploying[0].ID); asked {
+		t.Error("asked to stop before anyone cancelled it")
+	}
+	if r, err := store.Cancel(ctx, deploying[0].ID); err != nil || r.Status != ReleaseDeploying {
+		t.Fatalf("cancel deploying = %+v, %v", r, err)
+	}
+	by, asked := store.cancelledBy(ctx, deploying[0].ID)
+	if !asked || by.Name != "Ada" {
+		t.Errorf("asked %v by %+v", asked, by)
+	}
+	if err := store.finish(ctx, deploying[0].ID, outcome{cancelled: true, cancelledBy: by}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := store.Get(ctx, svc.ID)
+	if got.Live == nil || got.Live.ID != v1 || got.Latest.Status != ReleaseCancelled {
+		t.Errorf("live %+v, latest %+v", got.Live, got.Latest)
+	}
+
+	// Over, there's nothing to cancel
+	if _, err := store.Cancel(ctx, v1); !errors.Is(err, ErrReleaseDone) {
+		t.Errorf("cancel live: %v", err)
+	}
+	if _, err := store.Cancel(ctx, uuid.New()); !errors.Is(err, ErrReleaseNotFound) {
+		t.Errorf("cancel unknown: %v", err)
+	}
+
+	// The feed says it all, newest first, with who did each
+	events, err := store.Events(ctx, svc.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	for _, e := range events {
+		said = append(said, string(e.Kind)+" by "+e.Actor.Name+": "+e.Message)
+	}
+	want := []string{
+		"deploy_cancelled by Ada: Cancelled v3 while it deployed.",
+		"deploy_cancelled by Ada: Cancelled v2 before it ran.",
+		"deployed by Ada: Deployed v1.",
+	}
+	if !slices.Equal(said, want) {
+		t.Errorf("events %q", said)
+	}
+}
+
+// A deploy runs a stopped service again
+func TestDeployStarts(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29"), Deploy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE service_settings SET stopped = true WHERE service_id = $1`, svc.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.Get(ctx, svc.ID); !got.Stopped {
+		t.Fatal("not stopped")
+	}
+	if _, err := store.begin(ctx, svc.Latest.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.Get(ctx, svc.ID); got.Stopped {
+		t.Error("still stopped once deploying")
+	}
+}
+
 func TestDeployProject(t *testing.T) {
 	store, pool, ctx := newStore(t)
 	shop := project(t, pool, "shop")

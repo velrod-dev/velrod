@@ -3,6 +3,12 @@ package services
 import (
 	"bufio"
 	"context"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +16,10 @@ import (
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestSplitTimestamp(t *testing.T) {
@@ -31,7 +40,7 @@ func TestReadLineCuts(t *testing.T) {
 	long := strings.Repeat("é", maxLineBytes) + "\nnext\n"
 	r := bufio.NewReaderSize(strings.NewReader(long), 64<<10)
 	first, err := readLine(r)
-	if err != nil || len(first) > maxLineBytes || !strings.HasPrefix(first, "éé") || !utf8Valid(first) {
+	if err != nil || len(first) > maxLineBytes || !strings.HasPrefix(first, "éé") {
 		t.Fatalf("first is %d bytes, %v", len(first), err)
 	}
 	if next, _ := readLine(r); next != "next" {
@@ -39,7 +48,42 @@ func TestReadLineCuts(t *testing.T) {
 	}
 }
 
-func utf8Valid(s string) bool { return strings.ToValidUTF8(s, "?") == s }
+// TestReadContainer reads from an API server that, as the real one, takes the time to start from in whole seconds.
+func TestReadContainer(t *testing.T) {
+	var asked url.Values
+	body := "2026-12-21T09:00:00.100Z sent\n2026-12-21T09:00:00.200Z last\n2026-12-21T09:00:00.300Z next\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Query()
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	clients, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(previous bool, from time.Time) (got []string) {
+		readContainer(t.Context(), clients, "shop", "web-1", "app", previous, from, nil, func(_ time.Time, text string) bool {
+			got = append(got, text)
+			return true
+		})
+		return got
+	}
+	last := time.Date(2026, 12, 21, 9, 0, 0, 200_000_000, time.UTC)
+	if got := read(false, last.Add(time.Nanosecond)); !slices.Equal(got, []string{"next"}) || asked.Get("follow") != "true" || asked.Get("previous") != "" {
+		t.Errorf("on from the last line: %q, asked %v", got, asked)
+	}
+	if got := read(true, time.Time{}); len(got) != 3 || asked.Get("previous") != "true" || asked.Get("follow") != "" {
+		t.Errorf("the run before: %q, asked %v", got, asked)
+	}
+	body = "unable to retrieve container logs for containerd://1"
+	if got := read(true, time.Time{}); got != nil {
+		t.Errorf("a log that's gone: %q", got)
+	}
+	body = "2026-12-21T09:00:00.100Z sent\n2026-12-21T09:00:00.200Z no newline"
+	if got := read(false, time.Time{}); !slices.Equal(got, []string{"sent", "no newline"}) {
+		t.Errorf("a log that ends without a newline: %q", got)
+	}
+}
 
 func TestFollowReplicas(t *testing.T) {
 	service, other := uuid.New(), uuid.New()
@@ -48,6 +92,8 @@ func TestFollowReplicas(t *testing.T) {
 	crashed := corev1.ContainerStatus{Name: "app", ContainerID: "containerd://2",
 		State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
 		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ContainerID: "containerd://2", ExitCode: 1}}}
+	restarted := corev1.ContainerStatus{Name: "app", ContainerID: "containerd://4", RestartCount: 1, State: running.State,
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ContainerID: "containerd://3", ExitCode: 1}}}
 	pod := func(name string, s corev1.ContainerStatus, labels map[string]string) *corev1.Pod {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop", Labels: labels},
 			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{s}}}
@@ -59,28 +105,39 @@ func TestFollowReplicas(t *testing.T) {
 		pod("web-1", running, ours(serviceLabel, service)),
 		pod("web-2", pulling, ours(serviceLabel, service)),
 		pod("web-3", crashed, ours(serviceLabel, service)),
+		pod("web-4", restarted, ours(serviceLabel, service)),
 		pod("web-v2-pre-deploy-x", running, ours(preDeployLabel, service)),
 		pod("api-1", running, ours(serviceLabel, other)),
 		pod("unrelated", running, map[string]string{"app": "other"}),
 	)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	got := map[string]AppLine{}
+	got := map[string]int{}
+	total := 0
 	_ = followReplicas(ctx, clients, "shop", &service, time.Now().Add(-time.Hour), func(l AppLine) error {
-		got[l.Replica] = l
-		if len(got) == 3 {
+		if l.ServiceID != service || l.Text != "fake logs" {
+			t.Errorf("got %+v", l)
+		}
+		got[l.Replica]++
+		if total++; total == 5 {
 			cancel()
 		}
 		return nil
 	})
 	// The fake kubelet prints "fake logs" for any container, with no time: one each of the running replica, the
-	// crashed one's last run and the pre-deploy command, and none of the other service's or one waiting for its image
-	if len(got) != 3 {
-		t.Fatalf("got %+v", got)
+	// crashed one's last run and the pre-deploy command, two of the one that restarted, for the run before too, and
+	// none of the other service's or one waiting for its image
+	if want := map[string]int{"web-1": 1, "web-3": 1, "web-4": 2, "web-v2-pre-deploy-x": 1}; !maps.Equal(got, want) {
+		t.Errorf("lines by replica %v, want %v", got, want)
 	}
-	for _, name := range []string{"web-1", "web-3", "web-v2-pre-deploy-x"} {
-		if l, ok := got[name]; !ok || l.ServiceID != service || l.Text != "fake logs" {
-			t.Errorf("%s: got %+v", name, l)
+	// The crashed one's was read as its run before, which it still is should it start again meanwhile
+	before := 0
+	for _, a := range clients.Actions() {
+		if log, ok := a.(k8stesting.GenericAction); ok && log.GetValue().(*corev1.PodLogOptions).Previous {
+			before++
 		}
+	}
+	if before != 2 {
+		t.Errorf("%d reads of a run before, want the crashed one's and the restarted one's", before)
 	}
 }

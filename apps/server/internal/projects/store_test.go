@@ -218,6 +218,18 @@ func TestDelete(t *testing.T) {
 	work := func(id uuid.UUID) error {
 		return worker.Work(ctx, &river.Job[DeleteArgs]{Args: DeleteArgs{ProjectID: id}})
 	}
+	// A deploy on its way could make the namespace again, so it stops first
+	if _, err := pool.Exec(ctx, `WITH s AS (INSERT INTO services (project_id, name, hostname) VALUES ($1, 'API', 'api') RETURNING id)
+		INSERT INTO releases (service_id, environment_id, number, status, settings) SELECT id, $2, 1, 'deploying', '{}' FROM s`,
+		p.ID, p.Environment.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := errors.AsType[*river.JobSnoozeError](work(p.ID)); !ok || len(ns.deleted) != 0 {
+		t.Errorf("deleting beside a deploy: deleted %v", ns.deleted)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE releases SET status = 'cancelled'`); err != nil {
+		t.Fatal(err)
+	}
 	ns.deleteErr = &ClusterError{Reason: "Velrod couldn't log in to cp-1."}
 	if err := work(p.ID); err == nil {
 		t.Fatal("a failed try succeeded")

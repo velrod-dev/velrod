@@ -219,6 +219,9 @@ func (cw *clusterWatch) run(ctx context.Context, cl clusters.Cluster) error {
 			slog.Warn("couldn't list a cluster's services", "cluster", cl.Name, "kind", typ)
 		}
 	}
+	if err := cw.queueAll(ctx); err != nil {
+		return err
+	}
 	flush, fresh := time.NewTicker(flushEvery), time.NewTicker(freshEvery)
 	defer flush.Stop()
 	defer fresh.Stop()
@@ -232,6 +235,25 @@ func (cw *clusterWatch) run(ctx context.Context, cl clusters.Cluster) error {
 			cw.markFresh(ctx)
 		}
 	}
+}
+
+// queueAll queues every service Velrod has on the cluster for the next flush, as nothing says one's gone that went while
+// nobody watched.
+func (cw *clusterWatch) queueAll(ctx context.Context) error {
+	rows, _ := cw.w.pool.Query(ctx, `SELECT s.service_id, s.environment_id FROM service_settings s
+		JOIN environments e ON e.id = s.environment_id WHERE e.cluster_id = $1`, cw.cluster)
+	var service, env uuid.UUID
+	_, err := pgx.ForEachRow(rows, []any{&service, &env}, func() error {
+		cw.queue(service, env)
+		return nil
+	})
+	return err
+}
+
+func (cw *clusterWatch) queue(service, env uuid.UUID) {
+	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	cw.pending[service] = env
 }
 
 // changed queues the service a Deployment or Pod belongs to, by its labels, for the next flush.
@@ -248,9 +270,7 @@ func (cw *clusterWatch) changed(obj any) {
 	if err1 != nil || err2 != nil {
 		return
 	}
-	cw.mu.Lock()
-	cw.pending[service] = env
-	cw.mu.Unlock()
+	cw.queue(service, env)
 }
 
 type (
@@ -258,7 +278,8 @@ type (
 	listPods        func(labels.Selector) ([]*corev1.Pod, error)
 )
 
-// flush writes the status of each service that changed, from what the informers hold.
+// flush writes the status of each service that changed, from what the informers hold. One that can't be written waits
+// for the next.
 func (cw *clusterWatch) flush(ctx context.Context, deployments listDeployments, pods listPods) {
 	cw.mu.Lock()
 	pending := cw.pending
@@ -270,28 +291,33 @@ func (cw *clusterWatch) flush(ctx context.Context, deployments listDeployments, 
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	for _, service := range slices.SortedFunc(maps.Keys(pending), func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) }) {
-		sel := labels.SelectorFromSet(labels.Set{serviceLabel: service.String()})
-		deps, err1 := deployments(sel)
-		replicas, err2 := pods(sel)
-		if err1 != nil || err2 != nil {
-			continue
+		sel, env := labels.SelectorFromSet(labels.Set{serviceLabel: service.String()}), pending[service]
+		deps, err := deployments(sel)
+		var replicas []*corev1.Pod
+		if err == nil {
+			replicas, err = pods(sel)
 		}
-		var err error
-		if len(deps) == 0 {
-			_, err = cw.w.pool.Exec(ctx, `DELETE FROM service_status WHERE service_id = $1`, service)
-		} else {
-			err = cw.w.write(ctx, service, pending[service], statusOf(deps[0], replicas, cw.w.now()))
+		switch {
+		case err != nil:
+		case len(deps) == 0:
+			err = cw.w.writeMissing(ctx, service, env)
+		default:
+			err = cw.w.write(ctx, service, env, statusOf(deps[0], replicas, cw.w.now()))
 		}
 		if err != nil {
 			slog.Warn("couldn't store a service's status", "service", service, "err", err)
+			cw.queue(service, env)
 		}
 	}
 }
 
-// markFresh says what Velrod holds of the cluster's services is still so, unless a watch failed lately.
+// markFresh says what Velrod holds of the cluster's services is still so, unless a watch failed lately, but for those
+// still to be written.
 func (cw *clusterWatch) markFresh(ctx context.Context) {
 	cw.mu.Lock()
 	stale := cw.w.now().Sub(cw.lastError) < freshEvery
+	// Never nil, which SQL would take as unknown, matching nothing
+	pending := slices.AppendSeq([]uuid.UUID{}, maps.Keys(cw.pending))
 	cw.mu.Unlock()
 	if stale {
 		return
@@ -300,9 +326,27 @@ func (cw *clusterWatch) markFresh(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	if _, err := cw.w.pool.Exec(ctx, `UPDATE service_status SET read_at = $1 WHERE read_at < $1
-		AND environment_id IN (SELECT id FROM environments WHERE cluster_id = $2)`, cw.w.now(), cw.cluster); err != nil {
+		AND environment_id IN (SELECT id FROM environments WHERE cluster_id = $2) AND service_id <> ALL($3)`,
+		cw.w.now(), cw.cluster, pending); err != nil {
 		slog.Warn("couldn't mark services' status as read", "err", err)
 	}
+}
+
+// writeMissing stores the status of a service with no Deployment on its cluster: none of the replicas its live release
+// wants, as when someone deleted it there, or no status when nothing of it's live.
+func (w *Watcher) writeMissing(ctx context.Context, service, env uuid.UUID) error {
+	var desired int
+	err := w.pool.QueryRow(ctx, `SELECT CASE WHEN s.stopped THEN 0 ELSE (r.settings->>'replicas')::integer END
+		FROM releases r JOIN service_settings s USING (service_id, environment_id)
+		WHERE r.service_id = $1 AND r.environment_id = $2 AND r.status = 'live'`, service, env).Scan(&desired)
+	if errors.Is(err, pgx.ErrNoRows) {
+		_, err = w.pool.Exec(ctx, `DELETE FROM service_status WHERE service_id = $1 AND environment_id = $2`, service, env)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	return w.write(ctx, service, env, Status{Desired: desired, Replicas: []Replica{}, ReadAt: w.now()})
 }
 
 // write stores the service's status, and adds an event for each replica that stopped since the last.

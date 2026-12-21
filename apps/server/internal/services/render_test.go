@@ -3,6 +3,7 @@ package services
 import (
 	"flag"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,14 +117,48 @@ func TestSecretsAreNamedByTheirContent(t *testing.T) {
 
 // A pre-deploy Job's name fits a label value, whatever the hostname's length
 func TestPreDeployName(t *testing.T) {
+	service := uuid.MustParse("01a29500-0000-7000-8000-0000deadbeef")
 	for hostname, want := range map[string]string{
-		"web":                          "web-v3-pre-deploy",
-		strings.Repeat("a", 57):        strings.Repeat("a", 49) + "-v3-pre-deploy",
-		strings.Repeat("a", 48) + "-b": strings.Repeat("a", 48) + "-v3-pre-deploy",
+		"web":                                    "web-v3-pre-deploy",
+		strings.Repeat("a", 49):                  strings.Repeat("a", 49) + "-v3-pre-deploy",
+		strings.Repeat("a", 56):                  strings.Repeat("a", 40) + "-deadbeef-v3-pre-deploy",
+		strings.Repeat("a", 39) + "-bcdefghijkl": strings.Repeat("a", 39) + "-deadbeef-v3-pre-deploy",
 	} {
-		if got := preDeployName(hostname, 3); got != want || len(got) > 63 {
+		if got := preDeployName(target{hostname: hostname, service: service}, 3); got != want || len(got) > 63 {
 			t.Errorf("preDeployName(%q) = %q, want %q", hostname, got, want)
 		}
+	}
+}
+
+// Nothing of one service has the name of another's, whatever they're called
+func TestNamesNeverOverlap(t *testing.T) {
+	settings := Settings{Image: "nginx:1", Ports: []Port{{Number: 80, OnNodes: true}}, Replicas: 2, PreDeploy: "true"}
+	seen := map[string]string{}
+	for _, name := range []string{"API", "API nodes", "api--nodes", "API v1 pre-deploy", strings.Repeat("a", 60), strings.Repeat("a", 55) + " b"} {
+		o := render(target{hostname: HostnameFor(name), namespace: "shop", service: uuid.New()}, spec{number: 1, image: "nginx:1", settings: settings})
+		names := []string{"Deployment/" + *o.deployment.Name, "Job/" + *o.job.Name}
+		for _, s := range o.services {
+			names = append(names, "Service/"+*s.Name)
+		}
+		for _, p := range o.policies {
+			names = append(names, "NetworkPolicy/"+*p.Name)
+		}
+		for _, n := range names {
+			if other, ok := seen[n]; ok && HostnameFor(other) != HostnameFor(name) {
+				t.Errorf("%q and %q both have %s", other, name, n)
+			}
+			seen[n] = name
+			if _, object, _ := strings.Cut(n, "/"); len(object) > 63 {
+				t.Errorf("%s is %d characters", n, len(object))
+			}
+		}
+	}
+}
+
+func TestPortsDuring(t *testing.T) {
+	got := portsDuring([]Port{{Number: 8080}, {Number: 9100}}, []Port{{Number: 80, OnNodes: true}, {Number: 9100, OnNodes: true}})
+	if want := []Port{{Number: 8080}, {Number: 9100, OnNodes: true}, {Number: 80, OnNodes: true}}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 
@@ -133,7 +168,7 @@ func TestHostnameFor(t *testing.T) {
 		"Postgres DB":           "postgres-db",
 		"2FA":                   "service-2fa",
 		"日本":                    "service",
-		strings.Repeat("a", 70): strings.Repeat("a", 57),
+		strings.Repeat("a", 70): strings.Repeat("a", 56),
 	} {
 		if got := HostnameFor(name); got != want {
 			t.Errorf("HostnameFor(%q) = %q, want %q", name, got, want)

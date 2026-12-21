@@ -3,6 +3,7 @@ package services
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -25,6 +26,8 @@ const (
 	unschedulableFor = time.Minute
 	// maxRestarts is how often a new replica may stop before Velrod calls the deploy failed
 	maxRestarts = 3
+	// unreadableFor is how long the cluster may go unread before Velrod gives up on the deploy
+	unreadableFor = time.Minute
 	// crashLines is how much of what a crashed replica printed last the log shows
 	crashLines = 10
 )
@@ -48,6 +51,21 @@ type podWatch struct {
 	log    logf
 	// unschedulable is when each Pod first couldn't be placed
 	unschedulable map[string]time.Time
+	// unreadSince is since when the cluster can't be read, zero while it can
+	unreadSince time.Time
+}
+
+// lost takes how the latest read of the cluster went, and reports whether it's failed for so long that the deploy can't
+// go on. A moment's failure, as while the tunnel to it dials again, is waited out.
+func (w *podWatch) lost(err error) bool {
+	if err == nil {
+		w.unreadSince = time.Time{}
+		return false
+	}
+	if w.unreadSince.IsZero() {
+		w.unreadSince = w.now()
+	}
+	return w.now().Sub(w.unreadSince) >= unreadableFor
 }
 
 // rollout follows a Deployment until every replica of release number runs its template and is available, as kubectl
@@ -75,15 +93,23 @@ func (r *rollout) wait(ctx context.Context) error {
 			return err
 		}
 		done, err := r.check(ctx)
-		if done || err != nil {
+		if _, failed := errors.AsType[*failure](err); done || failed || r.lost(err) {
 			return err
 		}
 		select {
 		case <-ctx.Done():
-			return &failure{"It took longer than Velrod waits for a deploy."}
+			return gaveUp(ctx)
 		case <-time.After(r.poll):
 		}
 	}
+}
+
+// gaveUp is why a deploy whose ctx ended stopped waiting.
+func gaveUp(ctx context.Context) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return &failure{"It took longer than Velrod waits for a deploy."}
+	}
+	return &failure{"Velrod's worker stopped while it deployed."}
 }
 
 // check reads the Deployment and its new replicas once, and reports whether the rollout is done.
@@ -214,9 +240,8 @@ func (w *podWatch) crashed(ctx context.Context, p *corev1.Pod, c corev1.Containe
 	if err != nil {
 		slog.Warn("couldn't read what a crashed replica printed", "pod", p.Name, "err", err)
 	}
-	// A log the kubelet no longer has, it answers with an error of its own as the body
 	text := strings.TrimSpace(string(out))
-	if err == nil && text != "" && !strings.HasPrefix(text, "unable to retrieve container logs") {
+	if err == nil && text != "" && !noLog(text) {
 		w.log(runlog.Error, "What %s printed last before it stopped:\n%s", p.Name, text)
 	}
 	return how

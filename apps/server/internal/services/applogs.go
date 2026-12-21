@@ -2,10 +2,12 @@ package services
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"errors"
+	"io"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
@@ -61,24 +63,27 @@ func (t *Tailer) Tail(ctx context.Context, env projects.Environment, only *uuid.
 	}, nil
 }
 
-// stream is one container's log being read, and where its lines got to.
+// stream is one container's log being followed.
 type stream struct {
-	// containerID is the run of the container it reads; a restart makes a new one, to read from where this left off
-	containerID string
-	last        time.Time
-	reading     bool
+	// run is the ID of the container's run it got to, as a restart makes a new one, and whole whether a read of it began
+	// once it was over, so has all of it
+	run   string
+	whole bool
+	// next is where the next read goes on from
+	next    time.Time
+	reading bool
 }
 
 type ended struct {
 	key  string
-	last time.Time
+	next time.Time
 }
 
 // followReplicas sends the lines of every container of the services' Pods, or only's, as they print them: each
-// container's lines from since, or its last backlogLines, then each new one. Pre-deploy commands' Pods count as their
-// service's. It lists the Pods every few seconds, so a new replica, or a container that restarted, is followed from
-// where the last read left off, and one that crashed since has its last run read. Lines of different replicas arrive as
-// they're read, not in time order. It returns once ctx ends or send fails.
+// container's lines from since, or its last backlogLines, of its run before it restarted too, then each new one.
+// Pre-deploy commands' Pods count as their service's. It lists the Pods every few seconds, so a new replica is followed
+// too, and a container that restarted, or whose read broke off, goes on from where the last read got to. Lines of
+// different replicas arrive as they're read, not in time order. It returns once ctx ends or send fails.
 func followReplicas(ctx context.Context, clients kubernetes.Interface, namespace string, only *uuid.UUID, since time.Time,
 	send func(AppLine) error) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -87,17 +92,24 @@ func followReplicas(ctx context.Context, clients kubernetes.Interface, namespace
 	done := make(chan ended)
 	streams := map[string]*stream{}
 
-	read := func(pod corev1.Pod, service uuid.UUID, container string, from time.Time, tail *int64) {
-		last := readContainer(ctx, clients, namespace, pod.Name, container, from, tail, func(at time.Time, text string) bool {
+	// read sends the container's lines of its run before, if it has one, and of the one it's on, if it's on one
+	read := func(pod, container string, service uuid.UUID, next time.Time, tail *int64, before, now bool) {
+		pass := func(at time.Time, text string) bool {
 			select {
-			case lines <- AppLine{At: at, ServiceID: service, Replica: pod.Name, Text: text}:
+			case lines <- AppLine{At: at, ServiceID: service, Replica: pod, Text: text}:
 				return true
 			case <-ctx.Done():
 				return false
 			}
-		})
+		}
+		if before {
+			next = readContainer(ctx, clients, namespace, pod, container, true, next, tail, pass)
+		}
+		if now {
+			next = readContainer(ctx, clients, namespace, pod, container, false, next, tail, pass)
+		}
 		select {
-		case done <- ended{key: pod.Name + "/" + container, last: last}:
+		case done <- ended{key: pod + "/" + container, next: next}:
 		case <-ctx.Done():
 		}
 	}
@@ -113,31 +125,25 @@ func followReplicas(ctx context.Context, clients kubernetes.Interface, namespace
 				continue
 			}
 			for _, c := range pod.Status.ContainerStatuses {
-				id := c.ContainerID
-				// Waiting for its image has nothing to read; waiting after a crash, its last run's log is still there
-				if c.State.Waiting != nil {
-					if last := c.LastTerminationState.Terminated; last != nil {
-						id = last.ContainerID
-					} else {
-						id = ""
+				// Waiting to start, a container is on no run, and has nothing to read unless it ran before
+				run, before, now := c.ContainerID, c.LastTerminationState.Terminated, c.State.Waiting == nil
+				if !now {
+					if before == nil {
+						continue
 					}
-				}
-				if id == "" {
-					continue
+					run = before.ContainerID
 				}
 				key := pod.Name + "/" + c.Name
-				s := streams[key]
-				switch {
-				case s == nil:
-					s = &stream{containerID: id, reading: true}
+				s, tail := streams[key], (*int64)(nil)
+				if s == nil {
+					s, tail = &stream{next: since}, new(backlogLines)
 					streams[key] = s
-					tail := backlogLines
-					go read(pod, service, c.Name, since, &tail)
-				case !s.reading && (s.containerID != id || c.State.Running != nil):
-					// Restarted or crashed since, or the read of a running one dropped: on from the last line it sent
-					s.containerID, s.reading = id, true
-					go read(pod, service, c.Name, s.last.Add(time.Nanosecond), nil)
 				}
+				if s.reading || s.run == run && s.whole {
+					continue
+				}
+				s.run, s.whole, s.reading = run, c.State.Running == nil, true
+				go read(pod.Name, c.Name, service, s.next, tail, before != nil, now)
 			}
 		}
 		return nil
@@ -157,12 +163,7 @@ func followReplicas(ctx context.Context, clients kubernetes.Interface, namespace
 				return err
 			}
 		case e := <-done:
-			if s := streams[e.key]; s != nil {
-				s.reading = false
-				if e.last.After(s.last) {
-					s.last = e.last
-				}
-			}
+			streams[e.key].next, streams[e.key].reading = e.next, false
 		case <-ticker.C:
 			// A list that fails, as while the tunnel re-dials, is tried again at the next tick
 			_ = look()
@@ -180,53 +181,57 @@ func serviceOf(pod corev1.Pod) uuid.UUID {
 	return uuid.Nil
 }
 
-// readContainer follows one container's log with timestamps, from from or its last tail lines, passing each line on
-// until line says stop or the log ends. It returns the time of the last line it passed on.
-func readContainer(ctx context.Context, clients kubernetes.Interface, namespace, pod, container string, from time.Time,
-	tail *int64, line func(at time.Time, text string) bool) time.Time {
-	last := from
-	opts := &corev1.PodLogOptions{Container: container, Follow: true, Timestamps: true, TailLines: tail}
+// readContainer passes on the lines of one container's log with their times, from from or its last tail lines, until line
+// says stop or the log ends: of the run it's on, as it prints them, or, with previous, of the one before. It returns
+// where the read after it goes on from.
+func readContainer(ctx context.Context, clients kubernetes.Interface, namespace, pod, container string, previous bool, from time.Time,
+	tail *int64, line func(at time.Time, text string) bool) (next time.Time) {
+	next = from
+	opts := &corev1.PodLogOptions{Container: container, Previous: previous, Follow: !previous, Timestamps: true, TailLines: tail}
 	if !from.IsZero() {
 		opts.SinceTime = &metav1.Time{Time: from}
 	}
 	body, err := clients.CoreV1().Pods(namespace).GetLogs(pod, opts).Stream(ctx)
 	if err != nil {
-		return last
+		return next
 	}
 	defer func() { _ = body.Close() }()
 	r := bufio.NewReaderSize(body, 64<<10)
 	for {
 		raw, err := readLine(r)
-		if raw != "" {
-			at, text := splitTimestamp(raw)
+		// Cut off as the connection broke, not at the log's end, so the next read has the line whole
+		if err != nil && !errors.Is(err, io.EOF) {
+			return next
+		}
+		at, text := splitTimestamp(raw)
+		// The API takes from in whole seconds, so what it gives can start with lines from before it
+		if raw != "" && (at.IsZero() || !at.Before(from)) && !noLog(raw) {
 			if !at.IsZero() {
-				last = at
+				next = at.Add(time.Nanosecond)
 			}
 			if !line(at, text) {
-				return last
+				return next
 			}
 		}
-		// The end of the log, as the container stopping or the stream dropping, which the next look picks up again
 		if err != nil {
-			return last
+			return next
 		}
 	}
 }
 
-// readLine reads up to the next newline, keeping at most maxLineBytes of it, cut at a whole character.
+// noLog reports whether what a log's request gave is the kubelet saying it no longer has the log, which it answers with
+// as the log itself.
+func noLog(text string) bool { return strings.HasPrefix(text, "unable to retrieve container logs") }
+
+// readLine reads up to the next newline, keeping at most maxLineBytes of it. An error comes with what there was after the
+// last newline.
 func readLine(r *bufio.Reader) (string, error) {
-	var b strings.Builder
+	var line []byte
 	for {
-		chunk, isPrefix, err := r.ReadLine()
-		if b.Len() < maxLineBytes {
-			b.Write(chunk[:min(len(chunk), maxLineBytes-b.Len())])
-		}
-		if err != nil || !isPrefix {
-			s := b.String()
-			for !utf8.ValidString(s) && len(s) > 0 {
-				s = s[:len(s)-1]
-			}
-			return s, err
+		chunk, err := r.ReadSlice('\n')
+		line = append(line, chunk[:min(len(chunk), maxLineBytes-len(line))]...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return string(bytes.TrimRight(line, "\r\n")), err
 		}
 	}
 }

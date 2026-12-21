@@ -32,11 +32,11 @@ spec:
   - name: port-7777
     port: 7777
     protocol: TCP
-    targetPort: 7777
+    targetPort: port-7777
   - name: port-9100
     port: 9100
     protocol: TCP
-    targetPort: 9100
+    targetPort: port-9100
   selector:
     velrod.dev/service: 01a29500-0000-7000-8000-000000000001
   type: ClusterIP
@@ -51,14 +51,14 @@ metadata:
     velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
     velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
     velrod.dev/service: 01a29500-0000-7000-8000-000000000001
-  name: game-nodes
+  name: game--nodes
   namespace: acme-store-production
 spec:
   ports:
   - name: port-7777
     port: 7777
     protocol: TCP
-    targetPort: 7777
+    targetPort: port-7777
   selector:
     velrod.dev/service: 01a29500-0000-7000-8000-000000000001
   type: NodePort
@@ -73,7 +73,7 @@ metadata:
     velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
     velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
     velrod.dev/service: 01a29500-0000-7000-8000-000000000001
-  name: game-nodes
+  name: game--nodes
   namespace: acme-store-production
 spec:
   ingress:

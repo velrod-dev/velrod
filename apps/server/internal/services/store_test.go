@@ -17,6 +17,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
@@ -221,6 +222,36 @@ func TestVariables(t *testing.T) {
 	}
 	if _, err := store.Variables(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
 		t.Errorf("no such service: %v", err)
+	}
+}
+
+// A saved login reads and pulls images of its own registry, and goes when the image moves to another
+func TestLoginFollowsItsRegistry(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	saved := &images.Login{Username: "ada", Password: "token"}
+	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("ghcr.io/acme/api:1"), Login: saved})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for image, want := range map[string]*images.Login{"ghcr.io/acme/api:2": saved, "ghcr.io/other/web:1": saved, "nginx:1.29": nil, "ghcr.io.example.com/x:1": nil} {
+		if got, err := store.LoginFor(ctx, svc.ID, image); err != nil || (got == nil) != (want == nil) || got != nil && *got != *want {
+			t.Errorf("LoginFor(%s) = %v, %v", image, got, err)
+		}
+	}
+	if _, err := store.LoginFor(ctx, uuid.New(), "nginx:1.29"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("of no service: %v", err)
+	}
+	for _, c := range []struct {
+		change Change
+		want   bool
+	}{
+		{Change{Settings: new(web("ghcr.io/acme/api:2"))}, true},
+		{Change{Settings: new(web("nginx:1.29"))}, false},
+		{Change{Settings: new(web("ghcr.io/acme/api:2")), Login: saved}, true},
+	} {
+		if got, err := store.Update(ctx, svc.ID, c.change); err != nil || got.Login != c.want {
+			t.Errorf("moved to %s, has a login: %v, %v", c.change.Settings.Image, got.Login, err)
+		}
 	}
 }
 
@@ -531,5 +562,18 @@ func TestDelete(t *testing.T) {
 	}
 	if _, err := store.Get(ctx, svc.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("after it's gone: %v", err)
+	}
+}
+
+// A command may print bytes that aren't text, which the log keeps the rest of the line without
+func TestReleaseLogTakesAnyBytes(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29"), Deploy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ReleaseLogs.Writer(ctx, pool, svc.Latest.ID)(uuid.Nil, runlog.Error, "caf\xe9 not found\x00")
+	if lines, err := store.Logs(ctx, svc.Latest.ID, 0, 10); err != nil || len(lines) != 1 || lines[0].Message != "caf\uFFFD not found\uFFFD" {
+		t.Errorf("read back %+v, %v", lines, err)
 	}
 }

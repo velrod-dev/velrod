@@ -1,8 +1,12 @@
 package services
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +18,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
@@ -52,7 +58,7 @@ func TestPreDeploy(t *testing.T) {
 			want: "The pre-deploy command ran longer than 15 minutes, so it was stopped."},
 		{name: "out of memory", pod: ended(exited(137, "OOMKilled", "")),
 			want: "The pre-deploy command didn't finish. It ran out of memory at 256 MiB, so it was stopped. Give it more memory, or find what it holds onto."},
-		{name: "cancelled", stop: &cancelled{actor.Actor{Name: "Ada"}}},
+		{name: "cancelled", stop: &cancelled{by: actor.Actor{Name: "Ada"}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			objs := []runtime.Object{}
@@ -99,6 +105,55 @@ func TestPreDeploy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A moment's failure to read the cluster is waited out, and a lasting one stops the command before the deploy ends
+func TestPreDeployUnread(t *testing.T) {
+	tg := target{service: uuid.New(), namespace: "shop", hostname: "api"}
+	settings := Settings{Image: "acme/api:1", CPU: 100, Memory: 256, Replicas: 1, PreDeploy: "./migrate up"}
+	run := func(fails int) (error, *fake.Clientset) {
+		c := fake.NewClientset()
+		reads := 0
+		c.PrependReactor("get", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if reads++; reads <= fails {
+				return true, nil, errors.New("connection reset by peer")
+			}
+			return true, &batchv1.Job{Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}}, nil
+		})
+		// Each look is ten seconds after the last
+		now := time.Now()
+		d := &Deployer{poll: time.Millisecond, now: func() time.Time { now = now.Add(10 * time.Second); return now }}
+		o := render(tg, spec{number: 4, image: "acme/api:1@sha256:" + strings.Repeat("a", 64), settings: settings})
+		return d.preDeploy(t.Context(), c, o.job, settings, discard, func() error { return nil }), c
+	}
+	there := func(c *fake.Clientset) bool {
+		_, err := c.Tracker().Get(batchv1.SchemeGroupVersion.WithResource("jobs"), "shop", "api-v4-pre-deploy")
+		return err == nil
+	}
+	if err, c := run(2); err != nil || !there(c) {
+		t.Errorf("after a moment's failure: %v, its Job there %v", err, there(c))
+	}
+	if err, c := run(1000); err == nil || there(c) {
+		t.Errorf("never read: %v, its Job there %v", err, there(c))
+	}
+}
+
+// Stopping a command waits for its Pod to end, as the next deploy's could run beside it
+func TestStopJobWaits(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "api-v4-pre-deploy-x", Namespace: "shop",
+		Labels: map[string]string{batchv1.JobNameLabel: "api-v4-pre-deploy"}}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	c := fake.NewClientset(pod)
+	lists := 0
+	c.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if lists++; lists == 3 {
+			pod.Status.Phase = corev1.PodFailed
+		}
+		return true, &corev1.PodList{Items: []corev1.Pod{*pod}}, nil
+	})
+	d := &Deployer{poll: time.Millisecond, now: time.Now}
+	if err := d.stopJob(t.Context(), c, "shop", "api-v4-pre-deploy"); err != nil || lists != 3 {
+		t.Errorf("stopJob = %v, after %d looks", err, lists)
 	}
 }
 
@@ -155,5 +210,47 @@ func TestJobsOutlivePrunes(t *testing.T) {
 	}
 	if have := objectNames(t, c, "shop"); slices.Contains(have, "Job/api-v1-pre-deploy") {
 		t.Errorf("after deleting: %v", have)
+	}
+}
+
+// What the command prints is read on from where a broken connection left off, each line once and whole
+func TestFollowOutputGoesOn(t *testing.T) {
+	const one, two, last = "2026-12-21T09:00:00.1Z step 1\n", "2026-12-21T09:00:00.2Z step 2\n", "2026-12-21T09:00:01.3Z done\n"
+	reads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/log") {
+			pod := corev1.Pod{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+			if reads == 3 {
+				pod.Status.Phase = corev1.PodSucceeded
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(pod)
+			return
+		}
+		switch reads++; reads {
+		case 1:
+			_, _ = io.WriteString(w, one+two[:len(two)-4])
+			_ = http.NewResponseController(w).Flush()
+			panic(http.ErrAbortHandler)
+		case 2:
+			w.WriteHeader(http.StatusBadGateway)
+		case 3:
+			_, _ = io.WriteString(w, one+two)
+		default:
+			_, _ = io.WriteString(w, last)
+		}
+	}))
+	defer srv.Close()
+	clients, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	d := &Deployer{poll: time.Millisecond}
+	d.followOutput(t.Context(), clients, "shop", "api-v4-pre-deploy-x", func(_ runlog.Level, format string, args ...any) {
+		lines = append(lines, fmt.Sprintf(format, args...))
+	})
+	if !slices.Equal(lines, []string{"step 1", "step 2", "done"}) || reads != 4 {
+		t.Errorf("after %d reads: %q", reads, lines)
 	}
 }

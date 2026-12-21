@@ -31,15 +31,14 @@ func applySecrets(ctx context.Context, c kubernetes.Interface, o objects, log lo
 	return nil
 }
 
-// apply applies what runs the release and reaches it, in order, once its Secrets are there, and returns the ports on
-// every node Kubernetes assigned the service's ports.
-func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (map[int]int, error) {
-	var applied []string
-	nodePorts := map[int]int{}
+// applyReach applies what reaches the release, and returns the ports on every node Kubernetes assigned the service's
+// ports, and what it applied, by kind and name.
+func applyReach(ctx context.Context, c kubernetes.Interface, o objects) (nodePorts map[int]int, applied []string, err error) {
+	nodePorts = map[int]int{}
 	for _, s := range o.services {
 		res, err := c.CoreV1().Services(*s.Namespace).Apply(ctx, s, applyOptions)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, p := range res.Spec.Ports {
 			if p.NodePort != 0 {
@@ -50,9 +49,19 @@ func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (ma
 	}
 	for _, p := range o.policies {
 		if _, err := c.NetworkingV1().NetworkPolicies(*p.Namespace).Apply(ctx, p, applyOptions); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		applied = append(applied, "NetworkPolicy "+*p.Name)
+	}
+	return nodePorts, applied, nil
+}
+
+// apply applies what runs the release and reaches it, in order, once its Secrets are there, and returns the ports on
+// every node Kubernetes assigned the service's ports.
+func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (map[int]int, error) {
+	nodePorts, applied, err := applyReach(ctx, c, o)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := c.AppsV1().Deployments(*o.deployment.Namespace).Apply(ctx, o.deployment, applyOptions); err != nil {
 		return nil, err

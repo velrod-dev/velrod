@@ -2477,8 +2477,8 @@ paths:
       tags: [services]
       summary: Read an image from its registry
       description: >-
-        Reads the image a reference names, with the login when it's given: the digest its tag
-        names, the platforms it's built for, and what its config says of how it runs, of its
+        Reads the image a reference names, with the login when it's given, or else the one the
+        service it's for has saved: the digest its tag names, the platforms it's built for, and what its config says of how it runs, of its
         Linux build for the cluster's nodes' architecture when the cluster is given, else for
         amd64. It changes nothing.
       requestBody:
@@ -4374,6 +4374,7 @@ components:
         live:
           $ref: '#/components/schemas/Release'
         latest:
+          description: Its newest release on its way, or else its newest of any status.
           $ref: '#/components/schemas/Release'
         status:
           $ref: '#/components/schemas/ServiceStatus'
@@ -4605,7 +4606,9 @@ components:
           $ref: '#/components/schemas/RegistryLogin'
         removeLogin:
           type: boolean
-          description: Whether to drop its login, for an image that's public now.
+          description: >-
+            Whether to drop its login, for an image that's public now. A login goes too when the
+            image moves to another registry, unless a new one is given.
 
     RegistryLogin:
       type: object
@@ -4834,6 +4837,12 @@ components:
           type: string
           format: uuid
           description: The cluster it would run on, whose nodes' architecture picks the build Velrod reads.
+        serviceId:
+          type: string
+          format: uuid
+          description: >-
+            The service it's for, whose saved login reads the image when no login is given and
+            the image is on the same registry as the service's.
 
     ImageDetails:
       type: object

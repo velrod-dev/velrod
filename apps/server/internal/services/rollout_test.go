@@ -2,6 +2,7 @@ package services
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -153,6 +155,25 @@ func TestRolloutWaitsOutPassingTrouble(t *testing.T) {
 	_, err := r.check(t.Context())
 	if want := "No node can take it: 0/3 nodes are available: 3 Insufficient memory."; reasonOf(err, deployFailed) != want {
 		t.Errorf("got %q, want %q", reasonOf(err, deployFailed), want)
+	}
+}
+
+// A read that fails for a moment doesn't fail the rollout, and one that keeps failing for a minute does
+func TestRolloutUnread(t *testing.T) {
+	for _, c := range []struct {
+		fails int
+		ok    bool
+	}{{2, true}, {1000, false}} {
+		r, _, now := newRollout(deploymentAt(1, appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}))
+		reads := 0
+		r.clients.(*fake.Clientset).PrependReactor("get", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
+			*now = now.Add(10 * time.Second)
+			reads++
+			return reads <= c.fails, nil, errors.New("connection reset by peer")
+		})
+		if err := r.wait(t.Context()); (err == nil) != c.ok {
+			t.Errorf("failing %d times: %v", c.fails, err)
+		}
 	}
 }
 

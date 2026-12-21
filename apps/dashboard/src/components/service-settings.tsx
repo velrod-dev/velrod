@@ -1,24 +1,15 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { Trash2Icon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
-import {
-  getGetServiceQueryKey,
-  getListAllServicesQueryKey,
-  getListServicesQueryKey,
-  useDeleteService,
-  useUpdateService,
-  type Project,
-  type RegistryLogin,
-  type Service,
-} from '@/api/api.gen'
-import { ConfirmDialog } from '@/components/confirm-dialog'
+import { useUpdateService, type Project, type RegistryLogin, type Service } from '@/api/api.gen'
+import { DeleteServiceDialog } from '@/components/delete-service'
 import { CheckboxField, FormErrors, TextField } from '@/components/form-field'
 import { Notice } from '@/components/notice'
 import { ImageField, LoginFields, PortsField, RunFields } from '@/components/service-fields'
 import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useImageInspection, useLoginFold } from '@/hooks/use-image-inspection'
+import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { draftOf, portLabels, settingsLabels, settingsOf, type SettingsDraft } from '@/lib/service-draft'
 import { hostnameFor, type ProjectSearch } from '@/lib/services'
 
@@ -39,7 +30,7 @@ export function ServiceSettingsForm({ project, service }: { project: Project; se
 }
 
 function SettingsForm({ project, service, onSaved }: { project: Project; service: Service; onSaved: (message: string) => void }) {
-  const queryClient = useQueryClient()
+  const refresh = useRefreshServices(project.id)
   const update = useUpdateService()
   const [name, setName] = useState(service.name)
   const [draft, setDraft] = useState<SettingsDraft>(() => draftOf(service.settings))
@@ -69,13 +60,7 @@ function SettingsForm({ project, service, onSaved }: { project: Project; service
       },
       {
         onSuccess: () => {
-          for (const queryKey of [
-            getGetServiceQueryKey(service.id),
-            getListServicesQueryKey(service.projectId),
-            getListAllServicesQueryKey(),
-          ]) {
-            void queryClient.invalidateQueries({ queryKey })
-          }
+          refresh(service.id)
           onSaved('Saved. Deploy the changes for its replicas to get them.')
         },
         onError: form.fail,
@@ -152,9 +137,7 @@ function SettingsForm({ project, service, onSaved }: { project: Project; service
 
 // Deletes the service's objects on its cluster, its replicas first, then the service, which can't be undone
 function DeleteService({ service }: { service: Service }) {
-  const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const remove = useDeleteService()
   return (
     <section aria-labelledby="delete-service-heading" className="flex flex-col gap-3 border-t pt-6">
       <h3 id="delete-service-heading" className="text-sm font-medium">
@@ -164,31 +147,22 @@ function DeleteService({ service }: { service: Service }) {
         Its replicas stop, and Velrod deletes everything it made for it on the cluster, then the service with its
         releases.
       </p>
-      <ConfirmDialog
+      <DeleteServiceDialog
+        service={service}
         label={
           <>
             <Trash2Icon aria-hidden="true" />
             Delete {service.name}…
           </>
         }
-        title={`Delete ${service.name}?`}
-        intro={`Its replicas stop at once, and the project's other services can no longer reach ${service.hostname}. Its settings, variables and releases go too. It can't be undone.`}
-        confirm={`Delete ${service.name}`}
-        pendingLabel="Deleting…"
-        destructive
-        errorTitle={`Velrod didn't delete ${service.name}.`}
-        onConfirm={() => remove.mutateAsync({ serviceId: service.id })}
-        onDone={() => {
-          void queryClient.invalidateQueries({ queryKey: getListServicesQueryKey(service.projectId) })
-          void queryClient.invalidateQueries({ queryKey: getListAllServicesQueryKey() })
-          // Back to the list, which shows it going
+        // Back to the canvas, which shows it going. The panel and its button go, so focus moves there too
+        onDeleted={() =>
           void navigate({
             to: '/projects/$projectId',
             params: { projectId: service.projectId },
             search: (prev: ProjectSearch) => ({ ...prev, service: undefined, tab: undefined, release: undefined }),
-            // The panel and its button go, so focus moves to the list, which shows the service going
           }).then(() => document.getElementById('services-heading')?.focus())
-        }}
+        }
       />
     </section>
   )

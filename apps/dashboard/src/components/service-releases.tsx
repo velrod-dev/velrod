@@ -1,26 +1,16 @@
-import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { useSuspenseQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { BanIcon, RocketIcon } from 'lucide-react'
 import { Suspense, useState } from 'react'
-import {
-  getGetServiceQueryKey,
-  getListAllServicesQueryKey,
-  getListReleasesQueryKey,
-  getListServicesQueryKey,
-  getListServiceEventsQueryKey,
-  getStreamReleaseLogsUrl,
-  useCancelRelease,
-  useCreateRelease,
-  type Release,
-  type ReleaseStatus,
-  type Service,
-} from '@/api/api.gen'
+import { getStreamReleaseLogsUrl, type Release, type ReleaseStatus, type Service } from '@/api/api.gen'
 import { FormErrors } from '@/components/form-field'
 import { LogPanel } from '@/components/log-panel'
 import { Notice } from '@/components/notice'
 import { Deploy } from '@/components/operate'
 import { StateBadge } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
+import { useCancelDeploy, useDeployRelease } from '@/hooks/use-deploys'
+import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { useRunLog, type RunStatus } from '@/hooks/use-run-log'
 import { ago, finishedFormat } from '@/lib/format'
 import { useLiveUpdates } from '@/lib/metrics'
@@ -77,14 +67,14 @@ export function ServiceReleases({ service, search }: { service: Service; search:
 
 // Deploys the draft: its changes, or, with none, the same settings again, reading the tag again for a newer image
 function DeployButton({ service, onDeployed }: { service: Service; onDeployed: (message: string) => void }) {
-  const deploy = useDeployRelease(service, onDeployed)
+  const deploy = useDeployRelease(service.projectId, { onDone: onDeployed })
   const label = service.staged ? 'Deploy changes' : 'Deploy again'
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {/* Not disabled while it's under way, which would drop focus: a second press waits instead */}
         <Button
-          onClick={() => deploy.start()}
+          onClick={() => deploy.start(service)}
           aria-disabled={deploy.pending || service.deleting}
           className="aria-disabled:opacity-50"
         >
@@ -102,42 +92,6 @@ function DeployButton({ service, onDeployed }: { service: Service; onDeployed: (
   )
 }
 
-// Makes a release of the service, of its draft or of an earlier release, and shows its log
-function useDeployRelease(service: Service, onDeployed: (message: string) => void) {
-  const queryClient = useQueryClient()
-  const navigate = useNavigate()
-  const create = useCreateRelease()
-  return {
-    pending: create.isPending,
-    error: create.error?.message,
-    start: (redeployOf?: Release) => {
-      if (create.isPending || service.deleting) return
-      create.mutate(
-        { serviceId: service.id, data: { redeployOf: redeployOf?.id } },
-        {
-          onSuccess: (res) => {
-            const release = res.data as Release
-            for (const queryKey of [
-              getListReleasesQueryKey(service.id),
-              getGetServiceQueryKey(service.id),
-              getListServicesQueryKey(service.projectId),
-              getListAllServicesQueryKey(),
-            ]) {
-              void queryClient.invalidateQueries({ queryKey })
-            }
-            onDeployed(
-              redeployOf
-                ? `Deploying v${release.number}, with v${redeployOf.number}'s settings and image.`
-                : `Deploying v${release.number}.`,
-            )
-            void navigate({ to: '.', search: (prev: ProjectSearch) => ({ ...prev, release: release.id }), replace: true })
-          },
-        },
-      )
-    },
-  }
-}
-
 // A release in the list: its number, which shows its log, how it went, and who asked for it when
 function ReleaseRow({
   release: r,
@@ -150,8 +104,8 @@ function ReleaseRow({
   picked: boolean
   onDeployed: (message: string) => void
 }) {
-  const deploy = useDeployRelease(service, onDeployed)
-  const cancel = useCancelThe(r, service, onDeployed)
+  const deploy = useDeployRelease(service.projectId, { onDone: onDeployed })
+  const cancel = useCancelDeploy(service.projectId, { onDone: onDeployed })
   const state = releaseState(r)
   // An earlier release that got as far as reading its image can run again, as when rolling back to it
   const again = r.image && r.status !== 'live' && releaseOver(r)
@@ -163,7 +117,7 @@ function ReleaseRow({
           to="."
           search={(prev: ProjectSearch) => ({ ...prev, release: r.id })}
           aria-current={picked ? 'true' : undefined}
-          className={cn(focusRing, 'rounded-sm font-medium tabular-nums underline-offset-4 hover:underline aria-[current=true]:underline')}
+          className={cn(focusRing, 'rounded-sm font-medium tabular-nums underline-offset-4 hover:underline aria-[current]:underline')}
         >
           v{r.number}
           <span className="sr-only">, show its log</span>
@@ -183,7 +137,7 @@ function ReleaseRow({
               variant="outline"
               className="ms-auto aria-disabled:opacity-50"
               aria-disabled={deploy.pending || service.deleting}
-              onClick={() => deploy.start(r)}
+              onClick={() => deploy.start(service, r)}
             >
               Deploy v{r.number} again
             </Button>
@@ -196,7 +150,7 @@ function ReleaseRow({
               variant="outline"
               className="ms-auto aria-disabled:opacity-50"
               aria-disabled={cancel.pending}
-              onClick={cancel.start}
+              onClick={() => cancel.start(service, r)}
             >
               <BanIcon aria-hidden="true" />
               {cancel.pending ? 'Cancelling…' : `Cancel v${r.number}`}
@@ -213,55 +167,12 @@ function ReleaseRow({
   )
 }
 
-// Cancels a release on its way: one queued never runs, and one deploying stops at its next step
-function useCancelThe(release: Release, service: Service, onDone: (message: string) => void) {
-  const queryClient = useQueryClient()
-  const cancel = useCancelRelease()
-  return {
-    pending: cancel.isPending,
-    error: cancel.error?.message,
-    start: () => {
-      if (cancel.isPending) return
-      cancel.mutate(
-        { releaseId: release.id },
-        {
-          onSuccess: () => {
-            for (const queryKey of [
-              getListReleasesQueryKey(service.id),
-              getGetServiceQueryKey(service.id),
-              getListServicesQueryKey(service.projectId),
-              getListAllServicesQueryKey(),
-              getListServiceEventsQueryKey(service.id),
-            ]) {
-              void queryClient.invalidateQueries({ queryKey })
-            }
-            onDone(
-              release.status === 'queued'
-                ? `Cancelled v${release.number}.`
-                : `Cancelling v${release.number}: it stops at its next step and goes back to what ran before.`,
-            )
-          },
-        },
-      )
-    },
-  }
-}
-
 // A release's deploy log, followed while it deploys, which refreshes the service as it ends
 function ReleaseLog({ release, service, search }: { release: Release; service: Service; search: ProjectSearch }) {
-  const queryClient = useQueryClient()
+  const refresh = useRefreshServices(service.projectId)
   const log = useRunLog<ReleaseStatus, ReleaseStatus>(
     getStreamReleaseLogsUrl(release.id),
-    () => {
-      for (const queryKey of [
-        getListReleasesQueryKey(service.id),
-        getListServicesQueryKey(service.projectId),
-        getListAllServicesQueryKey(),
-        getListServiceEventsQueryKey(service.id),
-      ]) {
-        void queryClient.invalidateQueries({ queryKey })
-      }
-    },
+    () => refresh(service.id),
     releaseEnds,
   )
   return (

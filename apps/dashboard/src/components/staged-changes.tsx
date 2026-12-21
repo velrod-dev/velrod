@@ -1,9 +1,9 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { RocketIcon } from 'lucide-react'
-import { getListAllServicesQueryKey, getListServicesQueryKey, useDeployProject, type Service } from '@/api/api.gen'
+import { useDeployProject, type Service } from '@/api/api.gen'
 import { FormErrors } from '@/components/form-field'
 import { Deploy } from '@/components/operate'
 import { Button } from '@/components/ui/button'
+import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { nameList } from '@/lib/format'
 import { stagedServices } from '@/lib/services'
 
@@ -20,7 +20,7 @@ export function StagedChanges({
   services: Service[]
   onDeployed: (message: string) => void
 }) {
-  const queryClient = useQueryClient()
+  const refresh = useRefreshServices(projectId)
   const deploy = useDeployProject()
   const staged = stagedServices(services)
   if (staged.length === 0) return null
@@ -35,8 +35,7 @@ export function StagedChanges({
       { projectId, data: { serviceIds: staged.map((s) => s.id) } },
       {
         onSuccess: () => {
-          void queryClient.invalidateQueries({ queryKey: getListServicesQueryKey(projectId) })
-          void queryClient.invalidateQueries({ queryKey: getListAllServicesQueryKey() })
+          for (const s of staged) refresh(s.id)
           onDeployed(`Deploying ${names}.`)
           // The bar goes with its button once nothing's left to deploy, so focus moves to the list it was about
           document.getElementById('services-heading')?.focus()

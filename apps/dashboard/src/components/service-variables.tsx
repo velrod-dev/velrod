@@ -1,10 +1,7 @@
-import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
+import { useSuspenseQuery } from '@tanstack/react-query'
 import { PencilIcon } from 'lucide-react'
 import { useRef, useState, type FormEvent } from 'react'
 import {
-  getGetServiceQueryKey,
-  getListAllServicesQueryKey,
-  getListServicesQueryKey,
   getListVariablesQueryKey,
   listVariables,
   useRevealVariables,
@@ -18,6 +15,7 @@ import { Deploy } from '@/components/operate'
 import { EnvField } from '@/components/service-fields'
 import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
+import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { formatEnv, parseEnv } from '@/lib/env'
 import { plural } from '@/lib/clusters'
 
@@ -95,7 +93,7 @@ export function ServiceVariables({ service }: { service: Service }) {
 }
 
 function VariablesEditor({ service, initial, onDone }: { service: Service; initial: string; onDone: (message: string) => void }) {
-  const queryClient = useQueryClient()
+  const refresh = useRefreshServices(service.projectId)
   const save = useSetVariables()
   const form = useApiForm({ variables: 'Variables' })
   const [text, setText] = useState(initial)
@@ -109,14 +107,7 @@ function VariablesEditor({ service, initial, onDone }: { service: Service; initi
       { serviceId: service.id, data: { items: Object.entries(variables).map(([key, value]) => ({ key, value })) } },
       {
         onSuccess: (res) => {
-          for (const queryKey of [
-            getListVariablesQueryKey(service.id),
-            getGetServiceQueryKey(service.id),
-            getListServicesQueryKey(service.projectId),
-            getListAllServicesQueryKey(),
-          ]) {
-            void queryClient.invalidateQueries({ queryKey })
-          }
+          refresh(service.id)
           const count = successData(res).items.length
           onDone(`Saved ${plural(count, 'variable', 'variables')}. They reach its replicas once it's deployed.`)
         },

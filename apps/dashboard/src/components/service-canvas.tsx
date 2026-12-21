@@ -24,7 +24,6 @@ import {
 } from 'lucide-react'
 import { createContext, use, useEffect, useRef, useState, type ComponentProps, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
 import {
-  getListAllServicesQueryKey,
   getListServicesQueryKey,
   useUpdateProjectLayout,
   type Project,
@@ -47,6 +46,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { canvasExtent, cardHeight, cardWidth, grid, moved, snap, type Direction } from '@/lib/canvas'
 import { useColorScheme } from '@/lib/color-scheme'
 import type { Tone } from '@/lib/states'
@@ -129,6 +129,7 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
   const projectId = project.id
   const canMove = canDeploy && !project.deleting
   const queryClient = useQueryClient()
+  const refresh = useRefreshServices(projectId)
   const navigate = useNavigate()
   const flow = useReactFlow()
   const save = useUpdateProjectLayout()
@@ -169,8 +170,7 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
       {
         onSuccess: () => {
           setFailed('')
-          void queryClient.invalidateQueries({ queryKey: getListServicesQueryKey(projectId) })
-          void queryClient.invalidateQueries({ queryKey: getListAllServicesQueryKey() })
+          refresh()
         },
         onError: (error) => {
           // Back to where the server has them, since that's where everyone else sees them
@@ -446,7 +446,7 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
           data-service-link={s.id}
           aria-current={isOpen ? 'true' : undefined}
           draggable={false}
-          className={cn(textLink(), 'min-w-0 truncate font-medium aria-[current=true]:underline')}
+          className={cn(textLink(), 'min-w-0 truncate font-medium aria-[current]:underline')}
         >
           {s.name}
         </Link>

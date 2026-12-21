@@ -37,23 +37,23 @@ function ProjectSettings() {
   return (
     <div className="flex max-w-2xl flex-col gap-8">
       <h2 className="text-[0.9375rem] font-medium">Settings</h2>
-        {state ? (
-          <section aria-label="State" className="flex flex-col gap-1 text-sm">
-            <StateBadge state={state} />
-            <p className="text-muted-foreground">{state.detail ?? "Its settings can't change while Velrod deletes it."}</p>
-          </section>
-        ) : (
-          <Deploy>
-            {/* A new form for each version of the project, so what's saved shows as it is */}
-            <Details key={`${project.name}\n${project.description}`} project={project} saved={saved} onSaved={setSaved} />
-          </Deploy>
-        )}
-        <ProjectEnvironment project={project} />
-        {state ? null : (
-          <Deploy>
-            <DeleteProject project={project} />
-          </Deploy>
-        )}
+      {state ? (
+        <section aria-label="State" className="flex flex-col gap-1 text-sm">
+          <StateBadge state={state} />
+          <p className="text-muted-foreground">{state.detail ?? "Its settings can't change while Velrod deletes it."}</p>
+        </section>
+      ) : (
+        <Deploy>
+          {/* A new form for each version of the project, so what's saved shows as it is */}
+          <Details key={`${project.name}\n${project.description}`} project={project} saved={saved} onSaved={setSaved} />
+        </Deploy>
+      )}
+      <ProjectEnvironment project={project} />
+      {state ? null : (
+        <Deploy>
+          <DeleteProject project={project} />
+        </Deploy>
+      )}
     </div>
   )
 }

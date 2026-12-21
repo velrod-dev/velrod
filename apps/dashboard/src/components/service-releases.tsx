@@ -1,13 +1,15 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { RocketIcon } from 'lucide-react'
+import { BanIcon, RocketIcon } from 'lucide-react'
 import { Suspense, useState } from 'react'
 import {
   getGetServiceQueryKey,
   getListAllServicesQueryKey,
   getListReleasesQueryKey,
   getListServicesQueryKey,
+  getListServiceEventsQueryKey,
   getStreamReleaseLogsUrl,
+  useCancelRelease,
   useCreateRelease,
   type Release,
   type ReleaseStatus,
@@ -32,6 +34,7 @@ const runStatus: Record<ReleaseStatus, RunStatus> = {
   deploying: 'running',
   live: 'done',
   failed: 'failed',
+  cancelled: 'done',
   superseded: 'done',
   replaced: 'done',
 }
@@ -148,6 +151,7 @@ function ReleaseRow({
   onDeployed: (message: string) => void
 }) {
   const deploy = useDeployRelease(service, onDeployed)
+  const cancel = useCancelThe(r, service, onDeployed)
   const state = releaseState(r)
   // An earlier release that got as far as reading its image can run again, as when rolling back to it
   const again = r.image && r.status !== 'live' && releaseOver(r)
@@ -185,11 +189,62 @@ function ReleaseRow({
             </Button>
           </Deploy>
         ) : null}
+        {!releaseOver(r) && !r.cancelledBy ? (
+          <Deploy>
+            <Button
+              size="sm"
+              variant="outline"
+              className="ms-auto aria-disabled:opacity-50"
+              aria-disabled={cancel.pending}
+              onClick={cancel.start}
+            >
+              <BanIcon aria-hidden="true" />
+              {cancel.pending ? 'Cancelling…' : `Cancel v${r.number}`}
+            </Button>
+          </Deploy>
+        ) : null}
       </div>
-      {state.detail && r.status === 'failed' ? <p className="text-pretty text-muted-foreground">{state.detail}</p> : null}
+      {state.detail && (r.status === 'failed' || r.status === 'cancelled' || r.cancelledBy) ? (
+        <p className="text-pretty text-muted-foreground">{state.detail}</p>
+      ) : null}
       {deploy.error ? <FormErrors title={`Couldn't deploy v${r.number} again`} errors={[deploy.error]} /> : null}
+      {cancel.error ? <FormErrors title={`Couldn't cancel v${r.number}`} errors={[cancel.error]} /> : null}
     </li>
   )
+}
+
+// Cancels a release on its way: one queued never runs, and one deploying stops at its next step
+function useCancelThe(release: Release, service: Service, onDone: (message: string) => void) {
+  const queryClient = useQueryClient()
+  const cancel = useCancelRelease()
+  return {
+    pending: cancel.isPending,
+    error: cancel.error?.message,
+    start: () => {
+      if (cancel.isPending) return
+      cancel.mutate(
+        { releaseId: release.id },
+        {
+          onSuccess: () => {
+            for (const queryKey of [
+              getListReleasesQueryKey(service.id),
+              getGetServiceQueryKey(service.id),
+              getListServicesQueryKey(service.projectId),
+              getListAllServicesQueryKey(),
+              getListServiceEventsQueryKey(service.id),
+            ]) {
+              void queryClient.invalidateQueries({ queryKey })
+            }
+            onDone(
+              release.status === 'queued'
+                ? `Cancelled v${release.number}.`
+                : `Cancelling v${release.number}: it stops at its next step and goes back to what ran before.`,
+            )
+          },
+        },
+      )
+    },
+  }
 }
 
 // A release's deploy log, followed while it deploys, which refreshes the service as it ends
@@ -202,6 +257,7 @@ function ReleaseLog({ release, service, search }: { release: Release; service: S
         getListReleasesQueryKey(service.id),
         getListServicesQueryKey(service.projectId),
         getListAllServicesQueryKey(),
+        getListServiceEventsQueryKey(service.id),
       ]) {
         void queryClient.invalidateQueries({ queryKey })
       }

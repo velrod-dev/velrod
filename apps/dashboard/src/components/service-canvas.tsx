@@ -12,44 +12,28 @@ import {
   type NodeProps,
 } from '@xyflow/react'
 import {
-  ActivityIcon,
   ArrowDownIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
   ArrowUpIcon,
-  CopyIcon,
   EllipsisIcon,
-  HistoryIcon,
-  KeyRoundIcon,
   MaximizeIcon,
   MinusIcon,
-  PanelRightOpenIcon,
   PlusIcon,
-  RocketIcon,
-  RotateCcwIcon,
-  ScrollTextIcon,
-  SettingsIcon,
-  Trash2Icon,
   type LucideIcon,
 } from 'lucide-react'
 import { createContext, use, useEffect, useRef, useState, type ComponentProps, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
 import {
-  getGetServiceQueryKey,
   getListAllServicesQueryKey,
-  getListReleasesQueryKey,
   getListServicesQueryKey,
-  useCreateRelease,
-  useDeleteService,
-  useDeployProject,
   useUpdateProjectLayout,
   type Project,
-  type Release,
   type Service,
   type ServicePlacement,
   type ServicePosition,
 } from '@/api/api.gen'
-import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { FormErrors } from '@/components/form-field'
+import { useServiceActions, type Action } from '@/components/service-actions'
 import { ServiceIcon } from '@/components/service-icon'
 import { StateBadge } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
@@ -66,14 +50,11 @@ import {
 import { canvasExtent, cardHeight, cardWidth, grid, moved, snap, type Direction } from '@/lib/canvas'
 import { useColorScheme } from '@/lib/color-scheme'
 import type { Tone } from '@/lib/states'
-import { privateAddress, releaseSummary, serviceState, shortImage, type ProjectSearch, type ServiceTab } from '@/lib/services'
+import { privateAddress, releaseSummary, serviceState, shortImage, stopped, type ProjectSearch } from '@/lib/services'
 import { focusRing, textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
 
 type ServiceNode = Node<{ service: Service }, 'service'>
-
-// One thing a menu does; a group of them reads together, between separators
-type Action = { label: string; icon: LucideIcon; run: () => void; destructive?: boolean; keepOpen?: boolean }
 
 // What every card shares: which service is open, whether cards move, and each one's actions
 type Canvas = { projectId: string; open?: string; canMove: boolean; actionsFor: (s: Service) => Action[][] }
@@ -378,138 +359,6 @@ function MenuItems({ groups }: { groups: Action[][] }) {
     ])
 }
 
-// What a service can do from its menus: open a tab of it, deploy it, copy its address, and delete it, with the one
-// dialog deleting asks through
-function useServiceActions(project: Project, canDeploy: boolean, onNotice: (message: string) => void) {
-  const queryClient = useQueryClient()
-  const navigate = useNavigate()
-  const deploy = useDeployProject()
-  const redeploy = useCreateRelease()
-  const remove = useDeleteService()
-  const dialog = useRef<ConfirmDialogHandle>(null)
-  // Counted, so asking again for the same service opens the dialog again
-  const [deleting, setDeleting] = useState<{ service: Service; n: number }>()
-  useEffect(() => {
-    if (deleting) dialog.current?.open()
-  }, [deleting])
-
-  const show = (s: Service, tab?: ServiceTab, release?: string) =>
-    void navigate({
-      to: '/projects/$projectId',
-      params: { projectId: project.id },
-      search: (prev: ProjectSearch) => ({ ...prev, add: undefined, service: s.id, tab, release }),
-    })
-  const refresh = (s: Service) => {
-    for (const queryKey of [
-      getListServicesQueryKey(project.id),
-      getListAllServicesQueryKey(),
-      getGetServiceQueryKey(s.id),
-      getListReleasesQueryKey(s.id),
-    ]) {
-      void queryClient.invalidateQueries({ queryKey })
-    }
-  }
-  const changes = (s: Service) => canDeploy && !project.deleting && !s.deleting
-
-  const of = (s: Service): Action[][] => {
-    const address = privateAddress(s)
-    const live = s.live
-    return [
-      [
-        { label: 'Open', icon: PanelRightOpenIcon, run: () => show(s) },
-        { label: 'Releases', icon: HistoryIcon, run: () => show(s, 'releases') },
-        { label: 'Metrics', icon: ActivityIcon, run: () => show(s, 'metrics') },
-        { label: 'Logs', icon: ScrollTextIcon, run: () => show(s, 'logs') },
-        { label: 'Variables', icon: KeyRoundIcon, run: () => show(s, 'variables') },
-        ...(canDeploy ? [{ label: 'Settings', icon: SettingsIcon, run: () => show(s, 'settings') }] : []),
-      ],
-      changes(s)
-        ? [
-            ...(s.staged
-              ? [
-                  {
-                    label: 'Deploy changes',
-                    icon: RocketIcon,
-                    run: () =>
-                      deploy.mutate(
-                        { projectId: project.id, data: { serviceIds: [s.id] } },
-                        {
-                          onSuccess: () => {
-                            refresh(s)
-                            onNotice(`Deploying ${s.name}'s changes.`)
-                          },
-                          onError: (e) => onNotice(`Couldn't deploy ${s.name}: ${e.message}`),
-                        },
-                      ),
-                  },
-                ]
-              : []),
-            ...(live
-              ? [
-                  {
-                    label: `Deploy v${live.number} again`,
-                    icon: RotateCcwIcon,
-                    run: () =>
-                      redeploy.mutate(
-                        { serviceId: s.id, data: { redeployOf: live.id } },
-                        {
-                          onSuccess: (res) => {
-                            const release = res.data as Release
-                            refresh(s)
-                            onNotice(`Deploying v${release.number} of ${s.name}, with v${live.number}'s settings and image.`)
-                            show(s, 'releases', release.id)
-                          },
-                          onError: (e) => onNotice(`Couldn't deploy ${s.name}: ${e.message}`),
-                        },
-                      ),
-                  },
-                ]
-              : []),
-          ]
-        : [],
-      address
-        ? [
-            {
-              label: 'Copy private address',
-              icon: CopyIcon,
-              run: () =>
-                void navigator.clipboard.writeText(address).then(
-                  () => onNotice(`Copied ${address}.`),
-                  () => onNotice(`Couldn't copy ${address}: the browser didn't allow it.`),
-                ),
-            },
-          ]
-        : [],
-    ]
-  }
-
-  const removal = (s: Service): Action[][] =>
-    changes(s)
-      ? [[{ label: `Delete ${s.name}…`, icon: Trash2Icon, destructive: true, run: () => setDeleting((d) => ({ service: s, n: (d?.n ?? 0) + 1 })) }]]
-      : []
-
-  const target = deleting?.service
-  const dialogs = target ? (
-    <ConfirmDialog
-      ref={dialog}
-      title={`Delete ${target.name}?`}
-      intro={`Its replicas stop at once, and the project's other services can no longer reach ${target.hostname}. Its settings, variables and releases go too. It can't be undone.`}
-      confirm={`Delete ${target.name}`}
-      pendingLabel="Deleting…"
-      destructive
-      errorTitle={`Velrod didn't delete ${target.name}.`}
-      onConfirm={() => remove.mutateAsync({ serviceId: target.id })}
-      onDone={() => {
-        refresh(target)
-        onNotice(`Deleting ${target.name}.`)
-        document.getElementById('services-heading')?.focus()
-      }}
-    />
-  ) : null
-
-  return { of, removal, dialogs }
-}
-
 // No services yet: what they are, and how to add one, over the empty canvas
 function NoServices({ project, onAdd }: { project: Project; onAdd?: () => void }) {
   return (
@@ -605,7 +454,7 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
       </header>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <StateBadge state={state} />
-        {s.status && s.live ? <Replicas ready={s.status.ready} desired={s.status.desired} /> : null}
+        {s.status && s.live && !stopped(s) ? <Replicas ready={s.status.ready} desired={s.status.desired} /> : null}
       </div>
       <dl className="mt-auto grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
         <dt className="text-muted-foreground">Image</dt>

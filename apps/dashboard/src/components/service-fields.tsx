@@ -317,6 +317,13 @@ export function RunFields({
           onChange={(e) => onChange({ replicas: e.currentTarget.value })}
         />
       </div>
+      <PreDeployField
+        id={`${id}-pre-deploy`}
+        value={draft.preDeploy}
+        onChange={(preDeploy) => onChange({ preDeploy })}
+        serverError={errors['settings.preDeploy']}
+        onEdit={onEdit}
+      />
     </>
   )
 }
@@ -381,6 +388,63 @@ export function LoginFields({
         </div>
       </Fold>
     </div>
+  )
+}
+
+/**
+ * A command to run before each deploy's replicas start. It grows with what it holds, as one can run long, and wraps
+ * rather than hiding its end.
+ */
+function PreDeployField({
+  id,
+  value,
+  onChange,
+  serverError,
+  onEdit,
+}: {
+  id: string
+  value: string
+  onChange: (command: string) => void
+  serverError?: string
+  onEdit?: (name: string) => void
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const message = serverError ?? ''
+  useEffect(() => {
+    ref.current?.setCustomValidity(message)
+  }, [message])
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>
+        Pre-deploy command
+        <span className="font-normal text-muted-foreground">(optional)</span>
+      </FieldLabel>
+      <FieldDescription id={`${id}-hint`}>
+        Runs once on each deploy, before any new replica starts, with its image and variables, such as a database's
+        migrations. If it fails, or runs past 15 minutes, the deploy stops and what runs stays as it is. Velrod runs it
+        with /bin/sh.
+      </FieldDescription>
+      <textarea
+        ref={ref}
+        id={id}
+        name="settings.preDeploy"
+        rows={1}
+        maxLength={4096}
+        {...identifierInput}
+        aria-describedby={`${id}-hint`}
+        data-error={`${id}-error`}
+        placeholder="npm run migrate"
+        value={value}
+        onChange={(e) => {
+          onChange(e.currentTarget.value)
+          onEdit?.('settings.preDeploy')
+        }}
+        className="peer field-sizing-content min-h-9 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-base transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 aria-invalid:focus-visible:ring-destructive md:text-sm dark:bg-input/30 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 pointer-coarse:min-h-12"
+      />
+      <FieldErrorText id={`${id}-error`} className="peer-user-invalid:flex">
+        {message}
+      </FieldErrorText>
+    </Field>
   )
 }
 

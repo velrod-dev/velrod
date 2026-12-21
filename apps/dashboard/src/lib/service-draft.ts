@@ -8,6 +8,7 @@ export type SettingsDraft = {
   cpu: string
   memory: string
   replicas: string
+  preDeploy: string
 }
 
 let nextKey = 0
@@ -20,10 +21,11 @@ export const draftOf = (s: ServiceSettings): SettingsDraft => ({
   cpu: String(s.cpu),
   memory: String(s.memory),
   replicas: String(s.replicas),
+  preDeploy: s.preDeploy ?? '',
 })
 
 // What a new service starts with, as the server gives one it's not told otherwise
-export const newDraft = (): SettingsDraft => ({ image: '', ports: [], health: '', cpu: '250', memory: '512', replicas: '1' })
+export const newDraft = (): SettingsDraft => ({ image: '', ports: [], health: '', cpu: '250', memory: '512', replicas: '1', preDeploy: '' })
 
 export const settingsOf = (d: SettingsDraft): ServiceSettings => ({
   image: d.image.trim(),
@@ -32,6 +34,7 @@ export const settingsOf = (d: SettingsDraft): ServiceSettings => ({
   cpu: Number(d.cpu),
   memory: Number(d.memory),
   replicas: Number(d.replicas),
+  preDeploy: d.preDeploy.trim() || undefined,
 })
 
 // What each field's server message continues, as in "Memory must be between 16 and 262144 MiB"
@@ -42,6 +45,7 @@ export const settingsLabels: Record<string, string> = {
   'settings.cpu': 'CPU',
   'settings.memory': 'Memory',
   'settings.replicas': 'Replicas',
+  'settings.preDeploy': 'Pre-deploy command',
   'login.username': 'Username',
   'login.password': 'Token',
 }

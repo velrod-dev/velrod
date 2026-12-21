@@ -1,10 +1,11 @@
 import { Link } from '@tanstack/react-router'
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Project } from '@/api/api.gen'
+import type { Project, Service } from '@/api/api.gen'
 import { ProjectCard } from '@/components/project-card'
 import { Button } from '@/components/ui/button'
 import { recentProjects } from '@/lib/projects'
+import { servicesByProject } from '@/lib/services'
 import { textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
 
@@ -22,8 +23,9 @@ function edgesOf(row: HTMLElement): Edges {
  * The projects you opened lately, latest first, in one row that scrolls sideways and snaps to each card. Previous and
  * Next scroll it a card at a time, and show only while it's wider than the page; Tab moves through the cards as well.
  */
-export function RecentProjects({ projects }: { projects: Project[] }) {
+export function RecentProjects({ projects, services }: { projects: Project[]; services: Service[] }) {
   const recent = recentProjects(projects)
+  const byProject = servicesByProject(services)
   const rowRef = useRef<HTMLUListElement>(null)
   const [edges, setEdges] = useState<Edges>({ overflows: false, atStart: true, atEnd: true })
   const update = useCallback(() => {
@@ -103,7 +105,7 @@ export function RecentProjects({ projects }: { projects: Project[] }) {
       >
         {recent.map((p) => (
           <li key={p.id} className="row-span-4 grid snap-start grid-rows-subgrid">
-            <ProjectCard project={p} heading="h3" />
+            <ProjectCard project={p} services={byProject.get(p.id) ?? []} heading="h3" />
           </li>
         ))}
       </ul>

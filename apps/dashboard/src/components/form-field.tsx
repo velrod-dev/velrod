@@ -3,6 +3,8 @@ import { useState, type ComponentProps, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { focusRing } from '@/lib/styles'
 import { cn } from '@/lib/utils'
 
 /**
@@ -124,6 +126,53 @@ export function TextField({
         {message}
       </FieldErrorText>
     </Field>
+  )
+}
+
+// A native checkbox drawn by hand, so it follows the theme everywhere; forced colors get the system one back. The box
+// and its label are one target, tall enough for a finger on touch screens. Left without checked, it keeps its own.
+export function CheckboxField({
+  id,
+  name,
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  id: string
+  name: string
+  label: string
+  hint?: string
+  checked?: boolean
+  onChange?: (checked: boolean) => void
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <Label htmlFor={id} className="min-h-6 cursor-pointer gap-3 pointer-coarse:min-h-11">
+        <span className="relative flex size-4 shrink-0">
+          <input
+            type="checkbox"
+            id={id}
+            name={name}
+            checked={checked}
+            onChange={onChange ? (e) => onChange(e.currentTarget.checked) : undefined}
+            aria-describedby={hint ? `${id}-hint` : undefined}
+            className={cn(focusRing, 'peer size-4 appearance-none rounded-[4px] border border-input bg-background checked:border-primary checked:bg-primary focus-visible:border-ring dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto')}
+          />
+          <CheckIcon
+            aria-hidden="true"
+            strokeWidth={3}
+            className="pointer-events-none absolute inset-0 m-auto hidden size-3 text-primary-foreground peer-checked:block forced-colors:hidden"
+          />
+        </span>
+        {label}
+      </Label>
+      {hint ? (
+        <p id={`${id}-hint`} className="ps-7 text-sm text-muted-foreground">
+          {hint}
+        </p>
+      ) : null}
+    </div>
   )
 }
 

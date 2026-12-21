@@ -33,6 +33,8 @@ type fakeServices struct {
 	deployed   []uuid.UUID
 	only       []uuid.UUID
 	redeployed uuid.UUID
+	placements []services.Placement
+	layoutFor  uuid.UUID
 }
 
 func (f *fakeServices) Create(_ context.Context, projectID uuid.UUID, n services.New) (services.Service, error) {
@@ -61,6 +63,12 @@ func (f *fakeServices) Update(ctx context.Context, id uuid.UUID, c services.Chan
 		return services.Service{}, f.err
 	}
 	return f.Get(ctx, id)
+}
+
+func (f *fakeServices) SetLayout(_ context.Context, projectID uuid.UUID, placements []services.Placement) error {
+	f.layoutFor = projectID
+	f.placements = placements
+	return f.err
 }
 
 func (f *fakeServices) Delete(ctx context.Context, id uuid.UUID) (services.Service, error) {
@@ -131,6 +139,7 @@ var (
 	testServiceID = uuid.MustParse("01a2a0c1-5b6e-7a0e-9d43-6f0c1f2d3e4a")
 	testService   = services.Service{
 		ID: testServiceID, ProjectID: testProject.ID, Name: "API", Hostname: "api",
+		Position:  services.Position{X: 320, Y: 224},
 		CreatedBy: actor.Actor{Name: "Ada"}, CreatedAt: time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC),
 		Settings: services.Settings{Image: "nginx:1.29", Ports: []services.Port{{Number: 80}}, CPU: 250, Memory: 512, Replicas: 2},
 		Live:     &testRelease, Latest: &testRelease, Staged: true,
@@ -154,7 +163,8 @@ func TestListAndGetServices(t *testing.T) {
 		t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
 	}
 	got := list.Items[0]
-	if got.Name != "API" || *got.CreatedBy != "Ada" || !got.Staged || got.Live == nil || got.Status == nil || got.Status.Ready != 1 {
+	if got.Name != "API" || *got.CreatedBy != "Ada" || !got.Staged || got.Live == nil || got.Status == nil || got.Status.Ready != 1 ||
+		got.Position != (ServicePosition{X: 320, Y: 224}) {
 		t.Errorf("listed %+v", got)
 	}
 	// Node ports come as a list by port, and a replica's empty fields are left out
@@ -233,6 +243,47 @@ func TestChangeServices(t *testing.T) {
 	var deleting Service
 	if err := json.Unmarshal(rec.Body.Bytes(), &deleting); rec.Code != http.StatusAccepted || err != nil || !deleting.Deleting {
 		t.Errorf("delete: status %d, body %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestUpdateProjectLayout(t *testing.T) {
+	store := &fakeServices{}
+	h := handler(Stores{Services: store})
+	path := "/api/v1/projects/" + testProject.ID.String() + "/layout"
+	body := `{"items":[{"serviceId":"` + testServiceID.String() + `","position":{"x":320,"y":-16}}]}`
+	rec := do(t, h, http.MethodPut, path, body)
+	if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+		t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
+	}
+	want := []services.Placement{{ServiceID: testServiceID, Position: services.Position{X: 320, Y: -16}}}
+	if store.layoutFor != testProject.ID || !slices.Equal(store.placements, want) {
+		t.Errorf("store got project %v and %+v, want %v and %+v", store.layoutFor, store.placements, testProject.ID, want)
+	}
+	// An empty list is a valid no-op
+	if rec := do(t, h, http.MethodPut, path, `{"items":[]}`); rec.Code != http.StatusNoContent || store.placements == nil || len(store.placements) != 0 {
+		t.Errorf("empty: status %d, store got %+v", rec.Code, store.placements)
+	}
+
+	for _, c := range []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantFields []string
+	}{
+		{"bad grid", &validation.Error{Fields: []validation.FieldError{{Field: "items[0].x", Message: "must be a multiple of 16"}}},
+			http.StatusBadRequest, []string{"items[0].x"}},
+		{"unknown service", &validation.Error{Fields: []validation.FieldError{{Field: "items[0].serviceId", Message: "doesn't match any of the project's services"}}},
+			http.StatusBadRequest, []string{"items[0].serviceId"}},
+		{"no such project", services.ErrProjectNotFound, http.StatusNotFound, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			store.err = c.err
+			rec := do(t, h, http.MethodPut, path, body)
+			p := decodeProblem(t, rec)
+			if rec.Code != c.wantStatus || !slices.Equal(fieldNames(p), c.wantFields) {
+				t.Errorf("status %d with fields %v, want %d with %v (body %s)", rec.Code, fieldNames(p), c.wantStatus, c.wantFields, rec.Body.String())
+			}
+		})
 	}
 }
 

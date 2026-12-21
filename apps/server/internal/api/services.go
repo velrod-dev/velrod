@@ -24,6 +24,7 @@ type ServiceStore interface {
 	All(ctx context.Context) ([]services.Service, error)
 	Get(ctx context.Context, id uuid.UUID) (services.Service, error)
 	Update(ctx context.Context, id uuid.UUID, c services.Change) (services.Service, error)
+	SetLayout(ctx context.Context, projectID uuid.UUID, placements []services.Placement) error
 	Delete(ctx context.Context, id uuid.UUID) (services.Service, error)
 	Variables(ctx context.Context, id uuid.UUID) (map[string]string, error)
 	SetVariables(ctx context.Context, id uuid.UUID, items []services.Variable) (map[string]string, error)
@@ -115,6 +116,29 @@ func (s *server) DeployProject(ctx context.Context, req DeployProjectRequestObje
 		return nil, err
 	}
 	return DeployProject202JSONResponse{Items: toAPIReleases(list)}, nil
+}
+
+// UpdateProjectLayout saves where the named services of the project sit on its canvas.
+func (s *server) UpdateProjectLayout(ctx context.Context, req UpdateProjectLayoutRequestObject) (UpdateProjectLayoutResponseObject, error) {
+	items := req.Body.Items
+	placements := make([]services.Placement, len(items))
+	for i, item := range items {
+		placements[i] = services.Placement{
+			ServiceID: item.ServiceID,
+			Position:  services.Position{X: item.Position.X, Y: item.Position.Y},
+		}
+	}
+	err := s.Services.SetLayout(ctx, req.ProjectID, placements)
+	if p, ok := invalidProblem("Invalid layout", err); ok {
+		return UpdateProjectLayout400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	switch {
+	case errors.Is(err, services.ErrProjectNotFound):
+		return UpdateProjectLayout404ApplicationProblemPlusJSONResponse{projectNotFound()}, nil
+	case err != nil:
+		return nil, err
+	}
+	return UpdateProjectLayout204Response{}, nil
 }
 
 // GetService returns one service.
@@ -388,8 +412,9 @@ func toAPIServices(list []services.Service) []Service {
 
 func toAPIService(svc services.Service) Service {
 	out := Service{
-		ID: svc.ID, ProjectID: svc.ProjectID, Name: svc.Name, Hostname: svc.Hostname, CreatedAt: svc.CreatedAt,
-		CreatedBy: requestedBy(svc.CreatedBy), Deleting: svc.Deleting, Problem: omitEmpty(svc.Problem),
+		ID: svc.ID, ProjectID: svc.ProjectID, Name: svc.Name, Hostname: svc.Hostname,
+		Position:  ServicePosition{X: svc.Position.X, Y: svc.Position.Y},
+		CreatedAt: svc.CreatedAt, CreatedBy: requestedBy(svc.CreatedBy), Deleting: svc.Deleting, Problem: omitEmpty(svc.Problem),
 		Settings: toAPISettings(svc.Settings), Login: svc.Login, Staged: svc.Staged,
 	}
 	if svc.Live != nil {

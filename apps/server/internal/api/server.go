@@ -172,6 +172,7 @@ type Stores struct {
 	Projects    ProjectStore
 	Services    ServiceStore
 	Images      ImageReader
+	AppLogs     AppLogTailer
 }
 
 // server implements the operations of the OpenAPI contract.

@@ -80,6 +80,11 @@ type Workload struct {
 	Restarts int32    `json:"restarts"`
 	CPUCores *float64 `json:"cpuCores,omitempty"`
 	Memory   *int64   `json:"memory,omitempty"`
+	// NetworkReceive and NetworkTransmit are the bytes a second it received and sent, and Disk the bytes it holds on its
+	// node's disk, its ephemeral storage
+	NetworkReceive  *float64 `json:"networkReceive,omitempty"`
+	NetworkTransmit *float64 `json:"networkTransmit,omitempty"`
+	Disk            *int64   `json:"disk,omitempty"`
 }
 
 // Pod is one of the cluster's Pods.
@@ -105,6 +110,11 @@ type Pod struct {
 	// CPUCores and Memory are what it uses now, its working set, as its kubelet reports it
 	CPUCores *float64 `json:"cpuCores,omitempty"`
 	Memory   *int64   `json:"memory,omitempty"`
+	// NetworkReceive and NetworkTransmit are the bytes a second it received and sent, and Disk the bytes it holds on its
+	// node's disk, its ephemeral storage
+	NetworkReceive  *float64 `json:"networkReceive,omitempty"`
+	NetworkTransmit *float64 `json:"networkTransmit,omitempty"`
+	Disk            *int64   `json:"disk,omitempty"`
 }
 
 // Event is a warning Kubernetes recorded about one of the cluster's objects.
@@ -217,10 +227,13 @@ type clusterObjects struct {
 	failedChecks                          []string
 }
 
-// podUsage is what a Pod uses now, as its kubelet reported it.
+// podUsage is what a Pod uses now, as its kubelet reported it: its CPU, memory, bytes a second received and sent, and
+// bytes on disk.
 type podUsage struct {
-	cpuCores *float64
-	memory   *int64
+	cpuCores              *float64
+	memory                *int64
+	received, transmitted *float64
+	disk                  *int64
 }
 
 // readCluster lists the cluster's Pods, workloads and warnings, and asks the API server whether it's ready, all at once.
@@ -410,7 +423,7 @@ func (kp kubePod) pod(deploymentOf map[PodKey]string, usage map[PodKey]podUsage)
 		}
 	}
 	if u, ok := usage[PodKey{p.Namespace, p.Name}]; ok {
-		p.CPUCores, p.Memory = u.cpuCores, u.memory
+		p.CPUCores, p.Memory, p.NetworkReceive, p.NetworkTransmit, p.Disk = u.cpuCores, u.memory, u.received, u.transmitted, u.disk
 	}
 	return p
 }

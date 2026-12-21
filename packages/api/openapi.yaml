@@ -1905,8 +1905,8 @@ paths:
       summary: List a project's services
       description: >-
         The project's services, by name, each with its draft settings, its live and newest
-        releases, what Velrod last read of its replicas, and whether its draft has changes not
-        deployed.
+        releases, what Velrod last read of its replicas, where its card sits on the canvas, and
+        whether its draft has changes not deployed.
       responses:
         '200':
           description: The services.
@@ -1928,7 +1928,7 @@ paths:
         Adds a service, one image with its settings, variables and registry login, and with
         deploy, as it is unless set false, queues its first release. Its hostname comes from its
         name: its objects' name in Kubernetes, and the address its project's other services reach
-        it at.
+        it at. Its card lands in the first free spot on the project's canvas.
       requestBody:
         required: true
         content:
@@ -1952,6 +1952,75 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /api/v1/projects/{projectId}/layout:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    put:
+      operationId: updateProjectLayout
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Save where a project's services sit on its canvas
+      description: >-
+        Saves the positions of any of the project's services on its canvas, in one request, in
+        pixels snapped to a 16 px grid, all or none. Services not listed keep their positions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceLayout'
+      responses:
+        '204':
+          description: Saved.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/projects/{projectId}/logs:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    get:
+      operationId: streamProjectLogs
+      tags: [services]
+      summary: Follow what a project's services print
+      description: >-
+        A Server-Sent Events stream of what the project's services' replicas print, read from
+        their containers through the deployer's account: first each container's lines since the
+        start of the range, at most its last 500, then each line as it's printed. `log` events
+        carry an AppLogLine. Lines of different replicas arrive as they're read, not in time
+        order, so sort them by `at`. A `problem` event carries `{"detail": <text>}` when Velrod
+        couldn't reach the cluster, and the stream ends. The kubelet keeps only a container's
+        current and previous runs.
+      parameters:
+        - name: service
+          in: query
+          description: Only this service's replicas.
+          schema:
+            type: string
+            format: uuid
+        - name: since
+          in: query
+          description: How far back the first lines go.
+          schema:
+            $ref: '#/components/schemas/LogsSince'
+      responses:
+        '200':
+          description: The stream of events.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/projects/{projectId}/deploys:
     parameters:
@@ -3069,6 +3138,20 @@ components:
           type: integer
           format: int64
           description: Bytes of memory working set.
+        networkReceive:
+          type: number
+          format: double
+          description: Bytes a second received, over all its interfaces.
+        networkTransmit:
+          type: number
+          format: double
+          description: Bytes a second sent, over all its interfaces.
+        disk:
+          type: integer
+          format: int64
+          description: >-
+            Bytes on its node's disk, its ephemeral storage: its containers' writable layers and logs, and its
+            emptyDir volumes.
 
     WorkloadMetrics:
       type: object
@@ -4101,7 +4184,7 @@ components:
       description: >-
         One image with its settings, running in its project's environment: its draft, which a
         deploy copies into a release, with its releases and replicas.
-      required: [id, projectId, name, hostname, createdAt, deleting, settings, login, staged]
+      required: [id, projectId, name, hostname, position, createdAt, deleting, settings, login, staged]
       properties:
         id:
           type: string
@@ -4117,6 +4200,8 @@ components:
             Its objects' name in Kubernetes, and the address its project's other services reach it
             at, with any of its ports, as web:8080.
           examples: [web]
+        position:
+          $ref: '#/components/schemas/ServicePosition'
         createdAt:
           type: string
           format: date-time
@@ -4145,6 +4230,78 @@ components:
           $ref: '#/components/schemas/Release'
         status:
           $ref: '#/components/schemas/ServiceStatus'
+
+    LogsSince:
+      type: string
+      enum: [15m, 1h, 6h, 24h]
+      x-enum-varnames: [Since15m, Since1h, Since6h, Since24h]
+      default: 15m
+
+    AppLogLine:
+      type: object
+      additionalProperties: false
+      description: One line a service's replica printed.
+      required: [at, serviceId, replica, text]
+      properties:
+        at:
+          type: string
+          format: date-time
+          description: When its container printed it, as the kubelet stamped it.
+        serviceId:
+          type: string
+          format: uuid
+        replica:
+          type: string
+          description: The Pod that printed it.
+          examples: [web-7d9f8c6b5-x2k4q]
+        text:
+          type: string
+          description: The line, cut at 16 KiB.
+
+    ServicePosition:
+      type: object
+      additionalProperties: false
+      description: >-
+        Where the service's card sits on its project's canvas, in pixels from the canvas' origin,
+        snapped to a 16 px grid.
+      required: [x, y]
+      properties:
+        x:
+          type: integer
+          multipleOf: 16
+          minimum: -1000000
+          maximum: 1000000
+          examples: [0]
+        y:
+          type: integer
+          multipleOf: 16
+          minimum: -1000000
+          maximum: 1000000
+          examples: [0]
+
+    ServiceLayout:
+      type: object
+      additionalProperties: false
+      description: Where services sit on a project's canvas, in one request.
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 500
+          description: The services to move, each to a spot on the canvas' 16 px grid.
+          items:
+            $ref: '#/components/schemas/ServicePlacement'
+
+    ServicePlacement:
+      type: object
+      additionalProperties: false
+      required: [serviceId, position]
+      properties:
+        serviceId:
+          type: string
+          format: uuid
+        position:
+          $ref: '#/components/schemas/ServicePosition'
 
     ServiceName:
       type: string

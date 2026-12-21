@@ -402,6 +402,12 @@ export interface UsagePoint {
   cpuCores?: number;
   /** Bytes of memory working set. */
   memory?: number;
+  /** Bytes a second received, over all its interfaces. */
+  networkReceive?: number;
+  /** Bytes a second sent, over all its interfaces. */
+  networkTransmit?: number;
+  /** Bytes on its node's disk, its ephemeral storage: its containers' writable layers and logs, and its emptyDir volumes. */
+  disk?: number;
 }
 
 export interface ClusterSummary {
@@ -1089,6 +1095,22 @@ export interface Session {
  */
 export type ServiceName = string;
 
+/**
+ * Where the service's card sits on its project's canvas, in pixels from the canvas' origin, snapped to a 16 px grid.
+ */
+export interface ServicePosition {
+  /**
+     * @minimum -1000000
+     * @maximum 1000000
+     */
+  x: number;
+  /**
+     * @minimum -1000000
+     * @maximum 1000000
+     */
+  y: number;
+}
+
 export interface ServicePort {
   /**
      * @minimum 1
@@ -1226,6 +1248,7 @@ export interface Service {
   name: ServiceName;
   /** Its objects' name in Kubernetes, and the address its project's other services reach it at, with any of its ports, as web:8080. */
   hostname: string;
+  position: ServicePosition;
   createdAt: string;
   /** The name of whoever added it, as it was then. */
   createdBy?: string;
@@ -1245,6 +1268,45 @@ export interface Service {
 
 export interface ServiceList {
   items: Service[];
+}
+
+export type LogsSince = typeof LogsSince[keyof typeof LogsSince];
+
+
+export const LogsSince = {
+  Since15m: '15m',
+  Since1h: '1h',
+  Since6h: '6h',
+  Since24h: '24h',
+} as const;
+
+/**
+ * One line a service's replica printed.
+ */
+export interface AppLogLine {
+  /** When its container printed it, as the kubelet stamped it. */
+  at: string;
+  serviceId: string;
+  /** The Pod that printed it. */
+  replica: string;
+  /** The line, cut at 16 KiB. */
+  text: string;
+}
+
+export interface ServicePlacement {
+  serviceId: string;
+  position: ServicePosition;
+}
+
+/**
+ * Where services sit on a project's canvas, in one request.
+ */
+export interface ServiceLayout {
+  /**
+     * The services to move, each to a spot on the canvas' 16 px grid.
+     * @maxItems 500
+     */
+  items: ServicePlacement[];
 }
 
 /**
@@ -1678,6 +1740,13 @@ export type GetClusterMetricsParams = {
 export type GetWorkloadMetricsParams = {
   /** How far back the series go. */
   range?: MetricsRange;
+};
+
+export type StreamProjectLogsParams = {
+  /** Only this service's replicas. */
+  service?: string;
+  /** How far back the first lines go. */
+  since?: LogsSince;
 };
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
@@ -12423,7 +12492,7 @@ export const getListServicesUrl = (projectId: string,) => {
 }
 
 /**
- * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, where its card sits on the canvas, and whether its draft has changes not deployed.
  * @summary List a project's services
  */
 export const listServices = async (projectId: string, options?: Parameters<typeof apiFetch>[1]): Promise<listServicesResponse> => {
@@ -12471,7 +12540,7 @@ export type ListServicesQueryError = ErrorType<UnauthorizedResponse | NotFoundRe
 
 
 /**
- * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, where its card sits on the canvas, and whether its draft has changes not deployed.
  * @summary List a project's services
  */
 export function useListServices<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -12485,7 +12554,7 @@ export function useListServices<TData = Awaited<ReturnType<typeof listServices>>
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, where its card sits on the canvas, and whether its draft has changes not deployed.
  * @summary List a project's services
  */
 export function useListServices<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -12499,7 +12568,7 @@ export function useListServices<TData = Awaited<ReturnType<typeof listServices>>
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, where its card sits on the canvas, and whether its draft has changes not deployed.
  * @summary List a project's services
  */
 export function useListServices<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -12507,7 +12576,7 @@ export function useListServices<TData = Awaited<ReturnType<typeof listServices>>
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, where its card sits on the canvas, and whether its draft has changes not deployed.
  * @summary List a project's services
  */
 export function useListServices<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -12550,7 +12619,7 @@ export type ListServicesSuspenseQueryError = ErrorType<UnauthorizedResponse | No
 
 
 /**
- * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, where its card sits on the canvas, and whether its draft has changes not deployed.
  * @summary List a project's services
  */
 export function useListServicesSuspense<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -12558,7 +12627,7 @@ export function useListServicesSuspense<TData = Awaited<ReturnType<typeof listSe
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, where its card sits on the canvas, and whether its draft has changes not deployed.
  * @summary List a project's services
  */
 export function useListServicesSuspense<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -12566,7 +12635,7 @@ export function useListServicesSuspense<TData = Awaited<ReturnType<typeof listSe
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, where its card sits on the canvas, and whether its draft has changes not deployed.
  * @summary List a project's services
  */
 export function useListServicesSuspense<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -12574,7 +12643,7 @@ export function useListServicesSuspense<TData = Awaited<ReturnType<typeof listSe
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, and whether its draft has changes not deployed.
+ * The project's services, by name, each with its draft settings, its live and newest releases, what Velrod last read of its replicas, where its card sits on the canvas, and whether its draft has changes not deployed.
  * @summary List a project's services
  */
 export function useListServicesSuspense<TData = Awaited<ReturnType<typeof listServices>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -12643,7 +12712,7 @@ export const getCreateServiceUrl = (projectId: string,) => {
 }
 
 /**
- * Adds a service, one image with its settings, variables and registry login, and with deploy, as it is unless set false, queues its first release. Its hostname comes from its name: its objects' name in Kubernetes, and the address its project's other services reach it at.
+ * Adds a service, one image with its settings, variables and registry login, and with deploy, as it is unless set false, queues its first release. Its hostname comes from its name: its objects' name in Kubernetes, and the address its project's other services reach it at. Its card lands in the first free spot on the project's canvas.
  * @summary Add a service to a project
  */
 export const createService = async (projectId: string,
@@ -12697,7 +12766,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type CreateServiceMutationVariables = {projectId: string;data: NewService}
 
     /**
- * Adds a service, one image with its settings, variables and registry login, and with deploy, as it is unless set false, queues its first release. Its hostname comes from its name: its objects' name in Kubernetes, and the address its project's other services reach it at.
+ * Adds a service, one image with its settings, variables and registry login, and with deploy, as it is unless set false, queues its first release. Its hostname comes from its name: its objects' name in Kubernetes, and the address its project's other services reach it at. Its card lands in the first free spot on the project's canvas.
  * @summary Add a service to a project
  */
 export const useCreateService = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
@@ -12710,6 +12779,342 @@ export const useCreateService = <TError = ErrorType<BadRequestResponse | Unautho
       > => {
       return useMutation(getCreateServiceMutationOptions(options), queryClient);
     }
+
+export type updateProjectLayoutResponse204 = {
+  data: void
+  status: 204
+}
+
+export type updateProjectLayoutResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type updateProjectLayoutResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type updateProjectLayoutResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type updateProjectLayoutResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type updateProjectLayoutResponseSuccess = (updateProjectLayoutResponse204) & {
+  headers: Headers;
+};
+export type updateProjectLayoutResponseError = (updateProjectLayoutResponse400 | updateProjectLayoutResponse401 | updateProjectLayoutResponse403 | updateProjectLayoutResponse404) & {
+  headers: Headers;
+};
+
+export type updateProjectLayoutResponse = (updateProjectLayoutResponseSuccess | updateProjectLayoutResponseError)
+
+export const getUpdateProjectLayoutUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}/layout`
+}
+
+/**
+ * Saves the positions of any of the project's services on its canvas, in one request, in pixels snapped to a 16 px grid, all or none. Services not listed keep their positions.
+ * @summary Save where a project's services sit on its canvas
+ */
+export const updateProjectLayout = async (projectId: string,
+    serviceLayout: ServiceLayout, options?: Parameters<typeof apiFetch>[1]): Promise<updateProjectLayoutResponse> => {
+
+  return apiFetch<updateProjectLayoutResponse>(getUpdateProjectLayoutUrl(projectId),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(serviceLayout)
+  }
+);}
+
+
+
+
+
+export const getUpdateProjectLayoutMutationKey = () => ['updateProjectLayout'] as const;
+
+export const getUpdateProjectLayoutMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateProjectLayout>>, TError,UpdateProjectLayoutMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateProjectLayout>>, TError,UpdateProjectLayoutMutationVariables, TContext> => {
+
+const mutationKey = getUpdateProjectLayoutMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateProjectLayout>>, UpdateProjectLayoutMutationVariables> = (props) => {
+          const {projectId,data} = props ?? {};
+
+          return  updateProjectLayout(projectId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateProjectLayoutMutationResult = NonNullable<Awaited<ReturnType<typeof updateProjectLayout>>>
+    export type UpdateProjectLayoutMutationBody = ServiceLayout
+    export type UpdateProjectLayoutMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+    export type UpdateProjectLayoutMutationVariables = {projectId: string;data: ServiceLayout}
+
+    /**
+ * Saves the positions of any of the project's services on its canvas, in one request, in pixels snapped to a 16 px grid, all or none. Services not listed keep their positions.
+ * @summary Save where a project's services sit on its canvas
+ */
+export const useUpdateProjectLayout = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateProjectLayout>>, TError,UpdateProjectLayoutMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof updateProjectLayout>>,
+        TError,
+        UpdateProjectLayoutMutationVariables,
+        TContext
+      > => {
+      return useMutation(getUpdateProjectLayoutMutationOptions(options), queryClient);
+    }
+
+export type streamProjectLogsResponse200 = {
+  data: string
+  status: 200
+}
+
+export type streamProjectLogsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type streamProjectLogsResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type streamProjectLogsResponseSuccess = (streamProjectLogsResponse200) & {
+  headers: Headers;
+};
+export type streamProjectLogsResponseError = (streamProjectLogsResponse401 | streamProjectLogsResponse404) & {
+  headers: Headers;
+};
+
+export type streamProjectLogsResponse = (streamProjectLogsResponseSuccess | streamProjectLogsResponseError)
+
+export const getStreamProjectLogsUrl = (projectId: string,
+    params?: StreamProjectLogsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/projects/${projectId}/logs?${stringifiedParams}` : `/api/v1/projects/${projectId}/logs`
+}
+
+/**
+ * A Server-Sent Events stream of what the project's services' replicas print, read from their containers through the deployer's account: first each container's lines since the start of the range, at most its last 500, then each line as it's printed. `log` events carry an AppLogLine. Lines of different replicas arrive as they're read, not in time order, so sort them by `at`. A `problem` event carries `{"detail": <text>}` when Velrod couldn't reach the cluster, and the stream ends. The kubelet keeps only a container's current and previous runs.
+ * @summary Follow what a project's services print
+ */
+export const streamProjectLogs = async (projectId: string,
+    params?: StreamProjectLogsParams, options?: Parameters<typeof apiFetch>[1]): Promise<streamProjectLogsResponse> => {
+
+  return apiFetch<streamProjectLogsResponse>(getStreamProjectLogsUrl(projectId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getStreamProjectLogsQueryKey = (projectId: string,
+    params?: StreamProjectLogsParams,) => {
+    return [
+    `/api/v1/projects/${projectId}/logs`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getStreamProjectLogsQueryOptions = <TData = Awaited<ReturnType<typeof streamProjectLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(projectId: string,
+    params?: StreamProjectLogsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamProjectLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getStreamProjectLogsQueryKey(projectId,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof streamProjectLogs>>> = ({ signal }) => streamProjectLogs(projectId,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: projectId !== null && projectId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof streamProjectLogs>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type StreamProjectLogsQueryResult = NonNullable<Awaited<ReturnType<typeof streamProjectLogs>>>
+export type StreamProjectLogsQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * A Server-Sent Events stream of what the project's services' replicas print, read from their containers through the deployer's account: first each container's lines since the start of the range, at most its last 500, then each line as it's printed. `log` events carry an AppLogLine. Lines of different replicas arrive as they're read, not in time order, so sort them by `at`. A `problem` event carries `{"detail": <text>}` when Velrod couldn't reach the cluster, and the stream ends. The kubelet keeps only a container's current and previous runs.
+ * @summary Follow what a project's services print
+ */
+export function useStreamProjectLogs<TData = Awaited<ReturnType<typeof streamProjectLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string,
+    params: undefined |  StreamProjectLogsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamProjectLogs>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof streamProjectLogs>>,
+          TError,
+          Awaited<ReturnType<typeof streamProjectLogs>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of what the project's services' replicas print, read from their containers through the deployer's account: first each container's lines since the start of the range, at most its last 500, then each line as it's printed. `log` events carry an AppLogLine. Lines of different replicas arrive as they're read, not in time order, so sort them by `at`. A `problem` event carries `{"detail": <text>}` when Velrod couldn't reach the cluster, and the stream ends. The kubelet keeps only a container's current and previous runs.
+ * @summary Follow what a project's services print
+ */
+export function useStreamProjectLogs<TData = Awaited<ReturnType<typeof streamProjectLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string,
+    params?: StreamProjectLogsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamProjectLogs>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof streamProjectLogs>>,
+          TError,
+          Awaited<ReturnType<typeof streamProjectLogs>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of what the project's services' replicas print, read from their containers through the deployer's account: first each container's lines since the start of the range, at most its last 500, then each line as it's printed. `log` events carry an AppLogLine. Lines of different replicas arrive as they're read, not in time order, so sort them by `at`. A `problem` event carries `{"detail": <text>}` when Velrod couldn't reach the cluster, and the stream ends. The kubelet keeps only a container's current and previous runs.
+ * @summary Follow what a project's services print
+ */
+export function useStreamProjectLogs<TData = Awaited<ReturnType<typeof streamProjectLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string,
+    params?: StreamProjectLogsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamProjectLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of what the project's services' replicas print, read from their containers through the deployer's account: first each container's lines since the start of the range, at most its last 500, then each line as it's printed. `log` events carry an AppLogLine. Lines of different replicas arrive as they're read, not in time order, so sort them by `at`. A `problem` event carries `{"detail": <text>}` when Velrod couldn't reach the cluster, and the stream ends. The kubelet keeps only a container's current and previous runs.
+ * @summary Follow what a project's services print
+ */
+export function useStreamProjectLogs<TData = Awaited<ReturnType<typeof streamProjectLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string,
+    params?: StreamProjectLogsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof streamProjectLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getStreamProjectLogsQueryOptions(projectId,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getStreamProjectLogsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof streamProjectLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(projectId: string,
+    params?: StreamProjectLogsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamProjectLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getStreamProjectLogsQueryKey(projectId,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof streamProjectLogs>>> = ({ signal }) => streamProjectLogs(projectId,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamProjectLogs>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type StreamProjectLogsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof streamProjectLogs>>>
+export type StreamProjectLogsSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * A Server-Sent Events stream of what the project's services' replicas print, read from their containers through the deployer's account: first each container's lines since the start of the range, at most its last 500, then each line as it's printed. `log` events carry an AppLogLine. Lines of different replicas arrive as they're read, not in time order, so sort them by `at`. A `problem` event carries `{"detail": <text>}` when Velrod couldn't reach the cluster, and the stream ends. The kubelet keeps only a container's current and previous runs.
+ * @summary Follow what a project's services print
+ */
+export function useStreamProjectLogsSuspense<TData = Awaited<ReturnType<typeof streamProjectLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string,
+    params: undefined |  StreamProjectLogsParams, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamProjectLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of what the project's services' replicas print, read from their containers through the deployer's account: first each container's lines since the start of the range, at most its last 500, then each line as it's printed. `log` events carry an AppLogLine. Lines of different replicas arrive as they're read, not in time order, so sort them by `at`. A `problem` event carries `{"detail": <text>}` when Velrod couldn't reach the cluster, and the stream ends. The kubelet keeps only a container's current and previous runs.
+ * @summary Follow what a project's services print
+ */
+export function useStreamProjectLogsSuspense<TData = Awaited<ReturnType<typeof streamProjectLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string,
+    params?: StreamProjectLogsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamProjectLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of what the project's services' replicas print, read from their containers through the deployer's account: first each container's lines since the start of the range, at most its last 500, then each line as it's printed. `log` events carry an AppLogLine. Lines of different replicas arrive as they're read, not in time order, so sort them by `at`. A `problem` event carries `{"detail": <text>}` when Velrod couldn't reach the cluster, and the stream ends. The kubelet keeps only a container's current and previous runs.
+ * @summary Follow what a project's services print
+ */
+export function useStreamProjectLogsSuspense<TData = Awaited<ReturnType<typeof streamProjectLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string,
+    params?: StreamProjectLogsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamProjectLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * A Server-Sent Events stream of what the project's services' replicas print, read from their containers through the deployer's account: first each container's lines since the start of the range, at most its last 500, then each line as it's printed. `log` events carry an AppLogLine. Lines of different replicas arrive as they're read, not in time order, so sort them by `at`. A `problem` event carries `{"detail": <text>}` when Velrod couldn't reach the cluster, and the stream ends. The kubelet keeps only a container's current and previous runs.
+ * @summary Follow what a project's services print
+ */
+export function useStreamProjectLogsSuspense<TData = Awaited<ReturnType<typeof streamProjectLogs>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string,
+    params?: StreamProjectLogsParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof streamProjectLogs>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getStreamProjectLogsSuspenseQueryOptions(projectId,params,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 
 export type deployProjectResponse202 = {
   data: ReleaseList

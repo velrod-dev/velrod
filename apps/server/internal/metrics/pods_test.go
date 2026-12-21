@@ -26,8 +26,10 @@ func TestStorePodHistory(t *testing.T) {
 	var samples []podSample
 	for at := now.Truncate(time.Minute).Add(-48 * time.Hour); !at.After(now); at = at.Add(time.Minute) {
 		samples = append(samples,
-			podSample{nodeID: cp, at: at, namespace: "kube-system", name: "coredns-a", workloadKind: "Deployment", workloadName: "coredns", cpuCores: ptr(0.25), memory: ptr[int64](20 << 20)},
-			podSample{nodeID: worker, at: at, namespace: "kube-system", name: "coredns-b", workloadKind: "Deployment", workloadName: "coredns", cpuCores: ptr(0.5), memory: ptr[int64](30 << 20)},
+			podSample{nodeID: cp, at: at, namespace: "kube-system", name: "coredns-a", workloadKind: "Deployment", workloadName: "coredns", cpuCores: ptr(0.25), memory: ptr[int64](20 << 20),
+				received: ptr(1000.0), transmitted: ptr(4000.0), disk: ptr[int64](1 << 20)},
+			podSample{nodeID: worker, at: at, namespace: "kube-system", name: "coredns-b", workloadKind: "Deployment", workloadName: "coredns", cpuCores: ptr(0.5), memory: ptr[int64](30 << 20),
+				received: ptr(500.0), transmitted: ptr(2000.0), disk: ptr[int64](3 << 20)},
 			podSample{nodeID: cp, at: at, namespace: "kube-system", name: "etcd-cp-1", cpuCores: ptr(1.0)})
 	}
 	if err := store.writePods(ctx, samples); err != nil {
@@ -54,8 +56,10 @@ func TestStorePodHistory(t *testing.T) {
 	if !workloadBounds.From.Equal(workloadBounds.To.Add(-6*time.Hour)) || len(workloads) != 1 || workloads[0].Key.Kind != "Deployment" || workloads[0].Key.Name != "coredns" || len(workloads[0].Points) != 180 {
 		t.Fatalf("workloads %+v", workloads)
 	}
-	if last := workloads[0].Points[179]; *last.CPUCores != 0.75 || *last.Memory != 50<<20 {
-		t.Errorf("coredns, last 2 minutes: %v cores, %v bytes", *last.CPUCores, *last.Memory)
+	if last := workloads[0].Points[179]; *last.CPUCores != 0.75 || *last.Memory != 50<<20 ||
+		*last.NetworkReceive != 1500 || *last.NetworkTransmit != 6000 || *last.Disk != 4<<20 {
+		t.Errorf("coredns, last 2 minutes: %v cores, %v bytes, %v and %v bytes/s, %v on disk",
+			*last.CPUCores, *last.Memory, *last.NetworkReceive, *last.NetworkTransmit, *last.Disk)
 	}
 
 	// Over 7 days, from the 5-minute averages, which go back 24 hours of samples
@@ -67,7 +71,8 @@ func TestStorePodHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Averages from 24 hours ago are the first the week has, so its series starts there
-	if len(pods) != 1 || len(pods[0].Points) != 48 || *pods[0].Points[0].CPUCores != 0.5 || !week.From.Equal(pods[0].Points[0].At) {
+	if len(pods) != 1 || len(pods[0].Points) != 48 || *pods[0].Points[0].CPUCores != 0.5 || !week.From.Equal(pods[0].Points[0].At) ||
+		*pods[0].Points[0].NetworkTransmit != 2000 || *pods[0].Points[0].Disk != 3<<20 {
 		t.Errorf("7 days from %v: %+v", week.From, pods)
 	}
 

@@ -141,3 +141,40 @@ func later2(s summary) summary {
 	*l.Node.Network.Interfaces[0].RxBytes += 15
 	return l
 }
+
+// A Pod's network is a rate between two reads, as the node's is, and its disk the ephemeral storage it holds
+func TestPodNetworkAndDisk(t *testing.T) {
+	s := readSummary(t, "summary-pods-shop.json")
+	key := PodKey{"shop-production", "web-85fdb6df5-rnhjm"}
+	at := time.Date(2026, 12, 21, 19, 7, 10, 0, time.UTC)
+
+	first, totals := s.pods(nil)
+	if u := first[key]; u.received != nil || u.transmitted != nil || u.disk == nil || *u.disk != 774144 {
+		t.Errorf("first read: received %v, sent %v, disk %v", u.received, u.transmitted, u.disk)
+	}
+	if c := totals[key]; c.received.total != 4063634 || c.transmitted.total != 7556491 || !c.received.at.Equal(at) {
+		t.Errorf("totals %+v", c)
+	}
+
+	// 15 seconds before, 150 KB less in and 300 KB less out
+	prev := map[PodKey]podCounters{key: {
+		received:    counter{at.Add(-15 * time.Second), 4063634 - 150_000, true},
+		transmitted: counter{at.Add(-15 * time.Second), 7556491 - 300_000, true},
+	}}
+	next, _ := s.pods(prev)
+	if u := next[key]; u.received == nil || *u.received != 10_000 || u.transmitted == nil || *u.transmitted != 20_000 {
+		t.Errorf("rates: received %v, sent %v", u.received, u.transmitted)
+	}
+
+	// A read before the kubelet read the Pod again finds the same totals, and says the last rate again
+	_, after := s.pods(prev)
+	if again, kept := s.pods(after); again[key].received == nil || *again[key].received != 10_000 || !kept[key].received.at.Equal(at) {
+		t.Errorf("same totals again: received %v", again[key].received)
+	}
+
+	// A replaced Pod's new totals start lower, which is no rate
+	prev[key] = podCounters{received: counter{at.Add(-15 * time.Second), 9_999_999_999, true}, transmitted: counter{at.Add(-15 * time.Second), 9_999_999_999, true}}
+	if u, _ := s.pods(prev); u[key].received != nil {
+		t.Errorf("a counter that went back gave %v", *u[key].received)
+	}
+}

@@ -215,6 +215,8 @@ type nodeLink struct {
 	// which the next turns into rates
 	prev     counters
 	prevHost host
+	// prevPods are its Pods' totals at the last read, for their rates
+	prevPods map[PodKey]podCounters
 }
 
 // read reads the cluster's nodes, and returns their samples and what it found of each. Only it changes the cluster's
@@ -357,7 +359,9 @@ func (st *clusterState) readNode(ctx context.Context, nl *nodeLink, n nodes.Node
 	}
 	sample, cur := s.sample(n.ID, mark, nl.prev)
 	nl.prev = cur
-	r := nodeRead{sample: &sample, pods: s.pods()}
+	pods, podTotals := s.pods(nl.prevPods)
+	nl.prevPods = podTotals
+	r := nodeRead{sample: &sample, pods: pods}
 	h, err := nl.readHost(ctx)
 	if err != nil {
 		nl.prevHost = host{}

@@ -55,8 +55,8 @@ func releaseLabel(releaseID uuid.UUID, what string) string {
 
 // serviceColumns read a service with its production environment's draft
 const serviceColumns = `SELECT s.id, s.project_id, e.id, e.name, e.cluster_id, c.name, e.namespace, s.name, s.hostname,
-		s.created_by, coalesce(s.created_by_name, ''), s.created_at, s.deleting OR p.deleting, coalesce(s.problem, ''),
-		st.settings, st.login
+		s.canvas_x, s.canvas_y, s.created_by, coalesce(s.created_by_name, ''), s.created_at, s.deleting OR p.deleting,
+		coalesce(s.problem, ''), st.settings, st.login
 	FROM services s
 	JOIN projects p ON p.id = s.project_id
 	JOIN environments e ON e.project_id = s.project_id AND e.name = '` + projects.Production + `'
@@ -74,7 +74,7 @@ func scanService(row pgx.CollectableRow) (draft, error) {
 	e := &d.Environment
 	var settings []byte
 	err := row.Scan(&d.ID, &d.ProjectID, &e.ID, &e.Name, &e.ClusterID, &e.ClusterName, &e.Namespace, &d.Name, &d.Hostname,
-		&d.CreatedBy.ID, &d.CreatedBy.Name, &d.CreatedAt, &d.Deleting, &d.Problem, &settings, &d.login)
+		&d.Position.X, &d.Position.Y, &d.CreatedBy.ID, &d.CreatedBy.Name, &d.CreatedAt, &d.Deleting, &d.Problem, &settings, &d.login)
 	if err == nil {
 		err = json.Unmarshal(settings, &d.Settings)
 	}
@@ -101,8 +101,9 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 	defer func() { _ = tx.Rollback(ctx) }()
 	var envID uuid.UUID
 	var deleting bool
+	// Creates in a project take turns, so two never pick the same free spot
 	err = tx.QueryRow(ctx, `SELECT e.id, p.deleting FROM projects p JOIN environments e ON e.project_id = p.id AND e.name = $2
-		WHERE p.id = $1 FOR SHARE OF p`, projectID, projects.Production).Scan(&envID, &deleting)
+		WHERE p.id = $1 FOR NO KEY UPDATE OF p`, projectID, projects.Production).Scan(&envID, &deleting)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Service{}, ErrProjectNotFound
@@ -111,10 +112,17 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 	case deleting:
 		return Service{}, ErrDeleting
 	}
+	rows, _ := tx.Query(ctx, `SELECT canvas_x, canvas_y FROM services WHERE project_id = $1`, projectID)
+	occupied, err := pgx.CollectRows(rows, scanPosition)
+	if err != nil {
+		return Service{}, err
+	}
+	position := firstFree(occupied)
 	by := actor.From(ctx)
 	id := uuid.Must(uuid.NewV7())
-	_, err = tx.Exec(ctx, `INSERT INTO services (id, project_id, name, hostname, created_by, created_by_name) VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''))`,
-		id, projectID, n.Name, HostnameFor(n.Name), by.ID, by.Name)
+	_, err = tx.Exec(ctx, `INSERT INTO services (id, project_id, name, hostname, canvas_x, canvas_y, created_by, created_by_name)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))`,
+		id, projectID, n.Name, HostnameFor(n.Name), position.X, position.Y, by.ID, by.Name)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok &&
 		(pgErr.ConstraintName == "services_project_id_name_key" || pgErr.ConstraintName == "services_project_id_hostname_key") {
 		return Service{}, ErrNameTaken

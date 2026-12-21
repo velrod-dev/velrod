@@ -52,7 +52,8 @@ func labUsage(t *testing.T) map[PodKey]podUsage {
 	t.Helper()
 	usage := map[PodKey]podUsage{}
 	for _, name := range []string{"cp-1", "worker-1"} {
-		for k, u := range readSummary(t, "summary-pods-"+name+".json").pods() {
+		pods, _ := readSummary(t, "summary-pods-"+name+".json").pods(nil)
+		for k, u := range pods {
 			usage[k] = u
 		}
 	}

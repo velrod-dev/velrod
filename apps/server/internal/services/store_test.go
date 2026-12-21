@@ -326,6 +326,112 @@ func TestDeployProject(t *testing.T) {
 	}
 }
 
+func TestLayout(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	shop := project(t, pool, "shop")
+	blog := project(t, pool, "blog")
+	first, err := store.Create(ctx, shop, New{Name: "API", Settings: web("nginx:1.29")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Position != (Position{X: 0, Y: 0}) {
+		t.Errorf("first at %+v", first.Position)
+	}
+	var placed []Service
+	for _, name := range []string{"Web", "Worker", "Cache"} {
+		svc, err := store.Create(ctx, shop, New{Name: name, Settings: web("nginx:1.29")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		placed = append(placed, svc)
+	}
+	want := []Position{{X: 320, Y: 0}, {X: 640, Y: 0}, {X: 0, Y: 224}}
+	for i, svc := range placed {
+		if svc.Position != want[i] {
+			t.Errorf("%s at %+v, want %+v", svc.Name, svc.Position, want[i])
+		}
+	}
+	other, err := store.Create(ctx, blog, New{Name: "API", Settings: web("nginx:1.29")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Moving several at once saves each and changes nothing else
+	move := []Placement{
+		{ServiceID: first.ID, Position: Position{X: 16, Y: -16}},
+		{ServiceID: placed[0].ID, Position: Position{X: 320, Y: 224}},
+	}
+	if err := store.SetLayout(ctx, shop, move); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range move {
+		got, err := store.Get(ctx, m.ServiceID)
+		if err != nil || got.Position != m.Position {
+			t.Errorf("moved %s to %+v, got %+v, %v", m.ServiceID, m.Position, got.Position, err)
+		}
+	}
+	if got, _ := store.Get(ctx, other.ID); got.Position != (Position{X: 0, Y: 0}) {
+		t.Errorf("another project's service moved to %+v", got.Position)
+	}
+	// A new service skips a card dragged off the grid
+	fifth, err := store.Create(ctx, shop, New{Name: "Queue", Settings: web("nginx:1.29")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fifth.Position != (Position{X: 640, Y: 224}) {
+		t.Errorf("fifth at %+v", fifth.Position)
+	}
+	if err := store.SetLayout(ctx, shop, nil); err != nil {
+		t.Errorf("empty layout: %v", err)
+	}
+
+	err = store.SetLayout(ctx, shop, []Placement{
+		{ServiceID: first.ID, Position: Position{X: 20, Y: 0}},
+		{ServiceID: first.ID, Position: Position{X: 0, Y: 1}},
+		{ServiceID: other.ID, Position: Position{X: 0, Y: 0}},
+	})
+	invalid, ok := errors.AsType[*validation.Error](err)
+	var fields []string
+	if ok {
+		for _, f := range invalid.Fields {
+			fields = append(fields, f.Field)
+		}
+	}
+	if want := []string{"items[0].x", "items[1].serviceId", "items[1].y"}; !ok || !slices.Equal(fields, want) {
+		t.Errorf("invalid layout: %v, fields %v, want %v", invalid, fields, want)
+	}
+	// An unknown service, or another project's, leaves every position as it was
+	err = store.SetLayout(ctx, shop, []Placement{
+		{ServiceID: first.ID, Position: Position{X: 320, Y: 0}},
+		{ServiceID: uuid.New(), Position: Position{X: 0, Y: 0}},
+		{ServiceID: other.ID, Position: Position{X: 0, Y: 0}},
+	})
+	invalid, ok = errors.AsType[*validation.Error](err)
+	fields = nil
+	if ok {
+		for _, f := range invalid.Fields {
+			fields = append(fields, f.Field)
+		}
+	}
+	if want := []string{"items[1].serviceId", "items[2].serviceId"}; !ok || !slices.Equal(fields, want) {
+		t.Errorf("unknown services: %v, fields %v, want %v", err, fields, want)
+	}
+	if got, _ := store.Get(ctx, first.ID); got.Position != (Position{X: 16, Y: -16}) {
+		t.Errorf("after a rejected move it sits at %+v", got.Position)
+	}
+
+	if _, err := store.Delete(ctx, placed[2].ID); err != nil {
+		t.Fatal(err)
+	}
+	// A card being deleted still moves
+	if err := store.SetLayout(ctx, shop, []Placement{{ServiceID: placed[2].ID, Position: Position{X: 0, Y: 0}}}); err != nil {
+		t.Errorf("moving one being deleted: %v", err)
+	}
+	if err := store.SetLayout(ctx, uuid.New(), move); !errors.Is(err, ErrProjectNotFound) {
+		t.Errorf("no such project: %v", err)
+	}
+}
+
 func TestDelete(t *testing.T) {
 	store, pool, ctx := newStore(t)
 	svc, _ := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29")})

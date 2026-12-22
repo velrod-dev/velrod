@@ -64,10 +64,8 @@ type spec struct {
 	user      string
 	variables map[string]string
 	login     *images.Login
-	// back is whether it's the live release put back after another failed
+	// back is whether it's the live release put back, after another failed or the cluster lost it
 	back bool
-	// since is when an earlier try at the release last wrote to its log, from where its pre-deploy command's output goes on
-	since time.Time
 }
 
 // objects are what a release renders as, in the order they're applied: what the Pods read, how they're reached, the

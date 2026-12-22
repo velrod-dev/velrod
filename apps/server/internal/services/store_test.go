@@ -328,6 +328,50 @@ func TestReleases(t *testing.T) {
 	}
 }
 
+// Deploys take a queue of their own, so many at once hold up nothing else
+func TestDeploysQueue(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	if _, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29"), Deploy: true}); err != nil {
+		t.Fatal(err)
+	}
+	var queue string
+	if err := pool.QueryRow(ctx, `SELECT queue FROM river.river_job WHERE kind = 'deploy_release'`).Scan(&queue); err != nil || queue != jobs.Deploys {
+		t.Errorf("queued on %q, %v", queue, err)
+	}
+}
+
+// A release's first try keeps all its pre-deploy command prints, though the node's clock may be behind the database's, and
+// one that carries on keeps what came since the last wrote to the log, whatever it waited for meanwhile
+func TestBeginSince(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29"), Deploy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := svc.Latest.ID
+	if r, err := store.begin(ctx, id); err != nil || r.resumed || !r.preDeploy.since.IsZero() {
+		t.Fatalf("first: %+v, %v", r, err)
+	}
+	if err := store.ran(ctx, id, preDeployStarted); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"migrating", waitingLine + "the cluster to take it."} {
+		if _, err := pool.Exec(ctx, `INSERT INTO release_logs (run_id, level, message) VALUES ($1, 'info', $2)`, id, line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var printed time.Time
+	if err := pool.QueryRow(ctx, `SELECT created_at FROM release_logs WHERE run_id = $1 AND message = 'migrating'`, id).Scan(&printed); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.wait(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := store.begin(ctx, id); err != nil || !r.resumed || r.preDeploy.state != preDeployStarted || !r.preDeploy.since.Equal(printed) {
+		t.Errorf("carried on: %+v, %v, want since %v", r.preDeploy, err, printed)
+	}
+}
+
 // Of the releases that wait for one to deploy, the newest that's not cancelled goes next
 func TestCancelledNewer(t *testing.T) {
 	store, pool, ctx := newStore(t)

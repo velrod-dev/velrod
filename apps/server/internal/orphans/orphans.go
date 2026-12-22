@@ -3,6 +3,7 @@ package orphans
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -32,16 +33,21 @@ func Periodic() *river.PeriodicJob {
 		&river.PeriodicJobOpts{ID: Args{}.Kind(), RunOnStart: true})
 }
 
-// Worker sweeps for orphans.
+// Worker sweeps for orphans, then settles the services their deploys left without what's live.
 type Worker struct {
 	river.WorkerDefaults[Args]
-	pool *pgxpool.Pool
+	pool     *pgxpool.Pool
+	services *services.Store
 }
 
-// NewWorker returns a Worker that sweeps pool.
-func NewWorker(pool *pgxpool.Pool) *Worker { return &Worker{pool: pool} }
+// NewWorker returns a Worker that sweeps pool, and settles the services in store.
+func NewWorker(pool *pgxpool.Pool, store *services.Store) *Worker {
+	return &Worker{pool: pool, services: store}
+}
 
-func (w *Worker) Work(ctx context.Context, _ *river.Job[Args]) error { return Sweep(ctx, w.pool) }
+func (w *Worker) Work(ctx context.Context, _ *river.Job[Args]) error {
+	return errors.Join(Sweep(ctx, w.pool), w.services.SettleAll(ctx))
+}
 
 // noLiveJob matches a row no job of the kinds in $1 can still work, its args holding the row's ID under key.
 func noLiveJob(key string) string {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +31,9 @@ const (
 	unreadableFor = time.Minute
 	// lookTimeout bounds each look at the cluster, so one it never answers holds up neither cancelling nor the next look
 	lookTimeout = 20 * time.Second
+	// stalledFor is how long a rollout may get no further before Velrod gives up on it, past the Deployment's own progress
+	// deadline of 10 minutes, which ends it first while Kubernetes keeps time
+	stalledFor = 12 * time.Minute
 	// crashLines is how much of what a crashed replica printed last the log shows
 	crashLines = 10
 )
@@ -172,11 +176,14 @@ type rollout struct {
 	// What the log said already of each replica, and of them all
 	said     map[string]string
 	progress string
+	// How far it got at most, and when it last got further
+	furthest int
+	moved    time.Time
 }
 
 // wait follows the rollout until it's done, a replica fails it, or ctx ends.
 func (r *rollout) wait(ctx context.Context) error {
-	r.said = map[string]string{}
+	r.said, r.furthest, r.moved = map[string]string{}, math.MinInt, r.now()
 	return r.until(ctx, r.check)
 }
 
@@ -185,6 +192,9 @@ func (r *rollout) check(ctx context.Context) (bool, error) {
 	d, err := r.clients.AppsV1().Deployments(r.namespace).Get(ctx, r.hostname, metav1.GetOptions{})
 	if err != nil {
 		return false, err
+	}
+	if stalled := r.now().Sub(r.moved); !r.moved.IsZero() && stalled >= stalledFor {
+		return false, &failure{fmt.Sprintf("It got no further for %d minutes, so Velrod stopped waiting for it.", int(stalled.Minutes()))}
 	}
 	if d.Generation > d.Status.ObservedGeneration {
 		return false, nil
@@ -218,6 +228,10 @@ func (r *rollout) check(ctx context.Context) (bool, error) {
 	if progress := fmt.Sprintf("%d of %d replicas of v%d ready.", min(ready, int(want)), want, r.number); want > 0 && progress != r.progress {
 		r.progress = progress
 		r.log(runlog.Info, "%s", progress)
+	}
+	// Each step a replica takes counts once, so one that's ready now and then doesn't keep it going
+	if far := int(st.UpdatedReplicas) + ready - int(st.Replicas-st.UpdatedReplicas); far > r.furthest {
+		r.furthest, r.moved = far, r.now()
 	}
 	// As kubectl rollout status has it: every replica updated and available, and none of an older template left
 	return st.UpdatedReplicas >= want && st.Replicas <= st.UpdatedReplicas && st.AvailableReplicas >= st.UpdatedReplicas, nil

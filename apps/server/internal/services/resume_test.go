@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -14,13 +15,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
-	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
@@ -107,6 +108,19 @@ func (l *lab) release(t *testing.T, id uuid.UUID, want ReleaseStatus) Release {
 	return r
 }
 
+// cutOff is the context of a worker that stops once it has applied a Deployment.
+func (l *lab) cutOff() context.Context {
+	ctx, stop := context.WithCancel(l.ctx)
+	l.c.PrependReactor("get", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if ctx.Err() == nil {
+			stop()
+			return true, nil, context.Canceled
+		}
+		return false, nil, nil
+	})
+	return ctx
+}
+
 func (l *lab) said(id uuid.UUID) (out []string) {
 	lines, _ := l.store.Logs(l.ctx, id, 0, 100)
 	for _, line := range lines {
@@ -156,7 +170,7 @@ func TestDeployCarriesOn(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	if err := l.d.deploy(ctx, first, false); !errors.Is(err, context.Canceled) {
+	if err := l.d.deploy(ctx, first); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stopped: %v, want the cancellation, for River to put the job back", err)
 	}
 	l.release(t, first, ReleaseDeploying)
@@ -164,15 +178,17 @@ func TestDeployCarriesOn(t *testing.T) {
 		t.Errorf("the command didn't go on: %v", err)
 	}
 	l.running = false
-	// Its cluster out of reach as the next begins, it's tried again rather than left as it is
+	// Its cluster out of reach as the next begins, it waits for it, saying so once, and holds up nothing meanwhile
 	l.d.connect = unreached{}
-	if err := l.d.deploy(l.ctx, first, true); err == nil {
-		t.Error("it ended without reaching its cluster")
+	for range 5 {
+		if _, ok := errors.AsType[*river.JobSnoozeError](l.d.deploy(l.ctx, first)); !ok {
+			t.Error("it didn't wait for its cluster")
+		}
+		l.release(t, first, ReleaseQueued)
 	}
-	l.release(t, first, ReleaseDeploying)
 	l.d.connect = connected{l.c}
 	l.c.ClearActions()
-	if err := l.d.deploy(l.ctx, first, false); err != nil {
+	if err := l.d.deploy(l.ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	if r := l.release(t, first, ReleaseLive); l.reads != 1 || !strings.HasSuffix(r.Image, "@sha256:aaa") {
@@ -183,7 +199,8 @@ func TestDeployCarriesOn(t *testing.T) {
 			t.Error("the next try stopped the command")
 		}
 	}
-	if said := l.said(first); count(said, "Carrying on with v1 of API") != 2 || count(said, "It carries on with v1 once it's started again") != 1 {
+	if said := l.said(first); count(said, "Carrying on with v1 of API") != 1 || count(said, "It carries on with v1 once it's started again") != 1 ||
+		count(said, "Waiting for the cluster to take it. Velrod couldn't log in to cp-1.") != 1 {
 		t.Errorf("log %q", said)
 	}
 
@@ -198,13 +215,13 @@ func TestDeployCarriesOn(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	if err := l.d.deploy(ctx, second, false); !errors.Is(err, context.Canceled) {
+	if err := l.d.deploy(ctx, second); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stopped while going back: %v", err)
 	}
 	l.release(t, second, ReleaseDeploying)
 	l.stuck = nil
 	l.c.ClearActions()
-	if err := l.d.deploy(l.ctx, second, false); err != nil {
+	if err := l.d.deploy(l.ctx, second); err != nil {
 		t.Fatal(err)
 	}
 	if r := l.release(t, second, ReleaseFailed); !strings.Contains(r.Reason, "timed out") {
@@ -222,13 +239,13 @@ func TestDeployCarriesOn(t *testing.T) {
 	ctx, stop = context.WithCancel(l.ctx)
 	defer stop()
 	l.running, looks = true, 0
-	if err := l.d.deploy(ctx, third, false); !errors.Is(err, context.Canceled) {
+	if err := l.d.deploy(ctx, third); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stopped: %v", err)
 	}
 	if _, err := l.store.Cancel(l.ctx, third); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.d.deploy(l.ctx, third, false); err != nil {
+	if err := l.d.deploy(l.ctx, third); err != nil {
 		t.Fatal(err)
 	}
 	l.release(t, third, ReleaseCancelled)
@@ -281,7 +298,7 @@ func TestStoppingACommandCarriesOn(t *testing.T) {
 				return false, nil, nil
 			})
 			ended := make(chan error, 1)
-			go func() { ended <- l.d.deploy(ctx, id, false) }()
+			go func() { ended <- l.d.deploy(ctx, id) }()
 			select {
 			case err := <-ended:
 				if !errors.Is(err, context.Canceled) || waits != 1 {
@@ -299,7 +316,7 @@ func TestStoppingACommandCarriesOn(t *testing.T) {
 				t.Fatal(err)
 			}
 			l.c.ClearActions()
-			if err := l.d.deploy(l.ctx, id, false); err != nil {
+			if err := l.d.deploy(l.ctx, id); err != nil {
 				t.Fatal(err)
 			}
 			l.release(t, id, tc.want)
@@ -312,6 +329,255 @@ func TestStoppingACommandCarriesOn(t *testing.T) {
 	}
 }
 
+// A pre-deploy command never runs twice for one release: not once it finished, and not when nobody knows how it ended
+func TestPreDeployRunsOnce(t *testing.T) {
+	settings := web("nginx:1.29")
+	settings.PreDeploy = "./migrate up"
+	for _, tc := range []struct {
+		name, state string
+		want        ReleaseStatus
+	}{{"finished", "finished", ReleaseLive}, {"its Job gone", "started", ReleaseFailed}} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLab(t, settings)
+			id := l.change(t, settings)
+			// The worker stops as the rollout follows the command, over by then
+			ctx := l.cutOff()
+			if err := l.d.deploy(ctx, id); !errors.Is(err, context.Canceled) {
+				t.Fatalf("stopped: %v", err)
+			}
+			var state string
+			if err := l.pool.QueryRow(l.ctx, `SELECT pre_deploy FROM releases WHERE id = $1`, id).Scan(&state); err != nil || state != "finished" {
+				t.Errorf("recorded %q, %v", state, err)
+			}
+			l.exec(t, `UPDATE releases SET pre_deploy = $2 WHERE id = $1`, id, tc.state)
+			// Over an hour later, Kubernetes has deleted its Job
+			l.c.PrependReactor("get", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, k8serrors.NewNotFound(batchv1.Resource("jobs"), "api-v1-pre-deploy")
+			})
+			l.c.ClearActions()
+			if err := l.d.deploy(l.ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if r := l.release(t, id, tc.want); tc.want == ReleaseFailed && !strings.Contains(r.Reason, "won't run it twice") {
+				t.Errorf("reason %q", r.Reason)
+			}
+			for _, a := range l.c.Actions() {
+				if a.GetVerb() == "patch" && a.GetResource().Resource == "jobs" {
+					t.Error("the command ran again")
+				}
+			}
+		})
+	}
+}
+
+// Whatever leaves the cluster without what's live, a release that puts it back follows, which waits for the cluster for
+// as long as it takes
+func TestSettles(t *testing.T) {
+	settings := web("nginx:1.29")
+	l := newLab(t, settings)
+	snoozed := func(id uuid.UUID) {
+		t.Helper()
+		if _, ok := errors.AsType[*river.JobSnoozeError](l.d.deploy(l.ctx, id)); !ok {
+			t.Error("it didn't wait")
+		}
+	}
+	deploy := func(id uuid.UUID, want ReleaseStatus) {
+		t.Helper()
+		if err := l.d.deploy(l.ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		l.release(t, id, want)
+	}
+	latest := func(number, of int) Release {
+		t.Helper()
+		got, err := l.store.Get(l.ctx, l.svc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := *got.Latest; r.Number != number || r.PutsBack != (of > 0) || of > 0 && (r.RedeployOfNumber != of || r.RequestedBy.Name != "") {
+			t.Fatalf("latest is v%d (%s), of v%d, by %q; want v%d of v%d", r.Number, r.Status, r.RedeployOfNumber, r.RequestedBy.Name, number, of)
+		}
+		return *got.Latest
+	}
+	running := func(want int) {
+		t.Helper()
+		obj, err := l.c.Tracker().Get(appsv1.SchemeGroupVersion.WithResource("deployments"), "shop-production", "api")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := obj.(*appsv1.Deployment).Annotations[releaseAnnotation]; got != fmt.Sprint(want) {
+			t.Errorf("the cluster has v%s, want v%d", got, want)
+		}
+	}
+	deploy(l.change(t, settings), ReleaseLive)
+
+	// v2 is cut off part way, and its next try can't reach the cluster; v3 takes its place, and can't either
+	settings.Memory = 128
+	v2, ctx := l.change(t, settings), l.cutOff()
+	if err := l.d.deploy(ctx, v2); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped: %v", err)
+	}
+	l.d.connect = unreached{}
+	snoozed(v2)
+	v3 := l.change(t, settings)
+	if err := l.d.deploy(l.ctx, v2); err != nil {
+		t.Fatal(err)
+	}
+	l.release(t, v2, ReleaseSuperseded)
+	deploy(v3, ReleaseFailed)
+	running(2)
+	// So v1 goes back on, once it can
+	v4 := latest(4, 1)
+	for range 3 {
+		snoozed(v4.ID)
+	}
+	if said := l.said(v4.ID); count(said, "Waiting for the cluster to take it.") != 1 || len(said) != 1 {
+		t.Errorf("log %q", said)
+	}
+	l.d.connect = connected{l.c}
+	deploy(v4.ID, ReleaseLive)
+	if said := l.said(v4.ID); count(said, "Putting v1 of API back, as v4") != 1 {
+		t.Errorf("log %q", said)
+	}
+	running(4)
+	latest(4, 1)
+
+	// A release that never touches the cluster has nothing to put back, unless it was left so before: v6 was on its way as
+	// rolling the cluster back undid v4
+	reader := l.d.images.(*readable)
+	reader.err = errors.New("no such image")
+	settings.Image = "nginx:typo"
+	deploy(l.change(t, settings), ReleaseFailed)
+	latest(5, 0)
+	v6 := l.change(t, settings)
+	cluster := l.svc.Environment.ClusterID
+	undo := func() {
+		t.Helper()
+		if err := l.d.putBack(l.ctx, cluster, time.Now().Add(-time.Hour), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	undo()
+	latest(6, 0)
+	deploy(v6, ReleaseFailed)
+	deploy(latest(7, 4).ID, ReleaseLive)
+
+	// The same when it's cancelled before it ran, or takes the place of the one that puts it back
+	v8 := l.change(t, settings)
+	undo()
+	if _, err := l.store.Cancel(l.ctx, v8); err != nil {
+		t.Fatal(err)
+	}
+	v9 := latest(9, 7)
+	v10 := l.change(t, settings)
+	if err := l.d.deploy(l.ctx, v9.ID); err != nil {
+		t.Fatal(err)
+	}
+	l.release(t, v9.ID, ReleaseSuperseded)
+	deploy(v10, ReleaseFailed)
+	v11 := latest(11, 7)
+	// Someone who cancels that leaves the cluster as it is, whatever ends after
+	if _, err := l.store.Cancel(l.ctx, v11.ID); err != nil {
+		t.Fatal(err)
+	}
+	deploy(l.change(t, settings), ReleaseFailed)
+	latest(12, 0)
+	// What nobody settled, a sweep does, once
+	l.exec(t, `UPDATE service_settings SET astray = true WHERE service_id = $1`, l.svc.ID)
+	for range 2 {
+		if err := l.store.SettleAll(l.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One that the cluster takes, but whose image isn't built for it any more, fails for good
+	l.exec(t, `UPDATE releases SET platforms = '{linux/s390x}' WHERE number = 13`)
+	deploy(latest(13, 7).ID, ReleaseFailed)
+	latest(13, 7)
+}
+
+// Going back that the cluster won't take in time is left to a release of its own
+func TestGoBackLater(t *testing.T) {
+	l := newLab(t, web("nginx:1.29"))
+	if err := l.d.deploy(l.ctx, l.change(t, web("nginx:1.29"))); err != nil {
+		t.Fatal(err)
+	}
+	l.stuck = []string{"2"}
+	refuse := true
+	l.c.PrependReactor("patch", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		back := !strings.Contains(string(a.(k8stesting.PatchAction).GetPatch()), `"`+releaseAnnotation+`":"2"`)
+		return refuse && back, nil, errors.New("connection reset by peer")
+	})
+	// Minutes pass with every look
+	now := time.Now()
+	l.d.now = func() time.Time { now = now.Add(time.Second); return now }
+	id := l.change(t, web("nginx:1.30"))
+	l.d.backFor = 50 * time.Millisecond
+	if err := l.d.deploy(l.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	l.release(t, id, ReleaseFailed)
+	if said := l.said(id); count(said, "Velrod puts v1 back once the cluster takes it, as a release of its own.") != 1 {
+		t.Errorf("log %q", said)
+	}
+	got, _ := l.store.Get(l.ctx, l.svc.ID)
+	if got.Latest.Number != 3 || !got.Latest.PutsBack || got.Live.Number != 1 {
+		t.Fatalf("latest %+v", got.Latest)
+	}
+	if _, ok := errors.AsType[*river.JobSnoozeError](l.d.deploy(l.ctx, got.Latest.ID)); !ok {
+		t.Error("it didn't wait for the cluster to take it")
+	}
+	l.release(t, got.Latest.ID, ReleaseQueued)
+	refuse = false
+	if err := l.d.deploy(l.ctx, got.Latest.ID); err != nil {
+		t.Fatal(err)
+	}
+	l.release(t, got.Latest.ID, ReleaseLive)
+}
+
+// A try that's gone on for as long as one may leaves the rest to the next, with nothing done twice
+func TestDeployHandsOver(t *testing.T) {
+	settings := web("nginx:1.29")
+	settings.PreDeploy = "./migrate up"
+	l := newLab(t, settings)
+	id := l.change(t, settings)
+	l.running, l.d.tryFor = true, 100*time.Millisecond
+	if _, ok := errors.AsType[*river.JobSnoozeError](l.d.deploy(l.ctx, id)); !ok {
+		t.Fatal("it didn't leave the rest to another try")
+	}
+	l.release(t, id, ReleaseDeploying)
+	l.running, l.d.tryFor = false, time.Minute
+	if err := l.d.deploy(l.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	l.release(t, id, ReleaseLive)
+	if said := l.said(id); count(said, "Running the pre-deploy command") != 1 || count(said, "Carrying on with v1") != 1 || count(said, "stopping") != 0 {
+		t.Errorf("log %q", said)
+	}
+	if l.reads != 1 {
+		t.Errorf("read the image %d times", l.reads)
+	}
+}
+
+// Deploying an earlier release again takes nothing from its registry, which may be out of reach by then
+func TestRedeployReadsNothing(t *testing.T) {
+	l := newLab(t, web("nginx:1.29"))
+	first := l.change(t, web("nginx:1.29"))
+	if err := l.d.deploy(l.ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	l.d.images.(*readable).err = errors.New("the registry didn't answer in time")
+	again, err := l.store.Redeploy(l.ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.d.deploy(l.ctx, again.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := l.release(t, again.ID, ReleaseLive); l.reads != 1 || !strings.HasSuffix(r.Image, "@sha256:aaa") || len(r.Platforms) == 0 {
+		t.Errorf("read the image %d times, to run %s, built for %v", l.reads, r.Image, r.Platforms)
+	}
+}
+
 // A deploy that worked is recorded even when the database is away for a moment as it ends
 func TestDeployRecordsLater(t *testing.T) {
 	l := newLab(t, web("nginx:1.29"))
@@ -320,7 +586,7 @@ func TestDeployRecordsLater(t *testing.T) {
 		IF (SELECT last_value FROM tries) < 3 THEN PERFORM nextval('tries'); RAISE 'the database is away'; END IF; RETURN NEW; END $$`)
 	l.exec(t, `CREATE SEQUENCE tries MINVALUE 0`)
 	l.exec(t, `CREATE TRIGGER away BEFORE INSERT ON service_events FOR EACH ROW EXECUTE FUNCTION away()`)
-	if err := l.d.deploy(l.ctx, id, false); err != nil {
+	if err := l.d.deploy(l.ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	l.release(t, id, ReleaseLive)
@@ -330,7 +596,7 @@ func TestDeployRecordsLater(t *testing.T) {
 func TestDeployWaitsForTheCluster(t *testing.T) {
 	l := newLab(t, web("nginx:1.29"))
 	first := l.change(t, web("nginx:1.29"))
-	if err := l.d.deploy(l.ctx, first, false); err != nil {
+	if err := l.d.deploy(l.ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	cluster := l.svc.Environment.ClusterID
@@ -338,7 +604,7 @@ func TestDeployWaitsForTheCluster(t *testing.T) {
 	busy := func(want error) {
 		t.Helper()
 		for range 2 {
-			if _, ok := errors.AsType[*river.JobSnoozeError](l.d.deploy(l.ctx, id, false)); !ok {
+			if _, ok := errors.AsType[*river.JobSnoozeError](l.d.deploy(l.ctx, id)); !ok {
 				t.Error("the deploy didn't wait")
 			}
 		}
@@ -382,7 +648,7 @@ func TestGoBackWithOldRestarts(t *testing.T) {
 	settings := web("nginx:1.29")
 	l := newLab(t, settings)
 	first := l.change(t, settings)
-	if err := l.d.deploy(l.ctx, first, false); err != nil {
+	if err := l.d.deploy(l.ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	stopped := &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}
@@ -397,7 +663,7 @@ func TestGoBackWithOldRestarts(t *testing.T) {
 	settings.Ports = []Port{{Number: 80}, {Number: 8080, OnNodes: true}}
 	l.stuck = []string{"2"}
 	second := l.change(t, settings)
-	if err := l.d.deploy(l.ctx, second, false); err != nil {
+	if err := l.d.deploy(l.ctx, second); err != nil {
 		t.Fatal(err)
 	}
 	l.release(t, second, ReleaseFailed)
@@ -415,7 +681,7 @@ func TestGoBackWithOldRestarts(t *testing.T) {
 		return false, nil, nil
 	})
 	third := l.change(t, settings)
-	if err := l.d.deploy(l.ctx, third, false); err != nil {
+	if err := l.d.deploy(l.ctx, third); err != nil {
 		t.Fatal(err)
 	}
 	if said := l.said(third); count(said, "v1 didn't come back: It ran out of memory") != 1 {
@@ -447,17 +713,13 @@ func (n told) Discard(_ context.Context, _ clusters.Cluster, env projects.Enviro
 func TestPutBackDeletesFirst(t *testing.T) {
 	l := newLab(t, web("nginx:1.29"))
 	since := time.Now().Add(-time.Hour)
-	if err := l.d.deploy(l.ctx, l.change(t, web("nginx:1.29")), false); err != nil {
+	if err := l.d.deploy(l.ctx, l.change(t, web("nginx:1.29"))); err != nil {
 		t.Fatal(err)
 	}
 	cluster := l.svc.Environment.ClusterID
 	// Of two projects deleted since, another has the namespace of one by now
 	for _, namespace := range []string{"shop-production", "blog-production"} {
 		l.exec(t, `INSERT INTO removed_workloads (cluster_id, environment_id, namespace) VALUES ($1, $2, $3)`, cluster, uuid.New(), namespace)
-	}
-	client, err := jobs.NewClient(l.pool, nil)
-	if err != nil {
-		t.Fatal(err)
 	}
 	asked := time.Now()
 	latest := func() int {
@@ -469,14 +731,14 @@ func TestPutBackDeletesFirst(t *testing.T) {
 	}
 	var said []string
 	l.d.namespaces = told{asked: &said, fail: errors.New("still going")}
-	if err := l.d.putBack(l.ctx, client, cluster, since, asked); err == nil || latest() != 1 {
+	if err := l.d.putBack(l.ctx, cluster, since, asked); err == nil || latest() != 1 {
 		t.Errorf("with a namespace still there: %v, and v%d is queued", err, latest())
 	}
 	if want := []string{"wait for shop-production to go", "delete blog-production"}; !slices.Equal(said, want) {
 		t.Errorf("asked to %q, want %q", said, want)
 	}
 	l.d.namespaces = told{asked: &said}
-	if err := l.d.putBack(l.ctx, client, cluster, since, asked); err != nil || latest() != 2 {
+	if err := l.d.putBack(l.ctx, cluster, since, asked); err != nil || latest() != 2 {
 		t.Errorf("once they went: %v, and v%d is the latest", err, latest())
 	}
 }
@@ -494,7 +756,7 @@ func TestPutBack(t *testing.T) {
 	settings.PreDeploy = "./migrate up"
 	l := newLab(t, settings)
 	first := l.change(t, settings)
-	if err := l.d.deploy(l.ctx, first, false); err != nil {
+	if err := l.d.deploy(l.ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	add := func(name string) Service {
@@ -503,7 +765,7 @@ func TestPutBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := l.d.deploy(l.ctx, svc.Latest.ID, false); err != nil {
+		if err := l.d.deploy(l.ctx, svc.Latest.ID); err != nil {
 			t.Fatal(err)
 		}
 		return svc
@@ -514,7 +776,7 @@ func TestPutBack(t *testing.T) {
 	since := time.Now().Add(-24 * time.Hour)
 	// Since the backup, API went to v2 and was stopped, and Old admin was deleted, whose objects the rollback brings back
 	second := l.change(t, settings)
-	if err := l.d.deploy(l.ctx, second, false); err != nil {
+	if err := l.d.deploy(l.ctx, second); err != nil {
 		t.Fatal(err)
 	}
 	l.exec(t, `UPDATE service_settings SET stopped = true WHERE service_id = $1`, l.svc.ID)
@@ -522,14 +784,10 @@ func TestPutBack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	client, err := jobs.NewClient(l.pool, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Tried twice, as after an error, it puts each back once
 	asked := time.Now()
 	for range 2 {
-		if err := l.d.putBack(l.ctx, client, l.svc.Environment.ClusterID, since, asked); err != nil {
+		if err := l.d.putBack(l.ctx, l.svc.Environment.ClusterID, since, asked); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -544,7 +802,7 @@ func TestPutBack(t *testing.T) {
 		t.Fatalf("latest %+v", got.Latest)
 	}
 	l.c.ClearActions()
-	if err := l.d.deploy(l.ctx, got.Latest.ID, false); err != nil {
+	if err := l.d.deploy(l.ctx, got.Latest.ID); err != nil {
 		t.Fatal(err)
 	}
 	l.release(t, got.Latest.ID, ReleaseLive)
@@ -561,13 +819,13 @@ func TestPutBack(t *testing.T) {
 		}
 	}
 	// Even tried again after that's live
-	if err := l.d.putBack(l.ctx, client, l.svc.Environment.ClusterID, since, asked); err != nil {
+	if err := l.d.putBack(l.ctx, l.svc.Environment.ClusterID, since, asked); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := l.store.Get(l.ctx, l.svc.ID); got.Latest.Number != 3 {
 		t.Errorf("put back twice, as v%d", got.Latest.Number)
 	}
-	if events, _ := l.store.Events(l.ctx, l.svc.ID, 1); events[0].Message != "Put v2 back, as v3, after the cluster's upgrade was rolled back." {
+	if events, _ := l.store.Events(l.ctx, l.svc.ID, 1); events[0].Message != "Put v2 back, as v3." {
 		t.Errorf("event %q", events[0].Message)
 	}
 

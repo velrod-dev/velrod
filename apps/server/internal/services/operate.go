@@ -181,22 +181,25 @@ func (s *Store) Cancel(ctx context.Context, id uuid.UUID) (Release, error) {
 		return Release{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// The service first, as begin locks them, since its event below locks it too
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM services WHERE id = (SELECT service_id FROM releases WHERE id = $1) FOR KEY SHARE`, id); err != nil {
+	if err := lockServiceOf(ctx, tx, id); err != nil {
 		return Release{}, err
 	}
 	var serviceID, envID uuid.UUID
 	var number int
 	var status ReleaseStatus
-	err = tx.QueryRow(ctx, `SELECT service_id, environment_id, number, status FROM releases WHERE id = $1 FOR UPDATE`, id).
-		Scan(&serviceID, &envID, &number, &status)
+	var began, putsBack bool
+	err = tx.QueryRow(ctx, `SELECT service_id, environment_id, number, status, started_at IS NOT NULL, puts_back FROM releases WHERE id = $1 FOR UPDATE`, id).
+		Scan(&serviceID, &envID, &number, &status, &began, &putsBack)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Release{}, ErrReleaseNotFound
 	}
 	if err != nil {
 		return Release{}, err
 	}
-	by := actor.From(ctx)
+	by, when := actor.From(ctx), "before it ran"
+	if began {
+		when = "while it waited for its cluster"
+	}
 	switch status {
 	case ReleaseQueued:
 		if _, err := tx.Exec(ctx, `UPDATE releases SET status = 'cancelled', finished_at = now(), cancel_requested_at = now(),
@@ -204,7 +207,16 @@ func (s *Store) Cancel(ctx context.Context, id uuid.UUID) (Release, error) {
 			return Release{}, err
 		}
 		if err := record(ctx, tx, serviceID, envID, Event{Kind: EventDeployCancelled, Release: number, Actor: by,
-			Message: fmt.Sprintf("Cancelled v%d before it ran.", number)}); err != nil {
+			Message: fmt.Sprintf("Cancelled v%d %s.", number, when)}); err != nil {
+			return Release{}, err
+		}
+		// Nothing puts back what the release leaves behind, or what it would have put back
+		if putsBack {
+			err = setAstray(ctx, tx, serviceID, envID, false)
+		} else {
+			err = s.settle(ctx, tx, serviceID, envID)
+		}
+		if err != nil {
 			return Release{}, err
 		}
 	case ReleaseDeploying:
@@ -219,7 +231,7 @@ func (s *Store) Cancel(ctx context.Context, id uuid.UUID) (Release, error) {
 		return Release{}, err
 	}
 	if status == ReleaseQueued {
-		ReleaseLogs.Writer(ctx, s.pool, id)(uuid.Nil, runlog.Info, cancelledLine(by, "before it ran"))
+		ReleaseLogs.Writer(ctx, s.pool, id)(uuid.Nil, runlog.Info, cancelledLine(by, when))
 	}
 	return s.Release(ctx, id)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,9 +22,20 @@ import (
 type fakePreparer struct {
 	prepareErr, deleteErr        error
 	prepared, deleted, discarded []string
+	// opening is what logging in does
+	opening func(context.Context) error
 }
 
-func (f *fakePreparer) Prepare(_ context.Context, _ clusters.Cluster, _ Project, env Environment) error {
+func (f *fakePreparer) Open(ctx context.Context, _ clusters.Cluster) (Site, error) {
+	if f.opening != nil {
+		return f, f.opening(ctx)
+	}
+	return f, nil
+}
+
+func (f *fakePreparer) Close() error { return nil }
+
+func (f *fakePreparer) Prepare(_ context.Context, _ Project, env Environment) error {
 	f.prepared = append(f.prepared, env.Namespace)
 	return f.prepareErr
 }
@@ -33,8 +45,11 @@ func (f *fakePreparer) Delete(_ context.Context, _ clusters.Cluster, env Environ
 	return f.deleteErr
 }
 
-func (f *fakePreparer) Discard(_ context.Context, _ clusters.Cluster, env Environment) error {
+func (f *fakePreparer) Discard(ctx context.Context, _ clusters.Cluster, env Environment) error {
 	f.discarded = append(f.discarded, env.Namespace)
+	if f.opening != nil {
+		return f.opening(ctx)
+	}
 	return nil
 }
 
@@ -67,6 +82,33 @@ func newStore(t *testing.T) (*Store, *fakePreparer, *pgxpool.Pool, context.Conte
 	ns := &fakePreparer{}
 	ctx := actor.With(t.Context(), databasetest.Requester(t, pool, "Ada"))
 	return NewStore(pool, inserter, clusters.NewStore(pool), ns), ns, pool, ctx
+}
+
+// Making a project takes one connection of the pool's, as projects made at once that each waited for another could take
+// them all
+func TestCreateTakesOneConnection(t *testing.T) {
+	store, ns, pool, ctx := newStore(t)
+	lab := cluster(t, pool, "lab", true)
+	alone := pool.Config()
+	alone.MaxConns = 1
+	one, err := pgxpool.NewWithConfig(ctx, alone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer one.Close()
+	// As logging in reads the host keys and Velrod's own
+	ns.opening = func(ctx context.Context) error { return one.Ping(ctx) }
+	store = NewStore(one, store.jobs, clusters.NewStore(one), ns)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := store.Create(ctx, New{Name: "Shop", ClusterID: lab.ID}); err != nil {
+		t.Errorf("made: %v", err)
+	}
+	// Nor does undoing one that failed wait for its own
+	ns.prepareErr = &ClusterError{Reason: "no", loggedIn: true}
+	if _, err := store.Create(ctx, New{Name: "Blog", ClusterID: lab.ID}); !errors.Is(err, ns.prepareErr) || len(ns.discarded) != 1 {
+		t.Errorf("failed: %v, discarded %v", err, ns.discarded)
+	}
 }
 
 func TestCreate(t *testing.T) {

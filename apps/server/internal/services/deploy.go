@@ -30,17 +30,23 @@ import (
 )
 
 const (
-	// rolloutTimeout bounds applying a release and following its rollout, past the Deployment's own progress deadline of
-	// 10 minutes, and closing what it doesn't have
-	rolloutTimeout = 12 * time.Minute
+	// tryTimeout is how long one try at a deploy goes on, the next carrying on from it, as a rollout lasts for as long as it
+	// gets further: River takes a job still running after an hour for one whose worker died
+	tryTimeout = 45 * time.Minute
+	// reachTimeout bounds logging in to the cluster and making sure of the project's namespace
+	reachTimeout = 2 * time.Minute
+	// applyTimeout bounds applying a release
+	applyTimeout = time.Minute
 	// closeTimeout bounds closing and deleting what the release doesn't have
 	closeTimeout = time.Minute
-	// rollbackTimeout bounds going back to the live release, whose replicas never stopped
-	rollbackTimeout = 5 * time.Minute
+	// backTimeout is how long going back tries to apply the live release, before a release of its own goes on with it
+	backTimeout = 5 * time.Minute
 	// busyRetry is how soon a release waiting for another of its service tries again
 	busyRetry = 3 * time.Second
 	// clusterRetry is how soon one waiting for its cluster's upgrade or rollback does
 	clusterRetry = 10 * time.Second
+	// reachRetry is how soon one waiting for its cluster to answer does
+	reachRetry = 30 * time.Second
 )
 
 // ClusterGetter reads a cluster with its nodes, as *clusters.Store does.
@@ -74,12 +80,14 @@ type Deployer struct {
 	connect    Connector
 	images     ImageReader
 	poll       time.Duration
-	now        func() time.Time
+	// tryFor is tryTimeout, and backFor backTimeout, but in tests
+	tryFor, backFor time.Duration
+	now             func() time.Time
 }
 
 // NewDeployer returns a Deployer of the releases and services in store.
 func NewDeployer(store *Store, clusters ClusterGetter, namespaces Namespaces, connect Connector, images ImageReader) *Deployer {
-	return &Deployer{store: store, clusters: clusters, namespaces: namespaces, connect: connect, images: images, poll: 2 * time.Second, now: time.Now}
+	return &Deployer{store: store, clusters: clusters, namespaces: namespaces, connect: connect, images: images, poll: 2 * time.Second, tryFor: tryTimeout, backFor: backTimeout, now: time.Now}
 }
 
 // DeployWorker deploys releases.
@@ -91,25 +99,32 @@ type DeployWorker struct {
 // NewDeployWorker returns a DeployWorker that deploys as d.
 func NewDeployWorker(d *Deployer) *DeployWorker { return &DeployWorker{deployer: d} }
 
-// Timeout is past the longest a deploy takes: stopping an earlier command, running its own, a rollout's deadline, and a
-// rollback after it.
+// Timeout is past the longest a try goes on, and recording how it ended.
 func (w *DeployWorker) Timeout(*river.Job[DeployArgs]) time.Duration {
-	return stopTimeout + preDeployOver + rolloutTimeout + rollbackTimeout + 2*closeTimeout + 2*time.Minute
+	return tryTimeout + 5*time.Minute
 }
 
 func (w *DeployWorker) Work(ctx context.Context, job *river.Job[DeployArgs]) (err error) {
 	defer jobs.Recover(&err)
-	return w.deployer.deploy(ctx, job.Args.ReleaseID, job.Attempt < job.MaxAttempts)
+	return w.deployer.deploy(ctx, job.Args.ReleaseID)
 }
 
 // deploy deploys the release once no other of its service is, and nothing else changes its cluster, and records how it
-// ended. As the worker stops, it leaves the release as it is, for the next worker to carry on with. again is whether an
-// error has it tried again.
-func (d *Deployer) deploy(ctx context.Context, id uuid.UUID, again bool) error {
+// ended. As the worker stops, or once it's gone on for tryFor, it leaves the release as it is, for the next try to carry on
+// with. One that carries on, or puts the live release back, waits for a cluster it can't reach.
+func (d *Deployer) deploy(ctx context.Context, id uuid.UUID) error {
 	// What a deploy does is said even as the worker stops
 	write := ReleaseLogs.Writer(context.WithoutCancel(ctx), d.store.pool, id)
 	log := func(level runlog.Level, format string, args ...any) {
 		write(uuid.Nil, level, fmt.Sprintf(format, args...))
+	}
+	// waitFor says once, however often it's tried, what the release waits for
+	waitFor := func(what string, retry time.Duration) error {
+		line := waitingLine + what
+		if last, err := d.store.lastSaid(ctx, id); err == nil && last != line {
+			log(runlog.Info, "%s", line)
+		}
+		return river.JobSnooze(retry)
 	}
 	r, err := d.store.begin(ctx, id)
 	switch {
@@ -118,24 +133,30 @@ func (d *Deployer) deploy(ctx context.Context, id uuid.UUID, again bool) error {
 	case errors.Is(err, errBusy):
 		return river.JobSnooze(busyRetry)
 	case errors.Is(err, scope.ErrUpgrading), errors.Is(err, scope.ErrRollingBack):
-		// Said once, however often it's tried
-		if lines, err := d.store.Logs(ctx, id, 0, 1); err == nil && len(lines) == 0 {
-			log(runlog.Info, "Waiting for the cluster's upgrade, or its rollback, to finish.")
-		}
-		return river.JobSnooze(clusterRetry)
+		return waitFor("the cluster's upgrade, or its rollback, to finish.", clusterRetry)
 	case err != nil:
 		return err
 	}
-	o := d.roll(ctx, r, log)
-	if o.err != nil {
-		if stopped := jobs.Interrupted(ctx, o.err); stopped != nil {
-			log(runlog.Info, "Velrod's worker is stopping. It carries on with v%d once it's started again.", r.release.Number)
-			return stopped
+	try, done := context.WithCancel(ctx)
+	defer done()
+	defer time.AfterFunc(d.tryFor, done).Stop()
+	o := d.roll(try, r, log)
+	switch stopped := jobs.Interrupted(ctx, o.err); {
+	case o.err == nil:
+	case stopped != nil:
+		log(runlog.Info, "Velrod's worker is stopping. It carries on with v%d once it's started again.", r.release.Number)
+		return stopped
+	case stopping(try):
+		return river.JobSnooze(0)
+	case o.unreached && r.patient():
+		if asked := d.store.cancelled(ctx, id); asked != nil {
+			o.err = asked
+			break
 		}
-		if r.resumed && !o.begun && again {
-			// What the earlier try applied would stay as it is, so failing to reach the cluster once isn't the end of it
-			return o.err
+		if err := d.store.wait(ctx, id); err != nil {
+			return err
 		}
+		return waitFor("the cluster to take it. "+reasonOf(o.err, "Velrod couldn't reach it"), reachRetry)
 	}
 	// What it did is done, so a database that's away for a while, as while it restarts, mustn't undo it
 	for wait := d.poll; ; wait *= 2 {
@@ -151,19 +172,51 @@ func (d *Deployer) deploy(ctx context.Context, id uuid.UUID, again bool) error {
 	}
 }
 
-// roll deploys the release, and when it fails or is cancelled, goes back to how the service was.
-func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
-	started := d.now()
-	rel, env := r.release, r.service.Environment
-	switch {
-	case r.resumed:
-		log(runlog.Info, "Carrying on with v%d of %s, as Velrod's worker stopped part way.", rel.Number, r.service.Name)
+// patient reports whether the release waits for a cluster it can't reach, as nothing else would put right what's there.
+func (r *run) patient() bool { return r.resumed || r.release.PutsBack }
+
+// intro says in the release's log what the try at it does.
+func (r *run) intro(log logf) {
+	switch rel := r.release; {
 	case rel.PutsBack:
-		log(runlog.Info, "Putting v%d of %s back, as v%d: rolling the cluster's upgrade back undid it.", rel.RedeployOfNumber, r.service.Name, rel.Number)
+		log(runlog.Info, "Putting v%d of %s back, as v%d, since the cluster may not have it.", rel.RedeployOfNumber, r.service.Name, rel.Number)
+	case r.resumed:
+		log(runlog.Info, "Carrying on with v%d of %s.", rel.Number, r.service.Name)
 	case rel.RedeployOfNumber > 0:
 		log(runlog.Info, "Deploying v%d of %s, with the settings, variables and image of v%d.", rel.Number, r.service.Name, rel.RedeployOfNumber)
 	default:
 		log(runlog.Info, "Deploying v%d of %s.", rel.Number, r.service.Name)
+	}
+}
+
+// reach gets to where the release runs: it makes sure of its project's namespace, connects to the cluster, and reads what
+// its nodes are.
+func (d *Deployer) reach(ctx context.Context, r *run) (conn *kube.Conn, archs []string, userNamespaces bool, cl clusters.Cluster, err error) {
+	ctx, cancel := context.WithTimeout(ctx, reachTimeout)
+	defer cancel()
+	env := r.service.Environment
+	if cl, err = d.clusterOf(ctx, env); err != nil {
+		return nil, nil, false, cl, err
+	}
+	if err = d.namespaces.Prepare(ctx, cl, projects.Project{ID: r.service.ProjectID, Environment: env}, env); err != nil {
+		return nil, nil, false, cl, err
+	}
+	if conn, err = d.connect.Connect(ctx, cl, kube.Deployer); err != nil {
+		return nil, nil, false, cl, err
+	}
+	if archs, userNamespaces, err = nodeFacts(ctx, conn.Clients); err != nil {
+		conn.Close()
+		return nil, nil, false, cl, err
+	}
+	return conn, archs, userNamespaces, cl, nil
+}
+
+// roll deploys the release, and when it fails or is cancelled, goes back to how the service was.
+func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
+	started := d.now()
+	rel := r.release
+	if !r.patient() {
+		r.intro(log)
 	}
 	var o outcome
 	fail := func(err error) outcome {
@@ -177,21 +230,20 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 		}
 		return o
 	}
-	cl, err := d.clusterOf(ctx, env)
+	conn, archs, userNamespaces, cl, err := d.reach(ctx, r)
 	if err != nil {
-		return fail(err)
-	}
-	if err := d.namespaces.Prepare(ctx, cl, projects.Project{ID: r.service.ProjectID, Environment: env}, env); err != nil {
-		return fail(err)
-	}
-	conn, err := d.connect.Connect(ctx, cl, kube.Deployer)
-	if err != nil {
+		// Waiting changes nothing of a cluster that isn't set up any more, or a namespace that's someone else's
+		_, final := errors.AsType[*failure](err)
+		o.unreached = !final && !errors.Is(err, projects.ErrNamespaceExists)
+		if o.unreached && r.patient() {
+			o.err = err
+			return o
+		}
 		return fail(err)
 	}
 	defer conn.Close()
-	archs, userNamespaces, err := nodeFacts(ctx, conn.Clients)
-	if err != nil {
-		return fail(err)
+	if r.patient() {
+		r.intro(log)
 	}
 
 	// An earlier try read the image already, whose tag may lead elsewhere by now
@@ -219,30 +271,42 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	}
 
 	s := r.deployed.spec()
-	s.image, s.user, s.since = rel.Image, rel.User, r.since
+	s.image, s.user = rel.Image, rel.User
 	if rel.PutsBack {
-		s.settings.PreDeploy, s.stopped = "", r.service.Stopped
+		s.settings.PreDeploy, s.stopped, s.back = "", r.service.Stopped, true
 	}
 	stop := func() error { return d.store.cancelled(ctx, rel.ID) }
 	// One an earlier deploy couldn't stop must not run beside this release or its own command
 	if err := d.stopCommands(ctx, conn.Clients, t, preDeployName(t, rel.Number), stopTimeout, log); err != nil {
+		o.unreached = rel.PutsBack
 		return fail(&failure{reasonOf(err, "Velrod couldn't make sure no earlier pre-deploy command still runs")})
 	}
 	var was []Port
 	if r.previous != nil {
 		was = r.previous.release.Settings.Ports
 	}
-	o.begun = true
-	began, commandOver := d.now(), true
-	switch {
-	case rel.Reason != "":
-		// It failed before the worker stopped, so all that's left is going back
-		err, commandOver = &failure{rel.Reason}, s.settings.PreDeploy == ""
-	case s.settings.PreDeploy != "":
-		commandOver, err = d.preDeploy(ctx, conn.Clients, t, s, log, stop)
+	// From here on the cluster may not have what's live, whatever becomes of this try
+	if err := d.store.stray(ctx, rel.ID); err != nil {
+		return fail(err)
+	}
+	began, commandOver := d.now(), r.preDeploy.state != preDeployStarted
+	if rel.Reason != "" {
+		// It failed before its last try ended, so all that's left is going back
+		err = &failure{rel.Reason}
+	} else if s.settings.PreDeploy != "" && r.preDeploy.state != preDeployFinished {
+		record := func(state preDeployState) error { return d.store.ran(ctx, rel.ID, state) }
+		commandOver, err = d.preDeploy(ctx, conn.Clients, t, s, r.preDeploy, record, log, stop)
 	}
 	if err == nil {
 		o.nodePorts, err = d.put(ctx, conn.Clients, t, s, was, log, stop)
+	}
+	if err != nil && rel.PutsBack {
+		// There's nothing else to go back to, so it waits until the cluster takes it
+		if _, o.unreached = errors.AsType[unapplied](err); o.unreached {
+			o.err = err
+			return o
+		}
+		return fail(err)
 	}
 	if err != nil {
 		fail(err)
@@ -259,7 +323,7 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 			d.endCommands(ctx, conn.Clients, t, max(stopTimeout, began.Add(preDeployOver).Sub(d.now())), log)
 		}
 		if !stopping(ctx) {
-			d.goBack(ctx, conn.Clients, t, archs, r, err, log)
+			o.settled = d.goBack(ctx, conn.Clients, t, archs, r, err, log)
 		}
 		return o
 	}
@@ -267,7 +331,8 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	return o
 }
 
-// unapplied is why a release's Deployment couldn't be applied, so it's still the one before's.
+// unapplied is why the cluster doesn't have all of a release: it couldn't be applied, or what it doesn't have couldn't be
+// closed or deleted.
 type unapplied struct{ error }
 
 func (u unapplied) Unwrap() error { return u.error }
@@ -288,24 +353,20 @@ func (d *Deployer) put(ctx context.Context, c kubernetes.Interface, t target, s 
 	}
 	_, stuck := errors.AsType[unapplied](err)
 	doing := fmt.Sprintf("close or delete what v%d doesn't have", s.number)
-	return nodePorts, cmp.Or(err, w.retry(ctx, closeTimeout, log, doing, func(ctx context.Context) (bool, error) {
+	if left := w.retry(ctx, closeTimeout, log, doing, func(ctx context.Context) (bool, error) {
 		_, _, err := applyReach(ctx, c, objs)
 		err = cmp.Or(err, prune(ctx, c, t, objs, !stuck))
 		return err == nil, err
-	}))
+	}); left != nil {
+		return nodePorts, unapplied{cmp.Or(err, left)}
+	}
+	return nodePorts, err
 }
 
 // follow applies what runs s and reaches it, with the ports in was still open, and follows the rollout until its replicas
-// are the only ones, within rolloutTimeout, or rollbackTimeout going back. Going back, it applies them until it can, since
-// the release that failed would otherwise go on rolling out once the cluster is back. It returns an unapplied when it
-// couldn't.
+// are the only ones. Going back, it goes on applying them for backFor, since the release that failed would otherwise go
+// on rolling out once the cluster is back. It returns an unapplied when it couldn't.
 func (d *Deployer) follow(ctx context.Context, c kubernetes.Interface, t target, s spec, objs objects, was []Port, w waiter, log logf) (map[int]int, error) {
-	within := rolloutTimeout
-	if s.back {
-		within = rollbackTimeout
-	}
-	ctx, cancel := context.WithTimeout(ctx, within)
-	defer cancel()
 	objs.services, objs.policies = reach(t, portsDuring(s.settings.Ports, was))
 	ro := &rollout{podWatch: podWatch{waiter: w, clients: c, namespace: t.namespace, memory: s.settings.Memory, log: log},
 		hostname: t.hostname, service: t.service.String(), number: s.number}
@@ -323,9 +384,11 @@ func (d *Deployer) follow(ctx context.Context, c kubernetes.Interface, t target,
 	}
 	var err error
 	if s.back {
-		err = w.retry(ctx, within, log, fmt.Sprintf("put v%d back", s.number), applied)
+		err = w.retry(ctx, d.backFor, log, fmt.Sprintf("put v%d back", s.number), applied)
 	} else {
-		_, err = applied(ctx)
+		applying, cancel := context.WithTimeout(ctx, applyTimeout)
+		_, err = applied(applying)
+		cancel()
 	}
 	if err != nil {
 		return nil, unapplied{err}
@@ -344,10 +407,9 @@ func (d *Deployer) waiter(stop func() error) waiter {
 
 // goBack puts the live release back after a deploy that ended with err, stopped if the service was. With no live release,
 // what was cancelled goes, and what failed stays as it is. A service being deleted is left for its deletion, which waits
-// for the deploy, and as the worker stops, the rest is for the next try.
-func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target, archs []string, r *run, err error, log logf) {
-	ctx, cancel := context.WithTimeout(ctx, rollbackTimeout+2*closeTimeout)
-	defer cancel()
+// for the deploy, and as the worker stops, the rest is for the next try. It reports whether the cluster has the live release
+// again, however its replicas do.
+func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target, archs []string, r *run, err error, log logf) (settled bool) {
 	deleted := func() error {
 		if c, ok := errors.AsType[*cancelled](d.store.cancelled(ctx, r.release.ID)); ok && c.deleting {
 			return c
@@ -355,9 +417,11 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 		return nil
 	}
 	if deleted() != nil {
-		return
+		return false
 	}
 	if r.previous == nil {
+		ctx, cancel := context.WithTimeout(ctx, closeTimeout)
+		defer cancel()
 		if _, ok := errors.AsType[*cancelled](err); !ok {
 			log(runlog.Info, "There's no earlier release to go back to, so this one stays as it is, for you to fix.")
 		} else if err := deleteAll(ctx, c, t); err != nil {
@@ -365,7 +429,7 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 		} else {
 			log(runlog.Info, "There's no earlier release to go back to, so Velrod deleted what this one applied.")
 		}
-		return
+		return false
 	}
 	s := r.previous.spec()
 	s.stopped, s.back = r.service.Stopped, true
@@ -374,19 +438,21 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 	log(runlog.Info, "Going back to v%d.", s.number)
 	if _, err := d.put(ctx, c, t, s, nil, log, deleted); err != nil {
 		if stopping(ctx) {
-			return
+			return false
 		}
 		log(runlog.Error, "v%d didn't come back: %s", s.number, reasonOf(err, "Velrod couldn't put it back"))
 		if _, ok := errors.AsType[unapplied](err); ok {
-			log(runlog.Warning, "The cluster still has v%d, which may run in place of v%d until you deploy again.", r.release.Number, s.number)
+			log(runlog.Warning, "Velrod puts v%d back once the cluster takes it, as a release of its own.", s.number)
+			return false
 		}
-		return
+		return true
 	}
 	if s.stopped {
 		log(runlog.Info, "v%d is back, stopped as it was.", s.number)
-		return
+		return true
 	}
 	log(runlog.Info, "v%d is live again; the service kept running throughout.", s.number)
+	return true
 }
 
 // stopping reports whether the worker is stopping, which cancels its jobs' contexts, and so whatever they waited for.

@@ -79,7 +79,12 @@ func TestPreDeploy(t *testing.T) {
 			log := func(_ runlog.Level, format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 			d := &Deployer{poll: time.Millisecond, now: time.Now}
 			s := spec{number: 4, image: "acme/api:1@sha256:" + strings.Repeat("a", 64), settings: settings}
-			over, err := d.preDeploy(t.Context(), client, tg, s, log, func() error { return c.stop })
+			var states []preDeployState
+			record := func(s preDeployState) error { states = append(states, s); return nil }
+			over, err := d.preDeploy(t.Context(), client, tg, s, preDeployed{}, record, log, func() error { return c.stop })
+			if want := []preDeployState{preDeployStarted, preDeployFinished}; c.want == "" && c.stop == nil && !slices.Equal(states, want) {
+				t.Errorf("recorded %q", states)
+			}
 			if ran := c.condition.Type != "" || c.stop != nil; over != ran {
 				t.Errorf("over: %v", over)
 			}
@@ -128,7 +133,7 @@ func TestPreDeployUnread(t *testing.T) {
 		now := time.Now()
 		d := &Deployer{poll: time.Millisecond, now: func() time.Time { now = now.Add(10 * time.Second); return now }}
 		s := spec{number: 4, image: "acme/api:1@sha256:" + strings.Repeat("a", 64), settings: settings}
-		return d.preDeploy(t.Context(), c, tg, s, discard, func() error { return nil })
+		return d.preDeploy(t.Context(), c, tg, s, preDeployed{}, func(preDeployState) error { return nil }, discard, func() error { return nil })
 	}
 	if over, err := run(2); err != nil || !over {
 		t.Errorf("after a moment's failure: %v, over %v", err, over)

@@ -43,7 +43,7 @@ type ClusterGetter interface {
 
 // Preparer makes environments' namespaces ready on their clusters, and deletes them, as *Namespaces does.
 type Preparer interface {
-	Prepare(ctx context.Context, cl clusters.Cluster, p Project, env Environment) error
+	Open(ctx context.Context, cl clusters.Cluster) (Site, error)
 	Delete(ctx context.Context, cl clusters.Cluster, env Environment) error
 	Discard(ctx context.Context, cl clusters.Cluster, env Environment) error
 }
@@ -101,6 +101,15 @@ func (s *Store) Create(ctx context.Context, n New) (Project, error) {
 	if !TakesProjects(cl) {
 		return Project{}, ErrClusterNotReady
 	}
+	making, cancel := context.WithTimeout(ctx, prepareTimeout)
+	defer cancel()
+	// It logs in before the transaction, whose own connection is all it has after: projects made at once that held one each
+	// while they waited for another could take them all
+	site, err := s.namespaces.Open(making, cl)
+	if err != nil {
+		return Project{}, err
+	}
+	defer site.Close()
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -138,12 +147,13 @@ func (s *Store) Create(ctx context.Context, n New) (Project, error) {
 	if err != nil {
 		return Project{}, err
 	}
-	err = s.namespaces.Prepare(ctx, cl, p, p.Environment)
+	err = site.Prepare(making, p, p.Environment)
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
 	if err != nil {
 		if mayHaveMade(err) {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
 			s.discard(ctx, cl, p.Environment)
 		}
 		return Project{}, err

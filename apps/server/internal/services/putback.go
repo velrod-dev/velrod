@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
@@ -46,15 +47,11 @@ func (w *PutBackWorker) NextRetry(job *river.Job[PutBackArgs]) time.Time {
 
 func (w *PutBackWorker) Work(ctx context.Context, job *river.Job[PutBackArgs]) (err error) {
 	defer jobs.Recover(&err)
-	queue, err := river.ClientFromContextSafely[pgx.Tx](ctx)
-	if err != nil {
-		return err
-	}
-	return w.deployer.putBack(ctx, queue, job.Args.ClusterID, job.Args.Since, job.CreatedAt)
+	return w.deployer.putBack(ctx, job.Args.ClusterID, job.Args.Since, job.CreatedAt)
 }
 
-// putBack does a PutBackArgs' work, asked for then, queueing deploys with queue.
-func (d *Deployer) putBack(ctx context.Context, queue *river.Client[pgx.Tx], id uuid.UUID, since, asked time.Time) error {
+// putBack does a PutBackArgs' work, asked for then.
+func (d *Deployer) putBack(ctx context.Context, id uuid.UUID, since, asked time.Time) error {
 	// The rollback that queued this ends in a moment
 	if err := scope.Hold(ctx, d.store.pool, id); errors.Is(err, scope.ErrUpgrading) || errors.Is(err, scope.ErrRollingBack) {
 		return river.JobSnooze(clusterRetry)
@@ -84,44 +81,83 @@ func (d *Deployer) putBack(ctx context.Context, queue *river.Client[pgx.Tx], id 
 	if err != nil {
 		return err
 	}
-	return d.store.putBack(ctx, queue, id, since, asked)
+	return d.store.undone(ctx, id, since, asked)
 }
 
-// putBack queues a release of each service on the cluster that went live, stopped or started since then, of what's live
-// now, with queue. One with a release on its way is left to that, and one put back since asked, to an earlier try.
-func (s *Store) putBack(ctx context.Context, queue *river.Client[pgx.Tx], clusterID uuid.UUID, since, asked time.Time) error {
-	rows, _ := s.pool.Query(ctx, `SELECT r.service_id, r.id
-		FROM releases r JOIN environments e ON e.id = r.environment_id
-			JOIN services s ON s.id = r.service_id JOIN projects p ON p.id = s.project_id
-		WHERE e.cluster_id = $1 AND r.status = 'live' AND NOT s.deleting AND NOT p.deleting
-			AND (r.finished_at >= $2 OR EXISTS (SELECT 1 FROM service_events v WHERE v.service_id = r.service_id
-				AND v.environment_id = r.environment_id AND v.kind IN ('stopped', 'started') AND v.at >= $2))
-			AND NOT EXISTS (SELECT 1 FROM releases n WHERE n.service_id = r.service_id AND n.environment_id = r.environment_id
-				AND (n.status IN ('queued', 'deploying') OR n.puts_back AND n.created_at >= $3))`, clusterID, since, asked)
-	type live struct{ Service, Release uuid.UUID }
+// undone records that rolling the cluster back undid whatever of its services went live, stopped or started since then,
+// and settles each, but for those put back since asked, by an earlier try.
+func (s *Store) undone(ctx context.Context, clusterID uuid.UUID, since, asked time.Time) error {
+	return s.settleEach(ctx, true, `e.cluster_id = $1 AND (r.finished_at >= $2 OR EXISTS (SELECT 1 FROM service_events v
+			WHERE v.service_id = r.service_id AND v.environment_id = r.environment_id AND v.kind IN ('stopped', 'started') AND v.at >= $2))
+		AND NOT EXISTS (SELECT 1 FROM releases n WHERE n.service_id = r.service_id AND n.environment_id = r.environment_id
+			AND n.puts_back AND n.created_at >= $3)`, clusterID, since, asked)
+}
+
+// SettleAll settles every service that nothing else did, as when the worker stopped before it could.
+func (s *Store) SettleAll(ctx context.Context) error {
+	return s.settleEach(ctx, false, `st.astray AND NOT EXISTS (SELECT 1 FROM releases n WHERE n.service_id = r.service_id
+		AND n.environment_id = r.environment_id AND n.status IN ('queued', 'deploying'))`)
+}
+
+// settleEach settles each service whose live release r, settings st and environment e meet the condition, astray from
+// now on when astray is set.
+func (s *Store) settleEach(ctx context.Context, astray bool, where string, args ...any) error {
+	rows, _ := s.pool.Query(ctx, `SELECT r.service_id, r.environment_id FROM releases r JOIN environments e ON e.id = r.environment_id
+			JOIN service_settings st ON st.service_id = r.service_id AND st.environment_id = r.environment_id
+		WHERE r.status = 'live' AND `+where, args...)
+	type live struct{ Service, Environment uuid.UUID }
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[live])
 	if err != nil {
 		return err
 	}
-	queueing := *s
-	queueing.jobs = queue
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		for _, l := range list {
-			if err := s.lockService(ctx, tx, l.Service); errors.Is(err, ErrNotFound) || errors.Is(err, ErrDeleting) {
-				continue
-			} else if err != nil {
+	for _, l := range list {
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := s.lockService(ctx, tx, l.Service); err != nil {
 				return err
 			}
-			r, err := queueing.queue(ctx, tx, l.Service, &l.Release)
-			if err != nil {
-				return err
+			if astray {
+				if err := setAstray(ctx, tx, l.Service, l.Environment, true); err != nil {
+					return err
+				}
 			}
-			if _, err := tx.Exec(ctx, `UPDATE releases SET puts_back = true WHERE id = $1`, r.ID); err != nil {
-				return err
-			}
+			return s.settle(ctx, tx, l.Service, l.Environment)
+		})
+		if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrDeleting) {
+			return err
 		}
+	}
+	return nil
+}
+
+// settle queues a release that puts the service's live one back, when the cluster may not have that and no release is on
+// its way, which would settle it as it ends. The service's row is locked in tx already.
+func (s *Store) settle(ctx context.Context, tx pgx.Tx, serviceID, envID uuid.UUID) error {
+	var live uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT r.id FROM releases r
+			JOIN service_settings st ON st.service_id = r.service_id AND st.environment_id = r.environment_id
+			JOIN services s ON s.id = r.service_id JOIN projects p ON p.id = s.project_id
+		WHERE r.service_id = $1 AND r.environment_id = $2 AND r.status = 'live' AND st.astray AND NOT s.deleting AND NOT p.deleting
+			AND NOT EXISTS (SELECT 1 FROM releases n WHERE n.service_id = $1 AND n.environment_id = $2 AND n.status IN ('queued', 'deploying'))`,
+		serviceID, envID).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
-	})
+	}
+	if err != nil {
+		return err
+	}
+	// Velrod's own doing, whoever's release left it so
+	r, err := s.queue(actor.With(ctx, actor.Actor{}), tx, serviceID, &live)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE releases SET puts_back = true WHERE id = $1`, r.ID)
+	return err
+}
+
+// setAstray records whether the cluster may not have the service's live release.
+func setAstray(ctx context.Context, q execer, serviceID, envID uuid.UUID, astray bool) error {
+	_, err := q.Exec(ctx, `UPDATE service_settings SET astray = $3 WHERE service_id = $1 AND environment_id = $2`, serviceID, envID, astray)
+	return err
 }
 
 // removed is a service deleted from Velrod, or with no service, a project, whose namespace is reused when another

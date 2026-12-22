@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
@@ -127,25 +126,22 @@ func (s *Store) deploying(ctx context.Context, id uuid.UUID) (deploying bool, er
 
 // takeDown deletes every object Velrod made for the service in the cluster.
 func (d *Deployer) takeDown(ctx context.Context, cl clusters.Cluster, env projects.Environment, t target) error {
-	return d.within(ctx, cl, env, t, func(c kubernetes.Interface) error { return deleteAll(ctx, c, t) })
-}
-
-// within does what deletes the service's objects in the cluster. It makes sure of the project's namespace first, as each
-// deploy does, since the deployer may change nothing in one that someone deleted, or cut off from it.
-func (d *Deployer) within(ctx context.Context, cl clusters.Cluster, env projects.Environment, t target, do func(kubernetes.Interface) error) error {
-	switch err := d.namespaces.Prepare(ctx, cl, projects.Project{ID: t.project, Environment: env}, env); {
-	case errors.Is(err, projects.ErrNamespaceExists):
-		// Someone else's by now, with nothing of the service left in it
-		return nil
-	case err != nil:
-		return err
-	}
-	conn, err := d.connect.Connect(ctx, cl, kube.Deployer)
-	if err != nil {
+	conn, err := d.enter(ctx, cl, env, t)
+	if err != nil || conn == nil {
 		return err
 	}
 	defer conn.Close()
-	return do(conn.Clients)
+	return deleteAll(ctx, conn.Clients, t)
+}
+
+// enter connects to the cluster to delete the service's objects there, or returns nil when its namespace is gone, and
+// they are with it.
+func (d *Deployer) enter(ctx context.Context, cl clusters.Cluster, env projects.Environment, t target) (*kube.Conn, error) {
+	there, err := d.namespaces.Admit(ctx, cl, projects.Project{ID: t.project, Environment: env}, env)
+	if err != nil || !there {
+		return nil, err
+	}
+	return d.connect.Connect(ctx, cl, kube.Deployer)
 }
 
 // failedDeleting records why deleting the service's objects failed, for the next try to clear or replace.

@@ -77,26 +77,30 @@ func (d *Deployer) putBack(ctx context.Context, id uuid.UUID, since, asked time.
 }
 
 // undone records that rolling the cluster back undid whatever of its services went live, stopped or started since then,
-// and settles each, but for those put back since asked, by an earlier try.
+// and settles each, but for those put back since asked, by an earlier try. It can bring back what a cancelled release
+// left too, of a service with nothing live.
 func (s *Store) undone(ctx context.Context, clusterID uuid.UUID, since, asked time.Time) error {
-	return s.settleEach(ctx, true, `e.cluster_id = $1 AND (r.finished_at >= $2 OR st.stopped_changed_at >= $2) AND NOT EXISTS (SELECT 1 FROM releases n
-		WHERE n.service_id = r.service_id AND n.environment_id = r.environment_id AND n.puts_back AND n.created_at >= $3)`, clusterID, since, asked)
+	return s.settleEach(ctx, true, `e.cluster_id = $1 AND (r.finished_at >= $2 OR st.stopped_changed_at >= $2 OR r.id IS NULL AND EXISTS (
+			SELECT 1 FROM releases a WHERE a.service_id = st.service_id AND a.environment_id = st.environment_id AND a.applied))
+		AND NOT EXISTS (SELECT 1 FROM releases n WHERE n.service_id = st.service_id AND n.environment_id = st.environment_id
+			AND n.puts_back AND n.created_at >= $3)`, clusterID, since, asked)
 }
 
-// SettleAll settles every service that nothing else did, as when the worker stopped before it could.
+// SettleAll settles every service that nothing else did or is about to, as when the worker stopped before it could.
 func (s *Store) SettleAll(ctx context.Context) error {
-	return s.settleEach(ctx, false, `st.astray AND NOT EXISTS (SELECT 1 FROM releases n WHERE n.service_id = r.service_id
-		AND n.environment_id = r.environment_id AND n.status IN ('queued', 'deploying'))`)
+	return s.settleEach(ctx, false, `st.astray AND NOT EXISTS (SELECT 1 FROM releases n WHERE n.service_id = st.service_id
+		AND n.environment_id = st.environment_id AND n.status IN ('queued', 'deploying')) AND `+jobs.NoneFor("serviceId", "st.service_id"),
+		[]string{ClearArgs{}.Kind()})
 }
 
-// settleEach settles each service whose live release r, settings st and environment e meet the condition, astray from
-// now on when astray is set.
+// settleEach settles each service whose settings st, environment e and live release r, if any, meet the condition, astray
+// from now on when astray is set.
 func (s *Store) settleEach(ctx context.Context, astray bool, where string, args ...any) error {
-	rows, _ := s.pool.Query(ctx, `SELECT r.service_id, r.environment_id FROM releases r JOIN environments e ON e.id = r.environment_id
-			JOIN service_settings st ON st.service_id = r.service_id AND st.environment_id = r.environment_id
-		WHERE r.status = 'live' AND `+where, args...)
-	type live struct{ Service, Environment uuid.UUID }
-	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[live])
+	rows, _ := s.pool.Query(ctx, `SELECT st.service_id, st.environment_id FROM service_settings st JOIN environments e ON e.id = st.environment_id
+			LEFT JOIN releases r ON r.service_id = st.service_id AND r.environment_id = st.environment_id AND r.status = 'live'
+		WHERE `+where, args...)
+	type one struct{ Service, Environment uuid.UUID }
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[one])
 	if err != nil {
 		return err
 	}

@@ -48,6 +48,7 @@ func TestNamespaceManifest(t *testing.T) {
 func TestScriptsSyntax(t *testing.T) {
 	for name, script := range map[string]string{
 		"namespace.sh": kube.Prelude + kube.Deployer.Ensure() + namespaceScript,
+		"admit.sh":     kube.Prelude + kube.Deployer.Ensure() + admitScript,
 		"delete.sh":    kube.Prelude + deleteScript,
 	} {
 		if out, err := exec.Command("bash", "-n", "-c", script).CombinedOutput(); err != nil {
@@ -131,5 +132,49 @@ func TestPrepare(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAdmit(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		out    remote.Output
+		there  bool
+		reason string
+	}{
+		{name: "in", out: remote.Output{Stdout: []byte("=== ready\n")}, there: true},
+		{name: "gone", out: remote.Output{Stdout: []byte("=== gone\n")}},
+		{name: "refused", out: remote.Output{ExitCode: 1, Stderr: []byte("error: timed out\n")},
+			reason: "Velrod couldn't get into the namespace acme-store-production on Lab: error: timed out."},
+	} {
+		login := &fakeLogin{out: c.out}
+		there, err := namespacesWith(login, nil).Admit(t.Context(), clusters.Cluster{Name: "Lab"}, testProject, testEnv)
+		if clusterErr, _ := errors.AsType[*ClusterError](err); there != c.there || (clusterErr != nil) != (c.reason != "") || clusterErr != nil && clusterErr.Reason != c.reason {
+			t.Errorf("%s: there %v, %v", c.name, there, err)
+		}
+		// It never makes the namespace, only what lets the deployer into one
+		if strings.Contains(login.stdin, "kind: Namespace\n") || !strings.Contains(login.stdin, "kind: RoleBinding\n") {
+			t.Errorf("%s: stdin %q", c.name, login.stdin)
+		}
+	}
+}
+
+// Only a namespace of the environment's that isn't being deleted gets anything
+func TestAdmitScript(t *testing.T) {
+	ours := testEnv.Namespace + "/" + testEnv.ID.String()
+	for found, want := range map[string]string{
+		ours + "/Active":      "binding\n=== ready\n",
+		ours + "/Terminating": "=== gone\n",
+		"":                    "=== gone\n",
+		testEnv.Namespace + "/" + uuid.NewString() + "/Active": "=== gone\n",
+	} {
+		// apply says on stderr, since its stdout goes nowhere, what it was given
+		script := "set -eo pipefail\nk() { printf %s \"$found_\"; }\napply() { cat >&2; }\nnamespace=" + testEnv.Namespace + "\nenvironment=" + testEnv.ID.String() + "\n" + admitScript
+		cmd := exec.Command("bash", "-c", script)
+		cmd.Env = append(os.Environ(), "found_="+found)
+		cmd.Stdin = strings.NewReader("binding\n")
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+			t.Errorf("found %q: %v, %q, want %q", found, err, out, want)
+		}
 	}
 }

@@ -26,6 +26,8 @@ import (
 var (
 	//go:embed namespace.sh
 	namespaceScript string
+	//go:embed admit.sh
+	admitScript string
 	//go:embed delete.sh
 	deleteScript string
 )
@@ -132,6 +134,29 @@ func (s *site) Prepare(ctx context.Context, p Project, env Environment) error {
 	return nil
 }
 
+// Admit lets Velrod's deployer back into the environment's namespace, to delete what's in it, as someone may have cut it
+// off. Unlike Prepare, it never makes the namespace, which may be being deleted: it reports whether the cluster has it. It
+// returns a *ClusterError when Velrod couldn't log in or the cluster refused.
+func (n *Namespaces) Admit(ctx context.Context, cl clusters.Cluster, p Project, env Environment) (there bool, err error) {
+	binding, err := manifest(deployerBinding(p, env))
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, prepareTimeout)
+	defer cancel()
+	s, err := n.open(ctx, cl)
+	if err != nil {
+		return false, err
+	}
+	defer s.Close()
+	out, err := s.run(ctx, env, kube.Deployer.Ensure()+admitScript, binding, "Velrod couldn't get into the namespace "+env.Namespace)
+	if err != nil {
+		return false, err
+	}
+	_, there = remote.Sections(out)["ready"]
+	return there, nil
+}
+
 // Delete deletes the environment's namespace, with everything in it, and waits until it's gone. A namespace of that
 // name that isn't the environment's stays. It returns a *ClusterError when Velrod couldn't log in or the cluster
 // refused.
@@ -186,7 +211,7 @@ func labels(p Project, env Environment) map[string]string {
 //   - the deployer's binding to velrod:apps, which is all it may change, and only here
 func namespaceManifest(p Project, env Environment) (string, error) {
 	l, ns := labels(p, env), env.Namespace
-	objects := []any{
+	return manifest(
 		corev1ac.Namespace(ns).WithLabels(l).WithLabels(map[string]string{
 			"pod-security.kubernetes.io/enforce": "baseline",
 			"pod-security.kubernetes.io/warn":    "restricted",
@@ -200,10 +225,19 @@ func namespaceManifest(p Project, env Environment) (string, error) {
 			WithPodSelector(metav1ac.LabelSelector()).
 			WithPolicyTypes(networkingv1.PolicyTypeIngress).
 			WithIngress(networkingv1ac.NetworkPolicyIngressRule().WithFrom(networkingv1ac.NetworkPolicyPeer().WithPodSelector(metav1ac.LabelSelector())))),
-		rbacv1ac.RoleBinding("velrod-deployer", ns).WithLabels(l).
-			WithRoleRef(rbacv1ac.RoleRef().WithAPIGroup("rbac.authorization.k8s.io").WithKind("ClusterRole").WithName("velrod:apps")).
-			WithSubjects(rbacv1ac.Subject().WithKind("ServiceAccount").WithName(kube.Deployer.Name).WithNamespace("kube-system")),
-	}
+		deployerBinding(p, env),
+	)
+}
+
+// deployerBinding lets Velrod's deployer into the environment's namespace.
+func deployerBinding(p Project, env Environment) *rbacv1ac.RoleBindingApplyConfiguration {
+	return rbacv1ac.RoleBinding("velrod-deployer", env.Namespace).WithLabels(labels(p, env)).
+		WithRoleRef(rbacv1ac.RoleRef().WithAPIGroup("rbac.authorization.k8s.io").WithKind("ClusterRole").WithName("velrod:apps")).
+		WithSubjects(rbacv1ac.Subject().WithKind("ServiceAccount").WithName(kube.Deployer.Name).WithNamespace("kube-system"))
+}
+
+// manifest is the objects as one, for kubectl apply.
+func manifest(objects ...any) (string, error) {
 	docs := make([]string, len(objects))
 	for i, o := range objects {
 		doc, err := yaml.Marshal(o)

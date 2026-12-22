@@ -432,6 +432,10 @@ func (prepared) Prepare(context.Context, clusters.Cluster, projects.Project, pro
 	return nil
 }
 
+func (prepared) Admit(context.Context, clusters.Cluster, projects.Project, projects.Environment) (bool, error) {
+	return true, nil
+}
+
 func (prepared) Delete(context.Context, clusters.Cluster, projects.Environment) error  { return nil }
 func (prepared) Discard(context.Context, clusters.Cluster, projects.Environment) error { return nil }
 

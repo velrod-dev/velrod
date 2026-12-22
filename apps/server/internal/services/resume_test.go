@@ -744,11 +744,11 @@ func TestPutBackDeletesFirst(t *testing.T) {
 	}
 }
 
-// gone is Namespaces whose namespace someone else has by now
+// gone is Namespaces whose namespace the cluster doesn't have, or someone else has by now
 type gone struct{ prepared }
 
-func (gone) Prepare(context.Context, clusters.Cluster, projects.Project, projects.Environment) error {
-	return projects.ErrNamespaceExists
+func (gone) Admit(context.Context, clusters.Cluster, projects.Project, projects.Environment) (bool, error) {
+	return false, nil
 }
 
 // Rolling a cluster's upgrade back undoes what its services did since, so Velrod does it again, once

@@ -49,17 +49,11 @@ func (w *Worker) Work(ctx context.Context, _ *river.Job[Args]) error {
 	return errors.Join(Sweep(ctx, w.pool), w.services.SettleAll(ctx))
 }
 
-// noLiveJob matches a row no job of the kinds in $1 can still work, its args holding the row's ID under key.
-func noLiveJob(key string) string {
-	return fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM %s.river_job j WHERE j.kind = ANY($1) AND j.args @> jsonb_build_object('%s', r.id)
-		AND j.state NOT IN ('completed', 'cancelled', 'discarded'))`, jobs.Schema, key)
-}
-
 // setupRuns fails the setup runs of the kind no job can still work, as a sweep's query does: a setup, or an upgrade.
 func setupRuns(kind string) string {
 	return `WITH failed AS (
 			UPDATE setup_runs r SET status = 'failed', error = $2, finished_at = now()
-			WHERE r.kind = '` + kind + `' AND r.status IN ('queued', 'running') AND ` + noLiveJob("runId") + ` RETURNING r.id
+			WHERE r.kind = '` + kind + `' AND r.status IN ('queued', 'running') AND ` + jobs.NoneFor("runId", "r.id") + ` RETURNING r.id
 		), stages AS (
 			UPDATE setup_stages SET status = 'failed', error = $2, finished_at = now()
 			WHERE run_id IN (SELECT id FROM failed) AND status = 'running'
@@ -81,7 +75,7 @@ var sweeps = []sweep{
 		kinds: []string{precheck.Args{}.Kind()},
 		query: `WITH failed AS (
 				UPDATE precheck_runs r SET status = 'failed', error = $2, finished_at = now()
-				WHERE r.status IN ('queued', 'running') AND ` + noLiveJob("runId") + ` RETURNING r.id
+				WHERE r.status IN ('queued', 'running') AND ` + jobs.NoneFor("runId", "r.id") + ` RETURNING r.id
 			)
 			INSERT INTO precheck_logs (run_id, level, message) SELECT id, 'error', $2 FROM failed`,
 		error: "Velrod couldn't finish the checks",
@@ -103,7 +97,7 @@ var sweeps = []sweep{
 		kinds: []string{setup.RollbackArgs{}.Kind(), precheck.RollbackArgs{}.Kind()},
 		query: `WITH failed AS (
 				UPDATE rollbacks r SET status = 'failed', error = $2, finished_at = now()
-				WHERE r.status IN ('queued', 'running') AND ` + noLiveJob("rollbackId") + ` RETURNING r.id
+				WHERE r.status IN ('queued', 'running') AND ` + jobs.NoneFor("rollbackId", "r.id") + ` RETURNING r.id
 			)
 			INSERT INTO rollback_logs (run_id, level, message) SELECT id, 'error', $2 FROM failed`,
 		error: "Velrod couldn't finish the rollback",
@@ -113,7 +107,7 @@ var sweeps = []sweep{
 		kinds: []string{services.DeployArgs{}.Kind()},
 		query: `WITH failed AS (
 				UPDATE releases r SET status = 'failed', reason = $2, finished_at = now()
-				WHERE r.status IN ('queued', 'deploying') AND ` + noLiveJob("releaseId") + ` RETURNING r.*
+				WHERE r.status IN ('queued', 'deploying') AND ` + jobs.NoneFor("releaseId", "r.id") + ` RETURNING r.*
 			), events AS (
 				INSERT INTO service_events (service_id, environment_id, kind, message, release_number, actor_id, actor_name)
 				SELECT service_id, environment_id, 'deploy_failed', 'v' || number || ' failed: ' || $2, number, requested_by, requested_by_name FROM failed

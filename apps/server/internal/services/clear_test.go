@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
@@ -79,6 +80,20 @@ func TestClears(t *testing.T) {
 	l.release(t, v2, ReleaseFailed)
 	queued(2)
 	l.d.connect = connected{l.c}
+	// What nobody settled, as when v2's job was lost before it could, a sweep does, but for what a job is about to
+	sweep := func() {
+		t.Helper()
+		if err := l.store.SettleAll(l.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep()
+	queued(2)
+	l.exec(t, `UPDATE river.river_job SET state = 'completed', finalized_at = now() WHERE kind = $1`, ClearArgs{}.Kind())
+	for range 2 {
+		sweep()
+	}
+	queued(3)
 	// Twice, as jobs may be, it's deleted once
 	for range 2 {
 		if err := work(); err != nil {
@@ -88,9 +103,26 @@ func TestClears(t *testing.T) {
 	if have := objectNames(t, l.c, "shop-production"); len(have) > 0 {
 		t.Errorf("left %v", have)
 	}
-	if said := l.said(v1); count(said, "Velrod deleted what it had applied.") != 1 {
+	if said := l.said(v1); count(said, "What it had applied is deleted.") != 1 {
 		t.Errorf("log %q", said)
 	}
+	l.exec(t, `UPDATE river.river_job SET state = 'completed', finalized_at = now() WHERE kind = $1`, ClearArgs{}.Kind())
+	sweep()
+	queued(3)
+	// Rolling the cluster back can bring it back, which clears it once more, as it does where its namespace is gone
+	if err := l.d.putBack(l.ctx, l.svc.Environment.ClusterID, time.Now().Add(-time.Hour), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	queued(4)
+	l.d.namespaces = gone{}
+	l.d.connect = unreached{}
+	if err := work(); err != nil {
+		t.Fatal(err)
+	}
+	l.exec(t, `UPDATE river.river_job SET state = 'completed', finalized_at = now() WHERE kind = $1`, ClearArgs{}.Kind())
+	sweep()
+	queued(4)
+	l.d.namespaces, l.d.connect = prepared{}, connected{l.c}
 
 	// v3 and v4 are cancelled as they deploy, the first by when the cluster won't delete anything
 	refuse := true
@@ -121,7 +153,7 @@ func TestClears(t *testing.T) {
 	if said := l.said(v3); count(said, "so it tries again until it has: ") != 1 {
 		t.Errorf("log %q", said)
 	}
-	queued(3)
+	queued(5)
 	if err := work(); err == nil {
 		t.Error("cleared what the cluster didn't delete")
 	}
@@ -131,7 +163,7 @@ func TestClears(t *testing.T) {
 	}
 	runs(false)
 	cancelled()
-	queued(3)
+	queued(5)
 	runs(false)
 
 	// One that failed stays for the person to fix, whatever they cancel before it runs
@@ -142,7 +174,9 @@ func TestClears(t *testing.T) {
 	}
 	l.release(t, v5, ReleaseFailed)
 	cancel(l.change(t, settings))
-	queued(3)
+	queued(5)
+	sweep()
+	queued(5)
 	if err := work(); err != nil {
 		t.Fatal(err)
 	}
@@ -154,13 +188,13 @@ func TestClears(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel(leave())
-	queued(3)
+	queued(5)
 	if got, _ := l.store.Get(l.ctx, l.svc.ID); !got.Latest.PutsBack {
 		t.Errorf("latest %+v", got.Latest)
 	}
 
-	// Its service being deleted, or gone, there's nothing for it to do
-	l.d.connect = connected{l.c}
+	// Its service being deleted, or gone, there's nothing for it to do, not even log in beside its project's deletion
+	l.d.namespaces = nil
 	for _, sql := range []string{`UPDATE services SET deleting = true WHERE id = $1`, `DELETE FROM services WHERE id = $1`} {
 		l.exec(t, sql, l.svc.ID)
 		if err := work(); err != nil {

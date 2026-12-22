@@ -519,7 +519,8 @@ function CardMenu({ service }: { service: Service }) {
   const { actionsFor } = use(CanvasContext)!
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger onClick={stop} render={<Button variant="ghost" size="icon-sm" className="nodrag ms-auto shrink-0" />}>
+      {/* A press on it is its own: it neither drags the card nor, where that can't move, pans the canvas */}
+      <DropdownMenuTrigger onClick={stop} render={<Button variant="ghost" size="icon-sm" className="nodrag nopan ms-auto shrink-0" />}>
         <EllipsisIcon aria-hidden="true" />
         <span className="sr-only">Actions for {service.name}</span>
       </DropdownMenuTrigger>

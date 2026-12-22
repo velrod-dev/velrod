@@ -32,7 +32,8 @@ function linkError(el: Field, shown: boolean) {
  * Keeps each field's aria-invalid and error message link in step with :user-invalid, so a
  * screen reader reports an error only once it is shown, and announces errors that appear when
  * the user leaves a field through the polite live region. Fields name their error element's id
- * in data-error. Editing a field also clears any server-side error set with setCustomValidity.
+ * in data-error, and give in data-rule what's wrong with their value by a rule of their own, which they also set with
+ * setCustomValidity. Editing a field clears any other error set with that, such as a server-side one.
  * The root is a form, or an element holding several, like the steps of a multi-step form.
  */
 export function useFieldValidity(
@@ -100,11 +101,13 @@ export function useFieldValidity(
     }
     const onInput = (e: Event) => {
       if (!isField(e.target)) return
-      // A server-side or custom message no longer applies once the value changes
-      for (const el of group(e.target)) {
-        el.setCustomValidity('')
-        sync(el)
-      }
+      // A server-side message no longer applies once the value changes, but a rule of the field's own does until the field
+      // renders another, so each is synced after that
+      const edited = group(e.target)
+      for (const el of edited) el.setCustomValidity(el.dataset.rule ?? '')
+      setTimeout(() => {
+        for (const el of edited) sync(el)
+      })
     }
     // A failed submit focuses the first invalid field, which reads its error, so don't announce
     const onInvalid = (e: Event) => {

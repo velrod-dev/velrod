@@ -1,5 +1,5 @@
 import { CheckIcon, CircleAlertIcon, CircleCheckIcon, EyeIcon, EyeOffIcon } from 'lucide-react'
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -147,7 +147,8 @@ export function TextAreaField({
   optional?: boolean
 } & Omit<ComponentProps<'textarea'>, 'id' | 'ref'>) {
   const ref = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => {
+  // Before anything can submit the value it's about; useFieldValidity keeps it through edits that leave it the same
+  useLayoutEffect(() => {
     ref.current?.setCustomValidity(message)
   }, [message])
   return (
@@ -163,6 +164,7 @@ export function TextAreaField({
         id={id}
         aria-describedby={`${id}-hint`}
         data-error={`${id}-error`}
+        data-rule={message}
         // As the text inputs are
         className={cn(
           'peer field-sizing-content w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-base transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 aria-invalid:focus-visible:ring-destructive md:text-sm dark:bg-input/30 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40',

@@ -1,14 +1,14 @@
 import { useNavigate } from '@tanstack/react-router'
 import { Trash2Icon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
-import { useUpdateService, type Project, type RegistryLogin, type Service } from '@/api/api.gen'
+import { useUpdateService, type Project, type Service } from '@/api/api.gen'
 import { DeleteServiceDialog } from '@/components/delete-service'
 import { CheckboxField, FormErrors, TextField } from '@/components/form-field'
 import { Notice } from '@/components/notice'
 import { ImageField, LoginFields, PortsField, RunFields } from '@/components/service-fields'
 import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
-import { useImageInspection, useLoginFold } from '@/hooks/use-image-inspection'
+import { useImageInspection, useLoginFold, useRegistryLogin } from '@/hooks/use-image-inspection'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { draftOf, portLabels, settingsLabels, settingsOf, type SettingsDraft } from '@/lib/service-draft'
 import { hostnameFor, type ProjectSearch } from '@/lib/services'
@@ -34,14 +34,14 @@ function SettingsForm({ project, service, onSaved }: { project: Project; service
   const update = useUpdateService()
   const [name, setName] = useState(service.name)
   const [draft, setDraft] = useState<SettingsDraft>(() => draftOf(service.settings))
-  const [login, setLogin] = useState<RegistryLogin>({ username: '', password: '' })
+  const login = useRegistryLogin()
   const [removeLogin, setRemoveLogin] = useState(false)
   const form = useApiForm({ ...settingsLabels, ...portLabels(draft.ports.length) })
-  const newLogin = login.username && login.password ? login : undefined
+  const newLogin = login.given
   // Read once it's changed, as each read counts against a registry's allowance, with the login its deploy would use
   const changed = draft.image.trim() !== service.settings.image || newLogin !== undefined
   const savedLogin = service.login && !removeLogin
-  const inspection = useImageInspection(changed ? draft.image : '', newLogin, project.environment.clusterId, savedLogin ? service.id : undefined)
+  const inspection = useImageInspection(changed ? draft.image : '', login, project.environment.clusterId, savedLogin ? service.id : undefined)
   const [loginOpen, setLoginOpen] = useLoginFold(inspection.problem?.kind === 'unauthorized')
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
@@ -102,7 +102,7 @@ function SettingsForm({ project, service, onSaved }: { project: Project; service
         {...form.field('settings.image')}
       />
       <div className="flex flex-col gap-3">
-        <LoginFields id="settings-login" open={loginOpen} onOpenChange={setLoginOpen} login={login} onChange={setLogin} saved={service.login} />
+        <LoginFields id="settings-login" open={loginOpen} onOpenChange={setLoginOpen} login={login} saved={service.login} />
         {service.login && !newLogin ? (
           <CheckboxField
             id="settings-remove-login"

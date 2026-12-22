@@ -1,6 +1,6 @@
 import { LoaderCircleIcon, PlusIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
-import { useId, useRef, type ReactNode } from 'react'
-import type { ImageDetails, ImageProblem, RegistryLogin } from '@/api/api.gen'
+import { useId, useRef, type ChangeEvent, type FocusEvent, type ReactNode } from 'react'
+import type { ImageDetails, ImageProblem } from '@/api/api.gen'
 import { Fold } from '@/components/fold'
 import { CheckboxField, TextAreaField, TextField } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
@@ -8,8 +8,8 @@ import { nameList } from '@/lib/format'
 import { identifierInput } from '@/lib/forms'
 import { parseEnv } from '@/lib/env'
 import { cn } from '@/lib/utils'
-import type { useImageInspection } from '@/hooks/use-image-inspection'
-import { portRow, type SettingsDraft } from '@/lib/service-draft'
+import type { RegistryLoginInput, useImageInspection } from '@/hooks/use-image-inspection'
+import { portFields, portRow, type SettingsDraft } from '@/lib/service-draft'
 
 // Problems that mean the image as typed won't deploy, as opposed to a registry that's busy or out of reach for now
 const blocking: ImageProblem['kind'][] = ['invalid', 'not-found', 'unauthorized']
@@ -35,7 +35,7 @@ export function ImageField({
   serverError?: string
   onEdit?: (name: string) => void
 }) {
-  const { details, problem, reading } = inspection
+  const { problem } = inspection
   return (
     <div className="flex flex-col gap-2">
       <TextField
@@ -55,16 +55,19 @@ export function ImageField({
         value={value}
         onChange={(e) => onChange(e.currentTarget.value)}
       />
-      <ImageReport details={details} problem={problem} reading={reading} />
+      <ImageReport {...inspection} />
     </div>
   )
 }
 
 // What the registry said of the image, said to a screen reader in brief as it changes
-function ImageReport({ details, problem, reading }: Pick<Inspection, 'details' | 'problem' | 'reading'>) {
+function ImageReport({ details, problem, reading, awaitsLogin }: Inspection) {
   let said = ''
   let shown: ReactNode = null
-  if (reading) {
+  if (awaitsLogin) {
+    said = 'Velrod reads it once you leave the login.'
+    shown = <p className="text-muted-foreground">{said}</p>
+  } else if (reading) {
     said = 'Reading the image.'
     shown = (
       <p className="flex items-center gap-1.5 text-muted-foreground">
@@ -156,10 +159,8 @@ export function PortsField({
 }) {
   const id = useId()
   const addRef = useRef<HTMLButtonElement>(null)
-  // What the server said of a port, or of the health check that needs one, any change to them may fix
   const change = (next: SettingsDraft['ports']) => {
-    for (const i of ports.keys()) onEdit?.(`settings.ports[${i}].number`)
-    onEdit?.('settings.health')
+    for (const field of portFields(ports.length)) onEdit?.(field)
     onChange(next)
   }
   const set = (key: number, changed: Partial<SettingsDraft['ports'][number]>) =>
@@ -345,19 +346,25 @@ export function LoginFields({
   open,
   onOpenChange,
   login,
-  onChange,
   saved,
 }: {
   id: string
   open: boolean
   onOpenChange: (open: boolean) => void
-  login: RegistryLogin
-  onChange: (login: RegistryLogin) => void
+  login: RegistryLoginInput
   // Whether the service has one already, which these fields replace
   saved?: boolean
 }) {
-  const summary = login.username ? (
-    <span className="min-w-0 text-muted-foreground wrap-anywhere">as {login.username}</span>
+  const { username, password } = login.typed
+  const change = (name: 'username' | 'password') => (e: ChangeEvent<HTMLInputElement>) =>
+    login.change({ ...login.typed, [name]: e.currentTarget.value }, (e.nativeEvent as InputEvent).inputType === 'insertFromPaste')
+  // Focus leaves for neither the other field, the token's Show button nor another window, where it may be looked up
+  const leave = (e: FocusEvent<HTMLDivElement>) => {
+    const stays = [e.relatedTarget, document.activeElement].some((el) => e.currentTarget.contains(el))
+    if (!stays) login.finish()
+  }
+  const summary = username ? (
+    <span className="min-w-0 text-muted-foreground wrap-anywhere">as {username}</span>
   ) : saved ? (
     <span className="text-muted-foreground">saved</span>
   ) : (
@@ -366,7 +373,7 @@ export function LoginFields({
   return (
     <div className="-mx-4 rounded-lg">
       <Fold label="Registry login" summary={summary} open={open} onOpenChange={onOpenChange}>
-        <div className="flex flex-col gap-4 pt-1">
+        <div onBlur={leave} className="flex flex-col gap-4 pt-1">
           <p className="text-sm text-muted-foreground">
             {saved
               ? "Velrod has a login for the image's registry. A new one replaces it, and moving the image to another registry removes it."
@@ -376,11 +383,11 @@ export function LoginFields({
             id={`${id}-username`}
             name="login.username"
             label="Username"
-            optional={!login.password}
+            optional={!password}
             {...identifierInput}
             constraintMessage="Enter the username the token belongs to."
-            value={login.username}
-            onChange={(e) => onChange({ ...login, username: e.currentTarget.value })}
+            value={username}
+            onChange={change('username')}
           />
           <TextField
             id={`${id}-password`}
@@ -388,10 +395,10 @@ export function LoginFields({
             label="Token"
             type="password"
             autoComplete="off"
-            optional={!login.username}
+            optional={!username}
             constraintMessage="Enter the token, or a password the registry takes."
-            value={login.password}
-            onChange={(e) => onChange({ ...login, password: e.currentTarget.value })}
+            value={password}
+            onChange={change('password')}
           />
         </div>
       </Fold>

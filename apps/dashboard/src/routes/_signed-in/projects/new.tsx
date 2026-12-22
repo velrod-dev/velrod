@@ -85,7 +85,11 @@ function NewProjectPage() {
         autoComplete="off"
         constraintMessage="Enter a name of up to 50 characters."
         value={name}
-        onChange={(e) => setName(e.currentTarget.value)}
+        onChange={(e) => {
+          setName(e.currentTarget.value)
+          // What the server said was of the namespace the last name gave
+          if (namespace === undefined) form.field('namespace').onEdit('namespace')
+        }}
         {...form.field('name')}
       />
       <TextField

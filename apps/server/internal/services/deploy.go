@@ -324,7 +324,7 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 			d.endCommands(ctx, conn.Clients, t, max(stopTimeout, began.Add(preDeployOver).Sub(d.now())), log)
 		}
 		if !stopping(ctx) {
-			o.settled = d.goBack(ctx, conn.Clients, t, archs, r, err, log)
+			o.nodePorts, o.settled = d.goBack(ctx, conn.Clients, t, archs, r, err, log)
 		}
 		return o
 	}
@@ -408,9 +408,10 @@ func (d *Deployer) waiter(stop func() error) waiter {
 
 // goBack puts the live release back after a deploy that ended with err, stopped if the service was. With no live release,
 // what was cancelled goes, and what failed stays as it is. A service being deleted is left for its deletion, which waits
-// for the deploy, and as the worker stops, the rest is for the next try. It reports whether the cluster has the live release
-// again, however its replicas do, or nothing, with none live.
-func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target, archs []string, r *run, err error, log logf) (settled bool) {
+// for the deploy, and as the worker stops, the rest is for the next try. It returns the node ports the live release has
+// now, as one that was closed opens at another, and whether the cluster has that release again, however its replicas do, or
+// nothing, with none live.
+func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target, archs []string, r *run, err error, log logf) (nodePorts map[int]int, settled bool) {
 	deleted := func() error {
 		if c, ok := errors.AsType[*cancelled](d.store.cancelled(ctx, r.release.ID)); ok && c.deleting {
 			return c
@@ -418,44 +419,44 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 		return nil
 	}
 	if deleted() != nil {
-		return false
+		return nil, false
 	}
 	if r.previous == nil {
 		ctx, cancel := context.WithTimeout(ctx, closeTimeout)
 		defer cancel()
 		if _, ok := errors.AsType[*cancelled](err); !ok {
 			log(runlog.Info, "There's no earlier release to go back to, so this one stays as it is, for you to fix.")
-			return false
+			return nil, false
 		}
 		if err := deleteAll(ctx, c, t); err != nil {
 			log(runlog.Warning, "Velrod couldn't delete what it applied, so it tries again until it has: %s", prose.Sentence(err))
-			return false
+			return nil, false
 		}
 		log(runlog.Info, "There's no earlier release to go back to, so Velrod deleted what this one applied.")
-		return true
+		return nil, true
 	}
 	s := r.previous.spec()
 	s.stopped, s.back = r.service.Stopped, true
 	// Its image ran on them before, whatever they are now
 	t.archs, _ = runsOn(images.Image{Platforms: r.previous.release.Platforms}, archs)
 	log(runlog.Info, "Going back to v%d.", s.number)
-	if _, err := d.put(ctx, c, t, s, nil, log, deleted); err != nil {
+	if nodePorts, err = d.put(ctx, c, t, s, nil, log, deleted); err != nil {
 		if stopping(ctx) {
-			return false
+			return nodePorts, false
 		}
 		log(runlog.Error, "v%d didn't come back: %s", s.number, reasonOf(err, "Velrod couldn't put it back"))
 		if _, ok := errors.AsType[unapplied](err); ok {
 			log(runlog.Warning, "Velrod puts v%d back once the cluster takes it, as a release of its own.", s.number)
-			return false
+			return nodePorts, false
 		}
-		return true
+		return nodePorts, true
 	}
 	if s.stopped {
 		log(runlog.Info, "v%d is back, stopped as it was.", s.number)
-		return true
+		return nodePorts, true
 	}
 	log(runlog.Info, "v%d is live again; the service kept running throughout.", s.number)
-	return true
+	return nodePorts, true
 }
 
 // stopping reports whether the worker is stopping, which cancels its jobs' contexts, and so whatever they waited for.

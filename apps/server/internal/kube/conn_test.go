@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
@@ -27,6 +28,7 @@ type droppable struct {
 	access  string
 	dropped bool
 	closed  bool
+	dialled chan string
 }
 
 func (d *droppable) Run(_ context.Context, cmd string, _ io.Reader) (remote.Output, error) {
@@ -39,11 +41,13 @@ func (d *droppable) Run(_ context.Context, cmd string, _ io.Reader) (remote.Outp
 	return remote.Output{Stdout: []byte(d.access)}, nil
 }
 
-func (d *droppable) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+func (d *droppable) DialContext(ctx context.Context, _, addr string) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if d.dropped {
+	dropped := d.dropped
+	d.dialled <- addr
+	if dropped {
 		return nil, io.EOF
 	}
 	here, _ := net.Pipe()
@@ -55,6 +59,8 @@ func (d *droppable) Close() error { d.closed = true; return nil }
 // A login that dropped is opened again for whatever goes through it next, a new token as well as a connection, and one
 // that only a request gave up on is kept
 func TestConnLogsInAgain(t *testing.T) {
+	// Go reads a proxy from the environment once, for every request of a process
+	t.Setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
 	srv := httptest.NewTLSServer(nil)
 	defer srv.Close()
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
@@ -70,7 +76,7 @@ func TestConnLogsInAgain(t *testing.T) {
 			return map[uuid.UUID]ssh.PublicKey{cp.ID: signer.PublicKey()}, nil
 		},
 		dial: func(context.Context, remote.Target, ssh.Signer, ssh.PublicKey) (remote.Login, error) {
-			logins = append(logins, &droppable{access: access})
+			logins = append(logins, &droppable{access: access, dialled: make(chan string, 10)})
 			return logins[len(logins)-1], nil
 		}}
 	c, err := planes.Connect(t.Context(), clusters.Cluster{ID: uuid.New(), Name: "Lab", Nodes: []nodes.Node{cp}}, Deployer)
@@ -79,6 +85,13 @@ func TestConnLogsInAgain(t *testing.T) {
 	}
 	defer c.Close()
 
+	// Requests go straight to the API server, whatever proxy Velrod's server has
+	asking, stop := context.WithCancel(t.Context())
+	go func() { _, _ = c.Clients.CoreV1().Nodes().List(asking, metav1.ListOptions{}) }()
+	if to := <-logins[0].dialled; to != "10.0.0.1:6443" {
+		t.Errorf("a request went to %s", to)
+	}
+	stop()
 	gone, leave := context.WithCancel(t.Context())
 	leave()
 	if _, err := c.dial(gone, "tcp", "10.0.0.1:6443"); !errors.Is(err, context.Canceled) || len(logins) != 1 || logins[0].closed {

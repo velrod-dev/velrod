@@ -120,6 +120,10 @@ func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
 		if _, err := tx.Exec(ctx, `UPDATE releases SET status = $2, finished_at = now() WHERE id = $1`, id, as); err != nil {
 			return err
 		}
+		// An earlier try may have changed the cluster, with nothing else on its way to put that right
+		if err := s.settle(ctx, tx, serviceID, envID); err != nil {
+			return err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
@@ -218,8 +222,8 @@ func (s *Store) lastSaid(ctx context.Context, id uuid.UUID) (line string, err er
 	return line, err
 }
 
-// outcome is how a deploy ended: the node ports it opened, and why it isn't live, a *cancelled when someone cancelled it,
-// nil when it is.
+// outcome is how a deploy ended: the node ports open once it had, which are of what's live then, and why that isn't the
+// release, a *cancelled when someone cancelled it, nil when it is.
 type outcome struct {
 	nodePorts map[int]int
 	err       error
@@ -282,17 +286,19 @@ func (s *Store) finish(ctx context.Context, id uuid.UUID, o outcome) error {
 			return err
 		}
 	}
-	var nodePorts []byte
+	if _, err := tx.Exec(ctx, `UPDATE releases SET status = $2, reason = $3, finished_at = now() WHERE id = $1`, id, status, reason); err != nil {
+		return err
+	}
 	if len(o.nodePorts) > 0 {
 		byName := map[string]int{}
 		for port, node := range o.nodePorts {
 			byName[strconv.Itoa(port)] = node
 		}
-		nodePorts, _ = json.Marshal(byName)
-	}
-	if _, err := tx.Exec(ctx, `UPDATE releases SET status = $2, reason = $3, finished_at = now(), node_ports = coalesce($4, node_ports)
-		WHERE id = $1`, id, status, reason, nodePorts); err != nil {
-		return err
+		nodePorts, _ := json.Marshal(byName)
+		if _, err := tx.Exec(ctx, `UPDATE releases SET node_ports = $3 WHERE status = 'live' AND service_id = $1 AND environment_id = $2`,
+			serviceID, envID, nodePorts); err != nil {
+			return err
+		}
 	}
 	if err := record(ctx, tx, serviceID, envID, e); err != nil {
 		return err

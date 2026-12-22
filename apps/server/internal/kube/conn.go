@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -54,9 +55,11 @@ func (p *ControlPlanes) Connect(ctx context.Context, cl clusters.Cluster, a Acco
 		Host:            access.Server.String(),
 		TLSClientConfig: rest.TLSClientConfig{CAData: access.CAData},
 		Dial:            c.dial,
-		UserAgent:       "velrod",
-		QPS:             20,
-		Burst:           40,
+		// None between the control plane and its own API server, whichever Velrod's server reads images through
+		Proxy:     func(*http.Request) (*url.URL, error) { return nil, nil },
+		UserAgent: "velrod",
+		QPS:       20,
+		Burst:     40,
 		// Not client-go's default, which prints each to stderr
 		WarningHandlerWithContext: warnings{cluster: cl.Name},
 	}

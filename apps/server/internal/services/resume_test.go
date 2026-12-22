@@ -496,6 +496,87 @@ func TestSettles(t *testing.T) {
 	latest(13, 7)
 }
 
+// A release cut off part way, which a newer one then ran past, leaves nothing of itself rolling out
+func TestSupersededSettles(t *testing.T) {
+	settings := web("nginx:1.29")
+	l := newLab(t, settings)
+	if err := l.d.deploy(l.ctx, l.change(t, settings)); err != nil {
+		t.Fatal(err)
+	}
+	v2 := l.change(t, settings)
+	if err := l.d.deploy(l.cutOff(), v2); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped: %v", err)
+	}
+	l.d.connect = unreached{}
+	if _, ok := errors.AsType[*river.JobSnoozeError](l.d.deploy(l.ctx, v2)); !ok {
+		t.Fatal("it didn't wait")
+	}
+	// v3 has its turn first, which v2 still being there leaves to it to settle
+	v3 := l.change(t, settings)
+	l.exec(t, `UPDATE releases SET status = 'failed', started_at = now(), finished_at = now() WHERE id = $1`, v3)
+	if err := l.d.deploy(l.ctx, v2); err != nil {
+		t.Fatal(err)
+	}
+	l.release(t, v2, ReleaseSuperseded)
+	if got, _ := l.store.Get(l.ctx, l.svc.ID); got.Latest.Number != 4 || !got.Latest.PutsBack || got.Latest.RedeployOfNumber != 1 {
+		t.Errorf("latest %+v", got.Latest)
+	}
+}
+
+// A port on every node that the release that failed had closed opens at another once the live one goes back
+func TestGoBackOpensAnotherNodePort(t *testing.T) {
+	settings := web("nginx:1.29")
+	settings.Ports[0].OnNodes = true
+	l := newLab(t, settings)
+	last := int32(31000)
+	l.c.PrependReactor("patch", "services", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		handled, obj, err := k8stesting.ObjectReaction(l.c.Tracker())(a)
+		if svc, ok := obj.(*corev1.Service); ok && err == nil && svc.Spec.Type == corev1.ServiceTypeNodePort && svc.Spec.Ports[0].NodePort == 0 {
+			last++
+			svc.Spec.Ports[0].NodePort = last
+			err = l.c.Tracker().Update(a.GetResource(), svc, svc.Namespace, metav1.UpdateOptions{FieldManager: "kube-apiserver"})
+		}
+		return handled, obj, err
+	})
+	live := func(number, port int) {
+		t.Helper()
+		got, err := l.store.Get(l.ctx, l.svc.ID)
+		if err != nil || got.Live.Number != number || got.Live.NodePorts[80] != port {
+			t.Fatalf("v%d is live, at %v, %v; want v%d at %d", got.Live.Number, got.Live.NodePorts, err, number, port)
+		}
+	}
+	if err := l.d.deploy(l.ctx, l.change(t, settings)); err != nil {
+		t.Fatal(err)
+	}
+	live(1, 31001)
+	// v2 is cancelled once it has closed the port, but not all else it doesn't have
+	settings.Ports = []Port{{Number: 80}}
+	v2 := l.change(t, settings)
+	l.c.PrependReactor("delete", "networkpolicies", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if _, err := l.store.Cancel(l.ctx, v2); err != nil {
+			t.Error(err)
+		}
+		return true, nil, errors.New("connection reset by peer")
+	})
+	if err := l.d.deploy(l.ctx, v2); err != nil {
+		t.Fatal(err)
+	}
+	if v := l.release(t, v2, ReleaseCancelled); len(v.NodePorts) > 0 {
+		t.Errorf("v2 has node ports %v", v.NodePorts)
+	}
+	live(1, 31002)
+	// One that fails with a port of its own open changes nothing of the live one's
+	settings.Ports = []Port{{Number: 80, OnNodes: true}, {Number: 81, OnNodes: true}}
+	l.stuck = []string{"3"}
+	if err := l.d.deploy(l.ctx, l.change(t, settings)); err != nil {
+		t.Fatal(err)
+	}
+	live(1, 31002)
+	if got, _ := l.store.Get(l.ctx, l.svc.ID); len(got.Live.NodePorts) != 1 {
+		t.Errorf("v1 has node ports %v", got.Live.NodePorts)
+	}
+}
+
 // Going back that the cluster won't take in time is left to a release of its own
 func TestGoBackLater(t *testing.T) {
 	l := newLab(t, web("nginx:1.29"))

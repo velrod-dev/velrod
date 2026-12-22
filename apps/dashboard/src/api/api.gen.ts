@@ -1202,7 +1202,7 @@ export interface Release {
   platforms: string[];
   /** The user its image's config runs it as; empty for root. */
   user?: string;
-  /** The ports on every node its ports opened on. */
+  /** The ports on every node its ports opened on, once it went live. */
   nodePorts?: NodePort[];
   /** Why it failed, in a sentence or two. */
   reason?: string;

@@ -4726,7 +4726,7 @@ components:
           description: The user its image's config runs it as; empty for root.
         nodePorts:
           type: array
-          description: The ports on every node its ports opened on.
+          description: The ports on every node its ports opened on, once it went live.
           items:
             $ref: '#/components/schemas/NodePort'
         reason:

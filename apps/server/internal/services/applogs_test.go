@@ -241,8 +241,8 @@ func TestFollowReplicasGoesOn(t *testing.T) {
 	if want := map[string][]string{"job": {"one", "two"}, "web": {"one", "two", "now"}}; !maps.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	// Only a read with nothing before it is of its last lines alone
-	if want := map[string][]string{"job": {"500", "500"}, "webtrue": {"500", ""}, "web": {""}}; !maps.EqualFunc(reads, want, slices.Equal) {
+	// Only a container's first read is of its last lines alone, or what it printed since would be cut short
+	if want := map[string][]string{"job": {"500", ""}, "webtrue": {"500", ""}, "web": {""}}; !maps.EqualFunc(reads, want, slices.Equal) {
 		t.Errorf("read %q, want %q", reads, want)
 	}
 }

@@ -147,19 +147,15 @@ func followReplicas(ctx context.Context, clients kubernetes.Interface, namespace
 					}
 					run = before.ContainerID
 				}
-				key, start := pod.Name+"/"+c.Name, place{at: since}
-				s := streams[key]
+				// Only a container's first read is cut short: what it printed after has to come whole
+				key := pod.Name + "/" + c.Name
+				s, tail := streams[key], (*int64)(nil)
 				if s == nil {
-					s = &stream{next: start}
+					s, tail = &stream{next: place{at: since}}, new(backlogLines)
 					streams[key] = s
 				}
 				if s.reading || s.run == run && s.whole {
 					continue
-				}
-				// Until a read passes on a line, the next is its first
-				var tail *int64
-				if s.next == start {
-					tail = new(backlogLines)
 				}
 				s.run, s.whole, s.reading = run, false, true
 				go read(pod.Name, c.Name, service, s.next, tail, before != nil, now, c.State.Running == nil)

@@ -8,9 +8,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
@@ -48,10 +48,10 @@ func (w *ClearWorker) Work(ctx context.Context, job *river.Job[ClearArgs]) (err 
 }
 
 // clear does a ClearArgs' work, holding the service's row so no deploy begins meanwhile. What's asked for since settles
-// it instead.
+// it instead, as deleting the service or its project does.
 func (d *Deployer) clear(ctx context.Context, id uuid.UUID) error {
 	svc, err := d.store.Get(ctx, id)
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, ErrNotFound) || err == nil && svc.Deleting {
 		return nil
 	}
 	if err != nil {
@@ -59,39 +59,45 @@ func (d *Deployer) clear(ctx context.Context, id uuid.UUID) error {
 	}
 	env, t := svc.Environment, targetOf(svc)
 	cl, holds, err := d.holding(ctx, env.ClusterID)
-	if err != nil || !holds {
+	if err != nil {
 		return err
 	}
 	// It logs in before the transaction, whose own connection is all it has after, as an action on the service does
-	return d.within(ctx, cl, env, t, func(c kubernetes.Interface) error {
-		var left *uuid.UUID
-		err := pgx.BeginFunc(ctx, d.store.pool, func(tx pgx.Tx) error {
-			// Locked from the cluster down, as deleting it locks them
-			if err := scope.Hold(ctx, tx, cl.ID); err != nil {
-				return err
-			}
-			if err := d.store.lockService(ctx, tx, id); err != nil {
-				return err
-			}
-			_, by, err := unsettled(ctx, tx, id, env.ID)
-			if err != nil || by == nil {
-				return err
-			}
+	var conn *kube.Conn
+	if holds {
+		if conn, err = d.enter(ctx, cl, env, t); err != nil {
+			return err
+		}
+	}
+	if conn != nil {
+		defer conn.Close()
+	}
+	var left *uuid.UUID
+	err = pgx.BeginFunc(ctx, d.store.pool, func(tx pgx.Tx) error {
+		// Locked from the cluster down, as deleting it locks them
+		if err := scope.Hold(ctx, tx, env.ClusterID); err != nil {
+			return err
+		}
+		if err := d.store.lockService(ctx, tx, id); err != nil {
+			return err
+		}
+		if _, left, err = unsettled(ctx, tx, id, env.ID); err != nil || left == nil {
+			return err
+		}
+		if conn != nil {
 			deleting, cancel := context.WithTimeout(ctx, operateTimeout)
 			defer cancel()
-			if err := deleteAll(deleting, c, t); err != nil {
+			if err := deleteAll(deleting, conn.Clients, t); err != nil {
 				return err
 			}
-			left = by
-			return setAstray(ctx, tx, id, env.ID, false)
-		})
-		switch {
-		case errors.Is(err, ErrNotFound), errors.Is(err, ErrDeleting):
-			// Deleting it deletes this too
-			return nil
-		case err == nil && left != nil:
-			ReleaseLogs.Writer(ctx, d.store.pool, *left)(uuid.Nil, runlog.Info, "Velrod deleted what it had applied.")
 		}
-		return err
+		return setAstray(ctx, tx, id, env.ID, false)
 	})
+	switch {
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrDeleting):
+		return nil
+	case err == nil && left != nil:
+		ReleaseLogs.Writer(ctx, d.store.pool, *left)(uuid.Nil, runlog.Info, "What it had applied is deleted.")
+	}
+	return err
 }

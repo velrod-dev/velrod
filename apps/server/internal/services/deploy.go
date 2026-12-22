@@ -58,6 +58,7 @@ type ClusterGetter interface {
 // to, as *projects.Namespaces does.
 type Namespaces interface {
 	Prepare(ctx context.Context, cl clusters.Cluster, p projects.Project, env projects.Environment) error
+	Admit(ctx context.Context, cl clusters.Cluster, p projects.Project, env projects.Environment) (there bool, err error)
 	Delete(ctx context.Context, cl clusters.Cluster, env projects.Environment) error
 	Discard(ctx context.Context, cl clusters.Cluster, env projects.Environment) error
 }

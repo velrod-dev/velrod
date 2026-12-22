@@ -60,6 +60,12 @@ func NextTry(attempt int) time.Time {
 	return time.Now().Add(wait)
 }
 
+// NoneFor is SQL that's true when no job of the kinds in $1 can still work, its args holding the ID in column under key.
+func NoneFor(key, column string) string {
+	return fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM %s.river_job j WHERE j.kind = ANY($1) AND j.args @> jsonb_build_object('%s', %s)
+		AND j.state NOT IN ('completed', 'cancelled', 'discarded'))`, Schema, key, column)
+}
+
 // Interrupted returns the error that has River put a job back without counting the attempt, or nil unless the worker is stopping.
 func Interrupted(ctx context.Context, err error) error {
 	if !errors.Is(ctx.Err(), context.Canceled) || errors.Is(context.Cause(ctx), river.ErrJobCancelledRemotely) {

@@ -237,6 +237,81 @@ func TestDeployCarriesOn(t *testing.T) {
 	}
 }
 
+// A worker that stops while it waits for a pre-deploy command to end leaves that to the next, which never runs the
+// command again, whether the deploy was cancelled or failed
+func TestStoppingACommandCarriesOn(t *testing.T) {
+	settings := web("nginx:1.29")
+	settings.PreDeploy = "./migrate up"
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+		want   ReleaseStatus
+	}{{"cancelled", true, ReleaseCancelled}, {"failed", false, ReleaseFailed}} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLab(t, settings)
+			id := l.change(t, settings)
+			ctx, stop := context.WithCancel(l.ctx)
+			defer stop()
+			// The command's node is down, so its Pod never says it ended
+			l.running = true
+			started := metav1.Now()
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "api-v1-pre-deploy-x", Namespace: "shop-production", CreationTimestamp: started,
+				Labels: map[string]string{preDeployLabel: l.svc.ID.String(), batchv1.JobNameLabel: "api-v1-pre-deploy"}},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning, StartTime: &started}}
+			if err := l.c.Tracker().Add(pod); err != nil {
+				t.Fatal(err)
+			}
+			looks := 0
+			l.c.PrependReactor("get", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+				if looks++; looks == 3 && tc.cancel {
+					if _, err := l.store.Cancel(l.ctx, id); err != nil {
+						t.Error(err)
+					}
+				}
+				if !tc.cancel {
+					pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "pre-deploy", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "no"}}}}
+					_ = l.c.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), pod, "shop-production")
+				}
+				return false, nil, nil
+			})
+			waits := 0
+			l.c.PrependReactor("delete", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+				time.AfterFunc(20*time.Millisecond, stop)
+				waits++
+				return false, nil, nil
+			})
+			ended := make(chan error, 1)
+			go func() { ended <- l.d.deploy(ctx, id, false) }()
+			select {
+			case err := <-ended:
+				if !errors.Is(err, context.Canceled) || waits != 1 {
+					t.Fatalf("stopped: %v, after stopping the command %d times", err, waits)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the worker's stop didn't end the wait")
+			}
+			l.release(t, id, ReleaseDeploying)
+			if said := l.said(id); count(said, "couldn't stop the pre-deploy command") != 0 {
+				t.Errorf("log %q", said)
+			}
+
+			if err := l.c.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "shop-production", pod.Name); err != nil {
+				t.Fatal(err)
+			}
+			l.c.ClearActions()
+			if err := l.d.deploy(l.ctx, id, false); err != nil {
+				t.Fatal(err)
+			}
+			l.release(t, id, tc.want)
+			for _, a := range l.c.Actions() {
+				if a.GetVerb() == "patch" && a.GetResource().Resource == "jobs" {
+					t.Error("the command ran again")
+				}
+			}
+		})
+	}
+}
+
 // A deploy that worked is recorded even when the database is away for a moment as it ends
 func TestDeployRecordsLater(t *testing.T) {
 	l := newLab(t, web("nginx:1.29"))
@@ -348,6 +423,61 @@ func TestGoBackWithOldRestarts(t *testing.T) {
 	}
 	if have := objectNames(t, l.c, "shop-production"); slices.Contains(have, "Service/api--nodes") || slices.Contains(have, "NetworkPolicy/api--nodes") {
 		t.Errorf("still open on nodes: %v", have)
+	}
+}
+
+// told is Namespaces that keeps what it was asked, and answers fail
+type told struct {
+	prepared
+	asked *[]string
+	fail  error
+}
+
+func (n told) Delete(_ context.Context, _ clusters.Cluster, env projects.Environment) error {
+	*n.asked = append(*n.asked, "wait for "+env.Namespace+" to go")
+	return n.fail
+}
+
+func (n told) Discard(_ context.Context, _ clusters.Cluster, env projects.Environment) error {
+	*n.asked = append(*n.asked, "delete "+env.Namespace)
+	return n.fail
+}
+
+// What was deleted since the backup goes before anything's put back, as what was made since can have its name
+func TestPutBackDeletesFirst(t *testing.T) {
+	l := newLab(t, web("nginx:1.29"))
+	since := time.Now().Add(-time.Hour)
+	if err := l.d.deploy(l.ctx, l.change(t, web("nginx:1.29")), false); err != nil {
+		t.Fatal(err)
+	}
+	cluster := l.svc.Environment.ClusterID
+	// Of two projects deleted since, another has the namespace of one by now
+	for _, namespace := range []string{"shop-production", "blog-production"} {
+		l.exec(t, `INSERT INTO removed_workloads (cluster_id, environment_id, namespace) VALUES ($1, $2, $3)`, cluster, uuid.New(), namespace)
+	}
+	client, err := jobs.NewClient(l.pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := time.Now()
+	latest := func() int {
+		got, err := l.store.Get(l.ctx, l.svc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Latest.Number
+	}
+	var said []string
+	l.d.namespaces = told{asked: &said, fail: errors.New("still going")}
+	if err := l.d.putBack(l.ctx, client, cluster, since, asked); err == nil || latest() != 1 {
+		t.Errorf("with a namespace still there: %v, and v%d is queued", err, latest())
+	}
+	if want := []string{"wait for shop-production to go", "delete blog-production"}; !slices.Equal(said, want) {
+		t.Errorf("asked to %q, want %q", said, want)
+	}
+	l.d.namespaces = told{asked: &said}
+	if err := l.d.putBack(l.ctx, client, cluster, since, asked); err != nil || latest() != 2 {
+		t.Errorf("once they went: %v, and v%d is the latest", err, latest())
 	}
 }
 

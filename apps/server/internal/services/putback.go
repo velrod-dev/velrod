@@ -36,7 +36,8 @@ type PutBackWorker struct {
 // NewPutBackWorker returns a PutBackWorker that puts services back as d deploys and deletes them.
 func NewPutBackWorker(d *Deployer) *PutBackWorker { return &PutBackWorker{deployer: d} }
 
-// Timeout is for deleting several services again, each a few seconds' work; another try goes on with the rest.
+// Timeout is for deleting several services again, each a few seconds' work, and waiting for a namespace to go, at most 11
+// minutes; another try goes on with the rest.
 func (w *PutBackWorker) Timeout(*river.Job[PutBackArgs]) time.Duration { return 15 * time.Minute }
 
 func (w *PutBackWorker) NextRetry(job *river.Job[PutBackArgs]) time.Time {
@@ -65,21 +66,25 @@ func (d *Deployer) putBack(ctx context.Context, queue *river.Client[pgx.Tx], id 
 	if err != nil {
 		return err
 	}
-	if err := d.store.putBack(ctx, queue, id, since, asked); err != nil {
-		return err
-	}
+	// First what was deleted since, as what took its place can have its name
 	list, err := d.store.removedSince(ctx, id, since)
 	if err != nil {
 		return err
 	}
 	for _, r := range list {
-		if r.service == uuid.Nil {
-			err = errors.Join(err, d.namespaces.Discard(ctx, cl, r.env))
-		} else {
+		switch {
+		case r.service != uuid.Nil:
 			err = errors.Join(err, d.takeDown(ctx, cl, r.env, target{project: r.project, environment: r.env.ID, service: r.service, namespace: r.env.Namespace}))
+		case r.reused:
+			err = errors.Join(err, d.namespaces.Delete(ctx, cl, r.env))
+		default:
+			err = errors.Join(err, d.namespaces.Discard(ctx, cl, r.env))
 		}
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return d.store.putBack(ctx, queue, id, since, asked)
 }
 
 // putBack queues a release of each service on the cluster that went live, stopped or started since then, of what's live
@@ -119,20 +124,23 @@ func (s *Store) putBack(ctx context.Context, queue *river.Client[pgx.Tx], cluste
 	})
 }
 
-// removed is a service deleted from Velrod, or with no service, a project.
+// removed is a service deleted from Velrod, or with no service, a project, whose namespace is reused when another
+// project has it by now.
 type removed struct {
 	project, service uuid.UUID
 	env              projects.Environment
+	reused           bool
 }
 
 // removedSince is what was deleted since then on the cluster, but for the services of a project that's gone too.
 func (s *Store) removedSince(ctx context.Context, clusterID uuid.UUID, since time.Time) ([]removed, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT w.environment_id, w.namespace, coalesce(w.service_id, $3), coalesce(e.project_id, $3)
+	rows, _ := s.pool.Query(ctx, `SELECT w.environment_id, w.namespace, coalesce(w.service_id, $3), coalesce(e.project_id, $3),
+			EXISTS (SELECT 1 FROM environments o WHERE o.cluster_id = w.cluster_id AND o.namespace = w.namespace AND o.id <> w.environment_id)
 		FROM removed_workloads w LEFT JOIN environments e ON e.id = w.environment_id
 		WHERE w.cluster_id = $1 AND w.removed_at >= $2 AND (w.service_id IS NULL OR e.id IS NOT NULL) ORDER BY w.id`, clusterID, since, uuid.Nil)
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (removed, error) {
 		r := removed{env: projects.Environment{Name: projects.Production, ClusterID: clusterID}}
-		err := row.Scan(&r.env.ID, &r.env.Namespace, &r.service, &r.project)
+		err := row.Scan(&r.env.ID, &r.env.Namespace, &r.service, &r.project, &r.reused)
 		return r, err
 	})
 }

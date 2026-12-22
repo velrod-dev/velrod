@@ -18,6 +18,8 @@ import (
 const (
 	// handshakeTimeout bounds connecting, the SSH handshake and logging in
 	handshakeTimeout = 15 * time.Second
+	// aliveEvery is how often KeepAlive asks the node whether it's there, and how long the node has to answer
+	aliveEvery = 15 * time.Second
 	// maxOutput caps what a command's stdout and stderr each keep, so a runaway command can't exhaust memory
 	maxOutput = 4 << 20
 )
@@ -124,9 +126,45 @@ type Output struct {
 	ExitCode       int
 }
 
+// KeepAlive asks the node now and then whether it's still there, until the connection ends, and ends it once the node
+// leaves one unanswered. One that broke without a word, as when the node lost power, would otherwise hold up whatever
+// goes through it until TCP gives up on it, a quarter of an hour later.
+func (c *Client) KeepAlive() { c.keepAlive(aliveEvery) }
+
+func (c *Client) keepAlive(every time.Duration) {
+	for {
+		time.Sleep(every)
+		late := time.AfterFunc(every, func() { c.conn.Close() })
+		// As OpenSSH's own client asks; a server that doesn't know the request answers so
+		_, _, err := c.conn.SendRequest("keepalive@openssh.com", true, nil)
+		if !late.Stop() || err != nil {
+			return
+		}
+	}
+}
+
 // Run runs cmd through the login user's shell, with stdin as its input, and waits for it to exit or for
 // ctx to end. A command that exits with a non-zero status is not an error: its code is in the Output.
 func (c *Client) Run(ctx context.Context, cmd string, stdin io.Reader) (Output, error) {
+	type result struct {
+		out Output
+		err error
+	}
+	// Opening and closing a session wait for the node, however long it takes to answer
+	done := make(chan result, 1)
+	go func() {
+		out, err := c.run(ctx, cmd, stdin)
+		done <- result{out, err}
+	}()
+	select {
+	case r := <-done:
+		return r.out, r.err
+	case <-ctx.Done():
+		return Output{}, ctx.Err()
+	}
+}
+
+func (c *Client) run(ctx context.Context, cmd string, stdin io.Reader) (Output, error) {
 	session, err := c.conn.NewSession()
 	if err != nil {
 		return Output{}, err

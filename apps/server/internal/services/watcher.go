@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/informers"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
@@ -38,8 +39,11 @@ const (
 	// flushEvery is how often it writes what changed, and freshEvery how often it says what it reads is still so
 	flushEvery = time.Second
 	freshEvery = time.Minute
-	// writeTimeout bounds each write
+	// writeTimeout bounds each write, and readTimeout asking a cluster whether it's there
 	writeTimeout = 10 * time.Second
+	readTimeout  = 10 * time.Second
+	// managed is the label of everything Velrod makes for services
+	managed = "app.kubernetes.io/managed-by=velrod"
 )
 
 // ClusterLister lists the clusters Velrod knows, as *clusters.Store does.
@@ -192,7 +196,7 @@ func (cw *clusterWatch) run(ctx context.Context, cl clusters.Cluster) error {
 	}
 	defer conn.Close()
 	factory := informers.NewSharedInformerFactoryWithOptions(conn.Clients, 0,
-		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = "app.kubernetes.io/managed-by=velrod" }))
+		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = managed }))
 	deployments, pods := factory.Apps().V1().Deployments(), factory.Core().V1().Pods()
 	handler := cache.ResourceEventHandlerFuncs{
 		AddFunc:    cw.changed,
@@ -233,7 +237,7 @@ func (cw *clusterWatch) run(ctx context.Context, cl clusters.Cluster) error {
 		case <-flush.C:
 			cw.flush(ctx, deployments.Lister().List, pods.Lister().List)
 		case <-fresh.C:
-			cw.markFresh(ctx)
+			cw.markFresh(ctx, conn.Clients)
 		}
 	}
 }
@@ -312,9 +316,16 @@ func (cw *clusterWatch) flush(ctx context.Context, deployments listDeployments, 
 	}
 }
 
-// markFresh says what Velrod holds of the cluster's services is still so, unless a watch failed lately, but for those
-// still to be written.
-func (cw *clusterWatch) markFresh(ctx context.Context) {
+// markFresh says what Velrod holds of the cluster's services is still so, but for those still to be written, once the
+// cluster answers: unless it does, or when a watch failed lately, nobody knows. A watch that waits on a cluster that's
+// gone says nothing of it.
+func (cw *clusterWatch) markFresh(ctx context.Context, c kubernetes.Interface) {
+	reading, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	if _, err := c.AppsV1().Deployments(metav1.NamespaceAll).List(reading, metav1.ListOptions{LabelSelector: managed, Limit: 1}); err != nil {
+		slog.Debug("a cluster with services didn't answer", "cluster", cw.cluster, "err", err)
+		return
+	}
 	cw.mu.Lock()
 	stale := cw.w.now().Sub(cw.lastError) < freshEvery
 	// Never nil, which SQL would take as unknown, matching nothing
@@ -324,7 +335,7 @@ func (cw *clusterWatch) markFresh(ctx context.Context) {
 		return
 	}
 	// The flush writes what changes; what didn't is as Velrod read it, now too
-	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	ctx, cancel = context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	if _, err := cw.w.pool.Exec(ctx, `UPDATE service_status SET read_at = $1 WHERE read_at < $1
 		AND environment_id IN (SELECT id FROM environments WHERE cluster_id = $2) AND service_id <> ALL($3)`,

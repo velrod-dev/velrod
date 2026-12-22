@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 
+	appsv1 "k8s.io/api/apps/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,19 +17,16 @@ import (
 // applyOptions apply as Velrod's field manager, whose settings win over any made since.
 var applyOptions = metav1.ApplyOptions{FieldManager: "velrod", Force: true}
 
-// applySecrets applies the release's Secrets, which its pre-deploy command and its replicas read.
-func applySecrets(ctx context.Context, c kubernetes.Interface, o objects, log logf) error {
-	var applied []string
+// applySecrets applies the release's Secrets, which its pre-deploy command and its replicas read, and returns what it
+// applied, by kind and name.
+func applySecrets(ctx context.Context, c kubernetes.Interface, o objects) (applied []string, err error) {
 	for _, s := range o.secrets {
 		if _, err := c.CoreV1().Secrets(*s.Namespace).Apply(ctx, s, applyOptions); err != nil {
-			return err
+			return nil, err
 		}
 		applied = append(applied, "Secret "+*s.Name)
 	}
-	if len(applied) > 0 {
-		log(runlog.Info, "Applied %s.", prose.JoinAnd(applied))
-	}
-	return nil
+	return applied, nil
 }
 
 // applyReach applies what reaches the release, and returns the ports on every node Kubernetes assigned the service's
@@ -56,31 +54,37 @@ func applyReach(ctx context.Context, c kubernetes.Interface, o objects) (nodePor
 	return nodePorts, applied, nil
 }
 
-// apply applies what runs the release and reaches it, in order, once its Secrets are there, and returns the ports on
-// every node Kubernetes assigned the service's ports.
-func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (map[int]int, error) {
-	nodePorts, applied, err := applyReach(ctx, c, o)
+// apply applies what the release's replicas read, what reaches them and what runs them, in order, and returns the ports on
+// every node Kubernetes assigned the service's ports, and the Deployment, its status still of the release before.
+func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (map[int]int, *appsv1.Deployment, error) {
+	applied, err := applySecrets(ctx, c, o)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if _, err := c.AppsV1().Deployments(*o.deployment.Namespace).Apply(ctx, o.deployment, applyOptions); err != nil {
-		return nil, err
+	nodePorts, reached, err := applyReach(ctx, c, o)
+	if err != nil {
+		return nil, nil, err
 	}
-	applied = append(applied, "Deployment "+*o.deployment.Name)
+	d, err := c.AppsV1().Deployments(*o.deployment.Namespace).Apply(ctx, o.deployment, applyOptions)
+	if err != nil {
+		return nil, nil, err
+	}
+	applied = append(append(applied, reached...), "Deployment "+*o.deployment.Name)
 	for _, b := range o.budgets {
 		if _, err := c.PolicyV1().PodDisruptionBudgets(*b.Namespace).Apply(ctx, b, applyOptions); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		applied = append(applied, "PodDisruptionBudget "+*b.Name)
 	}
 	log(runlog.Info, "Applied %s.", prose.JoinAnd(applied))
-	return nodePorts, nil
+	return nodePorts, d, nil
 }
 
 // prune deletes the service's objects these objects don't name, as a port's or the variables' that a release before
 // had. Its Deployment is the same one throughout, and a finished pre-deploy command's Job goes on its own an hour
-// after, so Logs keeps its output that long.
-func prune(ctx context.Context, c kubernetes.Interface, t target, o objects) error {
+// after, so Logs keeps its output that long. Unless the Deployment is these objects', it still reads the Secrets of
+// another release, which stay.
+func prune(ctx context.Context, c kubernetes.Interface, t target, o objects, applied bool) error {
 	keep := map[string]bool{}
 	for _, s := range o.secrets {
 		keep["Secret/"+*s.Name] = true
@@ -95,7 +99,7 @@ func prune(ctx context.Context, c kubernetes.Interface, t target, o objects) err
 		keep["PodDisruptionBudget/"+*b.Name] = true
 	}
 	return deleteObjects(ctx, c, t, func(kind, name string) bool {
-		return kind != "Deployment" && kind != "Job" && !keep[kind+"/"+name]
+		return kind != "Deployment" && kind != "Job" && (applied || kind != "Secret") && !keep[kind+"/"+name]
 	})
 }
 

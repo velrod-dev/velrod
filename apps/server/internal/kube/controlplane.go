@@ -26,6 +26,7 @@ func dialSSH(ctx context.Context, t remote.Target, signer ssh.Signer, known ssh.
 	if err != nil {
 		return nil, err
 	}
+	go c.KeepAlive()
 	return c, nil
 }
 

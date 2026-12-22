@@ -13,7 +13,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	batchv1ac "k8s.io/client-go/applyconfigurations/batch/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
@@ -34,15 +33,23 @@ const (
 	drainTimeout = 10 * time.Second
 )
 
-// preDeploy runs the release's pre-deploy command as its Job, or goes on with it when an earlier try ran it, and follows
-// it until it ends, writing what it prints to the log. It returns a *failure saying why when the command fails, or
-// stop's error when the deploy is cancelled. Whatever ends the wait before the command does stops it first, for as long
-// as it could still run, but for the worker stopping: the next try goes on with it.
-func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t target, job *batchv1ac.JobApplyConfiguration, s spec, log logf,
-	stop func() error) error {
+// preDeploy runs the release's pre-deploy command as its Job, with its Secrets, or goes on with it when an earlier try ran
+// it, and follows it until it ends, writing what it prints to the log. It returns a *failure saying why when the command
+// fails, or stop's error when the deploy is cancelled, and whether the command is over: what ends the wait before the
+// command does leaves it running.
+func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t target, s spec, log logf, stop func() error) (over bool, err error) {
+	// Until this try runs it, only an earlier one may have
+	over = s.since.IsZero()
+	if err := stop(); err != nil {
+		return over, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, preDeployOver)
 	defer cancel()
-	name, jobs := *job.Name, c.BatchV1().Jobs(t.namespace)
+	objs := render(t, s)
+	if _, err := applySecrets(ctx, c, objs); err != nil {
+		return over, err
+	}
+	name, jobs := *objs.job.Name, c.BatchV1().Jobs(t.namespace)
 	started := d.now()
 	readCtx, cancelRead := context.WithCancel(ctx)
 	defer cancelRead()
@@ -59,19 +66,10 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t targ
 			<-done
 		}
 	}
-	// quit stops the command, so it can't go on beside what's deployed next, and returns err
-	quit := func(err error) error {
-		cancelRead()
-		output.Wait()
-		if !stopping(ctx) {
-			d.endCommands(context.WithoutCancel(ctx), c, t, max(stopTimeout, started.Add(preDeployOver).Sub(d.now())), log)
-		}
-		return err
-	}
 	pods := &podWatch{waiter: d.waiter(stop), clients: c, namespace: t.namespace, memory: s.settings.Memory, log: log}
 	// look reads the Job and its Pod once, and reports whether the command ended, with a *failure when it failed or won't
 	// run
-	look := func() (ended bool, err error) {
+	look := func(ctx context.Context) (ended bool, err error) {
 		j, err := jobs.Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			return false, err
@@ -105,28 +103,31 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t targ
 	}
 
 	// One that failed may have reached the cluster all the same
-	if _, err := jobs.Apply(ctx, job, applyOptions); err != nil {
-		return quit(err)
+	if _, err := jobs.Apply(ctx, objs.job, applyOptions); err != nil {
+		return false, err
 	}
 	log(runlog.Info, "Running the pre-deploy command: %s", s.settings.PreDeploy)
-	ended := false
-	err := pods.until(ctx, func() (_ bool, err error) {
-		ended, err = look()
-		return ended, err
+	over = false
+	err = pods.until(ctx, func(ctx context.Context) (_ bool, err error) {
+		over, err = look(ctx)
+		return over, err
 	})
-	if !ended {
-		return quit(err)
+	if !over {
+		cancelRead()
+		output.Wait()
+		return false, err
 	}
 	drain()
 	if err == nil {
 		log(runlog.Info, "The pre-deploy command finished, after %s.", d.now().Sub(started).Round(time.Second))
 	}
-	return err
+	return true, err
 }
 
-// endCommands stops the service's pre-deploy commands for within at most, and says so in the log when it couldn't.
+// endCommands stops the service's pre-deploy commands for within at most, and says so in the log when it couldn't, but for
+// the worker stopping, after which the next try stops them.
 func (d *Deployer) endCommands(ctx context.Context, c kubernetes.Interface, t target, within time.Duration, log logf) {
-	if err := d.stopCommands(ctx, c, t, "", within, log); err != nil {
+	if err := d.stopCommands(ctx, c, t, "", within, log); err != nil && !stopping(ctx) {
 		log(runlog.Warning, "Velrod couldn't stop the pre-deploy command, which its node stops when it's %d minutes old: %s",
 			int(preDeployTimeout.Minutes()), prose.Sentence(err))
 	}

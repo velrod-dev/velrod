@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -12,7 +13,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 )
@@ -99,7 +102,8 @@ func TestWatchReconciles(t *testing.T) {
 	if len(cw.pending) != 2 {
 		t.Errorf("after a flush that failed, %d wait", len(cw.pending))
 	}
-	cw.markFresh(ctx)
+	c := fake.NewClientset()
+	cw.markFresh(ctx, c)
 	if st := status(live.ID); !st.ReadAt.Equal(before) {
 		t.Errorf("called fresh at %v before it was written", st.ReadAt)
 	}
@@ -111,9 +115,17 @@ func TestWatchReconciles(t *testing.T) {
 		t.Errorf("never live: %+v, %d wait", st, len(cw.pending))
 	}
 	now = now.Add(time.Minute)
-	cw.markFresh(ctx)
+	cw.markFresh(ctx, c)
 	if st := status(live.ID); !st.ReadAt.Equal(now) {
 		t.Errorf("read at %v once it's written, want %v", st.ReadAt, now)
+	}
+	// Its cluster gone without a word, no watch fails, but nobody knows how its services are
+	last := now
+	now = now.Add(time.Minute)
+	c.PrependReactor("list", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, context.DeadlineExceeded })
+	cw.markFresh(ctx, c)
+	if st := status(live.ID); !st.ReadAt.Equal(last) {
+		t.Errorf("called fresh at %v with its cluster gone since %v", st.ReadAt, last)
 	}
 
 	// One that isn't this Velrod's is left out, not tried again for good, whatever happens to its replicas

@@ -101,12 +101,14 @@ func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
 	if deleting {
 		return nil, skip(ReleaseCancelled, deletingLine)
 	}
-	// A newer release of any status was asked for later, so this one is out of date even if its job runs last
-	var newer, deploying bool
+	// A newer release that ran puts this one out of date, even if its job runs last. One still queued does once either
+	// could run, as it may be cancelled until then, which leaves this one to deploy
+	var ran, queued, deploying bool
 	if err := tx.QueryRow(ctx, `SELECT
-			EXISTS (SELECT 1 FROM releases WHERE service_id = $1 AND environment_id = $2 AND number > $3),
+			EXISTS (SELECT 1 FROM releases WHERE service_id = $1 AND environment_id = $2 AND number > $3 AND started_at IS NOT NULL),
+			EXISTS (SELECT 1 FROM releases WHERE service_id = $1 AND environment_id = $2 AND number > $3 AND status = 'queued'),
 			EXISTS (SELECT 1 FROM releases WHERE service_id = $1 AND environment_id = $2 AND status = 'deploying')`,
-		serviceID, envID, number).Scan(&newer, &deploying); err != nil {
+		serviceID, envID, number).Scan(&ran, &queued, &deploying); err != nil {
 		return nil, err
 	}
 	switch {
@@ -115,7 +117,7 @@ func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
 		if err := tx.QueryRow(ctx, `SELECT coalesce(max(created_at), now()) FROM release_logs WHERE run_id = $1`, id).Scan(&r.since); err != nil {
 			return nil, err
 		}
-	case newer:
+	case ran || queued && !deploying:
 		return nil, skip(ReleaseSuperseded, "A newer release was asked for before this one ran, so Velrod deploys that one instead.")
 	case deploying:
 		return nil, errBusy

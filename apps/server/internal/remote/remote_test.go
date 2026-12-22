@@ -9,6 +9,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -193,6 +194,83 @@ func TestRunStopsWhenContextEnds(t *testing.T) {
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Errorf("Run took %s to stop", time.Since(start))
+	}
+}
+
+// freezing is a connection to target that, once frozen, stays open and carries nothing, as one to a node that lost power
+func freezing(t *testing.T, target Target) (Target, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := target.String()
+	frozen, end := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { ln.Close(); close(end) })
+	carry := func(to, from net.Conn) {
+		defer to.Close()
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := from.Read(buf)
+			select {
+			case <-frozen:
+				<-end
+				return
+			default:
+			}
+			if err != nil {
+				return
+			}
+			if _, err := to.Write(buf[:n]); err != nil {
+				return
+			}
+		}
+	}
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		node, err := net.Dial("tcp", at)
+		if err != nil {
+			conn.Close()
+			return
+		}
+		go carry(node, conn)
+		go carry(conn, node)
+	}()
+	target.Port = ln.Addr().(*net.TCPAddr).Port
+	return target, sync.OnceFunc(func() { close(frozen) })
+}
+
+// A command ends with its context though its node is gone, and KeepAlive ends a connection to one, but not to one that
+// answers
+func TestNodeGone(t *testing.T) {
+	signer := newSigner(t)
+	target, _ := serve(t, signer.PublicKey())
+	target, freeze := freezing(t, target)
+	c, err := Dial(t.Context(), target, signer, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	const every = 100 * time.Millisecond
+	time.Sleep(every)
+	go c.keepAlive(every)
+	time.Sleep(5 * every)
+	if out, err := c.Run(t.Context(), "cat", strings.NewReader("hello")); err != nil || string(out.Stdout) != "hello" {
+		t.Fatalf("while it answers: %q, %v", out.Stdout, err)
+	}
+
+	freeze()
+	ctx, cancel := context.WithTimeout(t.Context(), every/2)
+	defer cancel()
+	if _, err := c.Run(ctx, "cat", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a command as the node goes: %v", err)
+	}
+	start := time.Now()
+	if _, err := c.DialContext(t.Context(), "tcp", "127.0.0.1:6443"); err == nil || time.Since(start) > 2*time.Second {
+		t.Errorf("a connection through it: %v, after %s", err, time.Since(start))
 	}
 }
 

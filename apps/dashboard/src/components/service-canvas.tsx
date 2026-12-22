@@ -22,7 +22,7 @@ import {
   PlusIcon,
   type LucideIcon,
 } from 'lucide-react'
-import { createContext, use, useEffect, useEffectEvent, useRef, useState, type ComponentProps, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, use, useEffect, useEffectEvent, useRef, useState, type ComponentProps, type FocusEvent, type MouseEvent, type ReactNode, type SyntheticEvent } from 'react'
 import {
   getListServicesQueryKey,
   useUpdateProjectLayout,
@@ -445,6 +445,8 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
     <article
       onFocus={follow}
       className={cn(
+        // Only the card itself is picked up and moved with keys, not whichever of its controls has focus
+        'nokey',
         'relative flex size-full flex-col gap-3 overflow-hidden rounded-xl border bg-card py-4 ps-5 pe-3 text-sm text-card-foreground shadow-sm',
         // Picked up to move, and open in the panel, each marked apart from color alone
         'in-[.selected]:border-dashed in-[.selected]:border-foreground',
@@ -507,16 +509,21 @@ function Replicas({ ready, desired }: { ready: number; desired: number }) {
   )
 }
 
+// What's done to a card's menu reaches the card too, even from the open menu, which renders outside it: React passes
+// events up its own tree. There they'd open the card, pick it up or move it
+const stop = (event: SyntheticEvent) => event.stopPropagation()
+const contained = { onClick: stop, onKeyDown: stop, onContextMenu: stop }
+
 // The same actions as right-clicking the card, for a keyboard or a touch
 function CardMenu({ service }: { service: Service }) {
   const { actionsFor } = use(CanvasContext)!
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="nodrag ms-auto shrink-0" />}>
+      <DropdownMenuTrigger onClick={stop} render={<Button variant="ghost" size="icon-sm" className="nodrag ms-auto shrink-0" />}>
         <EllipsisIcon aria-hidden="true" />
         <span className="sr-only">Actions for {service.name}</span>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-max min-w-52">
+      <DropdownMenuContent align="end" className="w-max min-w-52" {...contained}>
         <MenuItems groups={actionsFor(service)} />
       </DropdownMenuContent>
     </DropdownMenu>

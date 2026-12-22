@@ -53,3 +53,6 @@ export const settingsLabels: Record<string, string> = {
 // A port row's field names, as the API names them
 export const portLabels = (count: number) =>
   Object.fromEntries(Array.from({ length: count }, (_, i) => [`settings.ports[${i}].number`, `Port ${i + 1}`]))
+
+// The fields whose server errors a change to the ports may fix: each port's, and the health check's, which needs one
+export const portFields = (count: number) => [...Object.keys(portLabels(count)), 'settings.health']

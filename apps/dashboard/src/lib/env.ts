@@ -12,7 +12,8 @@ export function parseEnv(text: string): EnvParse {
   const errors: string[] = []
   const lines = text.replace(/\r\n?/g, '\n').split('\n')
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim()
+    // What it ends with is the value's, where that's quoted and goes on to the next line
+    const line = lines[i].trimStart()
     if (line === '' || line.startsWith('#')) continue
     const match = /^(?:export\s+)?([^=\s]+)\s*=(.*)$/.exec(line)
     if (!match) {

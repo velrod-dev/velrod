@@ -1,16 +1,16 @@
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useState, type FormEvent } from 'react'
-import { useCreateService, type Project, type RegistryLogin } from '@/api/api.gen'
+import { useCreateService, type Project } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { DockedPanel } from '@/components/docked-panel'
 import { FormErrors, TextField } from '@/components/form-field'
 import { EnvField, ImageField, LoginFields, PortsField, RunFields } from '@/components/service-fields'
 import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
-import { useImageInspection, useLoginFold } from '@/hooks/use-image-inspection'
+import { useImageInspection, useLoginFold, useRegistryLogin } from '@/hooks/use-image-inspection'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { parseEnv } from '@/lib/env'
-import { newDraft, portLabels, portRow, settingsLabels, settingsOf, type SettingsDraft } from '@/lib/service-draft'
+import { newDraft, portFields, portLabels, portRow, settingsLabels, settingsOf, type SettingsDraft } from '@/lib/service-draft'
 import { hostnameFor, type ProjectSearch } from '@/lib/services'
 
 /**
@@ -23,23 +23,25 @@ export function AddServicePanel({ project }: { project: Project }) {
   const create = useCreateService()
   const [name, setName] = useState('')
   const [draft, setDraft] = useState<SettingsDraft>(newDraft)
-  const [login, setLogin] = useState<RegistryLogin>({ username: '', password: '' })
+  const login = useRegistryLogin()
   const [env, setEnv] = useState('')
-  const usedLogin = login.username && login.password ? login : undefined
-  const inspection = useImageInspection(draft.image, usedLogin, project.environment.clusterId)
+  const inspection = useImageInspection(draft.image, login, project.environment.clusterId)
   // A registry that wants a login says so, so the login's fields open to take one
   const [loginOpen, setLoginOpen] = useLoginFold(inspection.problem?.kind === 'unauthorized')
 
   // Ports follow the image as it's read, none for one that couldn't be, until someone changes them
   const [portsEdited, setPortsEdited] = useState(false)
   const [imagePorts, setImagePorts] = useState<{ digest?: string; ports: SettingsDraft['ports'] }>({ ports: [] })
-  const details = inspection.details
-  if (!inspection.reading && details?.digest !== imagePorts.digest) {
-    setImagePorts({ digest: details?.digest, ports: details?.ports.map((n) => portRow(String(n))) ?? [] })
-  }
   const ports = portsEdited ? draft.ports : imagePorts.ports
   const settings = { ...draft, ports }
   const form = useApiForm({ ...settingsLabels, ...portLabels(ports.length) })
+  // Every field's server error goes once the person edits it
+  const clear = form.field('name').onEdit
+  const details = inspection.details
+  if (!inspection.reading && details?.digest !== imagePorts.digest) {
+    setImagePorts({ digest: details?.digest, ports: details?.ports.map((n) => portRow(String(n))) ?? [] })
+    portFields(ports.length).forEach(clear)
+  }
 
   // Submitted before the image and its ports are read, the form waits for them, until it's edited. An image that couldn't
   // be read leaves it there, saying why, to be submitted again
@@ -64,19 +66,18 @@ export function AddServicePanel({ project }: { project: Project }) {
   )
   const hostname = name.trim() ? hostnameFor(name) : ''
   const firstPort = ports[0]?.number
-  // Every field's server error goes once the person edits it
-  const clear = form.field('name').onEdit
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (create.isPending) return
+    login.finish()
     setSubmitted(unread)
     if (unread) return
     form.start()
     create.mutate(
       {
         projectId: project.id,
-        data: { name: name.trim(), settings: settingsOf(settings), login: usedLogin, variables: parseEnv(env).variables },
+        data: { name: name.trim(), settings: settingsOf(settings), login: login.given, variables: parseEnv(env).variables },
       },
       {
         onSuccess: (res) => {
@@ -137,7 +138,7 @@ export function AddServicePanel({ project }: { project: Project }) {
             inspection={inspection}
             {...form.field('settings.image')}
           />
-          <LoginFields id="service-login" open={loginOpen} onOpenChange={setLoginOpen} login={login} onChange={setLogin} />
+          <LoginFields id="service-login" open={loginOpen} onOpenChange={setLoginOpen} login={login} />
           <PortsField
             ports={ports}
             onChange={(edited) => {

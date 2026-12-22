@@ -11,17 +11,45 @@ function quickHash(text: string) {
 }
 
 /**
- * What the registry says of the image as it's typed: read once typing settles, and again only for another image,
- * login or cluster. With no login, it's read with the one saved for the service serviceId names, if any. A problem is
- * its ImageProblem; anything else failing is left for the deploy to say.
+ * A registry login as it's typed. A registry may count each wrong one, and it shouldn't see parts of a token, so it's
+ * done, and may be tried, only once its fields have been left, or it was pasted.
  */
-export function useImageInspection(image: string, login: RegistryLogin | undefined, clusterId: string | undefined, serviceId?: string) {
+export function useRegistryLogin() {
+  const [typed, setTyped] = useState<RegistryLogin>({ username: '', password: '' })
+  const [done, setDone] = useState(true)
+  return {
+    typed,
+    // Both of it or nothing, as only that is a login
+    given: typed.username && typed.password ? typed : undefined,
+    done,
+    change: (next: RegistryLogin, pasted: boolean) => {
+      setTyped(next)
+      setDone(pasted)
+    },
+    finish: () => setDone(true),
+  }
+}
+
+export type RegistryLoginInput = ReturnType<typeof useRegistryLogin>
+
+/**
+ * What the registry says of the image as it's typed: read once typing settles, and again only for another image,
+ * login or cluster, once that login is done. With no login, it's read with the one saved for the service serviceId
+ * names, if any. A problem is its ImageProblem; anything else failing is left for the deploy to say.
+ */
+export function useImageInspection(
+  image: string,
+  { given: login, done }: RegistryLoginInput,
+  clusterId: string | undefined,
+  serviceId?: string,
+) {
   const settled = useDeferredValue(useSettled(image.trim(), 600))
+  const awaitsLogin = image.trim() !== '' && login !== undefined && !done
   const loginKey = login ? `${login.username}:${quickHash(login.password)}` : ''
   const query = useQuery({
     queryKey: ['image-inspection', settled, loginKey, clusterId, serviceId],
     queryFn: async ({ signal }) => successData(await inspectImage({ image: settled, login, clusterId, serviceId }, { signal })),
-    enabled: settled !== '',
+    enabled: settled !== '' && !awaitsLogin,
     retry: false,
     staleTime: 60_000,
   })
@@ -31,7 +59,9 @@ export function useImageInspection(image: string, login: RegistryLogin | undefin
     image: settled,
     details: settled === image.trim() ? query.data : undefined,
     problem: settled === image.trim() ? problem : undefined,
-    reading: image.trim() !== '' && (settled !== image.trim() || query.isFetching),
+    // Still to be said, as it is while it awaits the login too
+    reading: awaitsLogin || (image.trim() !== '' && (settled !== image.trim() || query.isFetching)),
+    awaitsLogin,
   }
 }
 

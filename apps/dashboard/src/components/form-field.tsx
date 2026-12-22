@@ -77,10 +77,10 @@ export function TextField({
 }: TextFieldProps) {
   const message = serverError ?? (problem || constraintMessage)
   const inputRef = useRef<HTMLInputElement>(null)
-  // An error goes when what it was about does, even where another field is what changed
+  // An error goes when what it was about does, even where another field is what changed, or gave this one its value
   useLayoutEffect(() => {
     inputRef.current?.setCustomValidity(serverError ?? problem)
-  }, [serverError, problem, optional])
+  }, [serverError, problem, optional, inputProps.value])
   const [revealed, setRevealed] = useState(false)
   const password = inputProps.type === 'password'
   return (

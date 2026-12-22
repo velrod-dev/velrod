@@ -49,7 +49,7 @@ spec:
       - command:
         - /bin/sh
         - -c
-        - npm run migrate
+        - npm run migrate -- --lock "$$(hostname).$$$$"
         envFrom:
         - secretRef:
             name: api-env-bc4e88bc

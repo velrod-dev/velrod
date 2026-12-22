@@ -141,3 +141,11 @@ func TestJobRunsOnMigratedSchema(t *testing.T) {
 		t.Fatal("the job did not complete")
 	}
 }
+
+func TestNextTry(t *testing.T) {
+	for attempt, want := range map[int]time.Duration{1: time.Second, 3: 81 * time.Second, 7: 2401 * time.Second, 8: time.Hour, 9_000: time.Hour} {
+		if got := time.Until(NextTry(attempt)).Round(time.Second); got != want {
+			t.Errorf("after attempt %d: in %v, want %v", attempt, got, want)
+		}
+	}
+}

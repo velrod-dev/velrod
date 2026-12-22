@@ -152,17 +152,21 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 // List returns the project's services, by name, each with its releases, its status and whether it has changes not
 // deployed.
 func (s *Store) List(ctx context.Context, projectID uuid.UUID) ([]Service, error) {
-	return s.read(ctx, ` WHERE s.project_id = $1 ORDER BY lower(s.name), s.id`, projectID)
+	return s.read(ctx, s.pool, ` WHERE s.project_id = $1 ORDER BY lower(s.name), s.id`, projectID)
 }
 
 // All returns every project's services, by project and then by name, as List gives each project's.
 func (s *Store) All(ctx context.Context) ([]Service, error) {
-	return s.read(ctx, ` ORDER BY s.project_id, lower(s.name), s.id`)
+	return s.read(ctx, s.pool, ` ORDER BY s.project_id, lower(s.name), s.id`)
 }
 
 // Get returns the service, or ErrNotFound.
 func (s *Store) Get(ctx context.Context, id uuid.UUID) (Service, error) {
-	list, err := s.read(ctx, ` WHERE s.id = $1`, id)
+	return s.get(ctx, s.pool, id)
+}
+
+func (s *Store) get(ctx context.Context, q querier, id uuid.UUID) (Service, error) {
+	list, err := s.read(ctx, q, ` WHERE s.id = $1`, id)
 	if err != nil {
 		return Service{}, err
 	}
@@ -172,10 +176,15 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID) (Service, error) {
 	return list[0], nil
 }
 
-// read reads the services the condition picks, with their live and latest releases, their status, and whether their
-// draft differs from what's live.
-func (s *Store) read(ctx context.Context, where string, args ...any) ([]Service, error) {
-	rows, _ := s.pool.Query(ctx, serviceColumns+where, args...)
+// querier is the pool or a transaction.
+type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// read reads the services the condition picks through q, with their live and latest releases, their status, and whether
+// their draft differs from what's live.
+func (s *Store) read(ctx context.Context, q querier, where string, args ...any) ([]Service, error) {
+	rows, _ := q.Query(ctx, serviceColumns+where, args...)
 	drafts, err := pgx.CollectRows(rows, scanService)
 	if err != nil || len(drafts) == 0 {
 		return []Service{}, err
@@ -184,11 +193,11 @@ func (s *Store) read(ctx context.Context, where string, args ...any) ([]Service,
 	for i, d := range drafts {
 		ids[i] = d.ID
 	}
-	live, latest, err := s.currentReleases(ctx, ids)
+	live, latest, err := s.currentReleases(ctx, q, ids)
 	if err != nil {
 		return nil, err
 	}
-	status, err := s.statuses(ctx, ids)
+	status, err := s.statuses(ctx, q, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +205,7 @@ func (s *Store) read(ctx context.Context, where string, args ...any) ([]Service,
 		d := &drafts[i]
 		d.Live, d.Latest, d.Status = live[d.ID], latest[d.ID], status[d.ID]
 	}
-	if err := s.markStaged(ctx, drafts); err != nil {
+	if err := s.markStaged(ctx, q, drafts); err != nil {
 		return nil, err
 	}
 	out := make([]Service, len(drafts))
@@ -209,7 +218,7 @@ func (s *Store) read(ctx context.Context, where string, args ...any) ([]Service,
 // markStaged sets whether each draft differs from what's deployed: its release on the way, or else its live one, in
 // its settings, its variables or its login. A service with neither has everything to deploy. It reads every draft's
 // variables, and every such release's secrets, in a query each.
-func (s *Store) markStaged(ctx context.Context, drafts []draft) error {
+func (s *Store) markStaged(ctx context.Context, q querier, drafts []draft) error {
 	base := map[uuid.UUID]*Release{}
 	var ids, releaseIDs []uuid.UUID
 	for i := range drafts {
@@ -231,7 +240,7 @@ func (s *Store) markStaged(ctx context.Context, drafts []draft) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	vars, err := s.draftVariables(ctx, ids)
+	vars, err := s.draftVariables(ctx, q, ids)
 	if err != nil {
 		return err
 	}
@@ -240,7 +249,7 @@ func (s *Store) markStaged(ctx context.Context, drafts []draft) error {
 		login *images.Login
 	}
 	deployed := map[uuid.UUID]secrets{}
-	rows, _ := s.pool.Query(ctx, `SELECT id, variables, login FROM releases WHERE id = ANY($1)`, releaseIDs)
+	rows, _ := q.Query(ctx, `SELECT id, variables, login FROM releases WHERE id = ANY($1)`, releaseIDs)
 	var id uuid.UUID
 	var sealedVars, sealedLogin []byte
 	if _, err := pgx.ForEachRow(rows, []any{&id, &sealedVars, &sealedLogin}, func() error {
@@ -267,8 +276,8 @@ func (s *Store) markStaged(ctx context.Context, drafts []draft) error {
 }
 
 // draftVariables reads the services' draft variables, by service; one without any has none listed.
-func (s *Store) draftVariables(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]map[string]string, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT service_id, key, value FROM service_variables WHERE service_id = ANY($1)`, ids)
+func (s *Store) draftVariables(ctx context.Context, q querier, ids []uuid.UUID) (map[uuid.UUID]map[string]string, error) {
+	rows, _ := q.Query(ctx, `SELECT service_id, key, value FROM service_variables WHERE service_id = ANY($1)`, ids)
 	out := map[uuid.UUID]map[string]string{}
 	var id uuid.UUID
 	var key string

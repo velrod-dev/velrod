@@ -262,7 +262,7 @@ func TestRequestsEnd(t *testing.T) {
 	}
 	ending, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancel()
-	if err := d.stopCommands(ending, c, tg, time.Minute, discard); err == nil {
+	if err := d.stopCommands(ending, c, tg, "", time.Minute, discard); err == nil {
 		t.Error("stopped commands on a cluster that never answers")
 	}
 	if len(u.endless) > 0 {
@@ -332,6 +332,8 @@ func (prepared) Prepare(context.Context, clusters.Cluster, projects.Project, pro
 	return nil
 }
 
+func (prepared) Discard(context.Context, clusters.Cluster, projects.Environment) error { return nil }
+
 // readable is an ImageReader that reads every image as one built for amd64, or fails with err, after meanwhile, if set.
 type readable struct {
 	err       error
@@ -397,7 +399,7 @@ func TestDeploy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := d.deploy(ctx, queued[0].ID); err != nil {
+		if err := d.deploy(ctx, queued[0].ID, false); err != nil {
 			t.Fatal(err)
 		}
 		r, _ := store.Release(ctx, queued[0].ID)
@@ -518,7 +520,7 @@ func TestDeploy(t *testing.T) {
 	c.ClearActions()
 	ended := func(id uuid.UUID) {
 		t.Helper()
-		if err := d.deploy(ctx, id); err != nil {
+		if err := d.deploy(ctx, id, false); err != nil {
 			t.Fatal(err)
 		}
 		if got, _ := store.Release(ctx, id); got.Status != ReleaseCancelled {

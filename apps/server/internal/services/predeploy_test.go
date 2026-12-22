@@ -79,7 +79,7 @@ func TestPreDeploy(t *testing.T) {
 			log := func(_ runlog.Level, format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 			d := &Deployer{poll: time.Millisecond, now: time.Now}
 			o := render(tg, spec{number: 4, image: "acme/api:1@sha256:" + strings.Repeat("a", 64), settings: settings})
-			err := d.preDeploy(t.Context(), client, tg, o.job, settings, log, func() error { return c.stop })
+			err := d.preDeploy(t.Context(), client, tg, o.job, spec{settings: settings}, log, func() error { return c.stop })
 
 			switch {
 			case c.stop != nil:
@@ -125,7 +125,7 @@ func TestPreDeployUnread(t *testing.T) {
 		now := time.Now()
 		d := &Deployer{poll: time.Millisecond, now: func() time.Time { now = now.Add(10 * time.Second); return now }}
 		o := render(tg, spec{number: 4, image: "acme/api:1@sha256:" + strings.Repeat("a", 64), settings: settings})
-		return d.preDeploy(t.Context(), c, tg, o.job, settings, discard, func() error { return nil }), c
+		return d.preDeploy(t.Context(), c, tg, o.job, spec{settings: settings}, discard, func() error { return nil }), c
 	}
 	there := func(c *fake.Clientset) bool {
 		_, err := c.Tracker().Get(batchv1.SchemeGroupVersion.WithResource("jobs"), "shop", "api-v4-pre-deploy")
@@ -160,7 +160,7 @@ func TestStopCommands(t *testing.T) {
 	})
 	pod.CreationTimestamp = metav1.Now()
 	d := &Deployer{poll: time.Millisecond, now: time.Now}
-	if err := d.stopCommands(t.Context(), c, tg, time.Minute, discard); err != nil || lists != 3 {
+	if err := d.stopCommands(t.Context(), c, tg, "", time.Minute, discard); err != nil || lists != 3 {
 		t.Errorf("stopCommands = %v, after %d looks", err, lists)
 	}
 	if have := objectNames(t, c, "shop"); !slices.Equal(have, []string{"Job/api-v3-pre-deploy", "Job/web-v1-pre-deploy"}) {
@@ -168,12 +168,12 @@ func TestStopCommands(t *testing.T) {
 	}
 
 	lists, ends = 0, 1<<30
-	if err := d.stopCommands(t.Context(), c, tg, 20*time.Millisecond, discard); err == nil || !strings.Contains(err.Error(), "its Pod api-v4-pre-deploy-x hasn't ended") {
+	if err := d.stopCommands(t.Context(), c, tg, "", 20*time.Millisecond, discard); err == nil || !strings.Contains(err.Error(), "its Pod api-v4-pre-deploy-x hasn't ended") {
 		t.Errorf("one that never ends: %v", err)
 	}
 	// Its node, cut off, has stopped it by its limit, though its Pod can't say so
 	pod.Status.StartTime = new(metav1.NewTime(time.Now().Add(-preDeployOver)))
-	if err := d.stopCommands(t.Context(), c, tg, 20*time.Millisecond, discard); err != nil {
+	if err := d.stopCommands(t.Context(), c, tg, "", 20*time.Millisecond, discard); err != nil {
 		t.Errorf("one past its limit: %v", err)
 	}
 }
@@ -269,7 +269,7 @@ func TestFollowOutputGoesOn(t *testing.T) {
 	}
 	var lines []string
 	d := &Deployer{poll: time.Millisecond}
-	d.followOutput(t.Context(), clients, "shop", "api-v4-pre-deploy-x", func(_ runlog.Level, format string, args ...any) {
+	d.followOutput(t.Context(), clients, "shop", "api-v4-pre-deploy-x", time.Time{}, func(_ runlog.Level, format string, args ...any) {
 		lines = append(lines, fmt.Sprintf(format, args...))
 	})
 	if !slices.Equal(lines, []string{"step 1", "step 2", "done"}) || reads != 4 {

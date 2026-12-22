@@ -17,6 +17,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/metrics"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/services"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
@@ -363,6 +364,9 @@ func TestDeployProject(t *testing.T) {
 		services.ErrProjectNotFound: http.StatusNotFound,
 		services.ErrNotFound:        http.StatusNotFound,
 		services.ErrDeleting:        http.StatusConflict,
+		scope.ErrUpgrading:          http.StatusConflict,
+		scope.ErrRollingBack:        http.StatusConflict,
+		scope.ErrDeploying:          http.StatusConflict,
 	} {
 		store.err = err
 		if rec := do(t, h, http.MethodPost, path, `{"serviceIds":["`+uuid.NewString()+`"]}`); rec.Code != want {

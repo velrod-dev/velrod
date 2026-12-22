@@ -8853,7 +8853,7 @@ export const getStartUpgradeUrl = (clusterId: string,) => {
 }
 
 /**
- * Queues an upgrade to the plan's target, as getUpgradePlan reads it again: every node is backed up first, with a snapshot of etcd on the control plane that rolling the upgrade back restores, then the control plane is upgraded with kubeadm upgrade apply, then the workers with kubeadm upgrade node, in the mode given, each drained while its kubelet is upgraded. After an upgrade that failed, it carries on from where that stopped, to the same release. Follow it with streamSetupLogs.
+ * Queues an upgrade to the plan's target, as getUpgradePlan reads it again: every node is backed up first, with a snapshot of etcd on the control plane that rolling the upgrade back restores, then the control plane is upgraded with kubeadm upgrade apply, then the workers with kubeadm upgrade node, in the mode given, each drained while its kubelet is upgraded. After an upgrade that failed, it carries on from where that stopped, to the same release. Follow it with streamSetupLogs. 409 while a service on the cluster is being deployed; releases asked for during the upgrade wait for its end.
  * @summary Upgrade the cluster's Kubernetes
  */
 export const startUpgrade = async (clusterId: string,
@@ -8907,7 +8907,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type StartUpgradeMutationVariables = {clusterId: string;data: StartUpgradeRequest}
 
     /**
- * Queues an upgrade to the plan's target, as getUpgradePlan reads it again: every node is backed up first, with a snapshot of etcd on the control plane that rolling the upgrade back restores, then the control plane is upgraded with kubeadm upgrade apply, then the workers with kubeadm upgrade node, in the mode given, each drained while its kubelet is upgraded. After an upgrade that failed, it carries on from where that stopped, to the same release. Follow it with streamSetupLogs.
+ * Queues an upgrade to the plan's target, as getUpgradePlan reads it again: every node is backed up first, with a snapshot of etcd on the control plane that rolling the upgrade back restores, then the control plane is upgraded with kubeadm upgrade apply, then the workers with kubeadm upgrade node, in the mode given, each drained while its kubelet is upgraded. After an upgrade that failed, it carries on from where that stopped, to the same release. Follow it with streamSetupLogs. 409 while a service on the cluster is being deployed; releases asked for during the upgrade wait for its end.
  * @summary Upgrade the cluster's Kubernetes
  */
 export const useStartUpgrade = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
@@ -8964,7 +8964,7 @@ export const getStartUpgradeRollbackUrl = (clusterId: string,) => {
 }
 
 /**
- * Queues a rollback of the cluster's latest upgrade, done or failed, which restores every node from the backup taken right before it: with the API server stopped, etcd from its snapshot, then each node's /etc/kubernetes, kubelet config, apt sources and packages, and every kubelet restarted. Whatever changed in the cluster after the backup is lost. Once every node is Ready at the release from before, the upgrade is removed, as if it never ran; follow it with streamRollbackLogs. Only the latest upgrade can be rolled back, and not once a node has joined since.
+ * Queues a rollback of the cluster's latest upgrade, done or failed, which restores every node from the backup taken right before it: with the API server stopped, etcd from its snapshot, then each node's /etc/kubernetes, kubelet config, apt sources and packages, and every kubelet restarted. Whatever changed in the cluster after the backup is lost. Once every node is Ready at the release from before, the upgrade is removed, as if it never ran; follow it with streamRollbackLogs. Velrod then puts its services back: a new release of each live one that changed since the backup, and what was deleted since is deleted again. Only the latest upgrade can be rolled back, not once a node has joined since, nor while a service on the cluster is being deployed.
  * @summary Roll the cluster's latest upgrade back
  */
 export const startUpgradeRollback = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startUpgradeRollbackResponse> => {
@@ -9017,7 +9017,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type StartUpgradeRollbackMutationVariables = {clusterId: string}
 
     /**
- * Queues a rollback of the cluster's latest upgrade, done or failed, which restores every node from the backup taken right before it: with the API server stopped, etcd from its snapshot, then each node's /etc/kubernetes, kubelet config, apt sources and packages, and every kubelet restarted. Whatever changed in the cluster after the backup is lost. Once every node is Ready at the release from before, the upgrade is removed, as if it never ran; follow it with streamRollbackLogs. Only the latest upgrade can be rolled back, and not once a node has joined since.
+ * Queues a rollback of the cluster's latest upgrade, done or failed, which restores every node from the backup taken right before it: with the API server stopped, etcd from its snapshot, then each node's /etc/kubernetes, kubelet config, apt sources and packages, and every kubelet restarted. Whatever changed in the cluster after the backup is lost. Once every node is Ready at the release from before, the upgrade is removed, as if it never ran; follow it with streamRollbackLogs. Velrod then puts its services back: a new release of each live one that changed since the backup, and what was deleted since is deleted again. Only the latest upgrade can be rolled back, not once a node has joined since, nor while a service on the cluster is being deployed.
  * @summary Roll the cluster's latest upgrade back
  */
 export const useStartUpgradeRollback = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
@@ -11926,7 +11926,7 @@ export const getCreateProjectUrl = () => {
 }
 
 /**
- * Makes the project with its production environment, a namespace on the cluster, through the cluster's control plane. In the namespace, Pod Security enforces the baseline profile and warns of what the restricted one would refuse; a container made without CPU and memory requests or a memory limit gets them; only the namespace's own Pods may reach its Pods, where the cluster's network add-on enforces network policies, as Cilium does and Flannel doesn't; and Velrod's deployer, an account in kube-system, may run services. A cluster's first project gives the deployer its access, with a policy over every project's namespace: each workload's containers need CPU and memory requests and a memory limit, and their images pinned by digest. The project exists in Velrod only once its namespace is ready.
+ * Makes the project with its production environment, a namespace on the cluster, through the cluster's control plane. In the namespace, Pod Security enforces the baseline profile and warns of what the restricted one would refuse; a container made without CPU and memory requests or a memory limit gets them; only the namespace's own Pods may reach its Pods, where the cluster's network add-on enforces network policies, as Cilium does and Flannel doesn't; and Velrod's deployer, an account in kube-system, may run services. A cluster's first project gives the deployer its access, with a policy over every project's namespace: each workload's containers need CPU and memory requests and a memory limit, and their images pinned by digest. The project exists in Velrod only once its namespace is ready. 409 too while the cluster is being upgraded or rolled back.
  * @summary Create a project
  */
 export const createProject = async (newProject: NewProject, options?: Parameters<typeof apiFetch>[1]): Promise<createProjectResponse> => {
@@ -11979,7 +11979,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type CreateProjectMutationVariables = {data: NewProject}
 
     /**
- * Makes the project with its production environment, a namespace on the cluster, through the cluster's control plane. In the namespace, Pod Security enforces the baseline profile and warns of what the restricted one would refuse; a container made without CPU and memory requests or a memory limit gets them; only the namespace's own Pods may reach its Pods, where the cluster's network add-on enforces network policies, as Cilium does and Flannel doesn't; and Velrod's deployer, an account in kube-system, may run services. A cluster's first project gives the deployer its access, with a policy over every project's namespace: each workload's containers need CPU and memory requests and a memory limit, and their images pinned by digest. The project exists in Velrod only once its namespace is ready.
+ * Makes the project with its production environment, a namespace on the cluster, through the cluster's control plane. In the namespace, Pod Security enforces the baseline profile and warns of what the restricted one would refuse; a container made without CPU and memory requests or a memory limit gets them; only the namespace's own Pods may reach its Pods, where the cluster's network add-on enforces network policies, as Cilium does and Flannel doesn't; and Velrod's deployer, an account in kube-system, may run services. A cluster's first project gives the deployer its access, with a policy over every project's namespace: each workload's containers need CPU and memory requests and a memory limit, and their images pinned by digest. The project exists in Velrod only once its namespace is ready. 409 too while the cluster is being upgraded or rolled back.
  * @summary Create a project
  */
 export const useCreateProject = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | ClusterUnchangedResponse>,
@@ -13936,7 +13936,7 @@ export const getRestartServiceUrl = (serviceId: string,) => {
 }
 
 /**
- * Replaces each of its live release's replicas with a new one, as a deploy rolls them out: the old keep serving until the new are ready. 409 while a release of it is on its way, before it has a live release, or while it's stopped.
+ * Replaces each of its live release's replicas with a new one, as a deploy rolls them out: the old keep serving until the new are ready. 409 while a release of it is on its way, before it has a live release, while it's stopped, or while its cluster is being upgraded or rolled back.
  * @summary Restart a service
  */
 export const restartService = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<restartServiceResponse> => {
@@ -13989,7 +13989,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type RestartServiceMutationVariables = {serviceId: string}
 
     /**
- * Replaces each of its live release's replicas with a new one, as a deploy rolls them out: the old keep serving until the new are ready. 409 while a release of it is on its way, before it has a live release, or while it's stopped.
+ * Replaces each of its live release's replicas with a new one, as a deploy rolls them out: the old keep serving until the new are ready. 409 while a release of it is on its way, before it has a live release, while it's stopped, or while its cluster is being upgraded or rolled back.
  * @summary Restart a service
  */
 export const useRestartService = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
@@ -14051,7 +14051,7 @@ export const getStopServiceUrl = (serviceId: string,) => {
 }
 
 /**
- * Stops every replica of its live release, until it's started or deployed again. 409 while a release of it is on its way, or before it has a live release.
+ * Stops every replica of its live release, until it's started or deployed again. 409 while a release of it is on its way, before it has a live release, or while its cluster is being upgraded or rolled back.
  * @summary Stop a service
  */
 export const stopService = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<stopServiceResponse> => {
@@ -14104,7 +14104,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type StopServiceMutationVariables = {serviceId: string}
 
     /**
- * Stops every replica of its live release, until it's started or deployed again. 409 while a release of it is on its way, or before it has a live release.
+ * Stops every replica of its live release, until it's started or deployed again. 409 while a release of it is on its way, before it has a live release, or while its cluster is being upgraded or rolled back.
  * @summary Stop a service
  */
 export const useStopService = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
@@ -14166,7 +14166,7 @@ export const getStartServiceUrl = (serviceId: string,) => {
 }
 
 /**
- * Runs its live release's replicas again, after it was stopped. 409 while a release of it is on its way, or before it has a live release.
+ * Runs its live release's replicas again, after it was stopped. 409 while a release of it is on its way, before it has a live release, or while its cluster is being upgraded or rolled back.
  * @summary Start a service
  */
 export const startService = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startServiceResponse> => {
@@ -14219,7 +14219,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type StartServiceMutationVariables = {serviceId: string}
 
     /**
- * Runs its live release's replicas again, after it was stopped. 409 while a release of it is on its way, or before it has a live release.
+ * Runs its live release's replicas again, after it was stopped. 409 while a release of it is on its way, before it has a live release, or while its cluster is being upgraded or rolled back.
  * @summary Start a service
  */
 export const useStartService = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
@@ -15113,7 +15113,7 @@ export const getCreateReleaseUrl = (serviceId: string,) => {
 }
 
 /**
- * Queues a release of the service, of what its draft has now, changed or not, or with redeployOf, of an earlier release's settings, variables and login, pinned to the image it had, as when rolling back to it.
+ * Queues a release of the service, of what its draft has now, changed or not, or with redeployOf, of an earlier release's settings, variables and login, pinned to the image it had, as when rolling back to it. It waits while the cluster is being upgraded or rolled back.
  * @summary Deploy a service
  */
 export const createRelease = async (serviceId: string,
@@ -15167,7 +15167,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type CreateReleaseMutationVariables = {serviceId: string;data: NewRelease}
 
     /**
- * Queues a release of the service, of what its draft has now, changed or not, or with redeployOf, of an earlier release's settings, variables and login, pinned to the image it had, as when rolling back to it.
+ * Queues a release of the service, of what its draft has now, changed or not, or with redeployOf, of an earlier release's settings, variables and login, pinned to the image it had, as when rolling back to it. It waits while the cluster is being upgraded or rolled back.
  * @summary Deploy a service
  */
 export const useCreateRelease = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,

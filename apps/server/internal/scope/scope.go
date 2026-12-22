@@ -46,6 +46,8 @@ var (
 	ErrSettingUp   = errors.New("the nodes are being set up")
 	ErrUpgrading   = errors.New("the cluster is being upgraded")
 	ErrRollingBack = errors.New("the nodes are being rolled back")
+	// ErrDeploying means a service on the cluster is being deployed, which an upgrade or its rollback can't start beside
+	ErrDeploying = errors.New("a service on the cluster is being deployed")
 	// ErrConnected means what the scope covers is Connected: Velrod neither checks it nor sets it up
 	ErrConnected = errors.New("someone else set it up, and Velrod connected it")
 )
@@ -118,6 +120,45 @@ func Lock(ctx context.Context, tx pgx.Tx, s Scope) (Busy, error) {
 		return Busy{}, ErrClusterNotFound
 	}
 	return b, nil
+}
+
+// Querier is a pool or a transaction.
+type Querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// Hold returns ErrUpgrading or ErrRollingBack while the whole cluster is being upgraded or rolled back, for what changes
+// the services on it, which either would undo or stop part way. In a transaction, it holds both off until that ends.
+func Hold(ctx context.Context, q Querier, clusterID uuid.UUID) error {
+	// In a statement of its own, so the next sees what committed while the lock waited
+	var locked int
+	if err := q.QueryRow(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR SHARE`, clusterID).Scan(&locked); errors.Is(err, pgx.ErrNoRows) {
+		return ErrClusterNotFound
+	} else if err != nil {
+		return err
+	}
+	var b Busy
+	if err := q.QueryRow(ctx, `SELECT
+			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = $1 AND kind = 'upgrade' AND status IN ('queued', 'running')),
+			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = $1 AND node_id IS NULL AND status IN ('queued', 'running'))`, clusterID).
+		Scan(&b.Upgrading, &b.RollingBack); err != nil {
+		return err
+	}
+	return b.Err()
+}
+
+// Deploying returns ErrDeploying while a service on the cluster is being deployed, for an upgrade or its rollback, which
+// have the cluster locked, so no other deploy begins.
+func Deploying(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID) error {
+	var deploying bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM releases r JOIN environments e ON e.id = r.environment_id
+		WHERE e.cluster_id = $1 AND r.status = 'deploying')`, clusterID).Scan(&deploying); err != nil {
+		return err
+	}
+	if deploying {
+		return ErrDeploying
+	}
+	return nil
 }
 
 // Delete deletes what the scope covers, the cluster or the node, with all that's theirs, in tx.

@@ -29,22 +29,23 @@ type DeployArgs struct {
 
 func (DeployArgs) Kind() string { return "deploy_release" }
 
-// InsertOpts tries once: a deploy that failed says why, and deploying again is a new release.
-func (DeployArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 1} }
+// InsertOpts gives a deploy two more tries after Velrod's own database failed it, or its worker went, each carrying on
+// from the last. One that failed on its cluster says why and is over, and deploying again is a new release.
+func (DeployArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 3} }
 
 // Done reports whether the release is over: live, failed, or never to run.
 func (r ReleaseStatus) Done() bool { return r != ReleaseQueued && r != ReleaseDeploying }
 
 const releaseColumns = `SELECT r.id, r.service_id, r.number, r.status, r.settings, coalesce(r.image, ''), coalesce(r.platforms, '{}'),
 		coalesce(r.image_user, ''), r.node_ports, coalesce(r.reason, ''), r.redeploy_of, coalesce(o.number, 0), r.requested_by,
-		coalesce(r.requested_by_name, ''), r.cancelled_by, coalesce(r.cancelled_by_name, ''), r.created_at, r.started_at, r.finished_at
+		coalesce(r.requested_by_name, ''), r.cancelled_by, coalesce(r.cancelled_by_name, ''), r.created_at, r.started_at, r.finished_at, r.puts_back
 	FROM releases r LEFT JOIN releases o ON o.id = r.redeploy_of`
 
 func scanRelease(row pgx.CollectableRow) (Release, error) {
 	var r Release
 	var settings, nodePorts []byte
 	err := row.Scan(&r.ID, &r.ServiceID, &r.Number, &r.Status, &settings, &r.Image, &r.Platforms, &r.User, &nodePorts, &r.Reason,
-		&r.RedeployOf, &r.RedeployOfNumber, &r.RequestedBy.ID, &r.RequestedBy.Name, &r.CancelledBy.ID, &r.CancelledBy.Name, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
+		&r.RedeployOf, &r.RedeployOfNumber, &r.RequestedBy.ID, &r.RequestedBy.Name, &r.CancelledBy.ID, &r.CancelledBy.Name, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.PutsBack)
 	if err != nil {
 		return r, err
 	}
@@ -232,8 +233,8 @@ func (s *Store) releaseSecrets(ctx context.Context, id uuid.UUID) (map[string]st
 
 // currentReleases are the services' live releases, and their latest, by service: the newest on its way, or else the
 // newest of any status, so one cancelled before it ran doesn't hide one still deploying.
-func (s *Store) currentReleases(ctx context.Context, ids []uuid.UUID) (live, latest map[uuid.UUID]*Release, err error) {
-	rows, _ := s.pool.Query(ctx, releaseColumns+` WHERE r.service_id = ANY($1) AND (r.status = 'live'
+func (s *Store) currentReleases(ctx context.Context, q querier, ids []uuid.UUID) (live, latest map[uuid.UUID]*Release, err error) {
+	rows, _ := q.Query(ctx, releaseColumns+` WHERE r.service_id = ANY($1) AND (r.status = 'live'
 		OR r.id = (SELECT n.id FROM releases n WHERE n.service_id = r.service_id AND n.environment_id = r.environment_id
 			ORDER BY n.status IN ('queued', 'deploying') DESC, n.number DESC LIMIT 1))`, ids)
 	list, err := pgx.CollectRows(rows, scanRelease)
@@ -254,8 +255,8 @@ func (s *Store) currentReleases(ctx context.Context, ids []uuid.UUID) (live, lat
 }
 
 // statuses are what Velrod last read of the services' Deployments and Pods, by service.
-func (s *Store) statuses(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*Status, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT service_id, desired, ready, updated, available, replicas, read_at FROM service_status WHERE service_id = ANY($1)`, ids)
+func (s *Store) statuses(ctx context.Context, q querier, ids []uuid.UUID) (map[uuid.UUID]*Status, error) {
+	rows, _ := q.Query(ctx, `SELECT service_id, desired, ready, updated, available, replicas, read_at FROM service_status WHERE service_id = ANY($1)`, ids)
 	out := map[uuid.UUID]*Status{}
 	var id uuid.UUID
 	var replicas []byte

@@ -64,6 +64,10 @@ type spec struct {
 	user      string
 	variables map[string]string
 	login     *images.Login
+	// back is whether it's the live release put back after another failed
+	back bool
+	// since is when an earlier try at the release last wrote to its log, from where its pre-deploy command's output goes on
+	since time.Time
 }
 
 // objects are what a release renders as, in the order they're applied: what the Pods read, how they're reached, the
@@ -272,7 +276,8 @@ func podFor(t target, r spec, name, env, pull string) (*corev1ac.PodSpecApplyCon
 // in the release's log by then.
 func preDeployJob(t target, r spec, env, pull string) *batchv1ac.JobApplyConfiguration {
 	pod, container := podFor(t, r, "pre-deploy", env, pull)
-	container.WithCommand("/bin/sh", "-c", r.settings.PreDeploy)
+	// Kubernetes puts a variable in place of each $(NAME) before the shell sees it, unless its $ is doubled
+	container.WithCommand("/bin/sh", "-c", strings.ReplaceAll(r.settings.PreDeploy, "$", "$$"))
 	labels := t.labels()
 	labels["app.kubernetes.io/component"] = "pre-deploy"
 	// Its Pod has a label of its own in place of the service's, which picks the replicas its Services send traffic to

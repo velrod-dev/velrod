@@ -119,6 +119,26 @@ type podWatch struct {
 	log    logf
 	// unschedulable is when each Pod first couldn't be placed
 	unschedulable map[string]time.Time
+	// before is how often each container had restarted before the wait, by restartsKey: how it stopped then says nothing
+	// of the release
+	before map[string]int32
+}
+
+func restartsKey(p *corev1.Pod, c corev1.ContainerStatus) string { return p.Name + "/" + c.Name }
+
+// restartsBefore reads how often each container of the service's replicas has restarted, for a podWatch.
+func restartsBefore(ctx context.Context, c kubernetes.Interface, t target) (map[string]int32, error) {
+	pods, err := c.CoreV1().Pods(t.namespace).List(ctx, metav1.ListOptions{LabelSelector: serviceLabel + "=" + t.service.String()})
+	if err != nil {
+		return nil, err
+	}
+	before := map[string]int32{}
+	for _, p := range pods.Items {
+		for _, s := range p.Status.ContainerStatuses {
+			before[restartsKey(&p, s)] = s.RestartCount
+		}
+	}
+	return before, nil
 }
 
 // rollout follows a Deployment until every replica of release number runs its template and is available, as kubectl
@@ -237,10 +257,11 @@ func (w *podWatch) fails(ctx context.Context, p *corev1.Pod) (string, bool) {
 				return "Its container couldn't start: " + prose.EndSentence(cmp.Or(waiting.Message, waiting.Reason)), true
 			}
 		}
-		if t := lastStop(c); t != nil && t.Reason == "OOMKilled" {
+		had, old := w.before[restartsKey(p, c)]
+		if t := lastStop(c); t != nil && t.Reason == "OOMKilled" && (!old || c.RestartCount > had) {
 			return fmt.Sprintf("It ran out of memory at %d MiB, so it was stopped. Give it more memory, or find what it holds onto.", w.memory), true
 		}
-		if c.RestartCount >= maxRestarts {
+		if c.RestartCount-had >= maxRestarts {
 			return w.crashed(ctx, p, c), true
 		}
 	}

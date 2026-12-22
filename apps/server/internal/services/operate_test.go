@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -73,6 +74,16 @@ func TestOperate(t *testing.T) {
 		}
 	}
 
+	// One connection is all an action needs, as more could wait for each other's
+	alone := store.pool.Config()
+	alone.MaxConns = 1
+	one, err := pgxpool.NewWithConfig(ctx, alone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer one.Close()
+	d.store = NewStore(one, store.jobs, store.box)
+
 	// Nothing's live while v1 is on its way
 	if _, err := d.Restart(ctx, svc.ID); !errors.Is(err, ErrDeploying) {
 		t.Errorf("restart while deploying: %v", err)
@@ -93,7 +104,10 @@ func TestOperate(t *testing.T) {
 		t.Errorf("template annotations %v", got.Spec.Template.Annotations)
 	}
 
-	stopped, err := d.Stop(ctx, svc.ID)
+	// The person who asked is gone as its replicas stop, which is recorded all the same
+	asking, leave := context.WithCancel(ctx)
+	leave()
+	stopped, err := d.Stop(asking, svc.ID)
 	if err != nil || !stopped.Stopped {
 		t.Fatalf("stop = %+v, %v", stopped.Stopped, err)
 	}

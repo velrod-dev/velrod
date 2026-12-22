@@ -3,7 +3,6 @@ package services
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -35,11 +34,11 @@ const (
 	drainTimeout = 10 * time.Second
 )
 
-// preDeploy runs the release's pre-deploy command as its Job and follows it until it ends, writing what it prints to
-// the log. It returns a *failure saying why when the command fails, or stop's error when the deploy is cancelled. It
-// never leaves the command running: whatever ends the wait before the command does stops it first, for as long as it
-// could still run.
-func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t target, job *batchv1ac.JobApplyConfiguration, s Settings, log logf,
+// preDeploy runs the release's pre-deploy command as its Job, or goes on with it when an earlier try ran it, and follows
+// it until it ends, writing what it prints to the log. It returns a *failure saying why when the command fails, or
+// stop's error when the deploy is cancelled. Whatever ends the wait before the command does stops it first, for as long
+// as it could still run, but for the worker stopping: the next try goes on with it.
+func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t target, job *batchv1ac.JobApplyConfiguration, s spec, log logf,
 	stop func() error) error {
 	ctx, cancel := context.WithTimeout(ctx, preDeployOver)
 	defer cancel()
@@ -64,18 +63,12 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t targ
 	quit := func(err error) error {
 		cancelRead()
 		output.Wait()
-		within := max(stopTimeout, started.Add(preDeployOver).Sub(d.now()))
-		if errors.Is(ctx.Err(), context.Canceled) {
-			// The worker can't stay that long as it stops, so the next deploy sees to what's left
-			within = stopTimeout
-		}
-		if err := d.stopCommands(context.WithoutCancel(ctx), c, t, within, log); err != nil {
-			log(runlog.Warning, "Velrod couldn't stop the pre-deploy command, which its node stops when it's %d minutes old: %s",
-				int(preDeployTimeout.Minutes()), prose.Sentence(err))
+		if !stopping(ctx) {
+			d.endCommands(context.WithoutCancel(ctx), c, t, max(stopTimeout, started.Add(preDeployOver).Sub(d.now())), log)
 		}
 		return err
 	}
-	pods := &podWatch{waiter: d.waiter(stop), clients: c, namespace: t.namespace, memory: s.Memory, log: log}
+	pods := &podWatch{waiter: d.waiter(stop), clients: c, namespace: t.namespace, memory: s.settings.Memory, log: log}
 	// look reads the Job and its Pod once, and reports whether the command ended, with a *failure when it failed or won't
 	// run
 	look := func() (ended bool, err error) {
@@ -94,7 +87,7 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t targ
 			}
 			if !reading && hasRun(p) {
 				reading = true
-				output.Go(func() { d.followOutput(readCtx, c, t.namespace, p.Name, log) })
+				output.Go(func() { d.followOutput(readCtx, c, t.namespace, p.Name, s.since, log) })
 			}
 		}
 		for _, cond := range j.Status.Conditions {
@@ -115,7 +108,7 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t targ
 	if _, err := jobs.Apply(ctx, job, applyOptions); err != nil {
 		return quit(err)
 	}
-	log(runlog.Info, "Running the pre-deploy command: %s", s.PreDeploy)
+	log(runlog.Info, "Running the pre-deploy command: %s", s.settings.PreDeploy)
 	ended := false
 	err := pods.until(ctx, func() (_ bool, err error) {
 		ended, err = look()
@@ -131,9 +124,17 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t targ
 	return err
 }
 
-// stopCommands stops the service's pre-deploy commands that could still run and waits for their Pods to end, for within
-// at most.
-func (d *Deployer) stopCommands(ctx context.Context, c kubernetes.Interface, t target, within time.Duration, log logf) error {
+// endCommands stops the service's pre-deploy commands for within at most, and says so in the log when it couldn't.
+func (d *Deployer) endCommands(ctx context.Context, c kubernetes.Interface, t target, within time.Duration, log logf) {
+	if err := d.stopCommands(ctx, c, t, "", within, log); err != nil {
+		log(runlog.Warning, "Velrod couldn't stop the pre-deploy command, which its node stops when it's %d minutes old: %s",
+			int(preDeployTimeout.Minutes()), prose.Sentence(err))
+	}
+}
+
+// stopCommands stops the service's pre-deploy commands that could still run, but the one of the Job named but, if any, and
+// waits for their Pods to end, for within at most.
+func (d *Deployer) stopCommands(ctx context.Context, c kubernetes.Interface, t target, but string, within time.Duration, log logf) error {
 	jobs, pods := c.BatchV1().Jobs(t.namespace), c.CoreV1().Pods(t.namespace)
 	background := metav1.DeletePropagationBackground
 	running := ""
@@ -144,7 +145,7 @@ func (d *Deployer) stopCommands(ctx context.Context, c kubernetes.Interface, t t
 			return false, err
 		}
 		for _, j := range made.Items {
-			if slices.ContainsFunc(j.Status.Conditions, jobEnded) {
+			if j.Name == but || slices.ContainsFunc(j.Status.Conditions, jobEnded) {
 				continue
 			}
 			if err := jobs.Delete(ctx, j.Name, metav1.DeleteOptions{PropagationPolicy: &background}); err != nil && !k8serrors.IsNotFound(err) {
@@ -157,7 +158,10 @@ func (d *Deployer) stopCommands(ctx context.Context, c kubernetes.Interface, t t
 			return false, err
 		}
 		for _, p := range list.Items {
-			if since := cmp.Or(p.Status.StartTime, &p.CreationTimestamp); !hasEnded(&p) && d.now().Sub(since.Time) < preDeployOver {
+			if p.Labels[batchv1.JobNameLabel] == but && but != "" || hasEnded(&p) {
+				continue
+			}
+			if since := cmp.Or(p.Status.StartTime, &p.CreationTimestamp); d.now().Sub(since.Time) < preDeployOver {
 				running = p.Name
 			}
 		}
@@ -190,10 +194,11 @@ func hasRun(p *corev1.Pod) bool {
 	return false
 }
 
-// followOutput writes what the pre-deploy command's Pod prints to the log as it prints it, up to preDeployLines. Reads
-// that break off, as when the tunnel drops, are gone on from, until one that began once the command had ended.
-func (d *Deployer) followOutput(ctx context.Context, c kubernetes.Interface, namespace, pod string, log logf) {
-	var from place
+// followOutput writes what the pre-deploy command's Pod prints to the log as it prints it, from since, up to
+// preDeployLines. Reads that break off, as when the tunnel drops, are gone on from, until one that began once the
+// command had ended.
+func (d *Deployer) followOutput(ctx context.Context, c kubernetes.Interface, namespace, pod string, since time.Time, log logf) {
+	from := place{at: since}
 	printed := 0
 	for {
 		p, err := c.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})

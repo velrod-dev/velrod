@@ -23,6 +23,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
+	"github.com/velrod-dev/velrod/apps/server/internal/services"
 )
 
 // upgradeLab is a cluster of a control plane and two workers, set up at 1.36, with an UpgradeWorker whose stages a
@@ -338,6 +339,26 @@ func TestStartUpgradeRollback(t *testing.T) {
 	if _, err := pool.Exec(ctx, `DELETE FROM nodes WHERE id = $1`, late.ID); err != nil {
 		t.Fatal(err)
 	}
+	// A deploy under way would be undone, or cut off part way
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`WITH p AS (INSERT INTO projects (name) VALUES ('Shop') RETURNING id),
+			e AS (INSERT INTO environments (project_id, name, cluster_id, namespace) SELECT id, 'production', $1, 'shop' FROM p RETURNING id),
+			s AS (INSERT INTO services (project_id, name, hostname) SELECT id, 'API', 'api' FROM p RETURNING id)
+		INSERT INTO releases (service_id, environment_id, number, status, settings) SELECT s.id, e.id, 1, 'deploying', '{}' FROM s, e`, c.ID)
+	if _, err := u.StartRollback(ctx, c.ID); !errors.Is(err, scope.ErrDeploying) {
+		t.Errorf("beside a deploy: err = %v", err)
+	}
+	exec(`UPDATE setup_runs SET status = 'failed' WHERE id = $1`, first)
+	if _, err := u.Start(ctx, c.ID, UpgradeOneAtATime); !errors.Is(err, scope.ErrDeploying) {
+		t.Errorf("an upgrade carried on beside a deploy: err = %v", err)
+	}
+	exec(`UPDATE setup_runs SET status = 'done' WHERE id = $1`, first)
+	exec(`UPDATE releases SET status = 'live'`)
 	r, err := u.StartRollback(ctx, c.ID)
 	if err != nil || r.Step != rollback.StepUpgrade || r.NodeID != nil {
 		t.Fatalf("rollback = %+v, %v", r, err)
@@ -417,6 +438,66 @@ func TestRollbackOfAnUpgradeRemovedSinceFinishes(t *testing.T) {
 	}
 	if latest, err := u.Latest(ctx, c.ID); err != nil || latest.ID != first || latest.Status != RunDone {
 		t.Errorf("latest upgrade = %+v, %v", latest, err)
+	}
+}
+
+// dropArgs is a job that does what a rollback does once it restored an upgrade's backup, or had none to restore
+type dropArgs struct{ Restored bool }
+
+func (dropArgs) Kind() string { return "drop" }
+
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestRestoringPutsServicesBack(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	inserter, err := jobs.NewClient(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := createCluster(t, pool, "prod", 1)
+	store := NewStore(pool, nil)
+	next := work(t, pool, func(workers *river.Workers) {
+		// River queues only what one of its workers can do
+		river.AddWorker(workers, river.WorkFunc(func(context.Context, *river.Job[services.PutBackArgs]) error { return nil }))
+		river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, job *river.Job[dropArgs]) error {
+			up, err := store.latestUpgrade(ctx, c.ID)
+			if err != nil {
+				return err
+			}
+			return store.dropUpgrade(ctx, up, job.Args.Restored)
+		}))
+	})
+	drop := func(restored bool) (args []services.PutBackArgs) {
+		t.Helper()
+		if _, err := inserter.Insert(ctx, dropArgs{restored}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if kind := next(); kind != river.EventKindJobCompleted {
+			t.Fatalf("it ended as %s", kind)
+		}
+		if _, err := store.latestUpgrade(ctx, c.ID); !errors.Is(err, ErrNoRun) {
+			t.Errorf("the upgrade is still there: %v", err)
+		}
+		rows, _ := pool.Query(ctx, `SELECT args FROM river.river_job WHERE kind = $1`, services.PutBackArgs{}.Kind())
+		args, err := pgx.CollectRows(rows, pgx.RowTo[services.PutBackArgs])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return args
+	}
+
+	upgraded(t, pool, c.ID, "1.37.3", "1.37.4")
+	if args := drop(false); len(args) != 0 {
+		t.Errorf("with nothing restored, it puts back %+v", args)
+	}
+	// Carried on, its backup is from an earlier run of it
+	id := upgraded(t, pool, c.ID, "1.37.3", "1.37.4")
+	backup := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	if _, err := pool.Exec(ctx, `UPDATE setup_stages SET started_at = $2 WHERE run_id = $1 AND stage = 'backup'`, id, backup); err != nil {
+		t.Fatal(err)
+	}
+	if args := drop(true); len(args) != 1 || args[0].ClusterID != c.ID || !args[0].Since.Equal(backup) {
+		t.Errorf("it puts back %+v, want what changed since %v", args, backup)
 	}
 }
 

@@ -52,11 +52,13 @@ type TextFieldProps = {
   rule?: { text: string; met: boolean }
   // Shown when the browser's own constraints fail
   constraintMessage: string
+  // What's wrong with the value by a rule of the field's own, which holds the form back while there is something
+  problem?: string
   // Set when the server rejected the submitted value
   serverError?: string
   onEdit?: (name: string) => void
   optional?: boolean
-} & Omit<ComponentProps<typeof Input>, 'id' | 'name' | 'required'>
+} & Omit<ComponentProps<typeof Input>, 'id' | 'name' | 'required' | 'ref'>
 
 // A labelled text input with its hint and inline error; required unless optional. A password one can be shown, so
 // people can check what they typed.
@@ -67,12 +69,18 @@ export function TextField({
   hint,
   rule,
   constraintMessage,
+  problem = '',
   serverError,
   onEdit,
   optional = false,
   ...inputProps
 }: TextFieldProps) {
-  const message = serverError ?? constraintMessage
+  const message = serverError ?? (problem || constraintMessage)
+  const inputRef = useRef<HTMLInputElement>(null)
+  // An error goes when what it was about does, even where another field is what changed
+  useLayoutEffect(() => {
+    inputRef.current?.setCustomValidity(serverError ?? problem)
+  }, [serverError, problem, optional])
   const [revealed, setRevealed] = useState(false)
   const password = inputProps.type === 'password'
   return (
@@ -87,12 +95,14 @@ export function TextField({
       <div className="peer relative">
         <Input
           {...inputProps}
+          ref={inputRef}
           type={password && revealed ? 'text' : inputProps.type}
           id={id}
           name={name}
           required={!optional}
           aria-describedby={[hint && `${id}-hint`, rule && `${id}-rule`].filter(Boolean).join(' ') || undefined}
           data-error={`${id}-error`}
+          data-rule={problem}
           className={cn('h-9 pointer-coarse:h-12', password && 'pe-10 pointer-coarse:pe-13', inputProps.className)}
           onInput={(e) => {
             inputProps.onInput?.(e)

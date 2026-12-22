@@ -14,12 +14,13 @@ export function parseEnv(text: string): EnvParse {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim()
     if (line === '' || line.startsWith('#')) continue
-    const match = /^(?:export\s+)?([^=\s]+)\s*=\s*(.*)$/.exec(line)
+    const match = /^(?:export\s+)?([^=\s]+)\s*=(.*)$/.exec(line)
     if (!match) {
       errors.push(`Line ${i + 1} isn't KEY=value.`)
       continue
     }
-    const [, key, rest] = match
+    const [, key, after] = match
+    const rest = after.trimStart()
     if (!keyPattern.test(key)) {
       errors.push(`Line ${i + 1}: ${key} isn't a variable name; use letters, digits and underscores, not starting with a digit.`)
       continue
@@ -46,8 +47,8 @@ export function parseEnv(text: string): EnvParse {
       }
       variables[key] = rest.slice(1, close)
     } else {
-      // Unquoted, a # after a space starts a comment
-      variables[key] = rest.replace(/\s+#.*$/, '').trim()
+      // Unquoted, a # after a space starts a comment, even with nothing before it
+      variables[key] = after.replace(/\s+#.*$/, '').trim()
     }
   }
   return { variables, errors }

@@ -98,24 +98,9 @@ function notReady(replicas: Replica[]) {
 const ofRun = (tone: State['tone'], label: string, detail?: string): State => ({ tone, label, detail, about: 'run' })
 const ofReading = (tone: State['tone'], label: string, detail?: string): State => ({ tone, label, detail, about: 'reading' })
 
-/**
- * How a service is, in a word or two: being deleted or deployed first, then how its latest deploy went, then its
- * replicas as Velrod last read them. A run's state is seen to on its Releases tab, and a reading's on its Overview.
- */
-export function serviceState(s: Service, now = Date.now()): State {
-  const { live, latest, status } = s
-  if (s.deleting) return ofRun(s.problem ? 'warning' : 'busy', 'Deleting', s.problem)
-  if (latest && !releaseOver(latest)) {
-    return ofRun('busy', latest.cancelledBy ? `Cancelling v${latest.number}` : `Deploying v${latest.number}`)
-  }
-  if (!live) {
-    return latest?.status === 'failed'
-      ? ofRun('bad', `v${latest.number} failed`, latest.reason)
-      : ofRun('idle', 'Not deployed')
-  }
-  if (latest?.status === 'failed' && latest.number > live.number) {
-    return ofRun('warning', `v${latest.number} failed, v${live.number} runs`, latest.reason)
-  }
+// How a service's live release runs, by its replicas as Velrod last read them
+function liveState(s: Service, now: number): State {
+  const { live, status } = s
   if (stopped(s)) return ofRun('idle', 'Stopped')
   if (!status) return ofReading('idle', 'Not read yet')
   if (now - Date.parse(status.readAt) > staleAfter) {
@@ -126,10 +111,32 @@ export function serviceState(s: Service, now = Date.now()): State {
   const detail = why.reason
     ? `Kubernetes says ${why.reason}.`
     : status.replicas.length === 0
-      ? `The cluster has none of its replicas. If someone deleted them there, deploy v${live.number} again to bring them back.`
+      ? `The cluster has none of its replicas. If someone deleted them there, deploy v${live?.number} again to bring them back.`
       : undefined
   if (status.ready === 0) return ofReading('bad', why.label, detail)
   return ofReading('warning', `${status.ready} of ${status.desired} ready`, detail)
+}
+
+/**
+ * How a service is, in a word or two: being deleted or deployed first, then its replicas as Velrod last read them, and
+ * once they run as they should, whether its latest deploy failed. A run's state is seen to on its Releases tab, and a
+ * reading's on its Overview.
+ */
+export function serviceState(s: Service, now = Date.now()): State {
+  const { live, latest } = s
+  if (s.deleting) return ofRun(s.problem ? 'warning' : 'busy', 'Deleting', s.problem)
+  if (latest && !releaseOver(latest)) {
+    return ofRun('busy', latest.cancelledBy ? `Cancelling v${latest.number}` : `Deploying v${latest.number}`)
+  }
+  if (!live) {
+    return latest?.status === 'failed'
+      ? ofRun('bad', `v${latest.number} failed`, latest.reason)
+      : ofRun('idle', 'Not deployed')
+  }
+  const state = liveState(s, now)
+  return state.tone === 'ok' && latest?.status === 'failed' && latest.number > live.number
+    ? ofRun('warning', `v${latest.number} failed, v${live.number} runs`, latest.reason)
+    : state
 }
 
 // What a service's replicas run with: its live release's settings, or its draft's until it has one
@@ -191,7 +198,7 @@ export function runningCount(services: Service[], now = Date.now()) {
   const counted = services.filter((s) => !s.deleting)
   const idle = counted.filter((s) => s.live && stopped(s)).length
   const meant = counted.length - idle
-  const running = counted.filter((s) => serviceState(s, now).tone === 'ok').length
+  const running = counted.filter((s) => s.live && liveState(s, now).tone === 'ok').length
   const text = meant > 0 ? `${running} of ${meant} running` : 'None running'
   return { running, meant, stopped: idle, text: idle > 0 ? `${text}, ${idle} stopped` : text }
 }

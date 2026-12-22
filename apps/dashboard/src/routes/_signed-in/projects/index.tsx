@@ -86,7 +86,6 @@ function EmptyProjects() {
   const deploy = useAllowed('deploy')
   const { data: clusters } = useSuspenseQuery({
     ...getListClustersSuspenseQueryOptions(),
-    staleTime: 'static',
     select: (res) => successData(res).items,
   })
   const ready = clusters.some((c) => c.setUp && !c.deleting)

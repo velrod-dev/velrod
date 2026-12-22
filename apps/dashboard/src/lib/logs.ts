@@ -3,6 +3,7 @@ import { isSearchValue, type SearchValue } from '@/lib/form-search'
 
 // One line of a log table
 export type LogRow = {
+  // The line's own, whatever comes or goes around it
   id: number
   // ISO 8601
   time: string

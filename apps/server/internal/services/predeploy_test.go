@@ -85,8 +85,12 @@ func TestPreDeploy(t *testing.T) {
 			if want := []preDeployState{preDeployStarted, preDeployFinished}; c.want == "" && c.stop == nil && !slices.Equal(states, want) {
 				t.Errorf("recorded %q", states)
 			}
-			if ran := c.condition.Type != "" || c.stop != nil; over != ran {
-				t.Errorf("over: %v", over)
+			if !over {
+				t.Error("not over")
+			}
+			// Whatever ended it, the log has what it printed
+			if printed := slices.Contains(lines, "fake logs"); printed != (c.pod != nil) {
+				t.Errorf("log %q", lines)
 			}
 
 			switch {
@@ -234,14 +238,15 @@ func TestJobsOutlivePrunes(t *testing.T) {
 }
 
 // What the command prints is read on from where a broken connection left off, each line once and whole, two of them
-// printed at once
+// printed at once, even once the command has ended
 func TestFollowOutputGoesOn(t *testing.T) {
 	const one, two, last = "2026-12-21T09:00:00.1Z step 1\n", "2026-12-21T09:00:00.1Z step 2\n", "2026-12-21T09:00:01.3Z done\n"
+	const more = "2026-12-21T09:00:02.1Z bye\n"
 	reads := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/log") {
 			pod := corev1.Pod{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
-			if reads == 3 {
+			if reads >= 3 {
 				pod.Status.Phase = corev1.PodSucceeded
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -257,8 +262,12 @@ func TestFollowOutputGoesOn(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 		case 3:
 			_, _ = io.WriteString(w, one+two)
+		case 4:
+			_, _ = io.WriteString(w, last+more[:len(more)-3])
+			_ = http.NewResponseController(w).Flush()
+			panic(http.ErrAbortHandler)
 		default:
-			_, _ = io.WriteString(w, last)
+			_, _ = io.WriteString(w, last+more)
 		}
 	}))
 	defer srv.Close()
@@ -271,7 +280,7 @@ func TestFollowOutputGoesOn(t *testing.T) {
 	d.followOutput(t.Context(), clients, "shop", "api-v4-pre-deploy-x", time.Time{}, func(_ runlog.Level, format string, args ...any) {
 		lines = append(lines, fmt.Sprintf(format, args...))
 	})
-	if !slices.Equal(lines, []string{"step 1", "step 2", "done"}) || reads != 4 {
+	if !slices.Equal(lines, []string{"step 1", "step 2", "done", "bye"}) || reads != 5 {
 		t.Errorf("after %d reads: %q", reads, lines)
 	}
 }

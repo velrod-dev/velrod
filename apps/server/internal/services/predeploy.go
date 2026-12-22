@@ -82,12 +82,13 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t targ
 		}
 		for i := range list.Items {
 			p := &list.Items[i]
-			if reason, ok := pods.fails(ctx, p); ok {
-				return false, &failure{"The pre-deploy command didn't finish. " + reason}
-			}
+			// First, so the log has what it printed however its Pod ended
 			if !reading && hasRun(p) {
 				reading = true
 				output.Go(func() { d.followOutput(readCtx, c, t.namespace, p.Name, was.since, log) })
+			}
+			if reason, ok := pods.fails(ctx, p); ok {
+				return hasEnded(p), &failure{"The pre-deploy command didn't finish. " + reason}
 			}
 		}
 		for _, cond := range j.Status.Conditions {
@@ -209,14 +210,15 @@ func hasRun(p *corev1.Pod) bool {
 
 // followOutput writes what the pre-deploy command's Pod prints to the log as it prints it, from since, up to
 // preDeployLines. Reads that break off, as when the tunnel drops, are gone on from, until one that began once the
-// command had ended.
+// command had ended reaches the end.
 func (d *Deployer) followOutput(ctx context.Context, c kubernetes.Interface, namespace, pod string, since time.Time, log logf) {
 	from := place{at: since}
 	printed := 0
 	for {
 		p, err := c.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
 		ended := k8serrors.IsNotFound(err) || err == nil && hasEnded(p)
-		from = readContainer(ctx, c, namespace, pod, "pre-deploy", false, from, nil, func(_ time.Time, text string) bool {
+		var whole bool
+		from, whole = readContainer(ctx, c, namespace, pod, "pre-deploy", false, from, nil, func(_ time.Time, text string) bool {
 			printed++
 			switch {
 			case printed <= preDeployLines:
@@ -227,7 +229,7 @@ func (d *Deployer) followOutput(ctx context.Context, c kubernetes.Interface, nam
 			}
 			return true
 		})
-		if ended {
+		if ended && whole {
 			return
 		}
 		select {

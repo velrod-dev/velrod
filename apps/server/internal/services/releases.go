@@ -191,18 +191,24 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 	if err != nil {
 		return Release{}, err
 	}
-	queue := s.jobs
-	if queue == nil {
-		// The worker's store has none, as it's made before the client, which works the job this is part of
-		if queue, err = river.ClientFromContextSafely[pgx.Tx](ctx); err != nil {
-			return Release{}, err
-		}
-	}
-	if _, err := queue.InsertTx(ctx, tx, DeployArgs{ReleaseID: id}, nil); err != nil {
+	if err := s.enqueue(ctx, tx, DeployArgs{ReleaseID: id}); err != nil {
 		return Release{}, err
 	}
 	rows, _ := tx.Query(ctx, releaseColumns+` WHERE r.id = $1`, id)
 	return pgx.CollectExactlyOneRow(rows, scanRelease)
+}
+
+// enqueue queues the job in tx.
+func (s *Store) enqueue(ctx context.Context, tx pgx.Tx, args river.JobArgs) (err error) {
+	client := s.jobs
+	if client == nil {
+		// The worker's store has none, as it's made before the client, which works the job this is part of
+		if client, err = river.ClientFromContextSafely[pgx.Tx](ctx); err != nil {
+			return err
+		}
+	}
+	_, err = client.InsertTx(ctx, tx, args, nil)
+	return err
 }
 
 // variablesIn is the service's draft variables, read in tx.

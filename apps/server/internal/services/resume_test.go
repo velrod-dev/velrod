@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -841,4 +842,41 @@ func TestPutBack(t *testing.T) {
 	if _, err := l.store.Get(l.ctx, before.ID); !errors.Is(err, ErrNotFound) || len(l.c.Actions()) != 0 {
 		t.Errorf("after deleting it: %v, %d requests", err, len(l.c.Actions()))
 	}
+}
+
+// Rolling a cluster back undoes a stop from before what the service's feed keeps
+func TestPutBackRemembersStops(t *testing.T) {
+	l := newLab(t, web("nginx:1.29"))
+	if err := l.d.deploy(l.ctx, l.change(t, web("nginx:1.29"))); err != nil {
+		t.Fatal(err)
+	}
+	l.exec(t, `UPDATE releases SET finished_at = now() - interval '60 days'`)
+	l.c.PrependReactor("*", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return a.GetSubresource() == "scale", &autoscalingv1.Scale{}, nil
+	})
+	at := func(days int) time.Time { return time.Now().AddDate(0, 0, -days) }
+	act := func(days int, do func(context.Context, uuid.UUID) (Service, error)) {
+		t.Helper()
+		l.d.now = func() time.Time { return at(days) }
+		if _, err := do(l.ctx, l.svc.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	latest := func(since time.Time, want int) {
+		t.Helper()
+		if err := l.store.undone(l.ctx, l.svc.Environment.ClusterID, since, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := l.store.Get(l.ctx, l.svc.ID); got.Latest.Number != want {
+			t.Errorf("rolled back to %s ago, latest is v%d, want v%d", time.Since(since).Round(time.Hour), got.Latest.Number, want)
+		}
+	}
+	act(40, l.d.Stop)
+	// What's after lets go of the stop in the feed, and stopping it once more changes nothing
+	act(1, l.d.Stop)
+	if events, _ := l.store.Events(l.ctx, l.svc.ID, 10); len(events) != 2 {
+		t.Errorf("events %+v", events)
+	}
+	latest(at(30), 1)
+	latest(at(50), 2)
 }

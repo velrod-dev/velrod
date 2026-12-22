@@ -201,8 +201,8 @@ func (s *Store) ran(ctx context.Context, id uuid.UUID, state preDeployState) err
 
 // stray records, as the release's deploy begins to change the cluster, that it may not have the live one any more.
 func (s *Store) stray(ctx context.Context, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `UPDATE service_settings st SET astray = true FROM releases r
-		WHERE r.id = $1 AND st.service_id = r.service_id AND st.environment_id = r.environment_id`, id)
+	_, err := s.pool.Exec(ctx, `WITH r AS (UPDATE releases SET applied = true WHERE id = $1 RETURNING service_id, environment_id)
+		UPDATE service_settings st SET astray = true FROM r WHERE st.service_id = r.service_id AND st.environment_id = r.environment_id`, id)
 	return err
 }
 
@@ -225,7 +225,7 @@ type outcome struct {
 	err       error
 	// unreached is whether its cluster never took it, as when it's out of reach
 	unreached bool
-	// settled is whether the cluster has what's live all the same, as it went back
+	// settled is whether the cluster has what's live all the same, as it went back, or nothing, with none live
 	settled bool
 }
 
@@ -238,7 +238,7 @@ func lockServiceOf(ctx context.Context, tx pgx.Tx, release uuid.UUID) error {
 
 // finish records how the release's deploy ended: live, in place of the one that was, running the service if it was
 // stopped, or failed, saying why, or cancelled. The event that says so goes in its service's feed. When it leaves the
-// cluster without what's live, putting that back is next.
+// cluster without what's live, or with something of its own while nothing is, settling that is next.
 func (s *Store) finish(ctx context.Context, id uuid.UUID, o outcome) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

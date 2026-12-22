@@ -142,11 +142,11 @@ func (d *Deployer) operate(ctx context.Context, id uuid.UUID, check func(Service
 	}
 	ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
-	if _, err := tx.Exec(ctx, `UPDATE service_settings SET stopped = $3 WHERE service_id = $1 AND environment_id = $2`,
-		id, svc.Environment.ID, stopped); err != nil {
+	e.Actor, e.At = actor.From(ctx), d.now()
+	if _, err := tx.Exec(ctx, `UPDATE service_settings SET stopped = $3, stopped_changed_at = $4
+		WHERE service_id = $1 AND environment_id = $2 AND stopped <> $3`, id, svc.Environment.ID, stopped, e.At); err != nil {
 		return Service{}, err
 	}
-	e.Actor, e.At = actor.From(ctx), d.now()
 	if err := record(ctx, tx, id, svc.Environment.ID, e); err != nil {
 		return Service{}, err
 	}
@@ -210,7 +210,7 @@ func (s *Store) Cancel(ctx context.Context, id uuid.UUID) (Release, error) {
 			Message: fmt.Sprintf("Cancelled v%d %s.", number, when)}); err != nil {
 			return Release{}, err
 		}
-		// Nothing puts back what the release leaves behind, or what it would have put back
+		// Nothing else puts right what the release leaves behind, or puts back what it would have
 		if putsBack {
 			err = setAstray(ctx, tx, serviceID, envID, false)
 		} else {

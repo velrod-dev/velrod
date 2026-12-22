@@ -3,13 +3,16 @@ package services
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,9 +55,15 @@ func TestReadLineCuts(t *testing.T) {
 func TestReadContainer(t *testing.T) {
 	var asked url.Values
 	body := "2026-12-21T09:00:00.100Z sent\n2026-12-21T09:00:00.200Z last\n2026-12-21T09:00:00.300Z next\n"
+	status, cut := http.StatusOK, false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked = r.URL.Query()
+		w.WriteHeader(status)
 		_, _ = io.WriteString(w, body)
+		if cut {
+			_ = http.NewResponseController(w).Flush()
+			panic(http.ErrAbortHandler)
+		}
 	}))
 	defer srv.Close()
 	clients, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
@@ -62,15 +71,16 @@ func TestReadContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	var next place
+	var whole bool
 	read := func(previous bool, from place) (got []string) {
-		next = readContainer(t.Context(), clients, "shop", "web-1", "app", previous, from, nil, func(_ time.Time, text string) bool {
+		next, whole = readContainer(t.Context(), clients, "shop", "web-1", "app", previous, from, nil, func(_ time.Time, text string) bool {
 			got = append(got, text)
 			return true
 		})
 		return got
 	}
 	last := place{at: time.Date(2026, 12, 21, 9, 0, 0, 200_000_000, time.UTC), lines: 1}
-	if got := read(false, last); !slices.Equal(got, []string{"next"}) || asked.Get("follow") != "true" || asked.Get("previous") != "" {
+	if got := read(false, last); !slices.Equal(got, []string{"next"}) || !whole || asked.Get("follow") != "true" || asked.Get("previous") != "" {
 		t.Errorf("on from the last line: %q, asked %v", got, asked)
 	}
 	// Of lines of the same time, only those passed on already are left out
@@ -87,7 +97,7 @@ func TestReadContainer(t *testing.T) {
 	// A tail that's all of one time may have begun part way through its lines, so none of them come again
 	tail := int64(2)
 	body = "2026-12-21T09:00:00.200Z second\n2026-12-21T09:00:00.200Z third\n"
-	next = readContainer(t.Context(), clients, "shop", "web-1", "app", false, place{}, &tail, func(time.Time, string) bool { return true })
+	next, _ = readContainer(t.Context(), clients, "shop", "web-1", "app", false, place{}, &tail, func(time.Time, string) bool { return true })
 	body = "2026-12-21T09:00:00.200Z first\n" + body + "2026-12-21T09:00:00.300Z fourth\n"
 	if got := read(false, next); !slices.Equal(got, []string{"fourth"}) {
 		t.Errorf("on from a tail that's all of one time: %q", got)
@@ -99,6 +109,17 @@ func TestReadContainer(t *testing.T) {
 	body = "2026-12-21T09:00:00.100Z sent\n2026-12-21T09:00:00.200Z no newline"
 	if got := read(false, place{}); !slices.Equal(got, []string{"sent", "no newline"}) {
 		t.Errorf("a log that ends without a newline: %q", got)
+	}
+	// Cut off, there's more to read, as there may be when the kubelet's out of reach; refused, there's nothing
+	cut = true
+	if got := read(false, place{}); !slices.Equal(got, []string{"sent"}) || whole {
+		t.Errorf("cut off: %q, whole: %v", got, whole)
+	}
+	cut = false
+	for code, gone := range map[int]bool{http.StatusBadGateway: false, http.StatusBadRequest: true, http.StatusNotFound: true} {
+		if status = code; read(true, place{}) != nil || whole != gone {
+			t.Errorf("answered %d, whole: %v", code, whole)
+		}
 	}
 }
 
@@ -156,5 +177,72 @@ func TestFollowReplicas(t *testing.T) {
 	}
 	if before != 2 {
 		t.Errorf("%d reads of a run before, want the crashed one's and the restarted one's", before)
+	}
+}
+
+// A read that breaks off is gone on from, of a container that has stopped too, and of the run before it restarted, whose
+// lines come before those of the one it's on
+func TestFollowReplicasGoesOn(t *testing.T) {
+	stopped := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ContainerID: "containerd://1", ExitCode: 1}}
+	pod := func(name string, s corev1.ContainerStatus) corev1.Pod {
+		s.Name = "app"
+		return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{serviceLabel: uuid.NewString()}},
+			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{s}}}
+	}
+	list := corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: []corev1.Pod{
+		pod("job", corev1.ContainerStatus{ContainerID: "containerd://1", State: stopped}),
+		pod("web", corev1.ContainerStatus{ContainerID: "containerd://2", RestartCount: 1, LastTerminationState: stopped, State: stopped}),
+	}}
+	one, two, now := "2026-12-21T09:00:00.1Z one\n", "2026-12-21T09:00:01.2Z two\n", "2026-12-21T09:00:02.3Z now\n"
+	var mu sync.Mutex
+	reads := map[string][]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/log") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(list)
+			return
+		}
+		run := path.Base(path.Dir(r.URL.Path)) + r.URL.Query().Get("previous")
+		mu.Lock()
+		reads[run] = append(reads[run], r.URL.Query().Get("tailLines"))
+		n := len(reads[run])
+		mu.Unlock()
+		switch {
+		case run == "web":
+			_, _ = io.WriteString(w, now)
+		case n == 1:
+			// Before it gives a line, or part way through its second
+			if run == "job" {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			_, _ = io.WriteString(w, one+two[:len(two)-3])
+			_ = http.NewResponseController(w).Flush()
+			panic(http.ErrAbortHandler)
+		default:
+			_, _ = io.WriteString(w, one+two)
+		}
+	}))
+	defer srv.Close()
+	clients, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Past the next two lists of replicas, the second of which reads nothing again
+	ctx, cancel := context.WithTimeout(t.Context(), 2*replicasEvery+time.Second)
+	defer cancel()
+	got := map[string][]string{}
+	if err := followReplicas(ctx, clients, "shop", nil, time.Time{}, func(l AppLine) error {
+		got[l.Replica] = append(got[l.Replica], l.Text)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string][]string{"job": {"one", "two"}, "web": {"one", "two", "now"}}; !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// Only a read with nothing before it is of its last lines alone
+	if want := map[string][]string{"job": {"500", "500"}, "webtrue": {"500", ""}, "web": {""}}; !maps.EqualFunc(reads, want, slices.Equal) {
+		t.Errorf("read %q, want %q", reads, want)
 	}
 }

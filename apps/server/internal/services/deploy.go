@@ -408,7 +408,7 @@ func (d *Deployer) waiter(stop func() error) waiter {
 // goBack puts the live release back after a deploy that ended with err, stopped if the service was. With no live release,
 // what was cancelled goes, and what failed stays as it is. A service being deleted is left for its deletion, which waits
 // for the deploy, and as the worker stops, the rest is for the next try. It reports whether the cluster has the live release
-// again, however its replicas do.
+// again, however its replicas do, or nothing, with none live.
 func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target, archs []string, r *run, err error, log logf) (settled bool) {
 	deleted := func() error {
 		if c, ok := errors.AsType[*cancelled](d.store.cancelled(ctx, r.release.ID)); ok && c.deleting {
@@ -424,12 +424,14 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 		defer cancel()
 		if _, ok := errors.AsType[*cancelled](err); !ok {
 			log(runlog.Info, "There's no earlier release to go back to, so this one stays as it is, for you to fix.")
-		} else if err := deleteAll(ctx, c, t); err != nil {
-			log(runlog.Warning, "Velrod couldn't delete what it applied: %s", prose.Sentence(err))
-		} else {
-			log(runlog.Info, "There's no earlier release to go back to, so Velrod deleted what this one applied.")
+			return false
 		}
-		return false
+		if err := deleteAll(ctx, c, t); err != nil {
+			log(runlog.Warning, "Velrod couldn't delete what it applied, so it tries again until it has: %s", prose.Sentence(err))
+			return false
+		}
+		log(runlog.Info, "There's no earlier release to go back to, so Velrod deleted what this one applied.")
+		return true
 	}
 	s := r.previous.spec()
 	s.stopped, s.back = r.service.Stopped, true

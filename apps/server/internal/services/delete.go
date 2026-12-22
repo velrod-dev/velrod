@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
@@ -67,8 +68,10 @@ type DeleteWorker struct {
 // NewDeleteWorker returns a DeleteWorker that deletes as d.
 func NewDeleteWorker(d *Deployer) *DeleteWorker { return &DeleteWorker{deployer: d} }
 
-// Timeout is past the minute making sure of the namespace may take, and the deletions after it.
-func (w *DeleteWorker) Timeout(*river.Job[DeleteArgs]) time.Duration { return 3 * time.Minute }
+// deleteTimeout is past the minute making sure of the namespace may take, and the deletions after it.
+const deleteTimeout = 3 * time.Minute
+
+func (w *DeleteWorker) Timeout(*river.Job[DeleteArgs]) time.Duration { return deleteTimeout }
 
 func (w *DeleteWorker) NextRetry(job *river.Job[DeleteArgs]) time.Time {
 	return jobs.NextTry(job.Attempt)
@@ -90,23 +93,30 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 	} else if deploying {
 		return river.JobSnooze(busyRetry)
 	}
-	if err := scope.Hold(ctx, d.store.pool, svc.Environment.ClusterID); errors.Is(err, scope.ErrUpgrading) || errors.Is(err, scope.ErrRollingBack) {
-		return river.JobSnooze(clusterRetry)
-	}
-	cl, err := d.clusters.Get(ctx, svc.Environment.ClusterID)
-	switch {
-	case errors.Is(err, clusters.ErrNotFound):
-		return nil
-	case err != nil:
+	cl, holds, err := d.holding(ctx, svc.Environment.ClusterID)
+	if err != nil {
 		return err
-	case projects.TakesProjects(cl):
+	}
+	if holds {
 		if err := d.takeDown(ctx, cl, svc.Environment, targetOf(svc)); err != nil {
 			d.store.failedDeleting(ctx, id, reasonOf(err, "Velrod couldn't delete its objects")+" Velrod will try again.")
 			return err
 		}
 	}
-	// A cluster rolled back has no objects left to delete
 	return d.store.forget(ctx, id)
+}
+
+// holding is the cluster, for a job that deletes services' objects there, and whether it holds any: one that's gone or was
+// rolled back has none. While it's upgraded or rolled back, the error has the job wait.
+func (d *Deployer) holding(ctx context.Context, id uuid.UUID) (cl clusters.Cluster, holds bool, err error) {
+	if err := scope.Hold(ctx, d.store.pool, id); errors.Is(err, scope.ErrUpgrading) || errors.Is(err, scope.ErrRollingBack) {
+		return cl, false, river.JobSnooze(clusterRetry)
+	}
+	cl, err = d.clusters.Get(ctx, id)
+	if errors.Is(err, clusters.ErrNotFound) {
+		return cl, false, nil
+	}
+	return cl, err == nil && projects.TakesProjects(cl), err
 }
 
 // deploying reports whether a release of the service is being deployed now.
@@ -115,9 +125,14 @@ func (s *Store) deploying(ctx context.Context, id uuid.UUID) (deploying bool, er
 	return deploying, err
 }
 
-// takeDown deletes every object Velrod made for the service in the cluster. It makes sure of the project's namespace
-// first, as each deploy does, since the deployer may change nothing in one that someone deleted, or cut off from it.
+// takeDown deletes every object Velrod made for the service in the cluster.
 func (d *Deployer) takeDown(ctx context.Context, cl clusters.Cluster, env projects.Environment, t target) error {
+	return d.within(ctx, cl, env, t, func(c kubernetes.Interface) error { return deleteAll(ctx, c, t) })
+}
+
+// within does what deletes the service's objects in the cluster. It makes sure of the project's namespace first, as each
+// deploy does, since the deployer may change nothing in one that someone deleted, or cut off from it.
+func (d *Deployer) within(ctx context.Context, cl clusters.Cluster, env projects.Environment, t target, do func(kubernetes.Interface) error) error {
 	switch err := d.namespaces.Prepare(ctx, cl, projects.Project{ID: t.project, Environment: env}, env); {
 	case errors.Is(err, projects.ErrNamespaceExists):
 		// Someone else's by now, with nothing of the service left in it
@@ -130,7 +145,7 @@ func (d *Deployer) takeDown(ctx context.Context, cl clusters.Cluster, env projec
 		return err
 	}
 	defer conn.Close()
-	return deleteAll(ctx, conn.Clients, t)
+	return do(conn.Clients)
 }
 
 // failedDeleting records why deleting the service's objects failed, for the next try to clear or replace.

@@ -30,10 +30,30 @@ type run struct {
 	service  Service
 	deployed deployed
 	previous *deployed
-	// resumed is whether an earlier try at the release began it, and since when that last wrote to its log
+	// resumed is whether an earlier try at the release began it
 	resumed bool
-	since   time.Time
+	// preDeploy is how far earlier tries got with its pre-deploy command
+	preDeploy preDeployed
 }
+
+// preDeployed is how far earlier tries at a release got with its pre-deploy command.
+type preDeployed struct {
+	// state is empty until one ran it
+	state preDeployState
+	// since is when the last try wrote to the release's log once it had, from where the command's output goes on
+	since time.Time
+}
+
+// preDeployState is what's recorded of a release's pre-deploy command.
+type preDeployState string
+
+const (
+	preDeployStarted  preDeployState = "started"
+	preDeployFinished preDeployState = "finished"
+)
+
+// waitingLine starts what a release's log says while it waits for its cluster, which isn't of a try at it.
+const waitingLine = "Waiting for "
 
 // deployed is a release with its secrets open, as a deploy renders it.
 type deployed struct {
@@ -48,9 +68,10 @@ func (d deployed) spec() spec {
 		variables: d.variables, login: d.login}
 }
 
-// begin starts deploying the release, once no other of its service deploys, or carries on with one an earlier try began.
-// It returns errBusy while another deploys, scope's errors while the cluster is upgraded or rolled back, and errGone for
-// a release that's over already, or that a newer one supersedes, which it marks so.
+// begin starts deploying the release, once no other of its service deploys, or carries on with one an earlier try began,
+// even one that went back to waiting for its cluster since. It returns errBusy while another deploys, scope's errors while
+// the cluster is upgraded or rolled back, and errGone for a release that's over already, or that a newer one supersedes,
+// which it marks so.
 func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -80,13 +101,20 @@ func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
 		return nil, err
 	}
 	var status ReleaseStatus
-	if err := tx.QueryRow(ctx, `SELECT status FROM releases WHERE id = $1 FOR UPDATE`, id).Scan(&status); err != nil {
+	r := &run{}
+	if err := tx.QueryRow(ctx, `SELECT status, started_at IS NOT NULL, coalesce(pre_deploy, ''),
+			(SELECT coalesce(max(created_at), now()) FROM release_logs WHERE run_id = $1 AND message NOT LIKE $2)
+		FROM releases WHERE id = $1 FOR UPDATE`, id, waitingLine+"%").
+		Scan(&status, &r.resumed, &r.preDeploy.state, &r.preDeploy.since); err != nil {
 		return nil, err
 	}
 	if status.Done() {
 		return nil, errGone
 	}
-	r := &run{resumed: status == ReleaseDeploying}
+	if r.preDeploy.state == "" {
+		// All of what it prints is still to come, whatever its node's clock says
+		r.preDeploy.since = time.Time{}
+	}
 	// skip ends the release before it runs, saying why in its log
 	skip := func(as ReleaseStatus, why string) error {
 		if _, err := tx.Exec(ctx, `UPDATE releases SET status = $2, finished_at = now() WHERE id = $1`, id, as); err != nil {
@@ -112,11 +140,8 @@ func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
 		return nil, err
 	}
 	switch {
-	case r.resumed:
-		// Begun already, so nothing newer stands in its way
-		if err := tx.QueryRow(ctx, `SELECT coalesce(max(created_at), now()) FROM release_logs WHERE run_id = $1`, id).Scan(&r.since); err != nil {
-			return nil, err
-		}
+	case status == ReleaseDeploying:
+		// A try that stopped began it, so nothing newer stands in its way
 	case ran || queued && !deploying:
 		return nil, skip(ReleaseSuperseded, "A newer release was asked for before this one ran, so Velrod deploys that one instead.")
 	case deploying:
@@ -168,22 +193,61 @@ func (s *Store) failing(ctx context.Context, id uuid.UUID, reason string) error 
 	return err
 }
 
-// outcome is how a deploy ended: whether it began to change the cluster, the node ports it opened, and why it isn't
-// live, a *cancelled when someone cancelled it, nil when it is.
+// ran records how far the release's pre-deploy command got.
+func (s *Store) ran(ctx context.Context, id uuid.UUID, state preDeployState) error {
+	_, err := s.pool.Exec(ctx, `UPDATE releases SET pre_deploy = $2 WHERE id = $1`, id, state)
+	return err
+}
+
+// stray records, as the release's deploy begins to change the cluster, that it may not have the live one any more.
+func (s *Store) stray(ctx context.Context, id uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `UPDATE service_settings st SET astray = true FROM releases r
+		WHERE r.id = $1 AND st.service_id = r.service_id AND st.environment_id = r.environment_id`, id)
+	return err
+}
+
+// wait has a release that began, whose cluster doesn't take it, wait its turn again, so it holds up nothing meanwhile.
+func (s *Store) wait(ctx context.Context, id uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `UPDATE releases SET status = 'queued' WHERE id = $1 AND status = 'deploying'`, id)
+	return err
+}
+
+// lastSaid is the last line of the release's log.
+func (s *Store) lastSaid(ctx context.Context, id uuid.UUID) (line string, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT coalesce((SELECT message FROM release_logs WHERE run_id = $1 ORDER BY id DESC LIMIT 1), '')`, id).Scan(&line)
+	return line, err
+}
+
+// outcome is how a deploy ended: the node ports it opened, and why it isn't live, a *cancelled when someone cancelled it,
+// nil when it is.
 type outcome struct {
-	begun     bool
 	nodePorts map[int]int
 	err       error
+	// unreached is whether its cluster never took it, as when it's out of reach
+	unreached bool
+	// settled is whether the cluster has what's live all the same, as it went back
+	settled bool
+}
+
+// lockServiceOf locks the row of the release's service in tx, before the release's own, as everything that locks both
+// does.
+func lockServiceOf(ctx context.Context, tx pgx.Tx, release uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT 1 FROM services WHERE id = (SELECT service_id FROM releases WHERE id = $1) FOR UPDATE`, release)
+	return err
 }
 
 // finish records how the release's deploy ended: live, in place of the one that was, running the service if it was
-// stopped, or failed, saying why, or cancelled. The event that says so goes in its service's feed.
+// stopped, or failed, saying why, or cancelled. The event that says so goes in its service's feed. When it leaves the
+// cluster without what's live, putting that back is next.
 func (s *Store) finish(ctx context.Context, id uuid.UUID, o outcome) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockServiceOf(ctx, tx, id); err != nil {
+		return err
+	}
 	var serviceID, envID uuid.UUID
 	var number, of int
 	var putsBack bool
@@ -213,7 +277,7 @@ func (s *Store) finish(ctx context.Context, id uuid.UUID, o outcome) error {
 			return err
 		}
 		if putsBack {
-			e.Message = fmt.Sprintf("Put v%d back, as v%d, after the cluster's upgrade was rolled back.", of, number)
+			e.Message = fmt.Sprintf("Put v%d back, as v%d.", of, number)
 		} else if _, err := tx.Exec(ctx, `UPDATE service_settings SET stopped = false WHERE service_id = $1 AND environment_id = $2`, serviceID, envID); err != nil {
 			return err
 		}
@@ -231,6 +295,15 @@ func (s *Store) finish(ctx context.Context, id uuid.UUID, o outcome) error {
 		return err
 	}
 	if err := record(ctx, tx, serviceID, envID, e); err != nil {
+		return err
+	}
+	// One that puts what's live back goes on until it does, but for what trying again wouldn't change, or someone cancels
+	if o.err == nil || o.settled || putsBack {
+		if err := setAstray(ctx, tx, serviceID, envID, false); err != nil {
+			return err
+		}
+	}
+	if err := s.settle(ctx, tx, serviceID, envID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

@@ -136,8 +136,8 @@ type Release struct {
 	RedeployOf *uuid.UUID
 	// RedeployOfNumber is the number of the release it deploys again, 0 for none
 	RedeployOfNumber int
-	// PutsBack is whether it puts that one back, live until rolling the cluster's upgrade back undid it, as it was: with
-	// no pre-deploy command run again, and stopped if the service is
+	// PutsBack is whether it puts that one back, live but maybe not what the cluster runs, as it was: with no pre-deploy
+	// command run again, and stopped if the service is
 	PutsBack    bool
 	RequestedBy actor.Actor
 	// CancelledBy is who cancelled it, once someone has

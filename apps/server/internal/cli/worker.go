@@ -52,18 +52,19 @@ func newWorkerCmd() *cobra.Command {
 				return err
 			}
 
+			serviceStore := services.NewStore(pool, nil, box)
 			workers := river.NewWorkers()
 			river.AddWorker(workers, precheck.NewWorker(precheck.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, precheck.NewRollbackWorker(precheck.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, setup.NewWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, setup.NewRollbackWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, setup.NewUpgradeWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
-			river.AddWorker(workers, orphans.NewWorker(pool))
+			river.AddWorker(workers, orphans.NewWorker(pool, serviceStore))
 			river.AddWorker(workers, metrics.NewMaintenanceWorker(pool))
 			planes := kube.NewControlPlanes(pool, keys)
 			namespaces := projects.NewNamespaces(planes)
 			river.AddWorker(workers, projects.NewDeleteWorker(projects.NewStore(pool, nil, clusters.NewStore(pool), namespaces)))
-			deployer := services.NewDeployer(services.NewStore(pool, nil, box), clusters.NewStore(pool), namespaces, planes, images.Reader{})
+			deployer := services.NewDeployer(serviceStore, clusters.NewStore(pool), namespaces, planes, images.Reader{})
 			river.AddWorker(workers, services.NewDeployWorker(deployer))
 			river.AddWorker(workers, services.NewDeleteWorker(deployer))
 			river.AddWorker(workers, services.NewPutBackWorker(deployer))

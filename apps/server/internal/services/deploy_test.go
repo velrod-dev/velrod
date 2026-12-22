@@ -257,7 +257,7 @@ func TestPutBackGoesOn(t *testing.T) {
 					d.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
 					return true, d, nil
 				})
-				d := &Deployer{poll: 2 * time.Second, now: time.Now}
+				d := &Deployer{poll: 2 * time.Second, backFor: backTimeout, now: time.Now}
 				going := func() error { return nil }
 				var lines []string
 				log := func(_ runlog.Level, format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
@@ -322,7 +322,7 @@ func TestPutBackAfterTimeout(t *testing.T) {
 				}
 				return true, d, nil
 			})
-			d := &Deployer{poll: time.Millisecond, now: time.Now}
+			d := &Deployer{poll: time.Millisecond, backFor: time.Second, now: time.Now}
 			if _, err := d.put(t.Context(), c, tg, s, nil, discard, func() error { return nil }); (err == nil) != tc.ok || reads != 4 {
 				t.Errorf("after %d reads: %v", reads, err)
 			}
@@ -350,7 +350,7 @@ func TestRequestsEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	tg := target{service: uuid.New(), namespace: "shop", hostname: "api"}
-	d := &Deployer{store: store, poll: time.Millisecond, now: time.Now}
+	d := &Deployer{store: store, poll: time.Millisecond, backFor: backTimeout, now: time.Now}
 	live := deployed{release: Release{Number: 1, Image: "nginx:1", Settings: Settings{Image: "nginx:1", CPU: 100, Memory: 64, Replicas: 1}}, variables: map[string]string{"A": "1"}}
 	// It would go on for minutes, so the worker stops a moment in, which is no deadline
 	stopped, stop := context.WithCancel(ctx)
@@ -500,7 +500,7 @@ func TestDeploy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := d.deploy(ctx, queued[0].ID, false); err != nil {
+		if err := d.deploy(ctx, queued[0].ID); err != nil {
 			t.Fatal(err)
 		}
 		r, _ := store.Release(ctx, queued[0].ID)
@@ -621,7 +621,7 @@ func TestDeploy(t *testing.T) {
 	c.ClearActions()
 	ended := func(id uuid.UUID) {
 		t.Helper()
-		if err := d.deploy(ctx, id, false); err != nil {
+		if err := d.deploy(ctx, id); err != nil {
 			t.Fatal(err)
 		}
 		if got, _ := store.Release(ctx, id); got.Status != ReleaseCancelled {

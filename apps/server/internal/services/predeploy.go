@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -36,10 +37,11 @@ const (
 // preDeploy runs the release's pre-deploy command as its Job, with its Secrets, or goes on with it when an earlier try ran
 // it, and follows it until it ends, writing what it prints to the log. It returns a *failure saying why when the command
 // fails, or stop's error when the deploy is cancelled, and whether the command is over: what ends the wait before the
-// command does leaves it running.
-func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t target, s spec, log logf, stop func() error) (over bool, err error) {
+// command does leaves it running. How far it gets, it records, so it never runs twice.
+func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t target, s spec, was preDeployed, record func(preDeployState) error,
+	log logf, stop func() error) (over bool, err error) {
 	// Until this try runs it, only an earlier one may have
-	over = s.since.IsZero()
+	over = was.state != preDeployStarted
 	if err := stop(); err != nil {
 		return over, err
 	}
@@ -85,7 +87,7 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t targ
 			}
 			if !reading && hasRun(p) {
 				reading = true
-				output.Go(func() { d.followOutput(readCtx, c, t.namespace, p.Name, s.since, log) })
+				output.Go(func() { d.followOutput(readCtx, c, t.namespace, p.Name, was.since, log) })
 			}
 		}
 		for _, cond := range j.Status.Conditions {
@@ -102,11 +104,18 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t targ
 		return false, nil
 	}
 
-	// One that failed may have reached the cluster all the same
-	if _, err := jobs.Apply(ctx, objs.job, applyOptions); err != nil {
-		return false, err
+	if over {
+		// Recorded first, as a request that fails may have reached the cluster all the same
+		if err := record(preDeployStarted); err != nil {
+			return true, err
+		}
+		if _, err := jobs.Apply(ctx, objs.job, applyOptions); err != nil {
+			return false, err
+		}
+		log(runlog.Info, "Running the pre-deploy command: %s", s.settings.PreDeploy)
+	} else if _, err := jobs.Get(ctx, name, metav1.GetOptions{}); k8serrors.IsNotFound(err) {
+		return true, &failure{"Velrod can't tell how the pre-deploy command ended, as its Job is gone from the cluster, and won't run it twice on its own. Deploy again to run it again."}
 	}
-	log(runlog.Info, "Running the pre-deploy command: %s", s.settings.PreDeploy)
 	over = false
 	err = pods.until(ctx, func(ctx context.Context) (_ bool, err error) {
 		over, err = look(ctx)
@@ -119,6 +128,9 @@ func (d *Deployer) preDeploy(ctx context.Context, c kubernetes.Interface, t targ
 	}
 	drain()
 	if err == nil {
+		if err := record(preDeployFinished); err != nil {
+			slog.Warn("couldn't record that a pre-deploy command finished", "job", name, "err", err)
+		}
 		log(runlog.Info, "The pre-deploy command finished, after %s.", d.now().Sub(started).Round(time.Second))
 	}
 	return true, err

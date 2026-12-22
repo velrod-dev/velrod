@@ -93,4 +93,10 @@ func TestConnLogsInAgain(t *testing.T) {
 	if token, err := c.token(t.Context()); err != nil || token == "" || len(logins) != 3 || !logins[1].closed {
 		t.Errorf("a new token: %q, %v, %d logins", token, err, len(logins))
 	}
+	// Closed, what's still on its way doesn't open one nobody would close
+	logins[2].dropped = true
+	c.Close()
+	if _, err := c.dial(t.Context(), "tcp", "10.0.0.1:6443"); !errors.Is(err, errClosed) || len(logins) != 3 || !logins[2].closed {
+		t.Errorf("a connection once closed: %v, %d logins", err, len(logins))
+	}
 }

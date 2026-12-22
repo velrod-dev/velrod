@@ -100,6 +100,13 @@ func (testWorker) Work(context.Context, *river.Job[testArgs]) error { return nil
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestJobRunsOnMigratedSchema(t *testing.T) {
+	for _, queue := range []string{river.QueueDefault, Deploys} {
+		t.Run(queue, func(t *testing.T) { runsJob(t, queue) })
+	}
+}
+
+func runsJob(t *testing.T, queue string) {
+	t.Helper()
 	pool := databasetest.NewMigrated(t)
 	ctx := t.Context()
 
@@ -127,7 +134,7 @@ func TestJobRunsOnMigratedSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inserted, err := inserter.Insert(ctx, testArgs{}, nil)
+	inserted, err := inserter.Insert(ctx, testArgs{}, &river.InsertOpts{Queue: queue})
 	if err != nil {
 		t.Fatal(err)
 	}

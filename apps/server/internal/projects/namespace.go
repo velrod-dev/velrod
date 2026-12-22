@@ -70,21 +70,64 @@ func NewNamespaces(cp *kube.ControlPlanes) *Namespaces {
 // when the cluster has another namespace of that name, and a *ClusterError when Velrod couldn't log in or the cluster
 // refused.
 func (n *Namespaces) Prepare(ctx context.Context, cl clusters.Cluster, p Project, env Environment) error {
+	ctx, cancel := context.WithTimeout(ctx, prepareTimeout)
+	defer cancel()
+	site, err := n.Open(ctx, cl)
+	if err != nil {
+		return err
+	}
+	defer site.Close()
+	return site.Prepare(ctx, p, env)
+}
+
+// Site is a login to a cluster's control plane, to make a namespace there with nothing more from Velrod's database.
+type Site interface {
+	Prepare(ctx context.Context, p Project, env Environment) error
+	Close() error
+}
+
+type site struct {
+	*remote.RootLogin
+	cluster clusters.Cluster
+}
+
+// Open logs in to the cluster's control plane, returning a *ClusterError when it couldn't.
+func (n *Namespaces) Open(ctx context.Context, cl clusters.Cluster) (Site, error) {
+	s, err := n.open(ctx, cl)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (n *Namespaces) open(ctx context.Context, cl clusters.Cluster) (*site, error) {
+	login, err := n.logIn(ctx, cl)
+	if loginErr, ok := errors.AsType[*kube.LoginError](err); ok {
+		return nil, &ClusterError{Reason: loginErr.Reason}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &site{login, cl}, nil
+}
+
+// Prepare is Namespaces' through the login.
+func (s *site) Prepare(ctx context.Context, p Project, env Environment) error {
 	manifest, err := namespaceManifest(p, env)
 	if err != nil {
 		return err
 	}
-	out, err := n.run(ctx, prepareTimeout, cl, env, kube.Deployer.Ensure()+namespaceScript, manifest,
-		fmt.Sprintf("Velrod couldn't make the namespace %s on %s", env.Namespace, cl.Name))
+	out, err := s.run(ctx, env, kube.Deployer.Ensure()+namespaceScript, manifest,
+		"Velrod couldn't make the namespace "+env.Namespace)
 	if err != nil {
 		return err
 	}
-	s := remote.Sections(out)
-	if _, taken := s["taken"]; taken {
+	said := remote.Sections(out)
+	if _, taken := said["taken"]; taken {
 		return ErrNamespaceExists
 	}
-	if _, ready := s["ready"]; !ready {
-		return &ClusterError{Reason: fmt.Sprintf("Velrod couldn't tell whether it made the namespace %s on %s.", env.Namespace, cl.Name), loggedIn: true}
+	if _, ready := said["ready"]; !ready {
+		return &ClusterError{Reason: fmt.Sprintf("Velrod couldn't tell whether it made the namespace %s on %s.", env.Namespace, s.cluster.Name), loggedIn: true}
 	}
 	return nil
 }
@@ -93,36 +136,35 @@ func (n *Namespaces) Prepare(ctx context.Context, cl clusters.Cluster, p Project
 // name that isn't the environment's stays. It returns a *ClusterError when Velrod couldn't log in or the cluster
 // refused.
 func (n *Namespaces) Delete(ctx context.Context, cl clusters.Cluster, env Environment) error {
-	_, err := n.run(ctx, deleteTimeout, cl, env, "wait=yes\n"+deleteScript, "",
-		fmt.Sprintf("Velrod couldn't delete the namespace %s on %s", env.Namespace, cl.Name))
-	return err
+	return n.delete(ctx, deleteTimeout, cl, env, "yes")
 }
 
 // Discard starts deleting the environment's namespace, if Velrod made one, without waiting for it to go: for a project
 // whose making failed part way, so trying again isn't refused for the namespace it left.
 func (n *Namespaces) Discard(ctx context.Context, cl clusters.Cluster, env Environment) error {
-	_, err := n.run(ctx, discardTimeout, cl, env, "wait=no\n"+deleteScript, "",
-		fmt.Sprintf("Velrod couldn't delete the namespace %s on %s", env.Namespace, cl.Name))
+	return n.delete(ctx, discardTimeout, cl, env, "no")
+}
+
+// delete runs the script that deletes the environment's namespace, waiting for it to go when wait is yes.
+func (n *Namespaces) delete(ctx context.Context, timeout time.Duration, cl clusters.Cluster, env Environment, wait string) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	s, err := n.open(ctx, cl)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	_, err = s.run(ctx, env, "wait="+wait+"\n"+deleteScript, "", "Velrod couldn't delete the namespace "+env.Namespace)
 	return err
 }
 
-// run runs script about the environment's namespace as root on the cluster's control plane, with stdin as its input,
-// and returns what it printed, or a *ClusterError starting with failed when it couldn't.
-func (n *Namespaces) run(ctx context.Context, timeout time.Duration, cl clusters.Cluster, env Environment, script, stdin, failed string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	login, err := n.logIn(ctx, cl)
-	if loginErr, ok := errors.AsType[*kube.LoginError](err); ok {
-		return "", &ClusterError{Reason: loginErr.Reason}
-	}
-	if err != nil {
-		return "", err
-	}
-	defer login.Close()
+// run runs script about the environment's namespace as root on the control plane, with stdin as its input, and returns
+// what it printed, or a *ClusterError starting with failed and the cluster's name when it couldn't.
+func (s *site) run(ctx context.Context, env Environment, script, stdin, failed string) (string, error) {
 	script = kube.Prelude + "namespace=" + remote.Quote(env.Namespace) + "\nenvironment=" + env.ID.String() + "\n" + script
-	out, err := login.AsRoot(ctx, script, strings.NewReader(stdin))
+	out, err := s.AsRoot(ctx, script, strings.NewReader(stdin))
 	if err != nil || out.ExitCode != 0 {
-		return "", &ClusterError{Reason: failed + ": " + prose.EndSentence(remote.Err(err, out).Error()), loggedIn: true}
+		return "", &ClusterError{Reason: failed + " on " + s.cluster.Name + ": " + prose.EndSentence(remote.Err(err, out).Error()), loggedIn: true}
 	}
 	return string(out.Stdout), nil
 }

@@ -17,8 +17,13 @@ import (
 // Schema is the Postgres schema holding River's tables; the goose migrations create it.
 const Schema = "river"
 
+// Deploys is the queue of deploys, which each take as long as a rollout does: on the one everything else shares, a
+// project's worth of them would hold up checks, setups and deletions.
+const Deploys = "deploys"
+
 const (
 	defaultQueueWorkers = 10
+	deployWorkers       = 20
 	// On shutdown, running jobs get this long to finish before their contexts are cancelled
 	softStopTimeout = 30 * time.Second
 )
@@ -34,6 +39,7 @@ func NewClient(pool *pgxpool.Pool, workers *river.Workers, periodic ...*river.Pe
 	if workers != nil {
 		cfg.Queues = map[string]river.QueueConfig{
 			river.QueueDefault: {MaxWorkers: defaultQueueWorkers},
+			Deploys:            {MaxWorkers: deployWorkers},
 		}
 		cfg.SoftStopTimeout = softStopTimeout
 		cfg.PeriodicJobs = periodic

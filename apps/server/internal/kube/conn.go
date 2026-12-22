@@ -2,6 +2,7 @@ package kube
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -27,8 +28,9 @@ type Conn struct {
 	// Clients reach the API server through the login
 	Clients kubernetes.Interface
 
-	mu    sync.Mutex
-	login *remote.RootLogin
+	mu     sync.Mutex
+	login  *remote.RootLogin
+	closed bool
 	// tokenMu holds renewals of access, which go through the login and so take mu
 	tokenMu sync.Mutex
 	access  *Access
@@ -66,10 +68,16 @@ func (p *ControlPlanes) Connect(ctx context.Context, cl clusters.Cluster, a Acco
 	return c, nil
 }
 
+// errClosed is a request still on its way as the connection was closed, which must not open it again.
+var errClosed = errors.New("the connection to the cluster was closed")
+
 // Root is the login to the control plane, as root, logged in again if it dropped.
 func (c *Conn) Root(ctx context.Context) (*remote.RootLogin, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return nil, errClosed
+	}
 	if c.login == nil {
 		login, err := c.planes.LogIn(ctx, c.cluster)
 		if err != nil {
@@ -84,6 +92,7 @@ func (c *Conn) Root(ctx context.Context) (*remote.RootLogin, error) {
 func (c *Conn) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closed = true
 	if c.login != nil {
 		c.login.Close()
 		c.login = nil

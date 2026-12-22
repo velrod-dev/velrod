@@ -13,6 +13,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
@@ -31,7 +32,9 @@ func (DeployArgs) Kind() string { return "deploy_release" }
 
 // InsertOpts gives a deploy two more tries after Velrod's own database failed it, or its worker went, each carrying on
 // from the last. One that failed on its cluster says why and is over, and deploying again is a new release.
-func (DeployArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 3} }
+func (DeployArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{MaxAttempts: 3, Queue: jobs.Deploys}
+}
 
 // Done reports whether the release is over: live, failed, or never to run.
 func (r ReleaseStatus) Done() bool { return r != ReleaseQueued && r != ReleaseDeploying }
@@ -138,8 +141,8 @@ func (s *Store) Redeploy(ctx context.Context, releaseID uuid.UUID) (Release, err
 	return r, tx.Commit(ctx)
 }
 
-// queue makes the service's next release in tx, of its draft, or of the release redeployOf names, and queues its
-// deploy. The service's row is locked already.
+// queue makes the service's next release in tx, of its draft, or of the release redeployOf names with the image that read,
+// and queues its deploy. The service's row is locked already.
 func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redeployOf *uuid.UUID) (Release, error) {
 	id := uuid.Must(uuid.NewV7())
 	var envID uuid.UUID
@@ -147,6 +150,8 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 	var vars map[string]string
 	var login *images.Login
 	var image string
+	var platforms []string
+	var imageUser *string
 	if redeployOf == nil {
 		if err := tx.QueryRow(ctx, `SELECT environment_id, settings, login FROM service_settings WHERE service_id = $1`, serviceID).
 			Scan(&envID, &settings, &sealedLogin); err != nil {
@@ -161,8 +166,9 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 		}
 	} else {
 		var sealedVars []byte
-		if err := tx.QueryRow(ctx, `SELECT environment_id, settings, variables, login, coalesce(image, '') FROM releases WHERE id = $1`, *redeployOf).
-			Scan(&envID, &settings, &sealedVars, &sealedLogin, &image); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT environment_id, settings, variables, login, coalesce(image, ''), platforms, image_user
+			FROM releases WHERE id = $1`, *redeployOf).
+			Scan(&envID, &settings, &sealedVars, &sealedLogin, &image, &platforms, &imageUser); err != nil {
 			return Release{}, err
 		}
 		var err error
@@ -177,15 +183,22 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 		loginSealed = s.box.Seal(plain, releaseLabel(id, "login"))
 	}
 	by := actor.From(ctx)
-	_, err := tx.Exec(ctx, `INSERT INTO releases (id, service_id, environment_id, number, settings, variables, login, image, redeploy_of,
-			requested_by, requested_by_name)
-		SELECT $1, $2, $3, coalesce(max(number), 0) + 1, $4, $5, $6, NULLIF($7, ''), $8, $9, NULLIF($10, '')
+	_, err := tx.Exec(ctx, `INSERT INTO releases (id, service_id, environment_id, number, settings, variables, login, image, platforms, image_user,
+			redeploy_of, requested_by, requested_by_name)
+		SELECT $1, $2, $3, coalesce(max(number), 0) + 1, $4, $5, $6, NULLIF($7, ''), $8, $9, $10, $11, NULLIF($12, '')
 		FROM releases WHERE service_id = $2 AND environment_id = $3`,
-		id, serviceID, envID, settings, s.box.Seal(plainVars, releaseLabel(id, "variables")), loginSealed, image, redeployOf, by.ID, by.Name)
+		id, serviceID, envID, settings, s.box.Seal(plainVars, releaseLabel(id, "variables")), loginSealed, image, platforms, imageUser, redeployOf, by.ID, by.Name)
 	if err != nil {
 		return Release{}, err
 	}
-	if _, err := s.jobs.InsertTx(ctx, tx, DeployArgs{ReleaseID: id}, nil); err != nil {
+	queue := s.jobs
+	if queue == nil {
+		// The worker's store has none, as it's made before the client, which works the job this is part of
+		if queue, err = river.ClientFromContextSafely[pgx.Tx](ctx); err != nil {
+			return Release{}, err
+		}
+	}
+	if _, err := queue.InsertTx(ctx, tx, DeployArgs{ReleaseID: id}, nil); err != nil {
 		return Release{}, err
 	}
 	rows, _ := tx.Query(ctx, releaseColumns+` WHERE r.id = $1`, id)

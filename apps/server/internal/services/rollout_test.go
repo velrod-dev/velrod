@@ -204,6 +204,62 @@ func TestLooksEnd(t *testing.T) {
 	})
 }
 
+// A rollout lasts for as long as it gets further, however long that is, and ends once it doesn't, though its replicas
+// may be ready now and then
+func TestRolloutStalls(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// each replica takes this long to be ready, and only these many ever are for good
+		each  time.Duration
+		ready int
+		flaps bool
+		ok    bool
+		took  time.Duration
+	}{
+		{"slow to start", 5 * time.Minute, 4, false, true, 20 * time.Minute},
+		{"stuck on its third", 5 * time.Minute, 2, false, false, 22 * time.Minute},
+		{"ready now and then", 5 * time.Minute, 1, true, false, 17 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				c := fake.NewClientset()
+				state := func() (ready int) {
+					ready = min(int(time.Since(start)/tc.each), tc.ready)
+					if tc.flaps && ready == tc.ready && int(time.Since(start)/time.Minute)%2 == 1 {
+						ready++
+					}
+					return ready
+				}
+				c.PrependReactor("get", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
+					n := int32(state())
+					st := appsv1.DeploymentStatus{UpdatedReplicas: min(n+1, 4), AvailableReplicas: 4}
+					st.Replicas = st.UpdatedReplicas + 4 - n
+					return true, deploymentAt(4, st), nil
+				})
+				c.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+					list := &corev1.PodList{}
+					for i := range state() {
+						p := replica(fmt.Sprintf("api-%d", i), 2, "w-1")
+						p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+						list.Items = append(list.Items, *p)
+					}
+					return true, list, nil
+				})
+				r := &rollout{podWatch: podWatch{clients: c, namespace: "shop", memory: 256, log: discard,
+					waiter: waiter{poll: 2 * time.Second, now: time.Now, stop: func() error { return nil }}}, hostname: "api", service: rolloutService, number: 2}
+				err := r.wait(t.Context())
+				if took := time.Since(start); (err == nil) != tc.ok || took < tc.took-time.Minute || took > tc.took+2*time.Minute {
+					t.Errorf("after %s: %v", took, err)
+				}
+				if !tc.ok && !strings.Contains(reasonOf(err, ""), "It got no further for 12 minutes") {
+					t.Errorf("reason %q", reasonOf(err, ""))
+				}
+			})
+		})
+	}
+}
+
 func TestRolloutDeadline(t *testing.T) {
 	d := deploymentAt(1, appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1, Conditions: []appsv1.DeploymentCondition{{
 		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",

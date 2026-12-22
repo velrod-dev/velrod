@@ -182,7 +182,7 @@ func TestSweepDeploys(t *testing.T) {
 func TestSweepRunsWhenTheWorkerStarts(t *testing.T) {
 	pool := databasetest.NewMigrated(t)
 	workers := river.NewWorkers()
-	river.AddWorker(workers, NewWorker(pool))
+	river.AddWorker(workers, NewWorker(pool, services.NewStore(pool, nil, nil)))
 	worker, err := jobs.NewClient(pool, workers, Periodic())
 	if err != nil {
 		t.Fatal(err)

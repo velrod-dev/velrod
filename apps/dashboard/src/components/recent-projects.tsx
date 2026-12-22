@@ -98,10 +98,10 @@ export function RecentProjects({ projects, services }: { projects: Project[]; se
         </div>
       </div>
       {/* Columns of cards that each span its four rows, so their parts line up along the row as on the Projects page. Its
-          padding keeps a focused card's ring clear of the edges it scrolls within. */}
+          padding keeps a focused card's ring clear of the edges it scrolls within, and none stops under a fade. */}
       <ul
         ref={rowRef}
-        className="scroll-fade-x -m-1 grid snap-x snap-mandatory auto-cols-[min(18rem,85%)] grid-flow-col grid-rows-[repeat(4,auto)] gap-x-4 overflow-x-auto overscroll-x-contain px-1 pt-1 pb-3 motion-safe:scroll-smooth"
+        className="scroll-fade-x -m-1 grid snap-x snap-mandatory auto-cols-[min(18rem,85%)] grid-flow-col grid-rows-[repeat(4,auto)] gap-x-4 scroll-px-10 overflow-x-auto overscroll-x-contain px-1 pt-1 pb-3 motion-safe:scroll-smooth"
       >
         {recent.map((p) => (
           <li key={p.id} className="row-span-4 grid snap-start grid-rows-subgrid">

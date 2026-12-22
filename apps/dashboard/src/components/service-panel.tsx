@@ -79,7 +79,7 @@ export function ServicePanel({
         service ? (
           <nav aria-label={`${service.name}'s sections`} className="border-b px-1">
             {/* Wider than a phone, so it scrolls, fading at each edge with more beyond, as the guide's tabs do */}
-            <ul className="scroll-fade-x flex overflow-x-auto [scrollbar-width:none]">
+            <ul className="scroll-fade-x flex scroll-px-10 overflow-x-auto supports-[animation-timeline:scroll()]:[scrollbar-width:none]">
               {serviceTabs.map((t) => {
                 const link = (
                   <li key={t} className="shrink-0">

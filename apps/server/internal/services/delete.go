@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,6 +14,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // DeleteArgs is the job that deletes a service's objects in its cluster, and then the service.
@@ -21,6 +23,9 @@ type DeleteArgs struct {
 }
 
 func (DeleteArgs) Kind() string { return "delete_service" }
+
+// InsertOpts has the deletion tried until it works, as nothing else ends it.
+func (DeleteArgs) InsertOpts() river.InsertOpts { return jobs.Endless }
 
 // Delete queues the deletion of the service's objects in its cluster, after which the service goes, and returns it as
 // it's being deleted. ErrNotFound is an unknown service; asked again while it's under way, it changes nothing.
@@ -53,7 +58,7 @@ func (s *Store) Delete(ctx context.Context, id uuid.UUID) (Service, error) {
 }
 
 // DeleteWorker deletes services' objects, then the services. A try that fails says why on the service, and River
-// tries again later.
+// tries again later, for as long as it takes.
 type DeleteWorker struct {
 	river.WorkerDefaults[DeleteArgs]
 	deployer *Deployer
@@ -61,6 +66,13 @@ type DeleteWorker struct {
 
 // NewDeleteWorker returns a DeleteWorker that deletes as d.
 func NewDeleteWorker(d *Deployer) *DeleteWorker { return &DeleteWorker{deployer: d} }
+
+// Timeout is past the minute making sure of the namespace may take, and the deletions after it.
+func (w *DeleteWorker) Timeout(*river.Job[DeleteArgs]) time.Duration { return 3 * time.Minute }
+
+func (w *DeleteWorker) NextRetry(job *river.Job[DeleteArgs]) time.Time {
+	return jobs.NextTry(job.Attempt)
+}
 
 func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (err error) {
 	defer jobs.Recover(&err)
@@ -78,6 +90,9 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 	} else if deploying {
 		return river.JobSnooze(busyRetry)
 	}
+	if err := scope.Hold(ctx, d.store.pool, svc.Environment.ClusterID); errors.Is(err, scope.ErrUpgrading) || errors.Is(err, scope.ErrRollingBack) {
+		return river.JobSnooze(clusterRetry)
+	}
 	cl, err := d.clusters.Get(ctx, svc.Environment.ClusterID)
 	switch {
 	case errors.Is(err, clusters.ErrNotFound):
@@ -85,7 +100,7 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 	case err != nil:
 		return err
 	case projects.TakesProjects(cl):
-		if err := d.takeDown(ctx, cl, svc); err != nil {
+		if err := d.takeDown(ctx, cl, svc.Environment, targetOf(svc)); err != nil {
 			d.store.failedDeleting(ctx, id, reasonOf(err, "Velrod couldn't delete its objects")+" Velrod will try again.")
 			return err
 		}
@@ -100,14 +115,22 @@ func (s *Store) deploying(ctx context.Context, id uuid.UUID) (deploying bool, er
 	return deploying, err
 }
 
-// takeDown deletes every object Velrod made for the service in the cluster.
-func (d *Deployer) takeDown(ctx context.Context, cl clusters.Cluster, svc Service) error {
+// takeDown deletes every object Velrod made for the service in the cluster. It makes sure of the project's namespace
+// first, as each deploy does, since the deployer may change nothing in one that someone deleted, or cut off from it.
+func (d *Deployer) takeDown(ctx context.Context, cl clusters.Cluster, env projects.Environment, t target) error {
+	switch err := d.namespaces.Prepare(ctx, cl, projects.Project{ID: t.project, Environment: env}, env); {
+	case errors.Is(err, projects.ErrNamespaceExists):
+		// Someone else's by now, with nothing of the service left in it
+		return nil
+	case err != nil:
+		return err
+	}
 	conn, err := d.connect.Connect(ctx, cl, kube.Deployer)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	return deleteAll(ctx, conn.Clients, targetOf(svc))
+	return deleteAll(ctx, conn.Clients, t)
 }
 
 // failedDeleting records why deleting the service's objects failed, for the next try to clear or replace.
@@ -117,8 +140,11 @@ func (s *Store) failedDeleting(ctx context.Context, id uuid.UUID, problem string
 	}
 }
 
-// forget deletes the service from Velrod, with its settings, variables, releases and status.
+// forget deletes the service from Velrod, with its settings, variables, releases and status, but for that it was, should
+// rolling the cluster's upgrade back bring it back there.
 func (s *Store) forget(ctx context.Context, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM services WHERE id = $1`, id)
+	_, err := s.pool.Exec(ctx, `WITH gone AS (DELETE FROM services WHERE id = $1 RETURNING id, project_id)
+		INSERT INTO removed_workloads (cluster_id, environment_id, namespace, service_id)
+		SELECT e.cluster_id, e.id, e.namespace, gone.id FROM gone JOIN environments e USING (project_id)`, id)
 	return err
 }

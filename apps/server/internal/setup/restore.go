@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -25,6 +26,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
+	"github.com/velrod-dev/velrod/apps/server/internal/services"
 )
 
 // ErrBackupGone means the cluster's latest upgrade can't be rolled back: a later one, rolled back since, replaced its
@@ -45,7 +47,7 @@ func (e *AddedSinceError) Error() string {
 // StartRollback queues a rollback of the cluster's latest upgrade, which restores every node from the backup taken
 // right before it: the cluster loses whatever changed in it since. It returns ErrNoRun when the cluster has no upgrade,
 // ErrBackupGone when a later one replaced its backup, a *AddedSinceError for nodes the backup doesn't know, and
-// scope's busy errors while anything of the cluster's waits or runs.
+// scope's busy errors while anything of the cluster's waits or runs, or a service on it is being deployed.
 func (u *Upgrades) StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error) {
 	tx, err := u.store.pool.Begin(ctx)
 	if err != nil {
@@ -56,7 +58,7 @@ func (u *Upgrades) StartRollback(ctx context.Context, clusterID uuid.UUID) (roll
 	if err != nil {
 		return rollback.Rollback{}, err
 	}
-	if err := busy.Err(); err != nil {
+	if err := cmp.Or(busy.Err(), scope.Deploying(ctx, tx, clusterID)); err != nil {
 		return rollback.Rollback{}, err
 	}
 	var runID uuid.UUID
@@ -134,19 +136,46 @@ func (w *RollbackWorker) restore(ctx context.Context, job *river.Job[RollbackArg
 	}
 	if failure == "" {
 		// The upgrade goes before its backups do, so a try after this one finds nothing left to roll back
-		if err := w.store.dropUpgrade(ctx, up); err != nil {
+		if err := w.store.dropUpgrade(ctx, up, changed); err != nil {
 			return w.retryOrFail(ctx, job, err)
+		}
+		if changed {
+			log(uuid.Nil, runlog.Info, "Velrod's services on the cluster go back to what's live next, as their releases say.")
 		}
 		w.removeBackups(ctx, c, byNode, signer, known, log)
 	}
 	return w.finishRestore(ctx, job, r, c, failure, log)
 }
 
-// dropUpgrade removes the upgrade, rolled back, and makes the cluster's version the one from before it again.
-func (s *Store) dropUpgrade(ctx context.Context, up UpgradeRun) error {
-	_, err := s.pool.Exec(ctx, `WITH gone AS (DELETE FROM setup_runs WHERE id = $1 RETURNING cluster_id)
-		UPDATE clusters c SET kubernetes_version = $2 FROM gone WHERE c.id = gone.cluster_id`, up.ID, minorOf(up.From))
-	return err
+// dropUpgrade removes the upgrade, rolled back, and makes the cluster's version the one from before it again. When its
+// backup was restored, it queues putting the cluster's services back too, as they were changed since.
+func (s *Store) dropUpgrade(ctx context.Context, up UpgradeRun, restored bool) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `WITH gone AS (DELETE FROM setup_runs WHERE id = $1 RETURNING cluster_id)
+			UPDATE clusters c SET kubernetes_version = $2 FROM gone WHERE c.id = gone.cluster_id`, up.ID, minorOf(up.From)); err != nil || !restored {
+			return err
+		}
+		// The client working this job queues the next: the worker's store has none, as it's made before the client
+		jobs, err := river.ClientFromContextSafely[pgx.Tx](ctx)
+		if err != nil {
+			return err
+		}
+		_, err = jobs.InsertTx(ctx, tx, services.PutBackArgs{ClusterID: up.ClusterID, Since: backedUp(up)}, nil)
+		return err
+	})
+}
+
+// backedUp is when the upgrade began to back its nodes up, on an earlier run when it was carried on.
+func backedUp(up UpgradeRun) time.Time {
+	at := up.CreatedAt
+	for _, n := range up.Nodes {
+		for _, st := range n.Stages {
+			if st.ID == StageBackup && !st.StartedAt.IsZero() && st.StartedAt.Before(at) {
+				at = st.StartedAt
+			}
+		}
+	}
+	return at
 }
 
 func (w *RollbackWorker) finishRestore(ctx context.Context, job *river.Job[RollbackArgs], r rollback.Rollback, c clusters.Cluster, failure string,

@@ -16,6 +16,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 var (
@@ -32,6 +33,8 @@ var (
 const (
 	// operateTimeout bounds an action on a service's cluster, logging in included
 	operateTimeout = 30 * time.Second
+	// recordTimeout bounds recording what an action did, once it has
+	recordTimeout = 10 * time.Second
 	// restartedAnnotation on a Deployment's Pod template is when someone last restarted it, whose change rolls out new
 	// replicas as kubectl rollout restart's does
 	restartedAnnotation = "velrod.dev/restarted-at"
@@ -73,33 +76,34 @@ func (d *Deployer) Start(ctx context.Context, id uuid.UUID) (Service, error) {
 }
 
 // operate acts on the service's live release in its cluster, holding the service's row so no deploy begins meanwhile,
-// then records whether it's stopped and what happened. It returns ErrNotFound, ErrDeleting, ErrNotDeployed and
-// ErrDeploying when it can't act, and check's error when the service isn't in a state to.
+// then records whether it's stopped and what happened, even once the person who asked is gone. It returns ErrNotFound,
+// ErrDeleting, ErrNotDeployed and ErrDeploying when it can't act, scope's errors while its cluster is upgraded or rolled
+// back, and check's error when the service isn't in a state to.
 func (d *Deployer) operate(ctx context.Context, id uuid.UUID, check func(Service) error,
 	act func(context.Context, kubernetes.Interface, Service) (stopped bool, e Event, err error)) (Service, error) {
-	ctx, cancel := context.WithTimeout(ctx, operateTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operateTimeout)
 	defer cancel()
-	tx, err := d.store.pool.Begin(ctx)
+	read := func(q querier) (Service, error) {
+		svc, err := d.store.get(ctx, q, id)
+		switch {
+		case err != nil:
+			return svc, err
+		case svc.Deleting:
+			return svc, ErrDeleting
+		case svc.Latest != nil && !svc.Latest.Status.Done():
+			return svc, ErrDeploying
+		case svc.Live == nil:
+			return svc, ErrNotDeployed
+		case check != nil:
+			return svc, check(svc)
+		}
+		return svc, nil
+	}
+	// It logs in before the transaction, whose own connection is all it has after: actions that held one each while they
+	// waited for another could take them all
+	svc, err := read(d.store.pool)
 	if err != nil {
 		return Service{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := d.store.lockService(ctx, tx, id); err != nil {
-		return Service{}, err
-	}
-	svc, err := d.store.Get(ctx, id)
-	switch {
-	case err != nil:
-		return Service{}, err
-	case svc.Latest != nil && !svc.Latest.Status.Done():
-		return Service{}, ErrDeploying
-	case svc.Live == nil:
-		return Service{}, ErrNotDeployed
-	}
-	if check != nil {
-		if err := check(svc); err != nil {
-			return Service{}, err
-		}
 	}
 	refused := func(err error) error {
 		return &ClusterError{reasonOf(err, "Velrod couldn't reach "+svc.Environment.ClusterName)}
@@ -108,15 +112,36 @@ func (d *Deployer) operate(ctx context.Context, id uuid.UUID, check func(Service
 	if err != nil {
 		return Service{}, refused(err)
 	}
+	if err := scope.Hold(ctx, d.store.pool, cl.ID); err != nil {
+		return Service{}, err
+	}
 	conn, err := d.connect.Connect(ctx, cl, kube.Deployer)
 	if err != nil {
 		return Service{}, refused(err)
 	}
 	defer conn.Close()
+
+	tx, err := d.store.pool.Begin(ctx)
+	if err != nil {
+		return Service{}, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// Locked from the cluster down, as deleting it locks them
+	if err := scope.Hold(ctx, tx, cl.ID); err != nil {
+		return Service{}, err
+	}
+	if err := d.store.lockService(ctx, tx, id); err != nil {
+		return Service{}, err
+	}
+	if svc, err = read(tx); err != nil {
+		return Service{}, err
+	}
 	stopped, e, err := act(ctx, conn.Clients, svc)
 	if err != nil {
 		return Service{}, refused(err)
 	}
+	ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
 	if _, err := tx.Exec(ctx, `UPDATE service_settings SET stopped = $3 WHERE service_id = $1 AND environment_id = $2`,
 		id, svc.Environment.ID, stopped); err != nil {
 		return Service{}, err

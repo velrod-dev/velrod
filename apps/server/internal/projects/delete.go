@@ -12,6 +12,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // DeleteArgs is the job that deletes a project's namespace, and then the project.
@@ -21,11 +22,18 @@ type DeleteArgs struct {
 
 func (DeleteArgs) Kind() string { return "delete_project" }
 
-// busyRetry is how soon a deletion waiting for a deploy to stop looks again
-const busyRetry = 3 * time.Second
+// InsertOpts has the deletion tried until it works, as nothing else ends it.
+func (DeleteArgs) InsertOpts() river.InsertOpts { return jobs.Endless }
+
+const (
+	// busyRetry is how soon a deletion waiting for a deploy to stop looks again
+	busyRetry = 3 * time.Second
+	// clusterRetry is how soon one waiting for its cluster's upgrade or rollback does
+	clusterRetry = 10 * time.Second
+)
 
 // DeleteWorker deletes projects' namespaces, then the projects. A try that fails says why on the project, and River
-// tries again later, as when the cluster can't be reached for a while.
+// tries again later, for as long as it takes, as when the cluster can't be reached for a while.
 type DeleteWorker struct {
 	river.WorkerDefaults[DeleteArgs]
 	store *Store
@@ -33,6 +41,15 @@ type DeleteWorker struct {
 
 // NewDeleteWorker returns a DeleteWorker that deletes the projects in store.
 func NewDeleteWorker(store *Store) *DeleteWorker { return &DeleteWorker{store: store} }
+
+// Timeout is past the longest a namespace is waited for.
+func (w *DeleteWorker) Timeout(*river.Job[DeleteArgs]) time.Duration {
+	return deleteTimeout + time.Minute
+}
+
+func (w *DeleteWorker) NextRetry(job *river.Job[DeleteArgs]) time.Time {
+	return jobs.NextTry(job.Attempt)
+}
 
 func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (err error) {
 	defer jobs.Recover(&err)
@@ -50,6 +67,9 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 		return err
 	} else if deploying {
 		return river.JobSnooze(busyRetry)
+	}
+	if err := scope.Hold(ctx, w.store.pool, p.Environment.ClusterID); errors.Is(err, scope.ErrUpgrading) || errors.Is(err, scope.ErrRollingBack) {
+		return river.JobSnooze(clusterRetry)
 	}
 	cl, err := w.store.clusters.Get(ctx, p.Environment.ClusterID)
 	switch {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 var (
@@ -84,7 +85,7 @@ func viewer(ctx context.Context) uuid.NullUUID {
 // Create checks n and makes the project with its production environment: its namespace on the cluster, then the
 // project in Velrod, or neither. Invalid input returns a *validation.Error. ErrNameTaken, ErrNamespaceTaken and
 // ErrNamespaceExists are clashes, in Velrod or on the cluster; ErrClusterNotFound and ErrClusterNotReady are clusters
-// that can't take it; and a *ClusterError says why Velrod couldn't make the namespace.
+// that can't take it, and scope's errors one being upgraded or rolled back; and a *ClusterError says why Velrod couldn't make the namespace.
 func (s *Store) Create(ctx context.Context, n New) (Project, error) {
 	n, err := n.normalize()
 	if err != nil {
@@ -106,6 +107,11 @@ func (s *Store) Create(ctx context.Context, n New) (Project, error) {
 		return Project{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := scope.Hold(ctx, tx, cl.ID); errors.Is(err, scope.ErrClusterNotFound) {
+		return Project{}, ErrClusterNotFound
+	} else if err != nil {
+		return Project{}, err
+	}
 	by := actor.From(ctx)
 	p := Project{Name: n.Name, Description: n.Description, CreatedBy: by,
 		Environment: Environment{Name: Production, ClusterID: cl.ID, ClusterName: cl.Name, Namespace: n.Namespace}}
@@ -251,8 +257,11 @@ func (s *Store) failedDeleting(ctx context.Context, id uuid.UUID, problem string
 	return err
 }
 
-// forget deletes the project from Velrod, with its environments and visits.
+// forget deletes the project from Velrod, with its environments and visits, but for that it was, should rolling the
+// cluster's upgrade back bring its namespace back there.
 func (s *Store) forget(ctx context.Context, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM projects WHERE id = $1`, id)
+	_, err := s.pool.Exec(ctx, `WITH was AS (SELECT cluster_id, id, namespace FROM environments WHERE project_id = $1),
+			gone AS (DELETE FROM projects WHERE id = $1)
+		INSERT INTO removed_workloads (cluster_id, environment_id, namespace) SELECT cluster_id, id, namespace FROM was`, id)
 	return err
 }

@@ -66,6 +66,7 @@ func newWorkerCmd() *cobra.Command {
 			deployer := services.NewDeployer(services.NewStore(pool, nil, box), clusters.NewStore(pool), namespaces, planes, images.Reader{})
 			river.AddWorker(workers, services.NewDeployWorker(deployer))
 			river.AddWorker(workers, services.NewDeleteWorker(deployer))
+			river.AddWorker(workers, services.NewPutBackWorker(deployer))
 			client, err := jobs.NewClient(pool, workers, orphans.Periodic(), metrics.Periodic())
 			if err != nil {
 				return err

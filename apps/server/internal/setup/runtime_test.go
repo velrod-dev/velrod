@@ -253,8 +253,8 @@ var (
 	controlPlaneImages = []string{"sha256:apiserver", "sha256:controller-manager", "sha256:scheduler", "sha256:proxy", "sha256:coredns", "sha256:pause", "sha256:etcd"}
 )
 
-// services are the services packages bring, which go with them
-var services = map[string]string{"kubelet": "kubelet", "cri-o": "crio", "containerd.io": "containerd"}
+// packageServices are the services packages bring, which go with them
+var packageServices = map[string]string{"kubelet": "kubelet", "cri-o": "crio", "containerd.io": "containerd"}
 
 // unquote undoes shellQuote
 func unquote(s string) string {
@@ -612,7 +612,7 @@ func (m *fakeNode) change(c, stdin string) remote.Output {
 			purged := m.purged(strings.Fields(names))
 			for _, name := range purged {
 				delete(m.installed, name)
-				if service, ok := services[name]; ok {
+				if service, ok := packageServices[name]; ok {
 					delete(m.services, service)
 					delete(m.active, service)
 				}

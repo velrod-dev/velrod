@@ -14,6 +14,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
+	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // fakePreparer records what Velrod asked of clusters' namespaces, failing as told.
@@ -238,6 +239,19 @@ func TestDelete(t *testing.T) {
 		t.Errorf("problem %q", got.Problem)
 	}
 	ns.deleteErr = nil
+	// Nor while its cluster is upgraded, which nothing else on it changes meanwhile either
+	if _, err := pool.Exec(ctx, `INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode) VALUES ($1, 'upgrade', '1.37.3', '1.37.4', 'one-at-a-time')`, lab.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := errors.AsType[*river.JobSnoozeError](work(p.ID)); !ok || len(ns.deleted) != 1 {
+		t.Errorf("deleting beside an upgrade: deleted %v", ns.deleted)
+	}
+	if _, err := store.Create(ctx, New{Name: "Late", ClusterID: lab.ID}); !errors.Is(err, scope.ErrUpgrading) {
+		t.Errorf("made beside an upgrade: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE setup_runs SET status = 'done'`); err != nil {
+		t.Fatal(err)
+	}
 	if err := work(p.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -246,6 +260,16 @@ func TestDelete(t *testing.T) {
 	}
 	if err := work(p.ID); err != nil {
 		t.Errorf("a project already gone: %v", err)
+	}
+	// Rolling the upgrade back would bring its namespace back, so it's remembered
+	var removed string
+	if err := pool.QueryRow(ctx, `SELECT namespace FROM removed_workloads WHERE cluster_id = $1 AND environment_id = $2 AND service_id IS NULL`,
+		lab.ID, p.Environment.ID).Scan(&removed); err != nil || removed != "shop-production" {
+		t.Errorf("remembered %q, %v", removed, err)
+	}
+	// River gives a job a minute and 25 tries, and a namespace can take longer, and a cluster be away longer
+	if opts := (DeleteArgs{}).InsertOpts(); worker.Timeout(nil) <= deleteTimeout || opts.MaxAttempts < 1000 {
+		t.Errorf("tried %d times, for %v each", opts.MaxAttempts, worker.Timeout(nil))
 	}
 
 	t.Run("on a cluster no longer set up", func(t *testing.T) {

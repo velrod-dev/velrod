@@ -25,7 +25,7 @@ func (s *Store) Variables(ctx context.Context, id uuid.UUID) (map[string]string,
 	} else if !exists {
 		return nil, ErrNotFound
 	}
-	all, err := s.draftVariables(ctx, []uuid.UUID{id})
+	all, err := s.draftVariables(ctx, s.pool, []uuid.UUID{id})
 	if err != nil {
 		return nil, err
 	}

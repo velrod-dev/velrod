@@ -272,7 +272,10 @@ func TestReleases(t *testing.T) {
 		t.Errorf("while v1 deploys: %v", err)
 	}
 	pinned := images.Image{Repository: "docker.io/library/nginx", Tag: "1.29", Digest: "sha256:aaa", Platforms: []string{"linux/amd64"}, User: "101"}
-	if err := store.finish(ctx, first, outcome{image: &pinned, nodePorts: map[int]int{80: 31080}}); err != nil {
+	if err := store.pin(ctx, first, pinned); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.finish(ctx, first, outcome{nodePorts: map[int]int{80: 31080}}); err != nil {
 		t.Fatal(err)
 	}
 	third, _ := store.Deploy(ctx, []uuid.UUID{svc.ID})

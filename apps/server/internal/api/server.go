@@ -529,6 +529,20 @@ func NewHandler(stores Stores, dashboard http.Handler, hosts []string) http.Hand
 	return newHandler(&server{stores}, stores.Sessions, dashboard, hosts)
 }
 
+// clusterBusy is the conflict any operation that would change a cluster has with what's going on there: an upgrade stops
+// whatever else would, as its rollback does, and waits for the services' deploys in turn. It's empty for other errors.
+func clusterBusy(err error) (title, detail string) {
+	switch {
+	case errors.Is(err, scope.ErrUpgrading):
+		return "Upgrading", "The cluster is being upgraded. Try again once that's over."
+	case errors.Is(err, scope.ErrRollingBack):
+		return "Rolling back", "The cluster is being rolled back. Try again once that's over."
+	case errors.Is(err, scope.ErrDeploying):
+		return "Deploying", "A service on the cluster is being deployed. Try again once that's over."
+	}
+	return "", ""
+}
+
 func newHandler(impl StrictServerInterface, sessions SessionStore, dashboard http.Handler, hosts []string) http.Handler {
 	strict := NewStrictHandlerWithOptions(impl, []StrictMiddlewareFunc{authorize(sessions)}, StrictHTTPServerOptions{
 		// Malformed requests, such as a body that isn't JSON; the message describes the client's input
@@ -542,9 +556,8 @@ func newHandler(impl StrictServerInterface, sessions SessionStore, dashboard htt
 		},
 		// The generated default writes err.Error() to the client, which can leak internals
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
-			// An upgrade stops whatever else would change the cluster, whichever operation asked
-			if errors.Is(err, scope.ErrUpgrading) {
-				writeProblem(w, problem(http.StatusConflict, "Upgrading", "The cluster is being upgraded. Try again once that's over."))
+			if title, detail := clusterBusy(err); title != "" {
+				writeProblem(w, problem(http.StatusConflict, title, detail))
 				return
 			}
 			// Every operation that needs a session, or a permission, refuses a request without it alike

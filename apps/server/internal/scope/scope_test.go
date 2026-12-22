@@ -133,6 +133,63 @@ func TestLockSeesTheRunsInTheWay(t *testing.T) {
 	}
 }
 
+// What changes a cluster's services waits for an upgrade and a rollback of the whole cluster, which wait for deploys
+// Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
+func TestServicesAndUpgradesTakeTurns(t *testing.T) {
+	pool := databasetest.NewMigrated(t)
+	ctx := t.Context()
+	c := createCluster(t, pool, "prod")
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := func(want error) {
+		t.Helper()
+		if err := scope.Hold(ctx, pool, c.ID); !errors.Is(err, want) {
+			t.Errorf("Hold = %v, want %v", err, want)
+		}
+	}
+	held(nil)
+	// A node that joins, or leaves, is no reason to wait
+	exec(`INSERT INTO setup_runs (cluster_id, node_id) VALUES ($1, $2)`, c.ID, c.Nodes[1].ID)
+	exec(`INSERT INTO rollbacks (cluster_id, node_id, step) VALUES ($1, $2, 'setup')`, c.ID, c.Nodes[2].ID)
+	held(nil)
+	exec(`UPDATE setup_runs SET status = 'done'`)
+	exec(`UPDATE rollbacks SET status = 'done'`)
+	exec(`INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode) VALUES ($1, 'upgrade', '1.37.3', '1.37.4', 'one-at-a-time')`, c.ID)
+	held(scope.ErrUpgrading)
+	exec(`UPDATE setup_runs SET status = 'done'`)
+	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'upgrade')`, c.ID)
+	held(scope.ErrRollingBack)
+	if err := scope.Hold(ctx, pool, uuid.New()); !errors.Is(err, scope.ErrClusterNotFound) {
+		t.Errorf("an unknown cluster: %v", err)
+	}
+
+	deploying := func() (err error) {
+		t.Helper()
+		if _, lockErr := lock(t, pool, func(tx pgx.Tx) (scope.Busy, error) {
+			err = scope.Deploying(ctx, tx, c.ID)
+			return scope.Busy{}, nil
+		}); lockErr != nil {
+			t.Fatal(lockErr)
+		}
+		return err
+	}
+	exec(`WITH p AS (INSERT INTO projects (name) VALUES ('Shop') RETURNING id),
+			e AS (INSERT INTO environments (project_id, name, cluster_id, namespace) SELECT id, 'production', $1, 'shop' FROM p RETURNING id),
+			s AS (INSERT INTO services (project_id, name, hostname) SELECT id, 'API', 'api' FROM p RETURNING id)
+		INSERT INTO releases (service_id, environment_id, number, settings) SELECT s.id, e.id, 1, '{}' FROM s, e`, c.ID)
+	if err := deploying(); err != nil {
+		t.Errorf("with a release that waits: %v", err)
+	}
+	exec(`UPDATE releases SET status = 'deploying'`)
+	if err := deploying(); !errors.Is(err, scope.ErrDeploying) {
+		t.Errorf("with one that deploys: %v", err)
+	}
+}
+
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestDeleteTakesWhatTheScopeCovers(t *testing.T) {
 	pool := databasetest.NewMigrated(t)

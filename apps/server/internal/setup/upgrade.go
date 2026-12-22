@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -69,7 +70,7 @@ func (UpgradeArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAt
 // its target, returning an *UpgradeBlockedError with the plan's problems, or ErrUpToDate. Carrying on returns a
 // *AddedSinceError for nodes added since the upgrade began. It returns
 // ErrRollbackUnfinished after a rollback of the upgrade failed part way, ErrClusterNotFound for an unknown cluster,
-// and scope's busy errors while anything of the cluster's waits or runs.
+// and scope's busy errors while anything of the cluster's waits or runs, or a service on it is being deployed.
 func (u *Upgrades) Start(ctx context.Context, clusterID uuid.UUID, mode UpgradeMode) (UpgradeRun, error) {
 	if unfinished, err := u.store.rollbackFailed(ctx, u.store.pool, clusterID); err != nil {
 		return UpgradeRun{}, err
@@ -104,7 +105,7 @@ func (u *Upgrades) Start(ctx context.Context, clusterID uuid.UUID, mode UpgradeM
 	if err != nil {
 		return UpgradeRun{}, err
 	}
-	if err := busy.Err(); err != nil {
+	if err := cmp.Or(busy.Err(), scope.Deploying(ctx, tx, clusterID)); err != nil {
 		return UpgradeRun{}, err
 	}
 	if unfinished, err := u.store.rollbackFailed(ctx, tx, clusterID); err != nil {

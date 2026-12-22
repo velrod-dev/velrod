@@ -25,7 +25,7 @@ const labels = { name: 'Name', description: 'Description', clusterId: 'Cluster',
 
 function NewProjectPage() {
   const { data: clusters } = useListClustersSuspense({
-    query: { select: (res) => successData(res).items.filter((c) => c.setUp && !c.deleting), staleTime: 'static' },
+    query: { select: (res) => successData(res).items.filter((c) => c.setUp && !c.deleting) },
   })
   const queryClient = useQueryClient()
   const navigate = useNavigate()

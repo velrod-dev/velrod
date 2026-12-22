@@ -54,8 +54,8 @@ export function AppLogs({
   const { lines, connection, problem } = useAppLogs(projectId, { service, since })
   const names = new Map(services.map((s) => [s.id, s.name]))
 
-  const all: LogRow[] = lines.map((l, i) => ({
-    id: i,
+  const all: LogRow[] = lines.map((l) => ({
+    id: l.number,
     time: l.at,
     level: levelOf(l.text),
     // The replica by its name's own part, after its service's, which tells two of one service apart

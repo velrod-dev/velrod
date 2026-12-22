@@ -141,8 +141,6 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
   const refresh = useRefreshServices(projectId)
   const navigate = useNavigate()
   const flow = useReactFlow()
-  // On the mutation itself, so a save still going as the canvas closes is read back too
-  const save = useUpdateProjectLayout({ mutation: { onSuccess: () => refresh() } })
   const scheme = useColorScheme()
   const [nodes, setNodes] = useState<ServiceNode[]>(() => merged([], services, {}))
   const [opening] = useState(() => openingFit(nodes))
@@ -156,6 +154,24 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
   const queued = useRef(new Map<string, ServicePlacement>())
   const timer = useRef<number>(undefined)
   const actions = useServiceActions(project, canDeploy, onNotice)
+
+  // On the mutation itself, so each save is seen to: one still going as the canvas closes, and one another followed
+  const save = useUpdateProjectLayout({
+    mutation: {
+      onSuccess: () => refresh(),
+      onError: (error, { data }) => {
+        // Back to where the server has them, since that's where everyone else sees them, but for those moved again since
+        const sent = new Map(data.items.map((i) => [i.serviceId, i.position]))
+        const still = (id: string, at: ServicePosition) => sent.get(id)?.x === at.x && sent.get(id)?.y === at.y
+        const saved = new Map(
+          queryClient.getQueryData<Service[]>(getListServicesQueryKey(projectId))?.map((s) => [s.id, s.position]),
+        )
+        setUnsaved((prev) => Object.fromEntries(Object.entries(prev).filter(([id, at]) => !still(id, at))))
+        setNodes((prev) => prev.map((n) => (still(n.id, n.position) ? { ...n, position: saved.get(n.id) ?? n.position } : n)))
+        setFailed(error.message)
+      },
+    },
+  })
 
   // New word from the server: take its services, keeping what's moved here and not saved yet
   if (services !== seen) {
@@ -175,20 +191,7 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
     const items = [...queued.current.values()]
     queued.current.clear()
     if (items.length === 0) return
-    save.mutate(
-      { projectId, data: { items } },
-      {
-        onSuccess: () => setFailed(''),
-        onError: (error) => {
-          // Back to where the server has them, since that's where everyone else sees them
-          const ids = new Set(items.map((i) => i.serviceId))
-          setUnsaved((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !ids.has(id))))
-          const current = queryClient.getQueryData<Service[]>(getListServicesQueryKey(projectId))
-          if (current) setNodes((prev) => merged(prev, current, {}))
-          setFailed(error.message)
-        },
-      },
-    )
+    save.mutate({ projectId, data: { items } })
   }
 
   // Leaving the canvas saves what still waits
@@ -196,6 +199,7 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
   useEffect(() => () => flushLast(), [])
 
   const queue = (items: ServicePlacement[]) => {
+    setFailed('')
     for (const item of items) queued.current.set(item.serviceId, item)
     setUnsaved((prev) => ({ ...prev, ...Object.fromEntries(items.map((i) => [i.serviceId, i.position])) }))
     window.clearTimeout(timer.current)

@@ -6,8 +6,9 @@ export const accountRoleLabels: Record<Role, string> = { admin: 'Admin', operato
 
 // What each role lets someone do, as choosing one says it
 const roleDescriptions: Record<Role, string> = {
-  viewer: 'Sees every cluster and node, with their logs, and changes nothing.',
-  operator: 'Also creates, connects, changes and removes clusters and nodes, and runs their checks, setups and upgrades.',
+  viewer: 'Sees every cluster, node and project, with their logs, and changes nothing.',
+  operator:
+    'Also creates, connects, changes and removes clusters and nodes, runs their checks, setups and upgrades, makes projects, and deploys services, whose variables they can read.',
   admin: 'Also invites people, and changes their roles.',
 }
 

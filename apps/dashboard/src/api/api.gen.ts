@@ -1051,7 +1051,7 @@ export interface Rollback {
 }
 
 /**
- * What a person can do in Velrod, everywhere in it. An admin does everything, including inviting people and changing their roles; an operator creates, changes and removes clusters and nodes; a viewer sees them, with their logs.
+ * What a person can do in Velrod, everywhere in it. An admin does everything, including inviting people and changing their roles; an operator creates, changes and removes clusters, nodes and projects, deploys services, and reads their variables; a viewer sees them all, with their logs, but no variable's value.
  */
 export type Role = typeof Role[keyof typeof Role];
 

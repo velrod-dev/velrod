@@ -1,5 +1,5 @@
 import { LoaderCircleIcon, PlusIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import type { ImageDetails, ImageProblem, RegistryLogin } from '@/api/api.gen'
 import { Fold } from '@/components/fold'
 import { CheckboxField, TextAreaField, TextField } from '@/components/form-field'
@@ -39,7 +39,7 @@ export function ImageField({
   const { details, problem, reading } = inspection
   const holds = problem && blocking.includes(problem.kind) ? problem.detail : ''
   // The registry's word holds the form back like a constraint, so a submit stops at it with the reason
-  useEffect(() => {
+  useLayoutEffect(() => {
     const input = inputRef.current
     if (input && !serverError) input.setCustomValidity(holds)
   }, [holds, serverError])
@@ -50,6 +50,7 @@ export function ImageField({
         ref={inputRef}
         id={id}
         name="settings.image"
+        data-rule={holds}
         label="Image"
         hint="As you'd pull it, such as nginx:1.29 or ghcr.io/acme/api:2.1. Velrod pins it to its digest as it deploys."
         maxLength={512}

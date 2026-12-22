@@ -445,6 +445,10 @@ function RollBackUpgrade({ cluster, run, label, onStarted }: { cluster: Cluster;
           <li>Stops the API server, and restores etcd from its snapshot, with the etcd that took it.</li>
           <li>Puts back each node's /etc/kubernetes, kubelet config, apt sources and packages at Kubernetes {from}, and restarts its kubelet.</li>
           <li>Waits for every node to be Ready at {from}, then removes the backups and the upgrade, as if it never ran.</li>
+          <li>
+            Puts your projects' services back: what's live in Velrod is deployed again where it changed since the backup, and
+            what you've deleted since is deleted again.
+          </li>
         </ul>
       </ConfirmDialog>
     </Operate>

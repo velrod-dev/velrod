@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useCreateService, type Project, type RegistryLogin } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { DockedPanel } from '@/components/docked-panel'
@@ -30,16 +30,29 @@ export function AddServicePanel({ project }: { project: Project }) {
   // A registry that wants a login says so, so the login's fields open to take one
   const [loginOpen, setLoginOpen] = useLoginFold(inspection.problem?.kind === 'unauthorized')
 
-  // Ports follow the last image read until someone changes them
+  // Ports follow the image as it's read, none for one that couldn't be, until someone changes them
   const [portsEdited, setPortsEdited] = useState(false)
   const [imagePorts, setImagePorts] = useState<{ digest?: string; ports: SettingsDraft['ports'] }>({ ports: [] })
   const details = inspection.details
-  if (details && details.digest !== imagePorts.digest) {
-    setImagePorts({ digest: details.digest, ports: details.ports.map((n) => portRow(String(n))) })
+  if (!inspection.reading && details?.digest !== imagePorts.digest) {
+    setImagePorts({ digest: details?.digest, ports: details?.ports.map((n) => portRow(String(n))) ?? [] })
   }
   const ports = portsEdited ? draft.ports : imagePorts.ports
   const settings = { ...draft, ports }
   const form = useApiForm({ ...settingsLabels, ...portLabels(ports.length) })
+
+  // Submitted before the image and its ports are read, the form waits for them, until it's edited. An image that couldn't
+  // be read leaves it there, saying why, to be submitted again
+  const unread = inspection.reading && !portsEdited
+  const [submitted, setSubmitted] = useState(false)
+  const waiting = submitted && unread
+  const { formRef } = form
+  const read = details !== undefined
+  useEffect(() => {
+    if (!submitted || unread) return
+    if (read) formRef.current?.requestSubmit()
+    else formRef.current?.reportValidity()
+  }, [submitted, unread, read, formRef])
 
   const close = () => {
     void navigate({ to: '/projects/$projectId', params: { projectId: project.id }, search: (prev: ProjectSearch) => ({ ...prev, add: undefined }) }).then(
@@ -57,6 +70,8 @@ export function AddServicePanel({ project }: { project: Project }) {
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (create.isPending) return
+    setSubmitted(unread)
+    if (unread) return
     form.start()
     create.mutate(
       {
@@ -83,7 +98,7 @@ export function AddServicePanel({ project }: { project: Project }) {
       {project.deleting ? (
         <p className="px-4 py-3 text-sm">{project.name} is being deleted, so it can't take new services.</p>
       ) : (
-        <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-6 px-4 py-4">
+        <form ref={formRef} onSubmit={submit} onInput={() => setSubmitted(false)} className="flex flex-col gap-6 px-4 py-4">
           <p className="text-sm text-pretty text-muted-foreground">
             It runs in {project.name}'s namespace on {project.environment.clusterName}, and Velrod deploys it as soon as
             it's added. Other settings, such as more variables, can change once it runs.
@@ -126,6 +141,7 @@ export function AddServicePanel({ project }: { project: Project }) {
           <PortsField
             ports={ports}
             onChange={(edited) => {
+              setSubmitted(false)
               setPortsEdited(true)
               setDraft((d) => ({ ...d, ports: edited }))
             }}
@@ -151,8 +167,8 @@ export function AddServicePanel({ project }: { project: Project }) {
               Cancel
             </Button>
             {/* Not disabled while it's added, which would drop focus: a second submit waits instead */}
-            <Button type="submit" aria-disabled={create.isPending} className="aria-disabled:opacity-50">
-              {create.isPending ? 'Adding the service…' : 'Add and deploy'}
+            <Button type="submit" aria-disabled={create.isPending || waiting} className="aria-disabled:opacity-50">
+              {create.isPending ? 'Adding the service…' : waiting ? 'Reading the image…' : 'Add and deploy'}
             </Button>
           </div>
           <div ref={form.announcerRef} aria-live="polite" className="sr-only" />

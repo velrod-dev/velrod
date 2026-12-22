@@ -4,7 +4,7 @@ const keyPattern = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /**
  * Variables from a .env file, as dotenv reads one: KEY=value lines, an optional `export`, # comments, and values in
- * double quotes, which may span lines and take \n, \" and \\, or in single quotes, taken as they are. A later line wins
+ * double quotes, which may span lines and take \n, \r, \" and \\, or in single quotes, taken as they are. A later line wins
  * over an earlier one with the same key. Lines it can't read are listed, by number, in errors.
  */
 export function parseEnv(text: string): EnvParse {
@@ -37,7 +37,7 @@ export function parseEnv(text: string): EnvParse {
         errors.push(`Line ${start + 1}: ${key}'s value has no closing quote.`)
         continue
       }
-      variables[key] = value.slice(0, close).replace(/\\(n|"|\\)/g, (_, c: string) => (c === 'n' ? '\n' : c))
+      variables[key] = value.slice(0, close).replace(/\\(n|r|"|\\)/g, (_, c: string) => (c === 'n' ? '\n' : c === 'r' ? '\r' : c))
     } else if (rest.startsWith("'")) {
       const close = rest.indexOf("'", 1)
       if (close < 0) {
@@ -69,7 +69,7 @@ export function formatEnv(variables: Record<string, string>) {
     .map((key) => {
       const value = variables[key]
       const plain = /^[^\s"'#\\]*$/.test(value)
-      return `${key}=${plain ? value : `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')}"`}`
+      return `${key}=${plain ? value : `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r')}"`}`
     })
     .join('\n')
 }

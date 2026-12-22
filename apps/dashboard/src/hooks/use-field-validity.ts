@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react'
+import { useEffect, useRef, type RefObject } from 'react'
 
 type Field = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
 
@@ -40,6 +40,7 @@ export function useFieldValidity(
   rootRef: RefObject<HTMLElement | null>,
   announcerRef: RefObject<HTMLElement | null>,
 ) {
+  const syncAll = useRef<() => void>(null)
   useEffect(() => {
     const root = rootRef.current
     const announcer = announcerRef.current
@@ -86,7 +87,10 @@ export function useFieldValidity(
     }
 
     // Firefox and Safari report an empty required field as invalid from the start otherwise
-    for (const el of fields()) sync(el)
+    syncAll.current = () => {
+      for (const el of fields()) sync(el)
+    }
+    syncAll.current()
 
     // A radio is valid or not with its whole group, so a change to one updates them all
     const group = (el: Field): Field[] =>
@@ -120,9 +124,7 @@ export function useFieldValidity(
     }
     // Reset clears :user-invalid only after the event, so sync each field afterwards
     const onReset = () => {
-      setTimeout(() => {
-        for (const el of fields()) sync(el)
-      })
+      setTimeout(() => syncAll.current?.())
     }
 
     root.addEventListener('blur', onBlur, true)
@@ -139,4 +141,7 @@ export function useFieldValidity(
       root.removeEventListener('reset', onReset, true)
     }
   }, [rootRef, announcerRef])
+
+  // Rendering can change what a field needs without an event of its own, as when another makes it optional
+  useEffect(() => syncAll.current?.())
 }

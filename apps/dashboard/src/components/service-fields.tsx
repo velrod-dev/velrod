@@ -1,5 +1,5 @@
 import { LoaderCircleIcon, PlusIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
-import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useId, useRef, type ReactNode } from 'react'
 import type { ImageDetails, ImageProblem, RegistryLogin } from '@/api/api.gen'
 import { Fold } from '@/components/fold'
 import { CheckboxField, TextAreaField, TextField } from '@/components/form-field'
@@ -35,29 +35,21 @@ export function ImageField({
   serverError?: string
   onEdit?: (name: string) => void
 }) {
-  const inputRef = useRef<HTMLInputElement>(null)
   const { details, problem, reading } = inspection
-  const holds = problem && blocking.includes(problem.kind) ? problem.detail : ''
-  // The registry's word holds the form back like a constraint, so a submit stops at it with the reason
-  useLayoutEffect(() => {
-    const input = inputRef.current
-    if (input && !serverError) input.setCustomValidity(holds)
-  }, [holds, serverError])
-
   return (
     <div className="flex flex-col gap-2">
       <TextField
-        ref={inputRef}
         id={id}
         name="settings.image"
-        data-rule={holds}
         label="Image"
         hint="As you'd pull it, such as nginx:1.29 or ghcr.io/acme/api:2.1. Velrod pins it to its digest as it deploys."
         maxLength={512}
         {...identifierInput}
         className="font-mono"
         placeholder="nginx:1.29"
-        constraintMessage={holds || 'Enter an image, such as nginx:1.29.'}
+        constraintMessage="Enter an image, such as nginx:1.29."
+        // The registry's word holds the form back like a constraint, so a submit stops at it with the reason
+        problem={problem && blocking.includes(problem.kind) ? problem.detail : undefined}
         serverError={serverError}
         onEdit={onEdit}
         value={value}
@@ -164,8 +156,14 @@ export function PortsField({
 }) {
   const id = useId()
   const addRef = useRef<HTMLButtonElement>(null)
-  const set = (key: number, change: Partial<SettingsDraft['ports'][number]>) =>
-    onChange(ports.map((p) => (p.key === key ? { ...p, ...change } : p)))
+  // What the server said of a port, or of the health check that needs one, any change to them may fix
+  const change = (next: SettingsDraft['ports']) => {
+    for (const i of ports.keys()) onEdit?.(`settings.ports[${i}].number`)
+    onEdit?.('settings.health')
+    onChange(next)
+  }
+  const set = (key: number, changed: Partial<SettingsDraft['ports'][number]>) =>
+    change(ports.map((p) => (p.key === key ? { ...p, ...changed } : p)))
   return (
     <fieldset aria-describedby={`${id}-hint`} className="flex flex-col gap-3">
       <legend className="mb-2 text-sm font-medium">Ports</legend>
@@ -191,7 +189,6 @@ export function PortsField({
                     className="w-32"
                     constraintMessage="Enter a port from 1 to 65535."
                     serverError={errors[`settings.ports[${i}].number`]}
-                    onEdit={onEdit}
                     value={p.number}
                     onChange={(e) => set(p.key, { number: e.currentTarget.value })}
                   />
@@ -202,7 +199,7 @@ export function PortsField({
                   size="icon-sm"
                   className="mt-6 text-muted-foreground pointer-coarse:size-10"
                   onClick={() => {
-                    onChange(ports.filter((x) => x.key !== p.key))
+                    change(ports.filter((x) => x.key !== p.key))
                     // The row and its button go, so focus moves to what stays in its place
                     addRef.current?.focus()
                   }}
@@ -228,7 +225,7 @@ export function PortsField({
         type="button"
         variant="outline"
         className="self-start"
-        onClick={() => onChange([...ports, portRow()])}
+        onClick={() => change([...ports, portRow()])}
         disabled={ports.length >= 10}
       >
         <PlusIcon aria-hidden="true" />

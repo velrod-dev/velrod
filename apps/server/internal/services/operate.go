@@ -181,6 +181,10 @@ func (s *Store) Cancel(ctx context.Context, id uuid.UUID) (Release, error) {
 		return Release{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// The service first, as begin locks them, since its event below locks it too
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM services WHERE id = (SELECT service_id FROM releases WHERE id = $1) FOR KEY SHARE`, id); err != nil {
+		return Release{}, err
+	}
 	var serviceID, envID uuid.UUID
 	var number int
 	var status ReleaseStatus

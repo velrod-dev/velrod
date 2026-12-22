@@ -28,6 +28,8 @@ const (
 	maxRestarts = 3
 	// unreadableFor is how long the cluster may go unread before Velrod gives up on the deploy
 	unreadableFor = time.Minute
+	// lookTimeout bounds each look at the cluster, so one it never answers holds up neither cancelling nor the next look
+	lookTimeout = 20 * time.Second
 	// crashLines is how much of what a crashed replica printed last the log shows
 	crashLines = 10
 )
@@ -36,6 +38,9 @@ const (
 type failure struct{ reason string }
 
 func (f *failure) Error() string { return f.reason }
+
+// errUnanswered is a look at the cluster that ran past lookTimeout.
+var errUnanswered = errors.New("the cluster didn't answer in time")
 
 // logf writes a line of the release's log.
 type logf func(level runlog.Level, format string, args ...any)
@@ -50,13 +55,13 @@ type waiter struct {
 
 // until looks until it's done, or fails with a *failure, or the deploy is stopped or ctx ends. Any other error is
 // waited out, as while the tunnel to the cluster dials again, but for unreadableFor at most.
-func (w waiter) until(ctx context.Context, look func() (done bool, err error)) error {
+func (w waiter) until(ctx context.Context, look func(context.Context) (done bool, err error)) error {
 	var since time.Time
 	for {
 		if err := w.stop(); err != nil {
 			return err
 		}
-		done, err := look()
+		done, err := bounded(ctx, look)
 		_, failed := errors.AsType[*failure](err)
 		switch {
 		case done || failed:
@@ -76,20 +81,31 @@ func (w waiter) until(ctx context.Context, look func() (done bool, err error)) e
 	}
 }
 
+// bounded looks once, for lookTimeout at most.
+func bounded(ctx context.Context, look func(context.Context) (done bool, err error)) (bool, error) {
+	within, cancel := context.WithTimeout(ctx, lookTimeout)
+	defer cancel()
+	done, err := look(within)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		err = errUnanswered
+	}
+	return done, err
+}
+
 // retry looks until it's done, for within at most, requests that never answer included. What fails is tried again, the
 // log saying so once, and is the error in the end.
 func (w waiter) retry(ctx context.Context, within time.Duration, log logf, doing string, look func(context.Context) (done bool, err error)) error {
 	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
 	var why error
-	err := w.until(ctx, func() (bool, error) {
-		done, err := look(ctx)
+	err := w.until(ctx, func(context.Context) (bool, error) {
+		done, err := bounded(ctx, look)
 		if err != nil && ctx.Err() != nil {
 			// Cut off as its time ran out, which says less than what failed before
 			return false, nil
 		}
 		if err != nil && why == nil {
-			log(runlog.Warning, "Velrod couldn't %s, so it tries again: %s", doing, prose.Sentence(err))
+			log(runlog.Warning, "Velrod couldn't %s, so it tries again: %s", doing, cmp.Or(knownReason(err), prose.Sentence(err)))
 		}
 		why = err
 		return done, nil
@@ -149,6 +165,9 @@ type rollout struct {
 	hostname string
 	service  string
 	number   int
+	// timedOut is the Deployment's timedOut as the release was applied: Kubernetes keeps saying it of the one before until
+	// this one gets somewhere
+	timedOut *appsv1.DeploymentCondition
 
 	// What the log said already of each replica, and of them all
 	said     map[string]string
@@ -158,7 +177,7 @@ type rollout struct {
 // wait follows the rollout until it's done, a replica fails it, or ctx ends.
 func (r *rollout) wait(ctx context.Context) error {
 	r.said = map[string]string{}
-	return r.until(ctx, func() (bool, error) { return r.check(ctx) })
+	return r.until(ctx, r.check)
 }
 
 // check reads the Deployment and its new replicas once, and reports whether the rollout is done.
@@ -170,10 +189,8 @@ func (r *rollout) check(ctx context.Context) (bool, error) {
 	if d.Generation > d.Status.ObservedGeneration {
 		return false, nil
 	}
-	for _, c := range d.Status.Conditions {
-		if c.Type == appsv1.DeploymentProgressing && c.Reason == "ProgressDeadlineExceeded" {
-			return false, &failure{"Kubernetes stopped waiting for it: " + prose.EndSentence(c.Message)}
-		}
+	if c := timedOut(d); c != nil && (r.timedOut == nil || !c.LastUpdateTime.Equal(&r.timedOut.LastUpdateTime)) {
+		return false, &failure{"Kubernetes stopped waiting for it: " + prose.EndSentence(c.Message)}
 	}
 	pods, err := r.clients.CoreV1().Pods(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: serviceLabel + "=" + r.service})
 	if err != nil {
@@ -204,6 +221,16 @@ func (r *rollout) check(ctx context.Context) (bool, error) {
 	}
 	// As kubectl rollout status has it: every replica updated and available, and none of an older template left
 	return st.UpdatedReplicas >= want && st.Replicas <= st.UpdatedReplicas && st.AvailableReplicas >= st.UpdatedReplicas, nil
+}
+
+// timedOut is the Deployment's condition that says its rollout ran out of time, nil while it hasn't.
+func timedOut(d *appsv1.Deployment) *appsv1.DeploymentCondition {
+	for i, c := range d.Status.Conditions {
+		if c.Type == appsv1.DeploymentProgressing && c.Reason == "ProgressDeadlineExceeded" {
+			return &d.Status.Conditions[i]
+		}
+	}
+	return nil
 }
 
 // follow says in the log what changed of a new replica, and returns a *failure when it fails the rollout.

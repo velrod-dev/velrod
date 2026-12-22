@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -324,6 +325,95 @@ func TestReleases(t *testing.T) {
 	}
 	if _, err := store.Redeploy(ctx, uuid.New()); !errors.Is(err, ErrReleaseNotFound) {
 		t.Errorf("no such release: %v", err)
+	}
+}
+
+// Of the releases that wait for one to deploy, the newest that's not cancelled goes next
+func TestCancelledNewer(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29"), Deploy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []uuid.UUID{svc.Latest.ID}
+	for range 3 {
+		queued, err := store.Deploy(ctx, []uuid.UUID{svc.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, queued[0].ID)
+	}
+	begin := func(i int, want error) {
+		t.Helper()
+		if _, err := store.begin(ctx, ids[i]); !errors.Is(err, want) {
+			t.Errorf("v%d: %v, want %v", i+1, err, want)
+		}
+	}
+	// With nothing deploying, only the newest goes, in whatever order their jobs run
+	begin(0, errGone)
+	begin(1, errGone)
+	begin(3, nil)
+	begin(2, errGone)
+	if err := store.finish(ctx, ids[3], outcome{}); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 3 {
+		queued, err := store.Deploy(ctx, []uuid.UUID{svc.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, queued[0].ID)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE releases SET status = 'deploying', started_at = now() WHERE id = $1`, ids[4]); err != nil {
+		t.Fatal(err)
+	}
+	// v5 deploys, with v6 and then v7 asked for since: v7 cancelled, v6 goes next
+	begin(5, errBusy)
+	if _, err := store.Cancel(ctx, ids[6]); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.finish(ctx, ids[4], outcome{}); err != nil {
+		t.Fatal(err)
+	}
+	begin(5, nil)
+}
+
+// Cancelling waits for a deploy that begins without holding what that needs next
+func TestCancelBesideBegin(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29"), Deploy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// As begin locks them
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM services WHERE id = $1 FOR UPDATE`, svc.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := store.Cancel(ctx, svc.Latest.ID)
+		done <- err
+	}()
+	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '2s'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM releases WHERE id = $1 FOR UPDATE`, svc.Latest.ID); err != nil {
+		t.Errorf("the release: %v", err)
+	}
+	_ = tx.Rollback(ctx)
+	if err := <-done; err != nil {
+		t.Errorf("cancelling it: %v", err)
 	}
 }
 

@@ -90,21 +90,27 @@ func (c *Conn) Close() {
 	}
 }
 
-// dial connects to the API server from the control plane, through the login. A connection the login can't make may
-// mean it dropped, so it logs in again, once.
-func (c *Conn) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+// through does something through the login. What the login can't do may mean it dropped, so it logs in again, once.
+func through[T any](ctx context.Context, c *Conn, do func(*remote.RootLogin) (T, error)) (T, error) {
+	var none T
 	login, err := c.Root(ctx)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
-	if conn, err := login.DialContext(ctx, network, addr); err == nil {
-		return conn, nil
+	done, err := do(login)
+	if err == nil || ctx.Err() != nil {
+		return done, err
 	}
 	c.drop(login)
 	if login, err = c.Root(ctx); err != nil {
-		return nil, err
+		return none, err
 	}
-	return login.DialContext(ctx, network, addr)
+	return do(login)
+}
+
+// dial connects to the API server from the control plane, through the login.
+func (c *Conn) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	return through(ctx, c, func(login *remote.RootLogin) (net.Conn, error) { return login.DialContext(ctx, network, addr) })
 }
 
 // drop closes the login when it's still the one in use, so the next request logs in again.
@@ -124,11 +130,7 @@ func (c *Conn) token(ctx context.Context) (string, error) {
 	if c.access.Fresh(c.now()) {
 		return c.access.Token, nil
 	}
-	login, err := c.Root(ctx)
-	if err != nil {
-		return "", err
-	}
-	access, err := ReadAccess(ctx, login, c.account)
+	access, err := through(ctx, c, func(login *remote.RootLogin) (*Access, error) { return ReadAccess(ctx, login, c.account) })
 	if err != nil {
 		return "", fmt.Errorf("get a new token for %s: %w", c.account.Name, err)
 	}

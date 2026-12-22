@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
+	appsv1 "k8s.io/api/apps/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -47,9 +48,11 @@ type ClusterGetter interface {
 	Get(ctx context.Context, id uuid.UUID) (clusters.Cluster, error)
 }
 
-// Namespaces makes an environment's namespace ready for services, and starts deleting one, as *projects.Namespaces does.
+// Namespaces makes an environment's namespace ready for services, and deletes one, waiting for it to go or only starting
+// to, as *projects.Namespaces does.
 type Namespaces interface {
 	Prepare(ctx context.Context, cl clusters.Cluster, p projects.Project, env projects.Environment) error
+	Delete(ctx context.Context, cl clusters.Cluster, env projects.Environment) error
 	Discard(ctx context.Context, cl clusters.Cluster, env projects.Environment) error
 }
 
@@ -230,10 +233,15 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 		was = r.previous.release.Settings.Ports
 	}
 	o.begun = true
-	if rel.Reason != "" {
+	began, commandOver := d.now(), true
+	switch {
+	case rel.Reason != "":
 		// It failed before the worker stopped, so all that's left is going back
-		err = &failure{rel.Reason}
-	} else {
+		err, commandOver = &failure{rel.Reason}, s.settings.PreDeploy == ""
+	case s.settings.PreDeploy != "":
+		commandOver, err = d.preDeploy(ctx, conn.Clients, t, s, log, stop)
+	}
+	if err == nil {
 		o.nodePorts, err = d.put(ctx, conn.Clients, t, s, was, log, stop)
 	}
 	if err != nil {
@@ -246,51 +254,51 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 				slog.Warn("couldn't record why a deploy failed before going back", "release", rel.ID, "err", err)
 			}
 		}
-		if r.resumed {
-			// The earlier try may have left its command running
-			d.endCommands(ctx, conn.Clients, t, preDeployOver, log)
+		if !commandOver {
+			// It can't go on beside what's put back, however long stopping it takes
+			d.endCommands(ctx, conn.Clients, t, max(stopTimeout, began.Add(preDeployOver).Sub(d.now())), log)
 		}
-		d.goBack(ctx, conn.Clients, t, archs, r, err, log)
+		if !stopping(ctx) {
+			d.goBack(ctx, conn.Clients, t, archs, r, err, log)
+		}
 		return o
 	}
 	log(runlog.Success, "v%d is live, after %s.", rel.Number, d.now().Sub(started).Round(time.Second))
 	return o
 }
 
-// put makes the service run s: it applies its Secrets, runs its pre-deploy command, if it has one, applies the rest,
-// follows the rollout until its replicas are the only ones, and deletes what s doesn't have. The ports that were open
-// stay so until then, for the replicas that answer at them, and s isn't running until they're closed. Going back, they
-// close whatever keeps s from running, as nothing else would. It returns the ports on every node its ports opened on. It
-// ends early with stop's error, asked between steps.
+// unapplied is why a release's Deployment couldn't be applied, so it's still the one before's.
+type unapplied struct{ error }
+
+func (u unapplied) Unwrap() error { return u.error }
+
+// put makes the service run s: it applies its objects, follows the rollout until its replicas are the only ones, and
+// deletes what s doesn't have. The ports that were open stay so until then, for the replicas that answer at them, and s
+// isn't running until they're closed. Going back, they close whatever keeps s from running, as nothing else would. It
+// returns the ports on every node its ports opened on. It ends early with stop's error, asked between steps.
 func (d *Deployer) put(ctx context.Context, c kubernetes.Interface, t target, s spec, was []Port, log logf,
 	stop func() error) (map[int]int, error) {
 	if err := stop(); err != nil {
 		return nil, err
 	}
-	objs := render(t, s)
-	if err := applySecrets(ctx, c, objs, log); err != nil {
-		return nil, err
-	}
-	if objs.job != nil {
-		if err := d.preDeploy(ctx, c, t, objs.job, s, log, stop); err != nil {
-			return nil, err
-		}
-	}
-	w := d.waiter(stop)
+	objs, w := render(t, s), d.waiter(stop)
 	nodePorts, err := d.follow(ctx, c, t, s, objs, was, w, log)
 	if err != nil && !s.back {
 		return nodePorts, err
 	}
+	_, stuck := errors.AsType[unapplied](err)
 	doing := fmt.Sprintf("close or delete what v%d doesn't have", s.number)
 	return nodePorts, cmp.Or(err, w.retry(ctx, closeTimeout, log, doing, func(ctx context.Context) (bool, error) {
 		_, _, err := applyReach(ctx, c, objs)
-		err = cmp.Or(err, prune(ctx, c, t, objs))
+		err = cmp.Or(err, prune(ctx, c, t, objs, !stuck))
 		return err == nil, err
 	}))
 }
 
 // follow applies what runs s and reaches it, with the ports in was still open, and follows the rollout until its replicas
-// are the only ones, within rolloutTimeout, or rollbackTimeout going back.
+// are the only ones, within rolloutTimeout, or rollbackTimeout going back. Going back, it applies them until it can, since
+// the release that failed would otherwise go on rolling out once the cluster is back. It returns an unapplied when it
+// couldn't.
 func (d *Deployer) follow(ctx context.Context, c kubernetes.Interface, t target, s spec, objs objects, was []Port, w waiter, log logf) (map[int]int, error) {
 	within := rolloutTimeout
 	if s.back {
@@ -298,21 +306,34 @@ func (d *Deployer) follow(ctx context.Context, c kubernetes.Interface, t target,
 	}
 	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
-	before, err := restartsBefore(ctx, c, t)
-	if err != nil {
-		return nil, err
-	}
 	objs.services, objs.policies = reach(t, portsDuring(s.settings.Ports, was))
-	nodePorts, err := apply(ctx, c, objs, log)
+	ro := &rollout{podWatch: podWatch{waiter: w, clients: c, namespace: t.namespace, memory: s.settings.Memory, log: log},
+		hostname: t.hostname, service: t.service.String(), number: s.number}
+	var nodePorts map[int]int
+	applied := func(ctx context.Context) (_ bool, err error) {
+		if ro.before, err = restartsBefore(ctx, c, t); err != nil {
+			return false, err
+		}
+		var dep *appsv1.Deployment
+		if nodePorts, dep, err = apply(ctx, c, objs, log); err != nil {
+			return false, err
+		}
+		ro.timedOut = timedOut(dep)
+		return true, nil
+	}
+	var err error
+	if s.back {
+		err = w.retry(ctx, within, log, fmt.Sprintf("put v%d back", s.number), applied)
+	} else {
+		_, err = applied(ctx)
+	}
 	if err != nil {
-		return nil, err
+		return nil, unapplied{err}
 	}
 	maps.DeleteFunc(nodePorts, func(port, _ int) bool { return !slices.Contains(s.settings.Ports, Port{Number: port, OnNodes: true}) })
 	for _, port := range slices.Sorted(maps.Keys(nodePorts)) {
 		log(runlog.Info, "Port %d is open on every node's address at port %d.", port, nodePorts[port])
 	}
-	ro := &rollout{podWatch: podWatch{waiter: w, clients: c, namespace: t.namespace, memory: s.settings.Memory, log: log, before: before},
-		hostname: t.hostname, service: t.service.String(), number: s.number}
 	return nodePorts, ro.wait(ctx)
 }
 
@@ -347,8 +368,6 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 		return
 	}
 	s := r.previous.spec()
-	// Its command ran when it went live
-	s.settings.PreDeploy = ""
 	s.stopped, s.back = r.service.Stopped, true
 	// Its image ran on them before, whatever they are now
 	t.archs, _ = runsOn(images.Image{Platforms: r.previous.release.Platforms}, archs)
@@ -358,6 +377,9 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 			return
 		}
 		log(runlog.Error, "v%d didn't come back: %s", s.number, reasonOf(err, "Velrod couldn't put it back"))
+		if _, ok := errors.AsType[unapplied](err); ok {
+			log(runlog.Warning, "The cluster still has v%d, which may run in place of v%d until you deploy again.", r.release.Number, s.number)
+		}
 		return
 	}
 	if s.stopped {
@@ -443,6 +465,11 @@ const deployFailed = "Velrod couldn't finish the deploy"
 // reasonOf says why something Velrod did on a cluster failed, in a sentence or two for the person to act on: what
 // explains itself, or else the error after failed, which says what Velrod couldn't do.
 func reasonOf(err error, failed string) string {
+	return cmp.Or(knownReason(err), failed+": "+prose.Sentence(err))
+}
+
+// knownReason is what an error that explains itself says, whatever wraps it, and empty for any other.
+func knownReason(err error) string {
 	if f, ok := errors.AsType[*failure](err); ok {
 		return f.reason
 	}
@@ -458,7 +485,7 @@ func reasonOf(err error, failed string) string {
 	if status, ok := errors.AsType[*k8serrors.StatusError](err); ok {
 		return "Kubernetes refused it: " + prose.EndSentence(status.ErrStatus.Message)
 	}
-	return failed + ": " + prose.Sentence(err)
+	return ""
 }
 
 // short is a digest cut to its algorithm and first twelve hex digits, as people read them.

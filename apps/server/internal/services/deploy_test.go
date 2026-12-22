@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -105,10 +107,7 @@ func TestApplyAndPrune(t *testing.T) {
 		settings: Settings{Image: "nginx:1", Ports: []Port{{Number: 7777, OnNodes: true}}, CPU: 100, Memory: 64, Replicas: 2}})
 	put := func(o objects) map[int]int {
 		t.Helper()
-		if err := applySecrets(t.Context(), c, o, discard); err != nil {
-			t.Fatal(err)
-		}
-		nodePorts, err := apply(t.Context(), c, o, discard)
+		nodePorts, _, err := apply(t.Context(), c, o, discard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,7 +117,7 @@ func TestApplyAndPrune(t *testing.T) {
 	if nodePorts[7777] != 31777 {
 		t.Errorf("node ports %v", nodePorts)
 	}
-	if err := prune(t.Context(), c, tg, first); err != nil {
+	if err := prune(t.Context(), c, tg, first, true); err != nil {
 		t.Fatal(err)
 	}
 	have := objectNames(t, c, tg.namespace)
@@ -135,7 +134,7 @@ func TestApplyAndPrune(t *testing.T) {
 	if have := objectNames(t, c, tg.namespace); !slices.Contains(have, "Secret/"+*first.secrets[0].Name) {
 		t.Errorf("the old Secret went before the rollout: %v", have)
 	}
-	if err := prune(t.Context(), c, tg, next); err != nil {
+	if err := prune(t.Context(), c, tg, next, true); err != nil {
 		t.Fatal(err)
 	}
 	want = []string{"Deployment/api", "Secret/" + *next.secrets[0].Name, "Service/api"}
@@ -233,6 +232,104 @@ func TestPutCloses(t *testing.T) {
 	}
 }
 
+// Going back goes on until the cluster takes the live release again. When it never does, the one that failed still runs,
+// so it keeps its Secrets, but not the ports it opened
+func TestPutBackGoesOn(t *testing.T) {
+	tg := target{service: uuid.New(), namespace: "shop", hostname: "api"}
+	release := func(number int, back bool, ports ...Port) spec {
+		return spec{number: number, back: back, image: "nginx:1@sha256:" + strings.Repeat("a", 64), variables: map[string]string{"V": fmt.Sprint(number)},
+			settings: Settings{Image: "nginx:1", Ports: ports, CPU: 100, Memory: 64, Replicas: 1}}
+	}
+	for _, tc := range []struct {
+		name  string
+		fails int
+		back  bool
+	}{{"away for a while", 20, true}, {"away for good", 1 << 30, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := fake.NewClientset()
+				c.PrependReactor("get", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+					obj, err := c.Tracker().Get(a.GetResource(), "shop", "api")
+					if err != nil {
+						return true, nil, err
+					}
+					d := obj.(*appsv1.Deployment).DeepCopy()
+					d.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+					return true, d, nil
+				})
+				d := &Deployer{poll: 2 * time.Second, now: time.Now}
+				going := func() error { return nil }
+				var lines []string
+				log := func(_ runlog.Level, format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+				failed := release(2, false, Port{Number: 80}, Port{Number: 8080, OnNodes: true})
+				if _, err := d.put(t.Context(), c, tg, failed, nil, discard, going); err != nil {
+					t.Fatal(err)
+				}
+				tries := 0
+				c.PrependReactor("patch", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
+					tries++
+					return tries <= tc.fails, nil, fmt.Errorf("patch https://cluster: %w", &kube.LoginError{Reason: "Velrod couldn't log in to cp-1."})
+				})
+				_, err := d.put(t.Context(), c, tg, release(1, true, Port{Number: 80}), nil, log, going)
+				if _, stuck := errors.AsType[unapplied](err); stuck == tc.back || (err == nil) != tc.back {
+					t.Errorf("after %d tries: %v", tries, err)
+				}
+				if count(lines, "couldn't put v1 back, so it tries again: Velrod couldn't log in to cp-1.") != 1 {
+					t.Errorf("log %q", lines)
+				}
+				have := objectNames(t, c, "shop")
+				if slices.Contains(have, "Service/api--nodes") || slices.Contains(have, "NetworkPolicy/api--nodes") {
+					t.Errorf("still open on nodes: %v", have)
+				}
+				reads := "Secret/" + *render(tg, failed).secrets[0].Name
+				if slices.Contains(have, reads) == tc.back {
+					t.Errorf("v2's Secret among %v", have)
+				}
+			})
+		})
+	}
+}
+
+// A Deployment that ran out of time as another release rolled out still says so as the one put back is applied, which
+// isn't of it. Running out of time anew is
+func TestPutBackAfterTimeout(t *testing.T) {
+	tg := target{service: uuid.New(), namespace: "shop", hostname: "api"}
+	s := spec{number: 1, back: true, image: "nginx:1@sha256:" + strings.Repeat("a", 64), settings: Settings{Image: "nginx:1", CPU: 100, Memory: 64, Replicas: 1}}
+	timed := func(at time.Time) appsv1.DeploymentStatus {
+		return appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1, Conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing,
+			Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded", Message: "timed out", LastUpdateTime: metav1.NewTime(at)}}}
+	}
+	before := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		then appsv1.DeploymentStatus
+		ok   bool
+	}{
+		{"it comes back", appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}, true},
+		{"it runs out of time too", timed(before.Add(10 * time.Minute)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fake.NewClientset(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "shop"}, Status: timed(before)})
+			reads := 0
+			c.PrependReactor("get", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				obj, err := c.Tracker().Get(a.GetResource(), "shop", "api")
+				if err != nil {
+					return true, nil, err
+				}
+				d := obj.(*appsv1.Deployment).DeepCopy()
+				if reads++; reads > 3 {
+					d.Status = tc.then
+				}
+				return true, d, nil
+			})
+			d := &Deployer{poll: time.Millisecond, now: time.Now}
+			if _, err := d.put(t.Context(), c, tg, s, nil, discard, func() error { return nil }); (err == nil) != tc.ok || reads != 4 {
+				t.Errorf("after %d reads: %v", reads, err)
+			}
+		})
+	}
+}
+
 // unanswering is a cluster that takes requests and never answers them, keeping those no deadline ends
 type unanswering struct{ endless []string }
 
@@ -255,7 +352,10 @@ func TestRequestsEnd(t *testing.T) {
 	tg := target{service: uuid.New(), namespace: "shop", hostname: "api"}
 	d := &Deployer{store: store, poll: time.Millisecond, now: time.Now}
 	live := deployed{release: Release{Number: 1, Image: "nginx:1", Settings: Settings{Image: "nginx:1", CPU: 100, Memory: 64, Replicas: 1}}, variables: map[string]string{"A": "1"}}
-	d.goBack(ctx, c, tg, nil, &run{previous: &live}, errors.New("no answer"), discard)
+	// It would go on for minutes, so the worker stops a moment in, which is no deadline
+	stopped, stop := context.WithCancel(ctx)
+	time.AfterFunc(50*time.Millisecond, stop)
+	d.goBack(stopped, c, tg, nil, &run{previous: &live}, errors.New("no answer"), discard)
 	d.goBack(ctx, c, tg, nil, &run{}, &cancelled{}, discard)
 	if _, err := d.put(ctx, c, tg, spec{number: 1, image: "nginx:1", settings: live.release.Settings}, nil, discard, func() error { return nil }); err == nil {
 		t.Error("applied to a cluster that never answers")
@@ -332,6 +432,7 @@ func (prepared) Prepare(context.Context, clusters.Cluster, projects.Project, pro
 	return nil
 }
 
+func (prepared) Delete(context.Context, clusters.Cluster, projects.Environment) error  { return nil }
 func (prepared) Discard(context.Context, clusters.Cluster, projects.Environment) error { return nil }
 
 // readable is an ImageReader that reads every image as one built for amd64, or fails with err, after meanwhile, if set.

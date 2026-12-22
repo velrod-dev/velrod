@@ -2,11 +2,13 @@ package services
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -176,6 +178,30 @@ func TestRolloutUnread(t *testing.T) {
 			t.Errorf("failing %d times: %v", c.fails, err)
 		}
 	}
+}
+
+// A look the cluster never answers ends on its own, so cancelling the deploy still works, and the cluster counts as unread
+func TestLooksEnd(t *testing.T) {
+	never := func(ctx context.Context) (bool, error) {
+		<-ctx.Done()
+		return false, fmt.Errorf("get the Deployment: %w", ctx.Err())
+	}
+	synctest.Test(t, func(t *testing.T) {
+		start, asked := time.Now(), &cancelled{}
+		w := waiter{poll: 2 * time.Second, now: time.Now, stop: func() error {
+			if time.Since(start) > 5*time.Second {
+				return asked
+			}
+			return nil
+		}}
+		if err := w.until(t.Context(), never); !errors.Is(err, asked) || time.Since(start) > 30*time.Second {
+			t.Errorf("cancelled, it ended after %s with %v", time.Since(start), err)
+		}
+		start, w.stop = time.Now(), func() error { return nil }
+		if err := w.until(t.Context(), never); !errors.Is(err, errUnanswered) || time.Since(start) > 2*time.Minute {
+			t.Errorf("unanswered, it ended after %s with %v", time.Since(start), err)
+		}
+	})
 }
 
 func TestRolloutDeadline(t *testing.T) {

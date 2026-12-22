@@ -78,17 +78,20 @@ func TestPreDeploy(t *testing.T) {
 			var lines []string
 			log := func(_ runlog.Level, format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 			d := &Deployer{poll: time.Millisecond, now: time.Now}
-			o := render(tg, spec{number: 4, image: "acme/api:1@sha256:" + strings.Repeat("a", 64), settings: settings})
-			err := d.preDeploy(t.Context(), client, tg, o.job, spec{settings: settings}, log, func() error { return c.stop })
+			s := spec{number: 4, image: "acme/api:1@sha256:" + strings.Repeat("a", 64), settings: settings}
+			over, err := d.preDeploy(t.Context(), client, tg, s, log, func() error { return c.stop })
+			if ran := c.condition.Type != "" || c.stop != nil; over != ran {
+				t.Errorf("over: %v", over)
+			}
 
 			switch {
 			case c.stop != nil:
 				if !errors.Is(err, c.stop) {
 					t.Fatalf("got %v", err)
 				}
-				// Cancelled, the Job goes, with its Pod
+				// Cancelled before it ran, it never does
 				if _, err := client.Tracker().Get(batchv1.SchemeGroupVersion.WithResource("jobs"), "shop", "api-v4-pre-deploy"); err == nil {
-					t.Error("the Job stayed")
+					t.Error("it ran")
 				}
 			case c.want == "":
 				if err != nil {
@@ -108,11 +111,11 @@ func TestPreDeploy(t *testing.T) {
 	}
 }
 
-// A moment's failure to read the cluster is waited out, and a lasting one stops the command before the deploy ends
+// A moment's failure to read the cluster is waited out, and a lasting one leaves the command running, for the deploy to stop
 func TestPreDeployUnread(t *testing.T) {
 	tg := target{service: uuid.New(), namespace: "shop", hostname: "api"}
 	settings := Settings{Image: "acme/api:1", CPU: 100, Memory: 256, Replicas: 1, PreDeploy: "./migrate up"}
-	run := func(fails int) (error, *fake.Clientset) {
+	run := func(fails int) (over bool, err error) {
 		c := fake.NewClientset()
 		reads := 0
 		c.PrependReactor("get", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
@@ -124,18 +127,14 @@ func TestPreDeployUnread(t *testing.T) {
 		// Each look is ten seconds after the last
 		now := time.Now()
 		d := &Deployer{poll: time.Millisecond, now: func() time.Time { now = now.Add(10 * time.Second); return now }}
-		o := render(tg, spec{number: 4, image: "acme/api:1@sha256:" + strings.Repeat("a", 64), settings: settings})
-		return d.preDeploy(t.Context(), c, tg, o.job, spec{settings: settings}, discard, func() error { return nil }), c
+		s := spec{number: 4, image: "acme/api:1@sha256:" + strings.Repeat("a", 64), settings: settings}
+		return d.preDeploy(t.Context(), c, tg, s, discard, func() error { return nil })
 	}
-	there := func(c *fake.Clientset) bool {
-		_, err := c.Tracker().Get(batchv1.SchemeGroupVersion.WithResource("jobs"), "shop", "api-v4-pre-deploy")
-		return err == nil
+	if over, err := run(2); err != nil || !over {
+		t.Errorf("after a moment's failure: %v, over %v", err, over)
 	}
-	if err, c := run(2); err != nil || !there(c) {
-		t.Errorf("after a moment's failure: %v, its Job there %v", err, there(c))
-	}
-	if err, c := run(1000); err == nil || there(c) {
-		t.Errorf("never read: %v, its Job there %v", err, there(c))
+	if over, err := run(1000); err == nil || over {
+		t.Errorf("never read: %v, over %v", err, over)
 	}
 }
 
@@ -184,17 +183,12 @@ func TestApplySecretsFirst(t *testing.T) {
 	o := render(tg, spec{number: 1, image: "nginx:1@sha256:" + strings.Repeat("a", 64), variables: map[string]string{"A": "1"},
 		settings: Settings{Image: "nginx:1", CPU: 100, Memory: 64, Replicas: 1, Ports: []Port{}, PreDeploy: "true"}})
 	c := fake.NewClientset()
-	var lines []string
-	log := func(_ runlog.Level, format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
-	if err := applySecrets(t.Context(), c, o, log); err != nil {
+	applied, err := applySecrets(t.Context(), c, o)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if have := objectNames(t, c, "shop"); !slices.Equal(have, []string{"Secret/" + *o.secrets[0].Name}) {
-		t.Errorf("applied %v", have)
-	}
-	// With nothing to apply, the log says nothing
-	if err := applySecrets(t.Context(), c, objects{}, log); err != nil || len(lines) != 1 {
-		t.Errorf("log %q, %v", lines, err)
+	if have := objectNames(t, c, "shop"); !slices.Equal(have, []string{"Secret/" + *o.secrets[0].Name}) || !slices.Equal(applied, []string{"Secret " + *o.secrets[0].Name}) {
+		t.Errorf("applied %v, and says %v", have, applied)
 	}
 }
 
@@ -217,10 +211,10 @@ func TestJobsOutlivePrunes(t *testing.T) {
 	if _, err := c.BatchV1().Jobs("shop").Apply(t.Context(), o.job, metav1.ApplyOptions{FieldManager: "velrod"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := apply(t.Context(), c, o, discard); err != nil {
+	if _, _, err := apply(t.Context(), c, o, discard); err != nil {
 		t.Fatal(err)
 	}
-	if err := prune(t.Context(), c, tg, o); err != nil {
+	if err := prune(t.Context(), c, tg, o, true); err != nil {
 		t.Fatal(err)
 	}
 	if have := objectNames(t, c, "shop"); !slices.Contains(have, "Job/api-v1-pre-deploy") {

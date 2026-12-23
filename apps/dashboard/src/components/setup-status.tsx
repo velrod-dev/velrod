@@ -125,7 +125,8 @@ export function SetupStatus({
   canSetUp: boolean
   // The setup has finished, and nothing runs, so it can be rolled back
   canRollBack: boolean
-  focus: boolean
+  // Moves focus to the row each time it changes, as useStarted counts
+  focus: number
   onStarted: () => void
   open: boolean
   onOpenChange: (open: boolean) => void

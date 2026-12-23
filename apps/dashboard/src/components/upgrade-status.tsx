@@ -67,7 +67,8 @@ export function UpgradeStatus({
   rollbackStatus: RunStatus | undefined
   // Nothing else of the cluster's waits or runs, so an upgrade or a rollback could start
   idle: boolean
-  focus: boolean
+  // Moves focus to the row each time it changes, as useStarted counts
+  focus: number
   onStarted: () => void
   open: boolean
   onOpenChange: (open: boolean) => void

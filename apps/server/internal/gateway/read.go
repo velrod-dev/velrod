@@ -37,8 +37,9 @@ type Reading struct {
 	ProxyMode string
 	// Parts are what's there of each release, by its name
 	Parts map[string]Part
-	// Leaving is whether Velrod's namespace is still being deleted
-	Leaving bool
+	// Namespace is the one of Velrod's name, and Leaving whether it's still being deleted
+	Namespace Part
+	Leaving   bool
 	// listenerSets is whether its Gateway API serves ListenerSets
 	listenerSets bool
 	// certificatesOverGateway is whether its cert-manager has its Gateway API support on
@@ -49,9 +50,9 @@ type Reading struct {
 	// Kubernetes writes times, which sort as text
 	controllerStarted, gatewayAPIMade string
 	// curl is whether the control plane has it
-	curl          bool
-	loadBalancers []listener
-	hostPorts     []listener
+	curl      bool
+	services  []service
+	hostPorts []hostPort
 }
 
 // Node is a Node as the API server has it.
@@ -64,7 +65,7 @@ type Node struct {
 // Deployed is a Deployment.
 type Deployed struct{ Namespace, Name string }
 
-// Part is one of the projects public traffic needs, as a cluster has it.
+// Part is one of the projects public traffic needs, or Velrod's namespace for them, as a cluster has it.
 type Part struct {
 	There bool
 	// Ours is whether Velrod put it there
@@ -76,19 +77,23 @@ type Part struct {
 // Theirs is whether someone else put it there, which Velrod leaves as it is.
 func (p Part) Theirs() bool { return p.There && !p.Ours }
 
-// listener is a Service or a Pod that answers at port 80 or 443 of a node: a Service's at its addresses, a Pod's on its
-// node.
-type listener struct {
-	name      string
-	node      string
-	addresses []string
-	ports     []string
+// service is a Service, with those of public traffic's ports it answers at: ports at its addresses, and nodePorts at
+// every node's.
+type service struct {
+	name                        string
+	addresses, ports, nodePorts []string
+}
+
+// hostPort is a Pod that answers at public traffic's ports on its node.
+type hostPort struct {
+	name, node string
+	ports      []string
 }
 
 // Parse reads what ReadScript printed.
 func Parse(out string) (Reading, error) {
 	s := remote.Sections(out)
-	r := Reading{Nodes: map[string]Node{}, Parts: map[string]Part{}, ProxyMode: strings.TrimSpace(s["proxy-mode"]), Leaving: strings.TrimSpace(s["namespace"]) == "Terminating"}
+	r := Reading{Nodes: map[string]Node{}, Parts: map[string]Part{}, ProxyMode: strings.TrimSpace(s["proxy-mode"])}
 	var version struct {
 		GitVersion string `json:"gitVersion"`
 	}
@@ -101,6 +106,9 @@ func Parse(out string) (Reading, error) {
 	}
 	if len(r.Nodes) == 0 {
 		return Reading{}, errors.New("the API server listed no Nodes")
+	}
+	for _, f := range rows(s["namespace"], 2) {
+		r.Namespace, r.Leaving = Part{There: true, Ours: f[1] == "gateway"}, f[0] == "Terminating"
 	}
 	// Each is there when its type is, and Velrod's when it carries Velrod's label
 	for release, section := range map[string]string{GatewayAPI.Name: "gateway-api", CertManager.Name: "cert-manager", EnvoyGateway.Name: "envoy-gateway"} {
@@ -119,11 +127,11 @@ func Parse(out string) (Reading, error) {
 	}
 	r.controllerStarted, r.curl = strings.TrimSpace(s["cert-manager-started"]), strings.TrimSpace(s["curl"]) != ""
 	r.certificatesOverGateway = gatewayAPIOn.MatchString(s["cert-manager-config"])
-	for _, f := range rows(s["load-balancers"], 3) {
-		r.loadBalancers = append(r.loadBalancers, listener{name: f[0], addresses: strings.Fields(f[1]), ports: publicPorts(f[2])})
+	for _, f := range rows(s["services"], 4) {
+		r.services = append(r.services, service{f[0], strings.Fields(f[1]), publicPorts(f[2]), publicPorts(f[3])})
 	}
 	for _, f := range rows(s["host-ports"], 3) {
-		r.hostPorts = append(r.hostPorts, listener{name: f[0], node: f[1], ports: publicPorts(f[2])})
+		r.hostPorts = append(r.hostPorts, hostPort{f[0], f[1], publicPorts(f[2])})
 	}
 	return r, nil
 }
@@ -163,7 +171,10 @@ func (r Reading) Problems() []string {
 	if !r.curl {
 		add("The control plane has no curl, which Velrod downloads what it installs with. Install it there first, with apt-get install curl ca-certificates.")
 	}
-	if r.Leaving {
+	switch {
+	case r.Namespace.Theirs():
+		add(NamespaceTaken)
+	case r.Leaving:
 		add("The namespace %s is still being deleted, since public traffic was last turned off. That waits for its Pods, which on a node that's out of reach stay until it's back.", Namespace)
 	}
 	// In this mode kube-proxy puts a load balancer's addresses on every node, so each would take the others' for its own
@@ -228,7 +239,7 @@ func (r Reading) Installs() []Release {
 // release of that name.
 func UsersScript(release string) string {
 	i := slices.IndexFunc(Releases, func(r Release) bool { return r.Name == release })
-	return "types=" + remote.Quote(Releases[i].types) + "\n" + usersScript
+	return "types=" + remote.Quote(Releases[i].types) + " controller=" + remote.Quote(Releases[i].controller) + "\n" + usersScript
 }
 
 // ParseUsers names a few of the objects that neither Velrod's namespace nor a project's holds, as UsersScript printed
@@ -340,15 +351,18 @@ func (r Reading) NodeProblem(name string, n NodeReading) string {
 		return "Its Node isn't Ready."
 	}
 	var taken []string
-	for _, l := range r.hostPorts {
-		if l.node == name && !strings.HasPrefix(l.name, Namespace+"/") {
-			taken = append(taken, "the Pod "+l.name+" on "+portList(l.ports))
+	for _, p := range r.hostPorts {
+		if p.node == name && !strings.HasPrefix(p.name, Namespace+"/") {
+			taken = append(taken, "the Pod "+p.name+" on "+portList(p.ports))
 		}
 	}
-	for _, l := range r.loadBalancers {
-		at := func(a netip.Addr) bool { return slices.Contains(l.addresses, a.String()) }
-		if len(l.ports) > 0 && l.name != Namespace+"/"+Workload && slices.ContainsFunc(n.Addresses, at) {
-			taken = append(taken, "the Service "+l.name+" on "+portList(l.ports))
+	for _, s := range r.services {
+		here := slices.ContainsFunc(n.Addresses, func(a netip.Addr) bool { return slices.Contains(s.addresses, a.String()) })
+		ports := slices.DeleteFunc([]string{"80", "443"}, func(p string) bool {
+			return !slices.Contains(s.nodePorts, p) && !(here && slices.Contains(s.ports, p))
+		})
+		if len(ports) > 0 && s.name != Namespace+"/"+Workload {
+			taken = append(taken, "the Service "+s.name+" on "+portList(ports))
 		}
 	}
 	return n.problem(taken)

@@ -7,9 +7,9 @@ echo
 # Each Node's name, whether it's Ready, whether it's cordoned, and its taints' effects
 echo '=== nodes'
 k get nodes -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.status.conditions[?(@.type=="Ready")].status}{"\t"}{.spec.unschedulable}{"\t"}{.spec.taints[*].effect}{"\n"}{end}'
-# Where Velrod's namespace is, as Terminating while it's being deleted
+# Where the namespace of Velrod's name is, as Terminating while it's being deleted, and whose
 echo '=== namespace'
-k get namespace velrod-system --ignore-not-found -o 'jsonpath={.status.phase}{"\n"}'
+k get namespace velrod-system --ignore-not-found -o 'jsonpath={.status.phase}{"\t"}{.metadata.labels.velrod\.dev/add-on}{"\n"}'
 # The mode kube-proxy's config names, empty for its default
 echo '=== proxy-mode'
 k -n kube-system get configmap kube-proxy --ignore-not-found -o 'jsonpath={.data.config\.conf}' | sed -n 's/^mode: *//p' | tr -d "\"'"
@@ -45,10 +45,10 @@ if [ -n "$controller" ]; then
   k -n "$namespace" get pods -l app.kubernetes.io/component=controller,app.kubernetes.io/name=cert-manager \
     -o 'jsonpath={range .items[*]}{.status.startTime}{"\n"}{end}' | sort | sed -n 1p
 fi
-# Other Services and Pods that answer at ports 80 or 443 of a node: a load balancer's with its addresses, and a Pod's
-# with its node
-echo '=== load-balancers'
-k get services -A -o 'jsonpath={range .items[?(@.spec.type=="LoadBalancer")]}{.metadata.namespace}/{.metadata.name}{"\t"}{.status.loadBalancer.ingress[*].ip}{"\t"}{.spec.ports[*].port}{"\n"}{end}'
+# What may answer at ports 80 or 443 of a node: the Services, each with the addresses of its load balancer and those it
+# was given, its ports there, and its ports on every node; then such Pods, with their node
+echo '=== services'
+k get services -A -o 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\t"}{.status.loadBalancer.ingress[*].ip} {.spec.externalIPs[*]}{"\t"}{.spec.ports[*].port}{"\t"}{.spec.ports[*].nodePort}{"\n"}{end}'
 echo '=== host-ports'
 k get pods -A --field-selector=status.phase=Running \
   -o 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\t"}{.spec.nodeName}{"\t"}{.spec.containers[*].ports[*].hostPort}{"\n"}{end}' |

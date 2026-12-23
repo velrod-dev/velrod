@@ -32,7 +32,9 @@ worker-2	False	true	NoSchedule NoExecute
 
 === cert-manager-config
 === cert-manager-started
-=== load-balancers
+=== services
+default/kubernetes	 	443	
+shop-production/web	 	80	
 === host-ports
 `
 
@@ -97,8 +99,10 @@ func TestProblems(t *testing.T) {
 		uses     int
 	}{
 		"an old Kubernetes":                    {map[string]string{"version": `{"gitVersion":"v1.33.9"}`}, "runs Kubernetes 1.33.9", 0},
-		"Velrod's namespace on its way out":    {map[string]string{"namespace": "Terminating"}, "still being deleted", 0},
-		"Velrod's namespace in use":            {map[string]string{"namespace": "Active"}, "", 0},
+		"Velrod's namespace on its way out":    {map[string]string{"namespace": "Terminating\tgateway"}, "still being deleted", 0},
+		"Velrod's namespace in use":            {map[string]string{"namespace": "Active\tgateway"}, "", 0},
+		"someone else's namespace of its name": {map[string]string{"namespace": "Active\t"}, "that Velrod didn't make", 0},
+		"theirs on its way out":                {map[string]string{"namespace": "Terminating\t"}, "that Velrod didn't make", 0},
 		"IPVS":                                 {map[string]string{"proxy-mode": "ipvs"}, "IPVS mode", 0},
 		"nftables":                             {map[string]string{"proxy-mode": "nftables"}, "", 0},
 		"someone else's Envoy Gateway":         {map[string]string{"envoy-gateway": "envoyproxies.gateway.envoyproxy.io\t"}, "Envoy Gateway already", 0},
@@ -159,8 +163,9 @@ LISTEN 0      128        127.0.0.1:443       0.0.0.0:*    users:(("sshuttle",pid
 func TestNodeProblem(t *testing.T) {
 	at := NodeReading{Addresses: []netip.Addr{netip.MustParseAddr("192.168.122.47")}}
 	r := parse(t, with(map[string]string{
-		"load-balancers": "shop/edge\t192.168.122.47\t443 8443\nshop/far\t192.168.122.99\t443\nshop/db\t192.168.122.47\t5432\nvelrod-system/velrod-gateway\t192.168.122.47\t80 443",
-		"host-ports":     "kube-system/proxy-abc\tworker-1\t80\nvelrod-system/x\tworker-1\t80",
+		"services": "shop/edge\t192.168.122.47 \t443 8443\t31443 31843\nshop/far\t192.168.122.99 \t443\t\nshop/db\t192.168.122.47 \t5432\t\nshop/given\t 192.168.122.48\t80 443\t\n" +
+			"velrod-system/velrod-gateway\t192.168.122.47 \t80 443\t",
+		"host-ports": "kube-system/proxy-abc\tworker-1\t80\nvelrod-system/x\tworker-1\t80",
 	}))
 	for name, tt := range map[string]struct {
 		r    Reading
@@ -174,6 +179,12 @@ func TestNodeProblem(t *testing.T) {
 		"without addresses":  {parse(t, fresh), "worker-1", NodeReading{}, "It has no IPv4 address a visitor could reach."},
 		"taken": {r, "worker-1", NodeReading{Addresses: at.Addresses, listening: []string{"nginx on port 80"}},
 			"Public traffic needs its ports 80 and 443, and it has nginx on port 80, the Pod kube-system/proxy-abc on port 80 and the Service shop/edge on port 443 already."},
+		"given an address": {r, "cp-1", NodeReading{Addresses: []netip.Addr{netip.MustParseAddr("192.168.122.48")}},
+			"Public traffic needs its ports 80 and 443, and it has the Service shop/given on ports 80 and 443 already."},
+		"a port on every node": {parse(t, with(map[string]string{"services": "shop/web\t \t8080\t80"})), "worker-1", at,
+			"Public traffic needs its ports 80 and 443, and it has the Service shop/web on port 80 already."},
+		"a port on every node, and at its address": {parse(t, with(map[string]string{"services": "shop/web\t192.168.122.47 \t80\t80"})), "worker-1", at,
+			"Public traffic needs its ports 80 and 443, and it has the Service shop/web on port 80 already."},
 		"another node's": {r, "cp-1", NodeReading{Addresses: []netip.Addr{netip.MustParseAddr("192.168.122.254")}}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -229,9 +240,13 @@ func TestValuesAreYAML(t *testing.T) {
 }
 
 func TestStatus(t *testing.T) {
-	if got, want := Status([]netip.Addr{netip.MustParseAddr("192.168.122.47"), netip.MustParseAddr("203.0.113.7")}),
-		`{"status":{"loadBalancer":{"ingress":[{"ip":"192.168.122.47","ipMode":"VIP"},{"ip":"203.0.113.7","ipMode":"VIP"}]}}}`; got != want {
+	addresses := []netip.Addr{netip.MustParseAddr("192.168.122.47"), netip.MustParseAddr("203.0.113.7")}
+	const status = `"status":{"loadBalancer":{"ingress":[{"ip":"192.168.122.47","ipMode":"VIP"},{"ip":"203.0.113.7","ipMode":"VIP"}]}}}`
+	if got := Status(addresses, ""); got != `{`+status {
 		t.Errorf("Status = %s", got)
+	}
+	if got := Status(addresses, "4711"); got != `{"metadata":{"resourceVersion":"4711"},`+status {
+		t.Errorf("Status for a version = %s", got)
 	}
 }
 
@@ -260,7 +275,7 @@ func TestManifest(t *testing.T) {
 }
 
 func TestUsers(t *testing.T) {
-	if s := UsersScript(CertManager.Name); !strings.HasPrefix(s, "types='certificates.cert-manager.io certificaterequests.cert-manager.io issuers.cert-manager.io clusterissuers.cert-manager.io'\n") {
+	if s := UsersScript(CertManager.Name); !strings.HasPrefix(s, "types='certificates.cert-manager.io certificaterequests.cert-manager.io issuers.cert-manager.io clusterissuers.cert-manager.io' controller=''\n") {
 		t.Errorf("script = %q", s)
 	}
 	if got := ParseUsers("Certificate\tshop\tsite\nClusterIssuer\t\tacme\n"); !slices.Equal(got, []string{"the Certificate shop/site", "the ClusterIssuer acme"}) {
@@ -276,21 +291,48 @@ k() {
     *"get namespaces"*) printf 'shop-production' ;;
     *"get customresourcedefinition challenges"*) ;;
     *"get customresourcedefinition"*) echo there ;;
+    *"get gatewayclasses"*'items[?(@.spec.controllerName=="theirs")]'*) printf 'GatewayClass\t\tpublic\n' ;;
+    *"get gatewayclasses"*) ;;
     *"get certificates"*) printf 'Certificate\tvelrod-system\ta\nCertificate\tshop-production\tb\nCertificate\ttheirs\tc\nClusterIssuer\t\td\n' ;;
     *) echo "Unable to connect to the server: net/http: request canceled" >&2; return 1 ;;
   esac
 }
 `
-	run := func(types string) (string, error) {
-		out, err := exec.CommandContext(t.Context(), "bash", "-c", fake+"types='"+types+"'\n"+usersScript).Output()
+	run := func(types, controller string) (string, error) {
+		out, err := exec.CommandContext(t.Context(), "bash", "-c", fake+"types='"+types+"' controller='"+controller+"'\n"+usersScript).Output()
 		return string(out), err
 	}
-	out, err := run("certificates.cert-manager.io challenges.cert-manager.io")
+	out, err := run("certificates.cert-manager.io challenges.cert-manager.io", "")
 	if got := ParseUsers(out); err != nil || !slices.Equal(got, []string{"the Certificate theirs/c", "the ClusterIssuer d"}) {
 		t.Errorf("users = %q, %v", got, err)
 	}
-	if out, err := run("certificates.cert-manager.io issuers.cert-manager.io"); err == nil {
+	if out, err := run("certificates.cert-manager.io issuers.cert-manager.io", ""); err == nil {
 		t.Errorf("a type it couldn't read: no error, and %q", out)
+	}
+	if out, err := run("issuers.cert-manager.io certificates.cert-manager.io", ""); err == nil {
+		t.Errorf("a type it couldn't read, before one it could: no error, and %q", out)
+	}
+	// A Gateway of someone else's needs the controller its class asks for, though nothing of the controller's own types is theirs
+	for controller, want := range map[string][]string{"theirs": {"the GatewayClass public"}, "another": nil} {
+		if out, err := run("challenges.cert-manager.io", controller); err != nil || !slices.Equal(ParseUsers(out), want) {
+			t.Errorf("classes of %s: %q, %v", controller, out, err)
+		}
+	}
+}
+
+// Ports it can't read aren't free.
+func TestNodeScriptFailsWhenItCannotTell(t *testing.T) {
+	for name, tt := range map[string]struct {
+		fake string
+		ok   bool
+	}{
+		"both":  {"ss() { :; }\nip() { echo '[]'; }\n", true},
+		"no ss": {"ss() { return 127; }\nip() { echo '[]'; }\n", false},
+		"no ip": {"ss() { :; }\nip() { return 127; }\n", false},
+	} {
+		if err := exec.CommandContext(t.Context(), "bash", "-c", tt.fake+NodeScript).Run(); (err == nil) != tt.ok {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

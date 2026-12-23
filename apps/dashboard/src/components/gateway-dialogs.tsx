@@ -7,6 +7,7 @@ import { choiceCard } from '@/components/choice-group'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Checkbox, FieldErrorText } from '@/components/form-field'
 import { Operate } from '@/components/operate'
+import { useFieldValidity } from '@/hooks/use-field-validity'
 import { nameList } from '@/lib/format'
 import { validForm } from '@/lib/forms'
 import { gatewayQuery } from '@/lib/gateway'
@@ -31,21 +32,23 @@ function useChange(cluster: Cluster, onStarted: () => void) {
   }
 }
 
-// What picking the nodes would do now: the button, and the dialog's question
+// What picking the nodes would do now: the button's label, and the dialog's question
 function startOf(cluster: Cluster, gateway: Gateway, failed: boolean) {
-  if (gateway.nodes.length === 0) return { label: 'Turn on', variant: 'default', title: `Let public traffic into ${cluster.name}?` } as const
-  if (failed) return { label: 'Try again', variant: 'outline', title: `Try to bring public traffic into ${cluster.name} again?` } as const
-  if (gateway.outdated) return { label: 'Update', variant: 'default', title: `Update how public traffic comes into ${cluster.name}?` } as const
-  return { label: 'Change nodes', variant: 'outline', title: `Change the nodes public traffic comes into ${cluster.name} through?` } as const
+  if (gateway.nodes.length === 0) return { label: 'Turn on', title: `Let public traffic into ${cluster.name}?` }
+  if (failed) return { label: 'Try again', title: `Try to bring public traffic into ${cluster.name} again?` }
+  if (gateway.outdated) return { label: 'Update', title: `Update how public traffic comes into ${cluster.name}?` }
+  return { label: 'Change nodes', title: `Change the nodes public traffic comes into ${cluster.name} through?` }
 }
 
-// The button that brings public traffic in, or changes that, and the dialog that asks which nodes it comes in through
+// The button that brings public traffic in, or changes that, and the dialog that asks which nodes it comes in through.
+// Once something in the cluster stands in the way, there's no button, but a dialog that's open stays to say so.
 export function PickNodes({
   cluster,
   gateway,
   plan,
   failed,
   onStarted,
+  onGone,
 }: {
   cluster: Cluster
   gateway: Gateway
@@ -53,20 +56,26 @@ export function PickNodes({
   // Whether the last run did
   failed: boolean
   onStarted: () => void
+  // The dialog closed with its button gone, so focus needs somewhere to go
+  onGone: () => void
 }) {
   const { change, onDone } = useChange(cluster, onStarted)
   const formRef = useRef<HTMLFormElement>(null)
+  const announcerRef = useRef<HTMLDivElement>(null)
+  useFieldValidity(formRef, announcerRef)
   const id = useId()
   const suggested = () => new Set(plan.nodes.filter((n) => n.suggested).map((n) => n.id))
-  const [picked, setPicked] = useState(suggested)
+  const [ticked, setTicked] = useState(suggested)
+  // A plan read again since may have found one can't be
   const able = plan.nodes.filter((n) => !n.problem)
-  const { label, variant, title } = startOf(cluster, gateway, failed)
+  const picked = able.filter((n) => ticked.has(n.id))
+  const blocked = plan.problems.length > 0
+  const { label, title } = startOf(cluster, gateway, failed)
 
   return (
     <Operate>
       <ConfirmDialog
-        label={label}
-        variant={variant}
+        label={blocked ? undefined : label}
         title={title}
         intro={
           gateway.installed
@@ -75,33 +84,51 @@ export function PickNodes({
         }
         confirm={label}
         errorTitle="It didn't start."
-        onOpen={() => setPicked(suggested())}
-        onConfirm={() => validForm(formRef.current) && change([...picked])}
+        onOpen={() => setTicked(suggested())}
+        onConfirm={() => validForm(formRef.current) && change(picked.map((n) => n.id))}
         onDone={onDone}
+        onClose={blocked ? onGone : undefined}
       >
         <form ref={formRef} onSubmit={(e) => e.preventDefault()} className="flex flex-col gap-4">
-          <fieldset className="group/nodes flex flex-col gap-2">
-            <legend className="mb-2 font-medium">Nodes it comes in through</legend>
-            {plan.nodes.map((n) => (
-              <NodeChoice
-                key={n.id}
-                node={n}
-                checked={picked.has(n.id)}
-                // One of them is enough, so each is wrong only while none is picked
-                error={picked.size === 0 ? nonePicked : ''}
-                onChange={(on) => setPicked((p) => new Set(on ? [...p, n.id] : [...p].filter((other) => other !== n.id)))}
-              />
-            ))}
-            <FieldErrorText id={`${id}-error`} className="group-has-[:user-invalid]/nodes:flex">
-              {nonePicked}
-            </FieldErrorText>
-          </fieldset>
-          {picked.size === 1 && able.length > 1 ? (
-            <p className="flex items-start gap-1.5">
-              <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
-              <span>With one node, visitors can't get through while it's down. Pick two or more, and point your DNS at each.</span>
+          {/* First, so nobody agrees to it without having seen it */}
+          {gateway.installed ? null : (
+            <p>
+              Velrod makes the cluster a Let's Encrypt account for its certificates, which means you accept{' '}
+              <a href="https://letsencrypt.org/repository/" target="_blank" rel="noreferrer" className={textLink(true)}>
+                Let's Encrypt's Subscriber Agreement
+                <span className="sr-only"> (opens in a new tab)</span>
+              </a>
+              .
             </p>
-          ) : null}
+          )}
+          <div>
+            <fieldset className="group/nodes flex flex-col gap-2">
+              <legend className="mb-2 font-medium">Nodes it comes in through</legend>
+              {plan.nodes.map((n) => (
+                <NodeChoice
+                  key={n.id}
+                  node={n}
+                  checked={ticked.has(n.id)}
+                  // One of them is enough, so each is wrong only while none is picked
+                  error={picked.length === 0 ? nonePicked : ''}
+                  errorId={`${id}-error`}
+                  onChange={(on) => setTicked((t) => new Set(on ? [...t, n.id] : [...t].filter((other) => other !== n.id)))}
+                />
+              ))}
+              <FieldErrorText id={`${id}-error`} className="group-has-[:user-invalid]/nodes:flex">
+                {nonePicked}
+              </FieldErrorText>
+            </fieldset>
+            {/* Said as it appears, for whoever unticks the second */}
+            <div role="status">
+              {picked.length === 1 && able.length > 1 ? (
+                <p className="mt-4 flex items-start gap-1.5">
+                  <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
+                  <span>With one node, visitors can't get through while it's down. Pick two or more, and point your DNS at each.</span>
+                </p>
+              ) : null}
+            </div>
+          </div>
           {plan.notes.map((note) => (
             <p key={note}>{note}</p>
           ))}
@@ -132,18 +159,9 @@ export function PickNodes({
                   <li>Runs one Envoy on each node you pick, and checks that it answers.</li>
                 </>
               )}
-              {gateway.installed ? null : (
-                <li>
-                  Makes the cluster a Let's Encrypt account for its certificates, which means you accept{' '}
-                  <a href="https://letsencrypt.org/repository/" target="_blank" rel="noreferrer" className={textLink(true)}>
-                    Let's Encrypt's Subscriber Agreement
-                    <span className="sr-only"> (opens in a new tab)</span>
-                  </a>
-                  .
-                </li>
-              )}
             </ul>
           </section>
+          <div ref={announcerRef} aria-live="polite" className="sr-only" />
         </form>
       </ConfirmDialog>
     </Operate>
@@ -153,9 +171,24 @@ export function PickNodes({
 const nonePicked = 'Pick at least one node'
 
 // A node to pick, with its addresses, or why it can't be. The whole card picks it.
-function NodeChoice({ node, checked, error, onChange }: { node: GatewayPlanNode; checked: boolean; error: string; onChange: (on: boolean) => void }) {
+function NodeChoice({
+  node,
+  checked,
+  error,
+  errorId,
+  onChange,
+}: {
+  node: GatewayPlanNode
+  checked: boolean
+  error: string
+  // The element that shows the error
+  errorId: string
+  onChange: (on: boolean) => void
+}) {
   const id = useId()
   const off = !!node.problem
+  // None when Velrod couldn't read them
+  const at = nameList(node.addresses)
   return (
     <label className={off ? 'flex items-start gap-3 rounded-lg border p-3 text-muted-foreground pointer-coarse:p-4' : choiceCard}>
       <span className="mt-0.5 flex">
@@ -169,6 +202,8 @@ function NodeChoice({ node, checked, error, onChange }: { node: GatewayPlanNode;
           onChange={(e) => onChange(e.currentTarget.checked)}
           aria-labelledby={`${id}-name`}
           aria-describedby={`${id}-about`}
+          data-error={errorId}
+          data-rule={error}
           // The card draws the ring
           className="focus-visible:ring-0"
         />
@@ -178,12 +213,7 @@ function NodeChoice({ node, checked, error, onChange }: { node: GatewayPlanNode;
           {node.name}
         </span>
         <span id={`${id}-about`} className="text-muted-foreground">
-          {node.problem ?? (
-            <>
-              {node.role === 'control-plane' ? 'The control plane, at ' : 'At '}
-              {nameList(node.addresses)}
-            </>
-          )}
+          {node.problem ?? (node.role === 'control-plane' ? `The control plane${at && `, at ${at}`}` : at && `At ${at}`)}
         </span>
       </span>
     </label>

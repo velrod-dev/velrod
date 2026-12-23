@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { CircleCheckIcon, CircleDashedIcon, CircleXIcon, ClockIcon, LoaderCircleIcon } from 'lucide-react'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, type ReactNode } from 'react'
 import { useStartSetup, useStartSetupRollback, type Cluster, type Rollback, type SetupRun, type SetupStage } from '@/api/api.gen'
 import { ApiError, successData } from '@/api/fetch'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -16,6 +16,7 @@ import { latestPrecheckQuery } from '@/lib/prechecks'
 import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestSetupQuery, runtimeSteps } from '@/lib/setups'
 import { noError } from '@/lib/states'
+import { cn } from '@/lib/utils'
 
 // The kubeconfig kubeadm init writes for the cluster's admin, which only root can read
 const adminConf = '/etc/kubernetes/admin.conf'
@@ -244,8 +245,9 @@ const stageIcons: Record<SetupStage['status'], ReactNode> = {
 }
 
 // Each node down the side, each stage across the top, in columns of one width: where it is, and what it changed, or
-// during a rollback, what's left to undo. A stage a node's role doesn't go through says so. Where that's too narrow,
-// each node's stages stack under its name instead. linkNodes links each name to its node's page.
+// during a rollback, what's left to undo. A stage a node doesn't go through says so, and why one failed takes the whole
+// width under its node. Where that's too narrow, each node's stages stack under its name instead. linkNodes links each
+// name to its node's page.
 export function StageTable({
   run,
   nodes,
@@ -282,30 +284,41 @@ export function StageTable({
         <tbody className="@max-xl:block">
           {run.nodes.map((n) => {
             const node = nodes.find((c) => c.id === n.nodeId)
+            const failed = n.stages.find((s) => s.error)
+            const cell = cn('py-2 pe-4 align-top', !failed && 'border-b')
             return (
-              <tr key={n.nodeId} className="@max-xl:block @max-xl:border-b @max-xl:py-2">
-                <th
-                  scope="row"
-                  className="border-b py-2 pe-4 text-start align-top font-normal @max-xl:block @max-xl:border-0 @max-xl:p-0 @max-xl:font-medium"
-                >
-                  {node && linkNodes ? <NodeLink node={node} /> : (node?.name ?? 'node')}
-                </th>
-                {stages.map((column) => {
-                  const s = n.stages.find((st) => st.stage === column.stage)
-                  // Stacked, a node lists only its own stages
-                  return s ? (
-                    <td key={column.stage} className="border-b py-2 pe-4 align-top @max-xl:block @max-xl:border-0 @max-xl:pt-1.5 @max-xl:pb-0">
-                      {/* The column's title, which the stacked layout has no header row for */}
-                      <p className="hidden text-muted-foreground @max-xl:block">{s.title}</p>
-                      <StageCell stage={s} undoing={undoing} />
+              <Fragment key={n.nodeId}>
+                <tr className="@max-xl:block @max-xl:border-b @max-xl:py-2">
+                  <th
+                    scope="row"
+                    className={cn(cell, 'text-start font-normal wrap-anywhere @max-xl:block @max-xl:border-0 @max-xl:p-0 @max-xl:font-medium')}
+                  >
+                    {node && linkNodes ? <NodeLink node={node} /> : (node?.name ?? 'node')}
+                  </th>
+                  {stages.map((column) => {
+                    const s = n.stages.find((st) => st.stage === column.stage)
+                    // Stacked, a node lists only its own stages
+                    return s ? (
+                      <td key={column.stage} className={cn(cell, '@max-xl:block @max-xl:border-0 @max-xl:pt-1.5 @max-xl:pb-0')}>
+                        {/* The column's title, which the stacked layout has no header row for */}
+                        <p className="hidden text-muted-foreground @max-xl:block">{s.title}</p>
+                        <StageCell stage={s} undoing={undoing} />
+                      </td>
+                    ) : (
+                      <td key={column.stage} className={cn(cell, 'text-muted-foreground @max-xl:hidden')}>
+                        Not on this node
+                      </td>
+                    )
+                  })}
+                </tr>
+                {failed ? (
+                  <tr className="@max-xl:hidden">
+                    <td colSpan={stages.length + 1} className="border-b pb-2 text-destructive wrap-anywhere">
+                      {failed.title}: {failed.error}
                     </td>
-                  ) : (
-                    <td key={column.stage} className="border-b py-2 pe-4 align-top text-muted-foreground @max-xl:hidden">
-                      {node?.role === 'worker' ? 'Not on workers' : 'Not on the control plane'}
-                    </td>
-                  )
-                })}
-              </tr>
+                  </tr>
+                ) : null}
+              </Fragment>
             )
           })}
         </tbody>
@@ -341,7 +354,8 @@ function StageCell({ stage, undoing }: { stage: SetupStage; undoing: boolean }) 
             <span className="text-muted-foreground">{undoing ? ', nothing left to undo' : ', nothing needed changing'}</span>
           ) : null}
         </p>
-        {stage.error ? <p className="text-destructive wrap-anywhere">{stage.error}</p> : null}
+        {/* The table has a row of its own for it */}
+        {stage.error ? <p className="hidden text-destructive wrap-anywhere @max-xl:block">{stage.error}</p> : null}
         {changes > 0 ? (
           <details className="group/changes">
             <summary className="w-fit cursor-pointer text-muted-foreground underline-offset-4 hover:underline">

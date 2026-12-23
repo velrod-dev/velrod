@@ -64,7 +64,8 @@ export function GatewayStatus({
   const planned = idle && operate && (on || status !== 'failed')
   const plan = useQuery({ ...gatewayPlanQuery(cluster.id), enabled: planned })
 
-  const { icon, title, text } = rowState(cluster, gateway, status, planned ? plan : undefined, operate)
+  const trouble = planned ? planTrouble(plan) : undefined
+  const { icon, title, text } = rowState(cluster, gateway, status, planned ? plan : undefined, trouble, operate)
   const finished = run && (status === 'done' || status === 'failed') && run.startedAt && run.finishedAt ? { from: run.startedAt, to: run.finishedAt } : null
 
   return (
@@ -79,10 +80,17 @@ export function GatewayStatus({
         actions={
           <>
             {idle && (on || status === 'failed') ? <TurnOff cluster={cluster} again={!on} onStarted={onStarted} /> : null}
-            {planned && plan.data && plan.data.problems.length === 0 ? (
-              <PickNodes cluster={cluster} gateway={gateway} plan={plan.data} failed={status === 'failed'} onStarted={onStarted} />
+            {planned && plan.data ? (
+              <PickNodes
+                cluster={cluster}
+                gateway={gateway}
+                plan={plan.data}
+                failed={status === 'failed'}
+                onStarted={onStarted}
+                onGone={() => summaryRef.current?.focus()}
+              />
             ) : null}
-            {planned && (plan.error || (plan.data?.problems.length ?? 0) > 0) ? (
+            {planned && (plan.isPending || trouble) ? (
               <Button type="button" size="sm" variant="outline" onClick={() => void plan.refetch()} disabled={plan.isFetching}>
                 {plan.isFetching ? 'Reading…' : 'Read again'}
               </Button>
@@ -101,21 +109,45 @@ export function GatewayStatus({
             ) : null}
             <RequestedBy run={run} />
           </div>
-          {gateway.installed && finished ? <Addresses cluster={cluster} gateway={gateway} /> : null}
+          {/* Off, the row's own text says it */}
+          {on && trouble ? (
+            <section className="flex flex-col gap-1">
+              <h3 className="font-medium">Why its nodes can't be changed now</h3>
+              {trouble}
+            </section>
+          ) : null}
+          {/* After a change that failed, not every node picked may answer */}
+          {gateway.installed && status === 'done' ? <Addresses cluster={cluster} gateway={gateway} /> : null}
           {run ? <StageTable run={run} nodes={cluster.nodes} undoing={false} linkNodes first="ports" caption="Each node's stages" /> : null}
         </div>
       </StatusRow>
-      {gateway.run && status ? <Announcement message={runMessage(on, status, gateway.run.error)} /> : null}
+      {gateway.run && status ? <Announcement message={runMessage(on, status, title, gateway.run.error)} /> : null}
     </>
   )
 }
 
-// What a screen reader hears as a run moves on
-function runMessage(on: boolean, status: RunStatus, error = '') {
+// What a screen reader hears as a run moves on, in the row's own words
+function runMessage(on: boolean, status: RunStatus, title: string, error = '') {
   if (status === 'queued') return `Waiting for Velrod's worker to ${on ? 'bring public traffic in' : 'turn public traffic off'}.`
-  if (status === 'running') return on ? 'Bringing public traffic in.' : 'Turning public traffic off.'
-  if (status === 'failed') return `${on ? "Public traffic isn't in." : "Public traffic isn't all turned off."} ${error}`
+  if (status === 'running') return `${title}.`
+  if (status === 'failed') return `${title}. ${error}`
   return on ? 'Finished: the cluster takes public traffic.' : 'Public traffic is off: no visitors reach the cluster on ports 80 and 443.'
+}
+
+// What keeps the nodes from being picked now, by the plan Velrod read, or nothing
+function planTrouble(plan: { data?: GatewayPlan; error: Error | null }) {
+  if (plan.error) {
+    const detail = plan.error instanceof ApiError ? (plan.error.problem?.detail ?? plan.error.message) : plan.error.message
+    return <p>Velrod couldn't read the cluster. {detail} Read again once that's fixed.</p>
+  }
+  if (!plan.data?.problems.length) return undefined
+  return (
+    <ul className="flex list-disc flex-col gap-1 ps-5">
+      {plan.data.problems.map((p) => (
+        <li key={p}>{p}</li>
+      ))}
+    </ul>
+  )
 }
 
 // Where the row is: a run, then what's there, or could be
@@ -123,7 +155,9 @@ function rowState(
   cluster: Cluster,
   gateway: Gateway,
   status: RunStatus | undefined,
-  plan: { data?: GatewayPlan; isPending: boolean; error: Error | null } | undefined,
+  plan: { isPending: boolean; error: Error | null } | undefined,
+  // What planTrouble says of it
+  trouble: ReactNode,
   // Whether the reader may change it, so the text names the buttons only to those who have them
   operate: boolean,
 ): { icon: ReactNode; title: string; text: ReactNode } {
@@ -158,14 +192,14 @@ function rowState(
     return {
       icon: icons.failed,
       title: "Public traffic isn't all turned off",
-      text: `${error} The log says why. ${operate ? 'Fix that, then turn it off again, which carries on from there.' : 'An operator or admin can fix that, then turn it off again.'}`,
+      text: `${error} The table says why. ${operate ? 'Fix that, then turn it off again, which carries on from there.' : 'An operator or admin can fix that, then turn it off again.'}`,
     }
   }
   if (status === 'failed') {
     return {
       icon: icons.failed,
       title: gateway.installed ? "Velrod couldn't change how public traffic comes in" : "Public traffic isn't in",
-      text: `${error} The table says which stage, and the log why. ${operate ? 'Fix that, then try again, or turn it off.' : 'An operator or admin can fix that, then try again.'}`,
+      text: `${error} The table says which stage, and why. ${operate ? 'Fix that, then try again, or turn it off.' : 'An operator or admin can fix that, then try again.'}`,
     }
   }
   if (on) {
@@ -182,22 +216,10 @@ function rowState(
   if (!operate) return { icon: icons.off, title: 'Off', text: 'Visitors reach nothing on ports 80 and 443. An operator or admin can turn public traffic on.' }
   if (!plan) return { icon: icons.off, title: 'Off', text: `${why} It waits for what else runs on the cluster.` }
   if (plan.isPending) return { icon: icons.busy, title: 'Off', text: `${why} Velrod is reading whether the cluster's nodes can take it.` }
-  if (plan.error || !plan.data) {
-    const detail = plan.error instanceof ApiError ? (plan.error.problem?.detail ?? plan.error.message) : (plan.error?.message ?? '')
-    return { icon: icons.failed, title: "Couldn't read the cluster", text: `${detail} Read again once that's fixed.` }
-  }
-  if (plan.data.problems.length > 0) {
-    return {
-      icon: icons.warning,
-      title: "The cluster can't take public traffic yet",
-      text: (
-        <ul className="flex list-disc flex-col gap-1 ps-5">
-          {plan.data.problems.map((p) => (
-            <li key={p}>{p}</li>
-          ))}
-        </ul>
-      ),
-    }
+  if (trouble) {
+    return plan.error
+      ? { icon: icons.failed, title: "Couldn't read the cluster", text: trouble }
+      : { icon: icons.warning, title: "The cluster can't take public traffic yet", text: trouble }
   }
   return { icon: icons.off, title: 'Off', text: why }
 }

@@ -8,7 +8,7 @@
 
 </div>
 
-**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, upgrades them, rolls any of it back, shows how each cluster, node and workload is doing, and deploys apps from their images into projects, for the people you invite, each with a role.
+**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, upgrades them, rolls any of it back, shows how each cluster, node and workload is doing, and deploys apps from their images into projects, at your own domains over HTTPS, for the people you invite, each with a role.
 
 ## Features
 
@@ -19,12 +19,13 @@
 - **Setup in recorded stages**: Runtime and Kubernetes packages, kubeadm init, the Pod network and kubeadm join, with every change recorded.
 - **Upgrades**: To the next release the version skew policy allows, one node at a time with drains or every worker at once, after a backup that rolls the whole upgrade back, with your services put back as they last ran.
 - **Public traffic**: Let visitors into a cluster on ports 80 and 443 through the nodes you pick, at the nodes' own addresses, with no load balancer or spare IP address. Velrod makes sure the ports are free, then puts Envoy Gateway and cert-manager in the cluster, or uses the cert-manager that's there, and keeps visitors getting through while it's updated, moved to other nodes or the cluster is upgraded. Turned off, what Velrod put there goes.
+- **Domains with automatic HTTPS**: Give a service your own domain, or one Velrod generates, with no deploy: Velrod shows the DNS record to add, gets and renews the certificate, and redirects HTTP to HTTPS.
 - **Full rollback**: Undo setup and any upgrades since, or the checks and their fixes, until every node is as it was.
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
 - **Projects**: Each a namespace of its own on a cluster, with Pod Security, resource defaults, network isolation and an admission policy in place, its services and how many run on its card, and the ones you opened last on the Overview.
 - **Services from an image**: Name an image and Velrod reads it from its registry as you type, with a login for a private one, then deploys it pinned to its digest. You never write YAML: Velrod renders the Deployment with health checks, rollouts that keep every replica serving, resource limits, a disruption budget and, where the nodes can, a user namespace for root in the container. Ports are reached by name in the project, or on every node's address.
 - **Releases with automatic rollback**: Each deploy is a numbered release with a live log. A replica that crashes, runs out of memory, can't pull its image or can't be placed fails the deploy with the reason in plain words, and the release before goes back on while its replicas keep running. Any earlier release can be deployed again with its exact image, and a deploy on its way can be cancelled, going back to what ran before.
-- **Project canvas**: Each project opens to a canvas of its services in a window of its own, with a rail to its Observability, Logs and Settings. Cards show each service's state, replicas, image, address and latest release; drag them, or move them with the arrow keys or from a card's menu, and where they sit is saved for everyone. Right-click the canvas to add a service, or a card for its releases, metrics, logs, variables, settings, a redeploy, restarting, stopping or starting it, cancelling its deploy or deleting it.
+- **Project canvas**: Each project opens to a canvas of its services in a window of its own, with a rail to its Observability, Logs and Settings. Cards show each service's state, replicas, domains, image, address and latest release; drag them, or move them with the arrow keys or from a card's menu, and where they sit is saved for everyone. Right-click the canvas to add a service, or a card for its releases, metrics, logs, variables, settings, a redeploy, restarting, stopping or starting it, cancelling its deploy or deleting it.
 - **Logs**: What every service's replicas print, live, read from their containers through the cluster's API, with what a crashed replica printed before it stopped and its pre-deploy command's output, to filter by service and text; each service's panel shows its own.
 - **Observability**: Each service's CPU and memory against what it asks for and its limit, the network traffic it receives and sends, and what it holds on disk, over the last hour to 30 days, with its replicas and restarts.
 - **Operating services**: Restart a service's replicas without dropping a request, stop it and start it again, and give it a pre-deploy command, such as its migrations, that each deploy runs with its image and variables before any new replica starts, and that stops the deploy when it fails. Each service's Activity says who did what, how each deploy ended, and which replicas crashed or ran out of memory, with how each last stopped.
@@ -152,8 +153,8 @@ To build the image yourself, run `docker buildx build -t velrod .` in this repos
 </div>
 
 <div align="center">
-  <h3> Public traffic </h3>
-  <img src="./.github/images/public-traffic.png" alt="A cluster's Operations: public traffic comes in through worker-1 and worker-2, with their addresses to copy for your DNS, the stages that brought it in, each done, and buttons to change its nodes or turn it off" width="100%"/>
+  <h3> Domains </h3>
+  <img src="./.github/images/domains.png" alt="A service's panel beside the canvas: its three domains, each ready with a link, the port it leads to and a certificate from Let's Encrypt, and the service cards with their domains" width="100%"/>
 </div>
 
 <div align="center">

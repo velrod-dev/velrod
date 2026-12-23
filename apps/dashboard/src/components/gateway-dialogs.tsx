@@ -8,6 +8,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Checkbox, FieldErrorText } from '@/components/form-field'
 import { Operate } from '@/components/operate'
 import { useFieldValidity } from '@/hooks/use-field-validity'
+import { plural } from '@/lib/clusters'
 import { nameList } from '@/lib/format'
 import { validForm } from '@/lib/forms'
 import { gatewayQuery } from '@/lib/gateway'
@@ -244,7 +245,18 @@ function NodeChoice({
 }
 
 // The button that takes public traffic out again, and the dialog that says what goes with it
-export function TurnOff({ cluster, again, onStarted }: { cluster: Cluster; again: boolean; onStarted: () => void }) {
+export function TurnOff({
+  cluster,
+  domains,
+  again,
+  onStarted,
+}: {
+  cluster: Cluster
+  // How many its services have, which stop working
+  domains: number
+  again: boolean
+  onStarted: () => void
+}) {
   const { change, onDone } = useChange(cluster, onStarted)
   return (
     <Operate>
@@ -259,6 +271,12 @@ export function TurnOff({ cluster, again, onStarted }: { cluster: Cluster; again
         onDone={onDone}
       >
         <ul className="flex list-disc flex-col gap-1 ps-5">
+          {domains > 0 ? (
+            <li>
+              {plural(domains, 'domain stops', 'domains stop')} working. Velrod keeps {domains === 1 ? 'it' : 'them'}, and gets new certificates once public
+              traffic is back on.
+            </li>
+          ) : null}
           <li>Deletes Envoy Gateway, cert-manager and the Gateway API where Velrod put them there, with every certificate they got.</li>
           <li>Leaves what someone else put there, and anything of Velrod's that something else in the cluster uses by now.</li>
         </ul>

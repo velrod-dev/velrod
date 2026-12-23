@@ -514,8 +514,8 @@ function CardDomain({ domains }: { domains: Domain[] }) {
           rel="noreferrer"
           draggable={false}
           title={first.hostname}
-          // As the card's menu, a press on it is its own
-          className={cn(textLink(true), 'nodrag nopan min-w-0 truncate')}
+          // As the card's menu, a press on it is its own. The underline is close enough not to be cut off with a long name
+          className={cn(textLink(true), 'nodrag nopan min-w-0 truncate underline-offset-2')}
         >
           {first.hostname}
           <span className="sr-only"> (opens in a new tab)</span>
@@ -527,7 +527,12 @@ function CardDomain({ domains }: { domains: Domain[] }) {
           <span className="sr-only">: {state.label}</span>
         </span>
       )}
-      {more > 0 ? <span className="shrink-0 text-muted-foreground">+{more}</span> : null}
+      {more > 0 ? (
+        <span className="shrink-0 text-muted-foreground">
+          <span aria-hidden="true">+{more}</span>
+          <span className="sr-only">and {more} more</span>
+        </span>
+      ) : null}
     </>
   )
 }

@@ -20,11 +20,11 @@ export function DnsRecords({ of, records }: { of: string; records: DnsRecord[] }
       <DataTableBody>
         {records.map((r) => (
           <DataTableRow key={r.value}>
-            <DataTableRowHeader className="font-normal">
+            <DataTableRowHeader className="font-normal @xl:py-2">
               <Copyable text={r.name} />
             </DataTableRowHeader>
             <DataTableCell label="Type">{r.type}</DataTableCell>
-            <DataTableCell label="Value">
+            <DataTableCell label="Value" className="@max-xl:items-center">
               <Copyable text={r.value} whole />
             </DataTableCell>
           </DataTableRow>

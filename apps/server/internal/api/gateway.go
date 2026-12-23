@@ -40,6 +40,15 @@ func (s *server) ChangeGateway(ctx context.Context, req ChangeGatewayRequestObje
 	conflict := func(title, detail string) (ChangeGatewayResponseObject, error) {
 		return ChangeGateway409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, title, detail))}, nil
 	}
+	invalid := func(message string) (ChangeGatewayResponseObject, error) {
+		p := problem(http.StatusBadRequest, "Invalid nodes", "The request has a field that isn't valid.")
+		p.Errors = &[]FieldError{{Field: "nodeIds", Message: message}}
+		return ChangeGateway400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	// Only a list that's there and empty takes public traffic out
+	if req.Body == nil || req.Body.NodeIds == nil {
+		return invalid("must list the nodes, or be an empty list to turn public traffic off")
+	}
 	g, err := s.Gateways.Change(ctx, req.ClusterID, req.Body.NodeIds)
 	if blocked, ok := errors.AsType[*setup.GatewayBlockedError](err); ok {
 		return conflict("Can't take public traffic yet", blocked.Error())
@@ -48,9 +57,7 @@ func (s *server) ChangeGateway(ctx context.Context, req ChangeGatewayRequestObje
 	case errors.Is(err, setup.ErrClusterNotFound):
 		return ChangeGateway404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
 	case errors.Is(err, setup.ErrNodeNotFound):
-		p := problem(http.StatusBadRequest, "Invalid nodes", "The request has a field that isn't valid.")
-		p.Errors = &[]FieldError{{Field: "nodeIds", Message: "must be nodes of the cluster"}}
-		return ChangeGateway400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+		return invalid("must be nodes of the cluster")
 	case errors.Is(err, setup.ErrNoGateway):
 		return conflict("No public traffic", "Public traffic doesn't come into the cluster, so there's nothing to turn off.")
 	case errors.Is(err, scope.ErrChecking):

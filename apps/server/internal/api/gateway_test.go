@@ -82,6 +82,13 @@ func TestChangeGateway(t *testing.T) {
 	}
 	change(w1, w2)
 	change()
+	// Turning it off takes an empty list, so a field left out, or misspelled, never does
+	for _, body := range []string{`{}`, `{"nodeIds":null}`, `{"nodes":["` + w1.String() + `"]}`} {
+		gateways.picked = []uuid.UUID{w1}
+		if rec := do(t, handler(Stores{Gateways: gateways}), http.MethodPut, path, body); rec.Code != http.StatusBadRequest || len(gateways.picked) != 1 {
+			t.Errorf("%s: %d, picked %v", body, rec.Code, gateways.picked)
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		err    error

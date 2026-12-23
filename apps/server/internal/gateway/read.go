@@ -43,8 +43,15 @@ type Reading struct {
 	listenerSets bool
 	// certificatesOverGateway is whether its cert-manager has its Gateway API support on
 	certificatesOverGateway bool
-	loadBalancers           []listener
-	hostPorts               []listener
+	// Controller is cert-manager's, empty without one
+	Controller Deployed
+	// controllerStarted is when that started, and gatewayAPIMade when the newest of the types it looks for was made, as
+	// Kubernetes writes times, which sort as text
+	controllerStarted, gatewayAPIMade string
+	// curl is whether the control plane has it
+	curl          bool
+	loadBalancers []listener
+	hostPorts     []listener
 }
 
 // Node is a Node as the API server has it.
@@ -53,6 +60,9 @@ type Node struct {
 	// TakesWorkloads is whether the scheduler puts Pods there that tolerate nothing
 	TakesWorkloads bool
 }
+
+// Deployed is a Deployment.
+type Deployed struct{ Namespace, Name string }
 
 // Part is one of the projects public traffic needs, as a cluster has it.
 type Part struct {
@@ -93,21 +103,21 @@ func Parse(out string) (Reading, error) {
 		return Reading{}, errors.New("the API server listed no Nodes")
 	}
 	// Each is there when its type is, and Velrod's when it carries Velrod's label
-	part := func(section string) (string, Part) {
-		for _, f := range rows(s[section], 2) {
-			return f[0], Part{There: true, Ours: f[1] == "gateway"}
+	for release, section := range map[string]string{GatewayAPI.Name: "gateway-api", CertManager.Name: "cert-manager", EnvoyGateway.Name: "envoy-gateway"} {
+		for _, f := range rows(s[section], 4) {
+			r.Parts[release] = Part{There: true, Ours: f[1] == "gateway", Version: strings.TrimPrefix(f[2], "v")}
+			r.gatewayAPIMade = max(r.gatewayAPIMade, f[3])
 		}
-		return "", Part{}
 	}
-	bundle, api := part("gateway-api")
-	api.Version = strings.TrimPrefix(bundle, "v")
-	_, certManager := part("cert-manager")
 	for _, f := range rows(s["cert-manager-controller"], 3) {
-		certManager.Version = strings.TrimPrefix(f[2], "v")
+		p := r.Parts[CertManager.Name]
+		p.Version = strings.TrimPrefix(f[2], "v")
+		r.Parts[CertManager.Name], r.Controller = p, Deployed{f[0], f[1]}
 	}
-	r.Parts[GatewayAPI.Name], r.Parts[CertManager.Name] = api, certManager
-	_, r.Parts[EnvoyGateway.Name] = part("envoy-gateway")
-	r.listenerSets = slices.Contains(strings.Fields(s["listener-sets"]), "v1")
+	for _, f := range rows(s["listener-sets"], 2) {
+		r.listenerSets, r.gatewayAPIMade = slices.Contains(strings.Fields(f[0]), "v1"), max(r.gatewayAPIMade, f[1])
+	}
+	r.controllerStarted, r.curl = strings.TrimSpace(s["cert-manager-started"]), strings.TrimSpace(s["curl"]) != ""
 	r.certificatesOverGateway = gatewayAPIOn.MatchString(s["cert-manager-config"])
 	for _, f := range rows(s["load-balancers"], 3) {
 		r.loadBalancers = append(r.loadBalancers, listener{name: f[0], addresses: strings.Fields(f[1]), ports: publicPorts(f[2])})
@@ -150,6 +160,9 @@ func (r Reading) Problems() []string {
 	if semver.Compare(semver.MajorMinor("v"+r.Kubernetes), "v"+OldestKubernetes) < 0 {
 		add("The cluster runs Kubernetes %s, and %s needs %s or later. Upgrade the cluster first.", r.Kubernetes, EnvoyGateway.Name, OldestKubernetes)
 	}
+	if !r.curl {
+		add("The control plane has no curl, which Velrod downloads what it installs with. Install it there first, with apt-get install curl ca-certificates.")
+	}
 	if r.Leaving {
 		add("The namespace %s is still being deleted, since public traffic was last turned off. That waits for its Pods, which on a node that's out of reach stay until it's back.", Namespace)
 	}
@@ -191,9 +204,19 @@ func (r Reading) Uses() []string {
 		uses = append(uses, fmt.Sprintf("The cluster has the Gateway API%s already, so Velrod uses it and leaves it as it is.", said(p.Version)))
 	}
 	if p := r.Parts[CertManager.Name]; p.Theirs() {
-		uses = append(uses, fmt.Sprintf("The cluster has cert-manager%s already, so Velrod gets certificates through it and leaves it as it is.", said(p.Version)))
+		but := "."
+		if !r.Parts[GatewayAPI.Name].There {
+			but = ", but for a restart once the Gateway API is there, which it looks for only as it starts."
+		}
+		uses = append(uses, fmt.Sprintf("The cluster has cert-manager%s already, so Velrod gets certificates through it and leaves it as it is%s", said(p.Version), but))
 	}
 	return uses
+}
+
+// MissedGatewayAPI is whether cert-manager started before the Gateway API's types were there, which it looks for only
+// then (cert-manager.io/docs/usage/gateway, checked 2026-12-23).
+func (r Reading) MissedGatewayAPI() bool {
+	return r.controllerStarted != "" && r.gatewayAPIMade != "" && r.controllerStarted <= r.gatewayAPIMade
 }
 
 // Installs are the releases Velrod puts in the cluster: those someone else hasn't.

@@ -28,6 +28,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
@@ -44,9 +45,13 @@ type gatewayCluster struct {
 	addresses []string
 	// broken is a node whose Envoy isn't ready
 	broken string
+	// given is how often the Service was given addresses
+	given int
 	// noService is whether the Service is gone, and others what else uses the add-ons' types
 	noService bool
 	others    string
+	// certManagerStarted is when cert-manager's Pods did
+	certManagerStarted string
 	// leaving is how many more reads find Velrod's namespace being deleted
 	leaving int
 	// heldBy are the nodes whose Pods keep Velrod's namespace from going
@@ -182,8 +187,11 @@ func (n gatewayNode) Run(_ context.Context, cmd string, stdin io.Reader) (remote
 		c.labels = nil
 	case strings.Contains(cmd, "label node '"):
 		c.labels = slices.DeleteFunc(c.labels, func(l string) bool { return strings.Contains(cmd, "'"+l+"'") })
+	case strings.Contains(cmd, "rollout restart 'deployment/cert-manager'"):
+		c.certManagerStarted = "2026-12-23T11:00:00Z"
 	case strings.Contains(cmd, "patch service"):
 		c.addresses = nil
+		c.given++
 		for _, m := range patchRe.FindAllStringSubmatch(cmd, -1) {
 			c.addresses = append(c.addresses, m[1])
 		}
@@ -195,6 +203,9 @@ func (n gatewayNode) Run(_ context.Context, cmd string, stdin io.Reader) (remote
 	case strings.Contains(cmd, "get gateway/velrod"), strings.Contains(cmd, "get issuer/"):
 		return say("True\t")
 	case strings.Contains(cmd, "%{http_code}"):
+		if !strings.Contains(cmd, "--noproxy '*'") {
+			return say("502")
+		}
 		return say("404")
 	}
 	if stdin != nil {
@@ -208,10 +219,10 @@ func (c *gatewayCluster) reading() string {
 	s := map[string]string{
 		"version": `{"gitVersion":"v1.37.3"}`, "nodes": "cp-1\tTrue\t\tNoSchedule\nworker-1\tTrue\t\t\nworker-2\tTrue\t\t",
 		"proxy-mode": "", "gateway-api": "", "listener-sets": "", "envoy-gateway": "", "cert-manager": "", "cert-manager-controller": "",
-		"cert-manager-config": "", "load-balancers": "", "host-ports": "",
+		"cert-manager-config": "", "cert-manager-started": c.certManagerStarted, "load-balancers": "", "host-ports": "", "curl": "/usr/bin/curl",
 	}
 	if slices.Contains(c.objects, fakeObjects["standard-install.json"][0]) {
-		s["gateway-api"], s["listener-sets"] = "v1.6.1\tgateway", "v1"
+		s["gateway-api"], s["listener-sets"] = "gateways.gateway.networking.k8s.io\tgateway\tv1.6.1\t2026-12-23T10:00:00Z", "v1\t2026-12-23T10:00:00Z"
 	}
 	if slices.Contains(c.objects, "deployment.apps/cert-manager") {
 		s["cert-manager"], s["cert-manager-controller"] = "certificates.cert-manager.io\tgateway", "velrod-system\tcert-manager\tv1.22.0"
@@ -528,7 +539,7 @@ func TestGatewayLeavesTheClusterAloneUntilItsNodesCanTakeIt(t *testing.T) {
 
 func TestGatewayTurnedOffAfterAFailedRun(t *testing.T) {
 	l := newGatewayLab(t)
-	l.fake.fail["rollout status deployment/envoy-gateway"] = "Waiting for deployment...\nerror: timed out waiting for the condition"
+	l.fake.fail["rollout status 'deployment/envoy-gateway'"] = "Waiting for deployment...\nerror: timed out waiting for the condition"
 	g := l.change(t, 1)
 	if g.Installed || g.Run.Status != RunFailed || !slices.Contains(l.fake.objects, "deployment.apps/envoy-gateway") {
 		t.Errorf("run = %+v, objects = %q", g.Run, l.fake.objects)
@@ -616,11 +627,26 @@ func TestGatewayUsesSomeoneElsesCertManager(t *testing.T) {
 	l.fake.sections["cert-manager"] = "certificates.cert-manager.io\t"
 	l.fake.sections["cert-manager-controller"] = "cert-manager\tcert-manager\tv1.19.2"
 	l.fake.sections["cert-manager-config"] = "--enable-gateway-api"
+	l.fake.certManagerStarted = "2026-12-01T10:00:00Z"
 	if g := l.change(t, 1); !g.Installed {
 		t.Fatalf("run = %+v", g.Run)
 	}
 	if slices.Contains(l.fake.objects, "deployment.apps/cert-manager") {
 		t.Error("Velrod put its own beside it")
+	}
+	restarts := func() (n int) {
+		for _, c := range l.fake.changed {
+			if strings.Contains(c, "-n 'cert-manager' rollout restart 'deployment/cert-manager'") {
+				n++
+			}
+		}
+		return n
+	}
+	if n := restarts(); n != 1 {
+		t.Errorf("restarted %d times, though it started before the Gateway API was there", n)
+	}
+	if l.change(t, 1, 2); restarts() != 1 {
+		t.Error("restarted again, though it has seen the Gateway API")
 	}
 	l.fake.changed = nil
 	l.change(t)
@@ -736,10 +762,10 @@ func TestGatewayKeepsItsAddresses(t *testing.T) {
 		}
 	}
 	l.change(t, 1, 2)
-	l.fake.changed = nil
+	before := l.fake.given
 	keep()
-	if len(l.fake.changed) > 0 {
-		t.Errorf("changed what was right: %q", l.fake.changed)
+	if l.fake.given != before {
+		t.Error("gave it the addresses it had")
 	}
 	// Made again, a Service has none
 	l.fake.addresses = nil
@@ -748,10 +774,10 @@ func TestGatewayKeepsItsAddresses(t *testing.T) {
 		t.Errorf("addresses = %q", l.fake.addresses)
 	}
 	// While it's gone there's nothing to give them to
-	l.fake.noService, l.fake.changed = true, nil
+	before, l.fake.noService = l.fake.given, true
 	keep()
-	if len(l.fake.changed) > 0 {
-		t.Errorf("changed %q", l.fake.changed)
+	if l.fake.given != before {
+		t.Error("gave addresses to a Service that isn't there")
 	}
 	l.fake.noService = false
 	// A node that left takes its address with it
@@ -766,10 +792,10 @@ func TestGatewayKeepsItsAddresses(t *testing.T) {
 	if _, err := l.pool.Exec(ctx, `INSERT INTO setup_runs (cluster_id, kind) VALUES ($1, 'gateway')`, l.cluster.ID); err != nil {
 		t.Fatal(err)
 	}
-	l.fake.addresses, l.fake.changed = nil, nil
+	before, l.fake.addresses = l.fake.given, nil
 	keep()
-	if len(l.fake.changed) > 0 {
-		t.Errorf("changed %q during a run", l.fake.changed)
+	if l.fake.given != before {
+		t.Error("gave it addresses during a run")
 	}
 }
 
@@ -793,19 +819,90 @@ func TestTheOnlyWayInCannotLeave(t *testing.T) {
 	if err := leave(l.cluster.Nodes[2]); err != nil {
 		t.Errorf("another node: %v", err)
 	}
-	if g := l.get(t); len(g.Nodes) != 1 {
-		t.Errorf("a refusal took it out: %+v", g.Nodes)
-	}
 	l.change(t, 1, 2)
 	if err := leave(l.cluster.Nodes[1]); err != nil {
 		t.Errorf("one of two ways in: %v", err)
 	}
-	// Its address goes with it, and leaves the other the only way in
-	if err := l.keep.Work(ctx, nil); err != nil || !slices.Equal(l.fake.addresses, []string{"192.168.122.12"}) {
-		t.Errorf("addresses = %q, %v", l.fake.addresses, err)
+	// It takes traffic until it has left, as when it can't be drained, but it's no way in to count on
+	keep := func(want ...string) {
+		t.Helper()
+		if err := l.keep.Work(ctx, nil); err != nil || !slices.Equal(l.fake.addresses, want) {
+			t.Errorf("addresses = %q, %v, want %q", l.fake.addresses, err, want)
+		}
 	}
+	keep("192.168.122.11", "192.168.122.12")
 	if err := leave(l.cluster.Nodes[2]); !errors.Is(err, ErrOnlyWayIn) {
 		t.Errorf("the only way in that's left: %v", err)
+	}
+	if g := l.get(t); len(g.Nodes) != 2 {
+		t.Errorf("nodes = %+v", g.Nodes)
+	}
+	// Once its setup is rolled back it's out, though Velrod still has the node
+	if _, err := l.pool.Exec(ctx, `INSERT INTO setup_runs (cluster_id, node_id, status) VALUES ($1, $2, 'done')`, l.cluster.ID, l.cluster.Nodes[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.StartNodeRollback(ctx, l.cluster.Nodes[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	l.next()
+	if r, err := rollback.NewStore(l.pool).LatestNode(ctx, l.cluster.Nodes[1].ID); err != nil || r.Status != rollback.Done {
+		t.Fatalf("rollback = %+v, %v", r, err)
+	}
+	keep("192.168.122.12")
+	if g := l.get(t); len(g.Nodes) != 1 || g.Nodes[0].ID != l.cluster.Nodes[2].ID {
+		t.Errorf("nodes = %+v", g.Nodes)
+	}
+}
+
+// A change that fails part way leaves visitors where they got through, until one that works moves them.
+func TestGatewayKeepsWhereItComesInThroughAFailedChange(t *testing.T) {
+	l := newGatewayLab(t)
+	l.change(t, 1)
+	keep := func(want string) {
+		t.Helper()
+		if err := l.keep.Work(t.Context(), nil); err != nil || !slices.Equal(l.fake.addresses, []string{want}) {
+			t.Errorf("addresses = %q, %v, want %q", l.fake.addresses, err, want)
+		}
+	}
+	l.fake.fail["rollout status 'deployment/envoy-gateway'"] = "error: timed out waiting for the condition"
+	if g := l.change(t, 2); g.Run.Status != RunFailed || !g.Installed || len(g.Nodes) != 1 || g.Nodes[0].ID != l.cluster.Nodes[2].ID {
+		t.Fatalf("after: %+v", g)
+	}
+	keep("192.168.122.11")
+	// Neither may leave: one is the only way in there is, the other the only one asked for
+	for _, i := range []int{1, 2} {
+		if _, err := NewStore(l.pool, l.inserter).StartNodeRollback(t.Context(), l.cluster.Nodes[i].ID); !errors.Is(err, ErrOnlyWayIn) {
+			t.Errorf("%s leaving: %v", l.cluster.Nodes[i].Name, err)
+		}
+	}
+	clear(l.fake.fail)
+	if g := l.change(t, 2); g.Run.Status != RunDone {
+		t.Fatalf("after: %+v", g)
+	}
+	keep("192.168.122.12")
+	// Turned off part way, there's nothing to keep
+	l.fake.fail["delete --ignore-not-found --timeout"], l.fake.addresses, l.fake.changed = "the server is currently unable to handle the request", nil, nil
+	if g := l.change(t); g.Run.Status != RunFailed || len(g.Nodes) > 0 {
+		t.Fatalf("after: %+v", g)
+	}
+	before := l.fake.given
+	if err := l.keep.Work(t.Context(), nil); err != nil || l.fake.given != before {
+		t.Errorf("gave it %q, %v", l.fake.addresses, err)
+	}
+}
+
+// Turning public traffic off works on a cluster whose setup is rolled back part way, and doesn't make it set up again.
+func TestGatewayTurnedOffIsNoSetup(t *testing.T) {
+	l := newGatewayLab(t)
+	l.change(t, 1)
+	if _, err := l.pool.Exec(t.Context(), `INSERT INTO rollbacks (cluster_id, step, status) VALUES ($1, 'setup', 'failed')`, l.cluster.ID); err != nil {
+		t.Fatal(err)
+	}
+	if g := l.change(t); g.Run.Status != RunDone {
+		t.Fatalf("after: %+v", g)
+	}
+	if c, err := clusters.NewStore(l.pool).Get(t.Context(), l.cluster.ID); err != nil || c.SetUp {
+		t.Errorf("set up: %v, %v", c.SetUp, err)
 	}
 }
 
@@ -836,10 +933,30 @@ func TestGatewayGoesBeforeVelrodLeavesAConnectedCluster(t *testing.T) {
 	if g := l.get(t); g.Installed || len(g.Nodes) > 0 {
 		t.Errorf("after: %+v", g)
 	}
+	// What a run that failed left is there too, though nobody got in and it was off before, and turning it off failed as well
+	l.change(t, 1)
+	l.change(t)
+	l.fake.fail["rollout status 'deployment/envoy-gateway'"] = "error: timed out waiting for the condition"
+	l.change(t, 1)
+	l.fake.fail["delete --ignore-not-found --timeout"] = "the server is currently unable to handle the request"
+	l.change(t)
+	clear(l.fake.fail)
+	if len(l.fake.objects) == 0 {
+		t.Fatal("nothing was left to take out")
+	}
+	if failure, err := leave(); err != nil || failure != "" || len(l.fake.objects) > 0 {
+		t.Errorf("failure = %q, %v, left %q", failure, err, l.fake.objects)
+	}
 	// With none, there's nothing to log in for
 	l.fake.changed = nil
 	if failure, err := leave(); err != nil || failure != "" || len(l.fake.changed) > 0 {
 		t.Errorf("without any: %q, %v, changed %q", failure, err, l.fake.changed)
+	}
+}
+
+func TestRollbackLeavesTimeForPublicTraffic(t *testing.T) {
+	if got, want := (&RollbackWorker{}).Timeout(nil), removalTimeout+drainTimeout+nodeTimeout; got <= want {
+		t.Errorf("a rollback has %s, and its parts take up to %s", got, want)
 	}
 }
 

@@ -66,7 +66,7 @@ func (w *GatewayWorker) work(ctx context.Context, j runJob[GatewayArgs]) error {
 		return err
 	}
 	c := sr.base.cluster
-	list, err := w.store.gatewayNodes(ctx, c.ID)
+	list, err := w.store.gatewayNodes(ctx, c.ID, picked)
 	if err != nil {
 		return j.retryOrFail(ctx, err)
 	}
@@ -117,6 +117,7 @@ func (w *GatewayWorker) work(ctx context.Context, j runJob[GatewayArgs]) error {
 
 // recordGateway records what a run left in the cluster: this Velrod's revision of it, or nil for nothing.
 func (s *Store) recordGateway(ctx context.Context, clusterID uuid.UUID, revision *string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE gateways SET revision = $2 WHERE cluster_id = $1`, clusterID, revision)
+	_, err := s.pool.Exec(ctx, `WITH g AS (UPDATE gateways SET revision = $2, there = $2::text IS NOT NULL WHERE cluster_id = $1)
+		DELETE FROM gateway_nodes WHERE cluster_id = $1 AND $2::text IS NULL`, clusterID, revision)
 	return err
 }

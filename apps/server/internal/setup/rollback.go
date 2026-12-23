@@ -142,8 +142,9 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 		if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE `+scope.Own, sc.Args()...); err != nil {
 			return err
 		}
-		// The cluster went with its setup, and its gateway with it
-		if _, err := tx.Exec(ctx, `DELETE FROM gateways WHERE cluster_id = $1 AND $2::uuid IS NULL`, sc.Args()...); err != nil {
+		// The cluster went with its setup, and its gateway with it, or the node has left, and is no way in any more
+		if _, err := tx.Exec(ctx, `WITH g AS (DELETE FROM gateways WHERE cluster_id = $1 AND $2::uuid IS NULL)
+			DELETE FROM gateway_nodes WHERE node_id = $2`, sc.Args()...); err != nil {
 			return err
 		}
 	}
@@ -216,9 +217,10 @@ func NewRollbackWorker(store *Store, clusters ClusterGetter, keys SignerSource) 
 }
 
 // Timeout leaves a minute beyond the nodes' own limit, which they share since they run in parallel, and a node leaving a
-// cluster that stays up, rolled back on its own or as one Velrod connected is, takes as long again to drain first.
+// cluster that stays up, rolled back on its own or as one Velrod connected is, takes as long again to drain first. Public
+// traffic goes out of a connected cluster before that.
 func (w *RollbackWorker) Timeout(*river.Job[RollbackArgs]) time.Duration {
-	return drainTimeout + nodeTimeout + time.Minute
+	return removalTimeout + drainTimeout + nodeTimeout + time.Minute
 }
 
 // Work undoes the changes left on each node, and records how it went. A bug in it fails the run as an error would, rather than leave it unfinished.

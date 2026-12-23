@@ -154,8 +154,8 @@ func (g *gatewayRun) installCertManager(ctx context.Context, s *stageChanges, r 
 		return err
 	}
 	if there := have.Parts[gateway.CertManager.Name]; there.Theirs() {
-		s.log(runlog.Info, fmt.Sprintf("The cluster has cert-manager %s already, put there by someone else, so Velrod uses it and leaves it as it is.", there.Version))
-		return nil
+		s.log(runlog.Info, fmt.Sprintf("The cluster has cert-manager %s already, put there by someone else, so Velrod uses it.", there.Version))
+		return s.restartCertManager(ctx)
 	}
 	h, done, err := s.helm(ctx)
 	defer done()
@@ -169,7 +169,24 @@ func (g *gatewayRun) installCertManager(ctx context.Context, s *stageChanges, r 
 	if err := g.apply(ctx, s, r, gateway.CertManager, file); err != nil {
 		return err
 	}
-	return s.waitForRollout(ctx, gateway.CertManager.Name, "deployment/cert-manager", "deployment/cert-manager-webhook", "deployment/cert-manager-cainjector")
+	if err := s.waitForRollout(ctx, gateway.CertManager.Name, gateway.Namespace, "deployment/cert-manager", "deployment/cert-manager-webhook", "deployment/cert-manager-cainjector"); err != nil {
+		return err
+	}
+	return s.restartCertManager(ctx)
+}
+
+// restartCertManager restarts cert-manager, whoever put it there, when it started before the Gateway API was there.
+func (s *stageChanges) restartCertManager(ctx context.Context) error {
+	have, err := s.readGateway(ctx)
+	if err != nil || !have.MissedGatewayAPI() {
+		return err
+	}
+	in, controller := have.Controller.Namespace, "deployment/"+have.Controller.Name
+	s.log(runlog.Info, "Restarting cert-manager, as it started before the Gateway API was there, which it looks for only then.")
+	if err := s.change(ctx, kubectlVelrod+" -n "+remote.Quote(in)+" rollout restart "+remote.Quote(controller), ""); err != nil {
+		return err
+	}
+	return s.waitForRollout(ctx, gateway.CertManager.Name, in, controller)
 }
 
 // installEnvoyGateway renders and applies Envoy Gateway's types and controller, from its charts.
@@ -201,7 +218,7 @@ func (g *gatewayRun) installEnvoyGateway(ctx context.Context, s *stageChanges, r
 	if err := g.apply(ctx, s, r, gateway.EnvoyGateway, types, controller); err != nil {
 		return err
 	}
-	return s.waitForRollout(ctx, gateway.EnvoyGateway.Name, "deployment/envoy-gateway")
+	return s.waitForRollout(ctx, gateway.EnvoyGateway.Name, gateway.Namespace, "deployment/envoy-gateway")
 }
 
 // apply applies the release's manifests, in files on the node, and deletes the objects an older release of it had that
@@ -238,35 +255,36 @@ func (g *gatewayRun) apply(ctx context.Context, s *stageChanges, r stageRun, rel
 	return nil
 }
 
-// waitForRollout waits for each of the workloads, as kubectl names them, to run the Pods it asks for now, and no others.
-func (s *stageChanges) waitForRollout(ctx context.Context, what string, workloads ...string) error {
+// waitForRollout waits for each of the workloads in the namespace, as kubectl names them, to run the Pods it asks for now,
+// and no others.
+func (s *stageChanges) waitForRollout(ctx context.Context, what, namespace string, workloads ...string) error {
 	s.log(runlog.Info, fmt.Sprintf("Waiting for %s to be ready.", what))
 	for _, w := range workloads {
 		// It watches for as long as it takes, which a request's time would cut short
-		out, ok, err := s.read(ctx, fmt.Sprintf("exec 2>&1\n%s rollout status %s --request-timeout 0 --timeout %s", kubectlVelrod, w, addOnTimeout))
+		out, ok, err := s.read(ctx, fmt.Sprintf("exec 2>&1\n%s -n %s rollout status %s --request-timeout 0 --timeout %s", kubectlVelrod, remote.Quote(namespace), remote.Quote(w), addOnTimeout))
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return s.notReadyInTime(ctx, what, w, errors.New(strings.TrimPrefix(remote.LastLine(out), "error: ")))
+			return s.notReadyInTime(ctx, what, namespace, w, errors.New(strings.TrimPrefix(remote.LastLine(out), "error: ")))
 		}
 	}
 	return nil
 }
 
 // notReadyInTime says a workload wasn't ready in time, with what its namespace last warned of, which is most often why.
-func (s *stageChanges) notReadyInTime(ctx context.Context, what, workload string, err error) error {
-	out, _, _ := s.read(ctx, kubectlVelrod+" get events --field-selector type=Warning --sort-by=.lastTimestamp -o 'jsonpath={range .items[*]}{.involvedObject.name}: {.message}{\"\\n\"}{end}' | tail -n 1")
+func (s *stageChanges) notReadyInTime(ctx context.Context, what, namespace, workload string, err error) error {
+	out, _, _ := s.read(ctx, kubectlVelrod+" -n "+remote.Quote(namespace)+" get events --field-selector type=Warning --sort-by=.lastTimestamp -o 'jsonpath={range .items[*]}{.involvedObject.name}: {.message}{\"\\n\"}{end}' | tail -n 1")
 	if why := strings.TrimSpace(out); why != "" {
 		return fmt.Errorf("%s wasn't ready in time: %w. The last warning there is %s", what, err, why)
 	}
-	return fmt.Errorf("%s wasn't ready in time: %w; kubectl -n %s describe %s on the node says why", what, err, gateway.Namespace, workload)
+	return fmt.Errorf("%s wasn't ready in time: %w; kubectl -n %s describe %s on the node says why", what, err, namespace, workload)
 }
 
 // openGateway applies Velrod's own objects, and gives the Envoys' Service the nodes' addresses, which lets public
 // traffic in. New nodes take it before those it no longer comes in through stop.
 func (g *gatewayRun) openGateway(ctx context.Context, s *stageChanges, r stageRun) error {
-	list, err := g.store.gatewayNodes(ctx, r.cluster.ID)
+	list, err := g.store.gatewayNodes(ctx, r.cluster.ID, picked)
 	if err != nil {
 		return err
 	}
@@ -277,14 +295,14 @@ func (g *gatewayRun) openGateway(ctx context.Context, s *stageChanges, r stageRu
 			names, addresses = append(names, n.Name), append(addresses, list[i].Addresses...)
 		}
 	}
-	picked := func(node string) bool { return slices.Contains(names, node) }
+	isPicked := func(node string) bool { return slices.Contains(names, node) }
 
 	// A node it's leaving whose Envoy isn't working has no visitors to keep, and would hold up the others'
 	ready, err := s.readyEnvoys(ctx)
 	if err != nil {
 		return err
 	}
-	if err := s.stopTaking(ctx, func(node string) bool { return picked(node) || slices.Contains(ready, node) }); err != nil {
+	if err := s.stopTaking(ctx, func(node string) bool { return isPicked(node) || slices.Contains(ready, node) }); err != nil {
 		return err
 	}
 	if err := s.change(ctx, kubectlVelrod+" label node --overwrite "+quoteAll(names)+" "+gateway.NodeLabel+"=true", ""); err != nil {
@@ -299,10 +317,13 @@ func (g *gatewayRun) openGateway(ctx context.Context, s *stageChanges, r stageRu
 	if err := s.change(ctx, giveAddresses(addresses), ""); err != nil {
 		return err
 	}
+	if err := g.store.recordServing(ctx, r.cluster.ID); err != nil {
+		return err
+	}
 	if err := s.waitForCondition(ctx, answerTimeout, "gateway/velrod", "Programmed"); err != nil {
 		return fmt.Errorf("Envoy Gateway didn't open the gateway in time: %w", err)
 	}
-	if err := s.stopTaking(ctx, picked); err != nil {
+	if err := s.stopTaking(ctx, isPicked); err != nil {
 		return err
 	}
 	if err := g.checkAnswers(ctx, s, addresses); err != nil {
@@ -357,9 +378,9 @@ func (s *stageChanges) waitForEnvoys(ctx context.Context, names []string) error 
 		}
 		return "", err
 	}); err != nil {
-		return s.notReadyInTime(ctx, "Envoy", envoys, err)
+		return s.notReadyInTime(ctx, "Envoy", gateway.Namespace, envoys, err)
 	}
-	return s.waitForRollout(ctx, "Envoy", envoys)
+	return s.waitForRollout(ctx, "Envoy", gateway.Namespace, envoys)
 }
 
 // waitForCondition waits for the object in Velrod's namespace to have the condition, and returns what it says when it
@@ -409,8 +430,8 @@ func (g *gatewayRun) checkAnswers(ctx context.Context, s *stageChanges, addresse
 	var unreachable []netip.Addr
 	for _, a := range addresses {
 		if err := waitFor(ctx, answerTimeout, func() (string, error) {
-			// Envoy has nothing for the address itself, which it says with a 404
-			out, _, err := s.read(ctx, "curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 5 http://"+a.String()+"/")
+			// Envoy has nothing for the address itself, which it says with a 404, and a proxy the node may use isn't asked
+			out, _, err := s.read(ctx, "curl --noproxy '*' -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 5 http://"+a.String()+"/")
 			if err != nil || strings.TrimSpace(out) == "404" {
 				return "", err
 			}

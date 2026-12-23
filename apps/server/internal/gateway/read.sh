@@ -13,16 +13,20 @@ k get namespace velrod-system --ignore-not-found -o 'jsonpath={.status.phase}{"\
 # The mode kube-proxy's config names, empty for its default
 echo '=== proxy-mode'
 k -n kube-system get configmap kube-proxy --ignore-not-found -o 'jsonpath={.data.config\.conf}' | sed -n 's/^mode: *//p' | tr -d "\"'"
-# The Gateway API's version and channel, whose it is, and whether it serves ListenerSets
+# Where curl is, which what Velrod installs is downloaded with
+echo '=== curl'
+command -v curl || true
+# Whose the Gateway API is, its version, if it says, and when it was made, then which versions of ListenerSets it serves
 echo '=== gateway-api'
 k get customresourcedefinition gateways.gateway.networking.k8s.io --ignore-not-found \
-  -o 'jsonpath={.metadata.annotations.gateway\.networking\.k8s\.io/bundle-version}{"\t"}{.metadata.labels.velrod\.dev/add-on}{"\n"}'
+  -o 'jsonpath={.metadata.name}{"\t"}{.metadata.labels.velrod\.dev/add-on}{"\t"}{.metadata.annotations.gateway\.networking\.k8s\.io/bundle-version}{"\t"}{.metadata.creationTimestamp}{"\n"}'
 echo '=== listener-sets'
-k get customresourcedefinition listenersets.gateway.networking.k8s.io --ignore-not-found -o 'jsonpath={.spec.versions[?(@.served==true)].name}{"\n"}'
+k get customresourcedefinition listenersets.gateway.networking.k8s.io --ignore-not-found -o 'jsonpath={.spec.versions[?(@.served==true)].name}{"\t"}{.metadata.creationTimestamp}{"\n"}'
 # Whose Envoy Gateway's types are, if the cluster has them
 echo '=== envoy-gateway'
 k get customresourcedefinition envoyproxies.gateway.envoyproxy.io --ignore-not-found -o 'jsonpath={.metadata.name}{"\t"}{.metadata.labels.velrod\.dev/add-on}{"\n"}'
-# Whose cert-manager's types are, then its controller: its namespace, version, arguments and config
+# Whose cert-manager's types are, then its controller: its namespace and version, its arguments and config, and when the
+# oldest of its Pods started
 echo '=== cert-manager'
 k get customresourcedefinition certificates.cert-manager.io --ignore-not-found -o 'jsonpath={.metadata.name}{"\t"}{.metadata.labels.velrod\.dev/add-on}{"\n"}'
 echo '=== cert-manager-controller'
@@ -37,6 +41,9 @@ if [ -n "$controller" ]; then
     k -n "$namespace" get configmap "$config" --ignore-not-found -o 'jsonpath={.data.*}'
     echo
   done
+  echo '=== cert-manager-started'
+  k -n "$namespace" get pods -l app.kubernetes.io/component=controller,app.kubernetes.io/name=cert-manager \
+    -o 'jsonpath={range .items[*]}{.status.startTime}{"\n"}{end}' | sort | sed -n 1p
 fi
 # Other Services and Pods that answer at ports 80 or 443 of a node: a load balancer's with its addresses, and a Pod's
 # with its node

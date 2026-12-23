@@ -124,7 +124,7 @@ func (g *Gateways) Get(ctx context.Context, clusterID uuid.UUID) (Gateway, error
 	if err != nil {
 		return Gateway{}, err
 	}
-	if out.Nodes, err = g.store.gatewayNodes(ctx, clusterID); err != nil {
+	if out.Nodes, err = g.store.gatewayNodes(ctx, clusterID, picked); err != nil {
 		return Gateway{}, err
 	}
 	rows, _ := g.store.pool.Query(ctx, `SELECT `+runColumns+` FROM setup_runs WHERE cluster_id = $1 AND kind = 'gateway'
@@ -143,11 +143,24 @@ func (g *Gateways) Get(ctx context.Context, clusterID uuid.UUID) (Gateway, error
 	return out, nil
 }
 
-// gatewayNodes are the nodes public traffic should come into the cluster through, in the cluster's order.
-func (s *Store) gatewayNodes(ctx context.Context, clusterID uuid.UUID) ([]GatewayNode, error) {
+// Conditions on gateway_nodes: picked are those public traffic should come in through, and serving those it does
+const (
+	picked  = "g.picked"
+	serving = "g.serving"
+)
+
+// gatewayNodes are the cluster's nodes that which is true of, in the cluster's order.
+func (s *Store) gatewayNodes(ctx context.Context, clusterID uuid.UUID, which string) ([]GatewayNode, error) {
 	rows, _ := s.pool.Query(ctx, `SELECT g.node_id, g.addresses FROM gateway_nodes g JOIN nodes n ON n.id = g.node_id
-		WHERE g.cluster_id = $1 ORDER BY n.role = 'worker', n.created_at, n.id`, clusterID)
+		WHERE g.cluster_id = $1 AND `+which+` ORDER BY n.role = 'worker', n.created_at, n.id`, clusterID)
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[GatewayNode])
+}
+
+// recordServing records that a run let public traffic in through the nodes picked, and no others.
+func (s *Store) recordServing(ctx context.Context, clusterID uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `WITH left_out AS (DELETE FROM gateway_nodes WHERE cluster_id = $1 AND NOT picked)
+		UPDATE gateway_nodes SET serving = true WHERE cluster_id = $1 AND picked`, clusterID)
+	return err
 }
 
 // Plan reads the cluster from its nodes, changing nothing, and says what bringing public traffic in would do, or keeps it
@@ -169,7 +182,7 @@ func (g *Gateways) Plan(ctx context.Context, clusterID uuid.UUID) (GatewayPlan, 
 		p.Problems = []string{"The cluster isn't set up yet, so there's nothing for public traffic to reach."}
 		return p, nil
 	}
-	current, err := g.store.gatewayNodes(ctx, c.ID)
+	current, err := g.store.gatewayNodes(ctx, c.ID, picked)
 	if err != nil {
 		return GatewayPlan{}, err
 	}
@@ -307,15 +320,19 @@ func (g *Gateways) Change(ctx context.Context, clusterID uuid.UUID, nodeIDs []uu
 	if !there {
 		return Gateway{}, ErrNoGateway
 	}
-	// No IDs come as NULL, which no node differs from
-	if _, err := tx.Exec(ctx, `DELETE FROM gateway_nodes WHERE cluster_id = $1 AND node_id <> ALL(coalesce($2::uuid[], '{}'))`, clusterID, nodeIDs); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE gateway_nodes SET picked = false WHERE cluster_id = $1`, clusterID); err != nil {
 		return Gateway{}, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO gateway_nodes (cluster_id, node_id) SELECT $1, unnest($2::uuid[]) ON CONFLICT (node_id) DO NOTHING`, clusterID, nodeIDs)
+	_, err = tx.Exec(ctx, `INSERT INTO gateway_nodes (cluster_id, node_id) SELECT $1, unnest($2::uuid[])
+		ON CONFLICT (node_id) DO UPDATE SET picked = true, leaving = false`, clusterID, nodeIDs)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "gateway_nodes_node_id_fkey" {
 		return Gateway{}, ErrNodeNotFound
 	}
 	if err != nil {
+		return Gateway{}, err
+	}
+	// One that serves stays recorded until the run has let public traffic in elsewhere
+	if _, err := tx.Exec(ctx, `DELETE FROM gateway_nodes WHERE cluster_id = $1 AND NOT picked AND NOT serving`, clusterID); err != nil {
 		return Gateway{}, err
 	}
 	if err := queueGateway(ctx, tx, g.store.jobs, clusterID); err != nil {
@@ -357,7 +374,8 @@ func (g *Gateways) check(ctx context.Context, clusterID uuid.UUID, nodeIDs []uui
 // for whoever ctx acts for.
 func queueGateway(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], clusterID uuid.UUID) error {
 	var on bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM gateway_nodes WHERE cluster_id = $1)`, clusterID).Scan(&on); err != nil {
+	if err := tx.QueryRow(ctx, `UPDATE gateways SET there = true WHERE cluster_id = $1
+		RETURNING EXISTS (SELECT 1 FROM gateway_nodes WHERE cluster_id = $1 AND picked)`, clusterID).Scan(&on); err != nil {
 		return err
 	}
 	stages := gatewayStages
@@ -372,7 +390,7 @@ func queueGateway(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], 
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO setup_stages (run_id, node_id, stage, position)
-			SELECT $1::uuid, node_id, $3::text, 0 FROM gateway_nodes WHERE cluster_id = $2
+			SELECT $1::uuid, node_id, $3::text, 0 FROM gateway_nodes WHERE cluster_id = $2 AND picked
 		UNION ALL SELECT $1::uuid, n.id, s.stage, s.position FROM nodes n, unnest($4::text[]) WITH ORDINALITY AS s (stage, position)
 			WHERE n.cluster_id = $2 AND n.role = 'control-plane'`, runID, clusterID, StagePorts, stages); err != nil {
 		return err
@@ -392,18 +410,19 @@ func putGatewayBack(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx]
 	return queueGateway(ctx, tx, client, clusterID)
 }
 
-// LeaveGateway takes the node that sc covers out of those public traffic comes in through, in tx, as it leaves its
-// cluster. It returns ErrOnlyWayIn when that would leave none.
+// LeaveGateway records, in tx, that the node sc covers is leaving its cluster, so it's no way in to count on. Public
+// traffic comes in through it until it has. It returns ErrOnlyWayIn when no other node is the way in that it is.
 func LeaveGateway(ctx context.Context, tx pgx.Tx, sc scope.Scope) error {
-	var ways int
-	err := tx.QueryRow(ctx, `DELETE FROM gateway_nodes WHERE node_id = $1
-		RETURNING (SELECT count(*) FROM gateway_nodes WHERE cluster_id = $2)`, sc.Node, sc.Cluster).Scan(&ways)
+	var alone bool
+	err := tx.QueryRow(ctx, `UPDATE gateway_nodes g SET leaving = true WHERE node_id = $1
+		RETURNING NOT EXISTS (SELECT 1 FROM gateway_nodes o WHERE o.cluster_id = g.cluster_id AND o.node_id <> g.node_id AND NOT o.leaving
+			AND o.serving >= g.serving AND o.picked >= g.picked)`, sc.Node).Scan(&alone)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
 		return err
-	case ways == 1:
+	case alone:
 		return ErrOnlyWayIn
 	}
 	return nil

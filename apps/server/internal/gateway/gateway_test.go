@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"net/netip"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,8 @@ worker-1	True
 worker-2	False	true	NoSchedule NoExecute
 === namespace
 === proxy-mode
+=== curl
+/usr/bin/curl
 === gateway-api
 === listener-sets
 === envoy-gateway
@@ -28,6 +31,7 @@ worker-2	False	true	NoSchedule NoExecute
 === cert-manager-controller
 
 === cert-manager-config
+=== cert-manager-started
 === load-balancers
 === host-ports
 `
@@ -98,10 +102,12 @@ func TestProblems(t *testing.T) {
 		"IPVS":                                 {map[string]string{"proxy-mode": "ipvs"}, "IPVS mode", 0},
 		"nftables":                             {map[string]string{"proxy-mode": "nftables"}, "", 0},
 		"someone else's Envoy Gateway":         {map[string]string{"envoy-gateway": "envoyproxies.gateway.envoyproxy.io\t"}, "Envoy Gateway already", 0},
-		"Velrod's own":                         {map[string]string{"envoy-gateway": "envoyproxies.gateway.envoyproxy.io\tgateway", "gateway-api": "v1.6.1\tgateway", "listener-sets": "v1", "cert-manager": theirCertManager + "gateway"}, "", 0},
-		"someone else's Gateway API":           {map[string]string{"gateway-api": "v1.5.1\t", "listener-sets": "v1"}, "", 1},
-		"an old Gateway API":                   {map[string]string{"gateway-api": "v1.2.0\t", "listener-sets": ""}, "Gateway API 1.2.0", 1},
-		"a Gateway API that says no version":   {map[string]string{"gateway-api": "\t", "listener-sets": "v1alpha1"}, "", 0},
+		"Velrod's own":                         {map[string]string{"envoy-gateway": "envoyproxies.gateway.envoyproxy.io\tgateway", "gateway-api": "gateways\tgateway\tv1.6.1\t", "listener-sets": "v1", "cert-manager": theirCertManager + "gateway"}, "", 0},
+		"someone else's Gateway API":           {map[string]string{"gateway-api": "gateways\t\tv1.5.1\t", "listener-sets": "v1"}, "", 1},
+		"an old Gateway API":                   {map[string]string{"gateway-api": "gateways\t\tv1.2.0\t", "listener-sets": ""}, "Gateway API 1.2.0", 1},
+		"a Gateway API that says no version":   {map[string]string{"gateway-api": "gateways\t\t\t2026-12-23T10:00:00Z", "listener-sets": "v1 v1alpha1\t2026-12-23T10:00:00Z"}, "", 1},
+		"an old one that says none":            {map[string]string{"gateway-api": "gateways\t\t\t", "listener-sets": "v1alpha1"}, "needs 1.5.0 or later", 1},
+		"no curl":                              {map[string]string{"curl": ""}, "has no curl", 0},
 		"someone else's cert-manager, ready":   {map[string]string{"cert-manager": theirCertManager, "cert-manager-controller": "cert-manager\tcert-manager\tv1.19.2", "cert-manager-config": "--v=2\n--enable-gateway-api"}, "", 1},
 		"its config, ready":                    {map[string]string{"cert-manager": theirCertManager, "cert-manager-controller": "cert-manager\tcert-manager\tv1.22.0", "cert-manager-config": "--config=/c\napiVersion: x\ngatewayAPI:\n  enableListenerSet: true\n  enabled: true\nkind: y"}, "", 1},
 		"its config, off":                      {map[string]string{"cert-manager": theirCertManager, "cert-manager-controller": "cert-manager\tcert-manager\tv1.22.0", "cert-manager-config": "apiVersion: x\ngatewayAPI:\n  enabled: false\nother:\n  enabled: true"}, "without its Gateway API support", 1},
@@ -254,10 +260,57 @@ func TestManifest(t *testing.T) {
 }
 
 func TestUsers(t *testing.T) {
-	if s := UsersScript(CertManager.Name); !strings.HasPrefix(s, "types='certificates certificaterequests issuers clusterissuers'\n") {
+	if s := UsersScript(CertManager.Name); !strings.HasPrefix(s, "types='certificates.cert-manager.io certificaterequests.cert-manager.io issuers.cert-manager.io clusterissuers.cert-manager.io'\n") {
 		t.Errorf("script = %q", s)
 	}
 	if got := ParseUsers("Certificate\tshop\tsite\nClusterIssuer\t\tacme\n"); !slices.Equal(got, []string{"the Certificate shop/site", "the ClusterIssuer acme"}) {
 		t.Errorf("users = %q", got)
+	}
+}
+
+// What it can't read isn't nothing: the caller would delete it.
+func TestUsersScriptFailsWhenItCannotTell(t *testing.T) {
+	const fake = `set -eo pipefail
+k() {
+  case "$*" in
+    *"get namespaces"*) printf 'shop-production' ;;
+    *"get customresourcedefinition challenges"*) ;;
+    *"get customresourcedefinition"*) echo there ;;
+    *"get certificates"*) printf 'Certificate\tvelrod-system\ta\nCertificate\tshop-production\tb\nCertificate\ttheirs\tc\nClusterIssuer\t\td\n' ;;
+    *) echo "Unable to connect to the server: net/http: request canceled" >&2; return 1 ;;
+  esac
+}
+`
+	run := func(types string) (string, error) {
+		out, err := exec.CommandContext(t.Context(), "bash", "-c", fake+"types='"+types+"'\n"+usersScript).Output()
+		return string(out), err
+	}
+	out, err := run("certificates.cert-manager.io challenges.cert-manager.io")
+	if got := ParseUsers(out); err != nil || !slices.Equal(got, []string{"the Certificate theirs/c", "the ClusterIssuer d"}) {
+		t.Errorf("users = %q, %v", got, err)
+	}
+	if out, err := run("certificates.cert-manager.io issuers.cert-manager.io"); err == nil {
+		t.Errorf("a type it couldn't read: no error, and %q", out)
+	}
+}
+
+func TestMissedGatewayAPI(t *testing.T) {
+	for name, tt := range map[string]struct {
+		started, gateways, listenerSets string
+		missed                          bool
+	}{
+		"started after":            {"2026-12-23T10:00:09Z", "2026-12-23T10:00:00Z", "2026-12-23T10:00:00Z", false},
+		"started before":           {"2026-12-01T10:00:00Z", "2026-12-23T10:00:00Z", "2026-12-23T10:00:00Z", true},
+		"before ListenerSets came": {"2026-12-20T10:00:00Z", "2026-12-01T10:00:00Z", "2026-12-23T10:00:00Z", true},
+		"without cert-manager":     {"", "2026-12-23T10:00:00Z", "2026-12-23T10:00:00Z", false},
+		"without the Gateway API":  {"2026-12-01T10:00:00Z", "", "", false},
+	} {
+		sections := map[string]string{"cert-manager-started": tt.started}
+		if tt.gateways != "" {
+			sections["gateway-api"], sections["listener-sets"] = "gateways\t\tv1.6.1\t"+tt.gateways, "v1\t"+tt.listenerSets
+		}
+		if got := parse(t, with(sections)).MissedGatewayAPI(); got != tt.missed {
+			t.Errorf("%s: %v", name, got)
+		}
 	}
 }

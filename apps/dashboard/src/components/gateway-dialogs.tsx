@@ -11,7 +11,7 @@ import { useFieldValidity } from '@/hooks/use-field-validity'
 import { nameList } from '@/lib/format'
 import { validForm } from '@/lib/forms'
 import { gatewayQuery } from '@/lib/gateway'
-import { textLink } from '@/lib/styles'
+import { focusRing, textLink } from '@/lib/styles'
 
 // Changes the nodes public traffic comes into the cluster through, none turning it off, as a dialog's onConfirm and
 // onDone do
@@ -93,11 +93,23 @@ export function PickNodes({
           setTicked(suggested())
           onOpen()
         }}
-        onConfirm={() => validForm(formRef.current) && change(picked.map((n) => n.id))}
+        onConfirm={() => {
+          if (!validForm(formRef.current)) return undefined
+          // With no node able to be picked the form asks for none, and none would turn public traffic off
+          if (picked.length === 0) return Promise.reject(new Error(plan.problems.join(' ')))
+          return change(picked.map((n) => n.id))
+        }}
         onDone={onDone}
         onClose={blocked ? onGone : undefined}
       >
-        <form ref={formRef} onSubmit={(e) => e.preventDefault()} className="flex flex-col gap-4">
+        {/* With no box to focus, the form is, so the dialog still scrolls from the keyboard */}
+        <form
+          ref={formRef}
+          aria-label={title}
+          tabIndex={able.length > 0 ? undefined : 0}
+          onSubmit={(e) => e.preventDefault()}
+          className={`flex flex-col gap-4 rounded-sm ${focusRing}`}
+        >
           {/* First, so nobody agrees to it without having seen it */}
           {gateway.installed ? null : (
             <p>

@@ -22,6 +22,7 @@ import {
 } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { plural } from '@/lib/clusters'
+import { domainBusy } from '@/lib/domains'
 import { ago } from '@/lib/format'
 import { validateLogSearch, type LogSearch } from '@/lib/logs'
 import type { Concern, State } from '@/lib/states'
@@ -68,7 +69,8 @@ export const releaseEnds: ReleaseStatus[] = ['live', 'failed', 'cancelled', 'sup
 export const releaseOver = (r: Release) => releaseEnds.includes(r.status)
 
 // Whether Velrod is at work on the service, so its pages ask again as often as they do while a run goes
-export const serviceBusy = (s: Service) => s.deleting || (s.latest !== undefined && !releaseOver(s.latest))
+export const serviceBusy = (s: Service) =>
+  s.deleting || (s.latest !== undefined && !releaseOver(s.latest)) || (s.live !== undefined && s.domains.some(domainBusy))
 
 // Past this, what Velrod last read of a service's replicas counts as out of date: it reads them as they change, and
 // marks them read every minute while it can

@@ -4,16 +4,19 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import type { Cluster, Gateway, GatewayPlan } from '@/api/api.gen'
 import { ApiError } from '@/api/fetch'
 import { Announcement } from '@/components/announcement'
+import { BaseDomain } from '@/components/base-domain'
 import { CopyButton } from '@/components/copy-button'
 import { PickNodes, TurnOff } from '@/components/gateway-dialogs'
 import { RequestedBy } from '@/components/requested-by'
+import { Authority } from '@/components/service-domains'
 import { StageTable } from '@/components/setup-status'
 import { StatusRow } from '@/components/status-row'
 import { Button } from '@/components/ui/button'
 import { useAllowed } from '@/hooks/use-allowed'
 import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
 import { duration, finishedFormat, nameList } from '@/lib/format'
-import { gatewayPlanQuery, isPrivateAddress } from '@/lib/gateway'
+import { isPrivateAddress } from '@/lib/addresses'
+import { gatewayPlanQuery } from '@/lib/gateway'
 import { noError } from '@/lib/states'
 
 const icons = {
@@ -80,7 +83,7 @@ export function GatewayStatus({
         summaryRef={summaryRef}
         actions={
           <>
-            {idle && (on || status === 'failed') ? <TurnOff cluster={cluster} again={!on} onStarted={onStarted} /> : null}
+            {idle && (on || status === 'failed') ? <TurnOff cluster={cluster} domains={gateway.domains} again={!on} onStarted={onStarted} /> : null}
             {planned && plan.data ? (
               <PickNodes
                 cluster={cluster}
@@ -121,6 +124,10 @@ export function GatewayStatus({
           ) : null}
           {/* After a change that failed, not every node picked may answer */}
           {gateway.installed && status === 'done' ? <Addresses cluster={cluster} gateway={gateway} /> : null}
+          {on && gateway.installed ? <BaseDomain cluster={cluster} gateway={gateway} /> : null}
+          {on && gateway.baseDomain?.certificate === 'private' && gateway.authority ? (
+            <Authority clusterName={cluster.name} certificate={gateway.authority} />
+          ) : null}
           {run ? <StageTable run={run} nodes={cluster.nodes} undoing={false} linkNodes first="ports" caption="Each node's stages" /> : null}
         </div>
       </StatusRow>

@@ -26,7 +26,7 @@ import { successData } from '@/api/fetch'
 import { runPoll } from '@/lib/setups'
 
 // How often Velrod reads each node, so how often its pages ask again
-const readInterval = 15_000
+export const readInterval = 15_000
 
 type Every<T> = (query: { state: { data?: T } }) => number
 

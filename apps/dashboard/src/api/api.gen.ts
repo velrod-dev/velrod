@@ -819,6 +819,63 @@ export interface GatewayNode {
 }
 
 /**
+ * Whose certificate: Let's Encrypt's, for public names, which it checks over the internet on port 80, or for private ones, which only a network of yours reaches, the cluster's own authority's.
+ */
+export type DomainCertificate = typeof DomainCertificate[keyof typeof DomainCertificate];
+
+
+export const DomainCertificate = {
+  public: 'public',
+  private: 'private',
+} as const;
+
+export interface DnsRecord {
+  type: string;
+  name: string;
+  value: string;
+}
+
+/**
+ * To the cluster, itself or through a proxy or router; to nowhere, with no record; elsewhere; or unsure, when Velrod's own server can't tell.
+ */
+export type DomainDnsLeads = typeof DomainDnsLeads[keyof typeof DomainDnsLeads];
+
+
+export const DomainDnsLeads = {
+  here: 'here',
+  nowhere: 'nowhere',
+  elsewhere: 'elsewhere',
+  unsure: 'unsure',
+} as const;
+
+/**
+ * Where a name's DNS led when Velrod last looked.
+ */
+export interface DomainDns {
+  /** To the cluster, itself or through a proxy or router; to nowhere, with no record; elsewhere; or unsure, when Velrod's own server can't tell. */
+  leads: DomainDnsLeads;
+  /** The addresses its records have. */
+  addresses: string[];
+  /** What's wrong with them, or why Velrod can't tell. */
+  message?: string;
+  /** When, absent while Velrod looks again. */
+  checkedAt?: string;
+}
+
+/**
+ * The domain services' generated names are under.
+ */
+export interface BaseDomain {
+  domain: string;
+  certificate: DomainCertificate;
+  /** The DNS records that lead every name under it to the cluster. */
+  records: DnsRecord[];
+  dns?: DomainDns;
+  /** How many names are under it. */
+  generated: number;
+}
+
+/**
  * How public traffic reaches a cluster.
  */
 export interface Gateway {
@@ -830,6 +887,73 @@ export interface Gateway {
   nodes: GatewayNode[];
   /** The latest run, absent before the first. Each of its nodes goes through ports, and the control plane then through gateway-api, cert-manager, envoy-gateway and gateway; or when it takes public traffic out, the control plane alone through gateway-removal. */
   run?: SetupRun;
+  /** How many domains the cluster's services have, which need public traffic. */
+  domains: number;
+  baseDomain?: BaseDomain;
+  /** The certificate of the cluster's own authority, in PEM, which gives private certificates: browsers trust those once they trust it. Absent until public traffic has come in. */
+  authority?: string;
+}
+
+export interface BaseDomainRequest {
+  /** @maxLength 255 */
+  domain: string;
+  certificate: DomainCertificate;
+}
+
+/**
+ * off while its cluster takes no public traffic; no_dns while it has no DNS record; pending while it's on its way; problem when something keeps it from working; ready once visitors reach the service at it.
+ */
+export type DomainStatus = typeof DomainStatus[keyof typeof DomainStatus];
+
+
+export const DomainStatus = {
+  off: 'off',
+  no_dns: 'no_dns',
+  pending: 'pending',
+  problem: 'problem',
+  ready: 'ready',
+} as const;
+
+/**
+ * A name visitors reach a service at, over HTTPS.
+ */
+export interface Domain {
+  id: string;
+  serviceId: string;
+  hostname: string;
+  /** Whether it's under the cluster's base domain, and moves with it. */
+  generated: boolean;
+  /** The service's port it leads to. Absent, it's the first, whichever that is. */
+  port?: number;
+  certificate: DomainCertificate;
+  status: DomainStatus;
+  /** What the status means for it, and what to do. */
+  message: string;
+  /** The DNS records that lead it to the cluster. A generated one's lead every name under the base domain. */
+  records: DnsRecord[];
+  dns?: DomainDns;
+  /** When its certificate expires, well before which it's renewed. Absent while it has none. */
+  expiresAt?: string;
+  createdAt: string;
+  /** The name of whoever added it, as it was then. */
+  createdBy?: string;
+}
+
+export interface NewDomain {
+  /**
+     * Absent, one is generated under the cluster's base domain, with its kind of certificate.
+     * @maxLength 255
+     */
+  hostname?: string;
+  /** One of the service's ports. Absent, it's the first, whichever that is. */
+  port?: number;
+  /** public unless given. */
+  certificate?: DomainCertificate;
+}
+
+export interface DomainUpdate {
+  /** One of the service's ports. Absent, it's the first, whichever that is. */
+  port?: number;
 }
 
 export interface ChangeGatewayRequest {
@@ -1346,6 +1470,8 @@ export interface Service {
   /** Its newest release on its way, or else its newest of any status. */
   latest?: Release;
   status?: ServiceStatus;
+  /** The names visitors reach it at, in the order they were added. */
+  domains: Domain[];
 }
 
 export interface ServiceList {
@@ -9617,6 +9743,232 @@ export const useChangeGateway = <TError = ErrorType<BadRequestResponse | Unautho
       return useMutation(getChangeGatewayMutationOptions(options), queryClient);
     }
 
+export type setBaseDomainResponse200 = {
+  data: Gateway
+  status: 200
+}
+
+export type setBaseDomainResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type setBaseDomainResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type setBaseDomainResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type setBaseDomainResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type setBaseDomainResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type setBaseDomainResponseSuccess = (setBaseDomainResponse200) & {
+  headers: Headers;
+};
+export type setBaseDomainResponseError = (setBaseDomainResponse400 | setBaseDomainResponse401 | setBaseDomainResponse403 | setBaseDomainResponse404 | setBaseDomainResponse409) & {
+  headers: Headers;
+};
+
+export type setBaseDomainResponse = (setBaseDomainResponseSuccess | setBaseDomainResponseError)
+
+export const getSetBaseDomainUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/gateway/base-domain`
+}
+
+/**
+ * Gives the cluster a base domain, such as apps.example.com, which services' generated names go under, as web-shop.apps.example.com, once one DNS record leads every name under it to the cluster. Names generated under another move to it, and stop working where they were. 409 when the cluster takes no public traffic, or a name it would make leads to a service already.
+ * @summary Set the domain services' generated names are under
+ */
+export const setBaseDomain = async (clusterId: string,
+    baseDomainRequest: BaseDomainRequest, options?: Parameters<typeof apiFetch>[1]): Promise<setBaseDomainResponse> => {
+
+  return apiFetch<setBaseDomainResponse>(getSetBaseDomainUrl(clusterId),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(baseDomainRequest)
+  }
+);}
+
+
+
+
+
+export const getSetBaseDomainMutationKey = () => ['setBaseDomain'] as const;
+
+export const getSetBaseDomainMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setBaseDomain>>, TError,SetBaseDomainMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof setBaseDomain>>, TError,SetBaseDomainMutationVariables, TContext> => {
+
+const mutationKey = getSetBaseDomainMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof setBaseDomain>>, SetBaseDomainMutationVariables> = (props) => {
+          const {clusterId,data} = props ?? {};
+
+          return  setBaseDomain(clusterId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SetBaseDomainMutationResult = NonNullable<Awaited<ReturnType<typeof setBaseDomain>>>
+    export type SetBaseDomainMutationBody = BaseDomainRequest
+    export type SetBaseDomainMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type SetBaseDomainMutationVariables = {clusterId: string;data: BaseDomainRequest}
+
+    /**
+ * Gives the cluster a base domain, such as apps.example.com, which services' generated names go under, as web-shop.apps.example.com, once one DNS record leads every name under it to the cluster. Names generated under another move to it, and stop working where they were. 409 when the cluster takes no public traffic, or a name it would make leads to a service already.
+ * @summary Set the domain services' generated names are under
+ */
+export const useSetBaseDomain = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setBaseDomain>>, TError,SetBaseDomainMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof setBaseDomain>>,
+        TError,
+        SetBaseDomainMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSetBaseDomainMutationOptions(options), queryClient);
+    }
+
+export type removeBaseDomainResponse200 = {
+  data: Gateway
+  status: 200
+}
+
+export type removeBaseDomainResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type removeBaseDomainResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type removeBaseDomainResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type removeBaseDomainResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type removeBaseDomainResponseSuccess = (removeBaseDomainResponse200) & {
+  headers: Headers;
+};
+export type removeBaseDomainResponseError = (removeBaseDomainResponse401 | removeBaseDomainResponse403 | removeBaseDomainResponse404 | removeBaseDomainResponse409) & {
+  headers: Headers;
+};
+
+export type removeBaseDomainResponse = (removeBaseDomainResponseSuccess | removeBaseDomainResponseError)
+
+export const getRemoveBaseDomainUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/gateway/base-domain`
+}
+
+/**
+ * Takes it away, and with it every name generated under it, which stop working.
+ * @summary Take the cluster's base domain away
+ */
+export const removeBaseDomain = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<removeBaseDomainResponse> => {
+
+  return apiFetch<removeBaseDomainResponse>(getRemoveBaseDomainUrl(clusterId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getRemoveBaseDomainMutationKey = () => ['removeBaseDomain'] as const;
+
+export const getRemoveBaseDomainMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof removeBaseDomain>>, TError,RemoveBaseDomainMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof removeBaseDomain>>, TError,RemoveBaseDomainMutationVariables, TContext> => {
+
+const mutationKey = getRemoveBaseDomainMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof removeBaseDomain>>, RemoveBaseDomainMutationVariables> = (props) => {
+          const {clusterId} = props ?? {};
+
+          return  removeBaseDomain(clusterId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RemoveBaseDomainMutationResult = NonNullable<Awaited<ReturnType<typeof removeBaseDomain>>>
+
+    export type RemoveBaseDomainMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type RemoveBaseDomainMutationVariables = {clusterId: string}
+
+    /**
+ * Takes it away, and with it every name generated under it, which stop working.
+ * @summary Take the cluster's base domain away
+ */
+export const useRemoveBaseDomain = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof removeBaseDomain>>, TError,RemoveBaseDomainMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof removeBaseDomain>>,
+        TError,
+        RemoveBaseDomainMutationVariables,
+        TContext
+      > => {
+      return useMutation(getRemoveBaseDomainMutationOptions(options), queryClient);
+    }
+
 export type getGatewayPlanResponse200 = {
   data: GatewayPlan
   status: 200
@@ -14472,6 +14824,454 @@ export const useDeleteService = <TError = ErrorType<UnauthorizedResponse | Forbi
         TContext
       > => {
       return useMutation(getDeleteServiceMutationOptions(options), queryClient);
+    }
+
+export type addDomainResponse201 = {
+  data: Domain
+  status: 201
+}
+
+export type addDomainResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type addDomainResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type addDomainResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type addDomainResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type addDomainResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type addDomainResponseSuccess = (addDomainResponse201) & {
+  headers: Headers;
+};
+export type addDomainResponseError = (addDomainResponse400 | addDomainResponse401 | addDomainResponse403 | addDomainResponse404 | addDomainResponse409) & {
+  headers: Headers;
+};
+
+export type addDomainResponse = (addDomainResponseSuccess | addDomainResponseError)
+
+export const getAddDomainUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/domains`
+}
+
+/**
+ * Gives the service a name visitors reach it at over HTTPS, at once, with no deploy: one of your own, or without a hostname, one generated under the cluster's base domain. Velrod gets its certificate once the name's DNS leads to the cluster, and redirects HTTP to HTTPS. 409 when the name leads to a service already, when the cluster takes no public traffic, or when it has no base domain for a generated one.
+ * @summary Give a service a domain
+ */
+export const addDomain = async (serviceId: string,
+    newDomain: NewDomain, options?: Parameters<typeof apiFetch>[1]): Promise<addDomainResponse> => {
+
+  return apiFetch<addDomainResponse>(getAddDomainUrl(serviceId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(newDomain)
+  }
+);}
+
+
+
+
+
+export const getAddDomainMutationKey = () => ['addDomain'] as const;
+
+export const getAddDomainMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addDomain>>, TError,AddDomainMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof addDomain>>, TError,AddDomainMutationVariables, TContext> => {
+
+const mutationKey = getAddDomainMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof addDomain>>, AddDomainMutationVariables> = (props) => {
+          const {serviceId,data} = props ?? {};
+
+          return  addDomain(serviceId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AddDomainMutationResult = NonNullable<Awaited<ReturnType<typeof addDomain>>>
+    export type AddDomainMutationBody = NewDomain
+    export type AddDomainMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type AddDomainMutationVariables = {serviceId: string;data: NewDomain}
+
+    /**
+ * Gives the service a name visitors reach it at over HTTPS, at once, with no deploy: one of your own, or without a hostname, one generated under the cluster's base domain. Velrod gets its certificate once the name's DNS leads to the cluster, and redirects HTTP to HTTPS. 409 when the name leads to a service already, when the cluster takes no public traffic, or when it has no base domain for a generated one.
+ * @summary Give a service a domain
+ */
+export const useAddDomain = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addDomain>>, TError,AddDomainMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof addDomain>>,
+        TError,
+        AddDomainMutationVariables,
+        TContext
+      > => {
+      return useMutation(getAddDomainMutationOptions(options), queryClient);
+    }
+
+export type updateDomainResponse200 = {
+  data: Domain
+  status: 200
+}
+
+export type updateDomainResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type updateDomainResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type updateDomainResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type updateDomainResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type updateDomainResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type updateDomainResponseSuccess = (updateDomainResponse200) & {
+  headers: Headers;
+};
+export type updateDomainResponseError = (updateDomainResponse400 | updateDomainResponse401 | updateDomainResponse403 | updateDomainResponse404 | updateDomainResponse409) & {
+  headers: Headers;
+};
+
+export type updateDomainResponse = (updateDomainResponseSuccess | updateDomainResponseError)
+
+export const getUpdateDomainUrl = (domainId: string,) => {
+
+
+
+
+  return `/api/v1/domains/${domainId}`
+}
+
+/**
+ * @summary Change the port a domain leads to
+ */
+export const updateDomain = async (domainId: string,
+    domainUpdate: DomainUpdate, options?: Parameters<typeof apiFetch>[1]): Promise<updateDomainResponse> => {
+
+  return apiFetch<updateDomainResponse>(getUpdateDomainUrl(domainId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(domainUpdate)
+  }
+);}
+
+
+
+
+
+export const getUpdateDomainMutationKey = () => ['updateDomain'] as const;
+
+export const getUpdateDomainMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateDomain>>, TError,UpdateDomainMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateDomain>>, TError,UpdateDomainMutationVariables, TContext> => {
+
+const mutationKey = getUpdateDomainMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateDomain>>, UpdateDomainMutationVariables> = (props) => {
+          const {domainId,data} = props ?? {};
+
+          return  updateDomain(domainId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateDomainMutationResult = NonNullable<Awaited<ReturnType<typeof updateDomain>>>
+    export type UpdateDomainMutationBody = DomainUpdate
+    export type UpdateDomainMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type UpdateDomainMutationVariables = {domainId: string;data: DomainUpdate}
+
+    /** @summary Change the port a domain leads to */
+export const useUpdateDomain = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateDomain>>, TError,UpdateDomainMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof updateDomain>>,
+        TError,
+        UpdateDomainMutationVariables,
+        TContext
+      > => {
+      return useMutation(getUpdateDomainMutationOptions(options), queryClient);
+    }
+
+export type removeDomainResponse204 = {
+  data: void
+  status: 204
+}
+
+export type removeDomainResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type removeDomainResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type removeDomainResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type removeDomainResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type removeDomainResponseSuccess = (removeDomainResponse204) & {
+  headers: Headers;
+};
+export type removeDomainResponseError = (removeDomainResponse401 | removeDomainResponse403 | removeDomainResponse404 | removeDomainResponse409) & {
+  headers: Headers;
+};
+
+export type removeDomainResponse = (removeDomainResponseSuccess | removeDomainResponseError)
+
+export const getRemoveDomainUrl = (domainId: string,) => {
+
+
+
+
+  return `/api/v1/domains/${domainId}`
+}
+
+/**
+ * Visitors no longer reach the service at it, and its certificate is deleted.
+ * @summary Take a domain from its service
+ */
+export const removeDomain = async (domainId: string, options?: Parameters<typeof apiFetch>[1]): Promise<removeDomainResponse> => {
+
+  return apiFetch<removeDomainResponse>(getRemoveDomainUrl(domainId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getRemoveDomainMutationKey = () => ['removeDomain'] as const;
+
+export const getRemoveDomainMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof removeDomain>>, TError,RemoveDomainMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof removeDomain>>, TError,RemoveDomainMutationVariables, TContext> => {
+
+const mutationKey = getRemoveDomainMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof removeDomain>>, RemoveDomainMutationVariables> = (props) => {
+          const {domainId} = props ?? {};
+
+          return  removeDomain(domainId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RemoveDomainMutationResult = NonNullable<Awaited<ReturnType<typeof removeDomain>>>
+
+    export type RemoveDomainMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type RemoveDomainMutationVariables = {domainId: string}
+
+    /**
+ * Visitors no longer reach the service at it, and its certificate is deleted.
+ * @summary Take a domain from its service
+ */
+export const useRemoveDomain = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof removeDomain>>, TError,RemoveDomainMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof removeDomain>>,
+        TError,
+        RemoveDomainMutationVariables,
+        TContext
+      > => {
+      return useMutation(getRemoveDomainMutationOptions(options), queryClient);
+    }
+
+export type checkDomainResponse202 = {
+  data: Domain
+  status: 202
+}
+
+export type checkDomainResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type checkDomainResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type checkDomainResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type checkDomainResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type checkDomainResponseSuccess = (checkDomainResponse202) & {
+  headers: Headers;
+};
+export type checkDomainResponseError = (checkDomainResponse401 | checkDomainResponse403 | checkDomainResponse404 | checkDomainResponse409) & {
+  headers: Headers;
+};
+
+export type checkDomainResponse = (checkDomainResponseSuccess | checkDomainResponseError)
+
+export const getCheckDomainUrl = (domainId: string,) => {
+
+
+
+
+  return `/api/v1/domains/${domainId}/check`
+}
+
+/**
+ * Velrod does so on its own every few seconds after a domain is added, then every few minutes until its DNS leads to the cluster.
+ * @summary Look a domain's DNS up again now
+ */
+export const checkDomain = async (domainId: string, options?: Parameters<typeof apiFetch>[1]): Promise<checkDomainResponse> => {
+
+  return apiFetch<checkDomainResponse>(getCheckDomainUrl(domainId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getCheckDomainMutationKey = () => ['checkDomain'] as const;
+
+export const getCheckDomainMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof checkDomain>>, TError,CheckDomainMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof checkDomain>>, TError,CheckDomainMutationVariables, TContext> => {
+
+const mutationKey = getCheckDomainMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof checkDomain>>, CheckDomainMutationVariables> = (props) => {
+          const {domainId} = props ?? {};
+
+          return  checkDomain(domainId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CheckDomainMutationResult = NonNullable<Awaited<ReturnType<typeof checkDomain>>>
+
+    export type CheckDomainMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type CheckDomainMutationVariables = {domainId: string}
+
+    /**
+ * Velrod does so on its own every few seconds after a domain is added, then every few minutes until its DNS leads to the cluster.
+ * @summary Look a domain's DNS up again now
+ */
+export const useCheckDomain = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof checkDomain>>, TError,CheckDomainMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof checkDomain>>,
+        TError,
+        CheckDomainMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCheckDomainMutationOptions(options), queryClient);
     }
 
 export type restartServiceResponse202 = {

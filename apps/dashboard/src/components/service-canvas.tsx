@@ -26,6 +26,7 @@ import { createContext, use, useEffect, useEffectEvent, useRef, useState, type C
 import {
   getListServicesQueryKey,
   useUpdateProjectLayout,
+  type Domain,
   type Project,
   type Service,
   type ServicePlacement,
@@ -34,7 +35,7 @@ import {
 import { FormErrors } from '@/components/form-field'
 import { useServiceActions, type Action } from '@/components/service-actions'
 import { ServiceIcon } from '@/components/service-icon'
-import { StateBadge } from '@/components/state-badge'
+import { StateBadge, ToneIcon } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 import {
@@ -49,6 +50,7 @@ import {
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { canvasExtent, cardHeight, cardWidth, grid, moved, snap, type Direction } from '@/lib/canvas'
 import { useColorScheme } from '@/lib/color-scheme'
+import { domainState, domainUrl } from '@/lib/domains'
 import type { Tone } from '@/lib/states'
 import { privateAddress, releaseSummary, runningSettings, serviceState, shortImage, stopped, type ProjectSearch } from '@/lib/services'
 import { focusRing, textLink } from '@/lib/styles'
@@ -477,6 +479,14 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
         {s.status && s.live && !stopped(s) ? <Replicas ready={s.status.ready} desired={s.status.desired} /> : null}
       </div>
       <dl className="mt-auto grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+        {s.domains.length > 0 ? (
+          <>
+            <dt className="text-muted-foreground">{s.domains.length === 1 ? 'Domain' : 'Domains'}</dt>
+            <dd className="flex min-w-0 gap-1">
+              <CardDomain domains={s.domains} />
+            </dd>
+          </>
+        ) : null}
         <dt className="text-muted-foreground">Image</dt>
         <dd className="truncate font-mono" title={image}>
           {shortImage(image)}
@@ -487,6 +497,38 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
         <dd className="truncate">{s.latest ? releaseSummary(s.latest) : <span className="text-muted-foreground">No release yet</span>}</dd>
       </dl>
     </article>
+  )
+}
+
+// The first domain that works, as a link to it, or else the first, with how it is; then how many more there are
+function CardDomain({ domains }: { domains: Domain[] }) {
+  const first = domains.find((d) => d.status === 'ready') ?? domains[0]
+  const more = domains.length - 1
+  const state = domainState(first)
+  return (
+    <>
+      {first.status === 'ready' ? (
+        <a
+          href={domainUrl(first)}
+          target="_blank"
+          rel="noreferrer"
+          draggable={false}
+          title={first.hostname}
+          // As the card's menu, a press on it is its own
+          className={cn(textLink(true), 'nodrag nopan min-w-0 truncate')}
+        >
+          {first.hostname}
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      ) : (
+        <span className="flex min-w-0 items-center gap-1" title={`${first.hostname}: ${state.label}`}>
+          <ToneIcon tone={state.tone} />
+          <span className="min-w-0 truncate">{first.hostname}</span>
+          <span className="sr-only">: {state.label}</span>
+        </span>
+      )}
+      {more > 0 ? <span className="shrink-0 text-muted-foreground">+{more}</span> : null}
+    </>
   )
 }
 

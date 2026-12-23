@@ -22,6 +22,7 @@ import {
 } from '@/components/data-table'
 import { Notice } from '@/components/notice'
 import { useServiceActions } from '@/components/service-actions'
+import { ServiceDomains } from '@/components/service-domains'
 import { Facts } from '@/components/status'
 import { Button } from '@/components/ui/button'
 import { TableHead, TableRow } from '@/components/ui/table'
@@ -92,6 +93,7 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
           Its settings have changes that aren't deployed, so what runs is v{s.live.number}'s.
         </p>
       ) : null}
+      <ServiceDomains project={project} service={s} />
       <Facts facts={facts} />
       <NodePorts service={s} nodes={nodes} />
       <section aria-labelledby="replicas-heading" className="flex flex-col gap-3">

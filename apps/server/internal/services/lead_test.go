@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
 	k8stesting "k8s.io/client-go/testing"
@@ -23,9 +24,14 @@ type leads struct {
 	fails int
 	// refuses is a port its cluster doesn't take, and refused how often it was asked to
 	refuses, refused int
+	// asked is told of each port they're led to, before they are
+	asked func(port int)
 }
 
 func (l *leads) Lead(_ context.Context, _ dynamic.Interface, _ domains.Service, port int) error {
+	if l.asked != nil {
+		l.asked(port)
+	}
 	if l.fails > 0 {
 		l.fails--
 		return errors.New("the cluster didn't answer")
@@ -149,5 +155,57 @@ func TestDomainsFollowTheMainPort(t *testing.T) {
 	first.release(t, id, ReleaseCancelled)
 	if !slices.Equal(first.leads.ports, []int{0}) {
 		t.Errorf("after the first was cancelled: %v", first.leads.ports)
+	}
+}
+
+// Going back, the port visitors were led to stays open until they're led away from it, and nothing else of the release that
+// failed does.
+func TestGoingBackKeepsVisitorsPort(t *testing.T) {
+	settings := web("nginx:1.29")
+	settings.Ports = []Port{{Number: 8080}}
+	l := newLab(t, settings)
+	open := func() (ports []int32) {
+		t.Helper()
+		list, err := l.c.CoreV1().Services("").List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range list.Items {
+			// Its own, which routes lead to, and not the one that opens ports on nodes
+			if s.Spec.Type != corev1.ServiceTypeClusterIP {
+				continue
+			}
+			for _, p := range s.Spec.Ports {
+				ports = append(ports, p.Port)
+			}
+		}
+		return ports
+	}
+	if err := l.d.deploy(l.ctx, l.change(t, settings)); err != nil {
+		t.Fatal(err)
+	}
+	settings.Ports = []Port{{Number: 4000, OnNodes: true}, {Number: 4001, OnNodes: true}}
+	v2 := l.change(t, settings)
+	var then []int32
+	l.leads.asked = func(port int) {
+		if port == 4000 {
+			// Cancelled as its visitors come to it
+			if _, err := l.store.Cancel(l.ctx, v2); err != nil {
+				t.Error(err)
+			}
+			l.stuck = []string{"2"}
+		} else {
+			then = open()
+		}
+	}
+	if err := l.d.deploy(l.ctx, v2); err != nil {
+		t.Fatal(err)
+	}
+	l.release(t, v2, ReleaseCancelled)
+	if !slices.Equal(then, []int32{8080, 4000}) {
+		t.Errorf("open as they're led back: %v", then)
+	}
+	if now := open(); !slices.Equal(now, []int32{8080}) {
+		t.Errorf("open in the end: %v", now)
 	}
 }

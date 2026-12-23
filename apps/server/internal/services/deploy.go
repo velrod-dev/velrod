@@ -462,7 +462,12 @@ func (d *Deployer) goBack(ctx context.Context, conn *kube.Conn, t target, archs 
 	// Its image ran on them before, whatever they are now
 	t.archs, _ = runsOn(images.Image{Platforms: r.previous.release.Platforms}, archs)
 	log(runlog.Info, "Going back to v%d.", s.number)
-	if nodePorts, err = d.put(ctx, conn, t, s, nil, log, deleted); err != nil {
+	// Its domains' visitors come to the port of the one that failed until they're led back, so that alone stays open till then
+	var led []Port
+	if port := mainPort(r.release.Settings.Ports); port != 0 {
+		led = []Port{{Number: port}}
+	}
+	if nodePorts, err = d.put(ctx, conn, t, s, led, log, deleted); err != nil {
 		if stopping(ctx) {
 			return nodePorts, false
 		}

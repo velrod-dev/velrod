@@ -390,6 +390,29 @@ func TestLeadRefused(t *testing.T) {
 	if err := l.keeper.Lead(l.ctx, l.c, svc, 3000); err != nil {
 		t.Errorf("back: %v", err)
 	}
+	// Going back takes along those that moved before another was refused, at once
+	l.add(web, New{Hostname: "a.test", Certificate: Private})
+	l.add(web, New{Hostname: "z.test", Certificate: Private})
+	l.keep()
+	if err := l.keeper.Lead(l.ctx, l.c, svc, 8080); err == nil || l.port("a.test") != 8080 || l.port("z.test") != 8080 || l.port("shop.test") != 3000 {
+		t.Errorf("with one refused of three: %v, at %d, %d and %d", err, l.port("a.test"), l.port("shop.test"), l.port("z.test"))
+	}
+	if err := l.keeper.Lead(l.ctx, l.c, svc, 3000); err != nil || l.port("a.test") != 3000 || l.port("z.test") != 3000 {
+		t.Errorf("back: %v, at %d and %d", err, l.port("a.test"), l.port("z.test"))
+	}
+	// One the cluster takes no change of, that leads there already, keeps no deploy from going on
+	o, err := l.c.Tracker().Get(httpRoutes.GroupVersionResource, "shop-production", "shop.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := o.(*unstructured.Unstructured).DeepCopy()
+	older.SetAnnotations(map[string]string{hashAnnotation: "an older Velrod's"})
+	if err := l.c.Tracker().Update(httpRoutes.GroupVersionResource, older, "shop-production"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.keeper.Lead(l.ctx, l.c, svc, 3000); err != nil {
+		t.Errorf("where it leads already: %v", err)
+	}
 	// One that isn't there yet has no visitors to lose
 	l.refuse = map[string]error{}
 	if err := l.keeper.Lead(l.ctx, l.c, svc, 0); err != nil {

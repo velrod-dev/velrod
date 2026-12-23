@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ExternalLinkIcon } from 'lucide-react'
-import { useRef, useState } from 'react'
-import { useCheckDomain, type Domain, type Project, type Service } from '@/api/api.gen'
+import { useRef, useState, type ReactNode } from 'react'
+import { useCheckDomain, type Domain, type Gateway, type Project, type Service } from '@/api/api.gen'
 import { Announcement } from '@/components/announcement'
+import { Authority } from '@/components/certificates'
 import type { ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
 import { DnsRecords } from '@/components/dns-records'
@@ -14,11 +15,9 @@ import { StateBadge } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
 import { useAllowed } from '@/hooks/use-allowed'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
-import { domainState, domainUrl, issuerNames, needsRecords } from '@/lib/domains'
+import { dnsTrouble, domainState, domainUrl, issuerNames } from '@/lib/domains'
 import { dayFormat } from '@/lib/format'
-import { isPrivateAddress } from '@/lib/addresses'
-import { gatewayQuery } from '@/lib/gateway'
-import { downloadText } from '@/lib/logs'
+import { gatewayQuery, isPrivateAddress } from '@/lib/gateway'
 import { textLink } from '@/lib/styles'
 
 /** The names visitors reach the service at: how each does, the DNS records one needs, and adding, changing or removing them. */
@@ -29,7 +28,6 @@ export function ServiceDomains({ project, service }: { project: Project; service
   const refresh = useRefreshServices(project.id)
   const [notice, setNotice] = useState('')
   const headingRef = useRef<HTMLHeadingElement>(null)
-  const on = gateway.data?.installed === true && gateway.data.nodes.length > 0
   const { domains } = service
   // What changed since the panel opened, for a screen reader, not how each was then
   const now = domains.map((d) => `${d.hostname}: ${domainState(d).label}.`).join(' ')
@@ -47,7 +45,7 @@ export function ServiceDomains({ project, service }: { project: Project; service
         <h3 id="domains-heading" ref={headingRef} tabIndex={-1} className="text-sm font-medium outline-none">
           Domains
         </h3>
-        {gateway.data && on && canDeploy && service.settings.ports.length > 0 ? (
+        {gateway.data && takesTraffic(gateway.data) && canDeploy && service.settings.ports.length > 0 ? (
           <AddDomain service={service} gateway={gateway.data} onAdded={(d) => changed(`Added ${d.hostname}.`)} />
         ) : null}
       </div>
@@ -71,30 +69,42 @@ export function ServiceDomains({ project, service }: { project: Project; service
           ))}
         </ul>
       ) : null}
-      {!gateway.data ? (
-        gateway.isError ? (
-          <p className="text-sm text-muted-foreground">Velrod couldn't load how public traffic comes in. Reload the page to try again.</p>
-        ) : null
-      ) : !on ? (
-        <p className="text-sm text-pretty text-muted-foreground">
-          {domains.length > 0 ? 'They work again once' : 'Visitors can reach it at a domain once'} {clusterName} takes public traffic, which its{' '}
-          <Link to="/clusters/$clusterId/operations" params={{ clusterId }} className={textLink(true)}>
-            operations
-          </Link>{' '}
-          turn on.
-        </p>
-      ) : domains.length === 0 ? (
-        <p className="text-sm text-pretty text-muted-foreground">
-          {service.settings.ports.length > 0
-            ? 'None: only the project reaches it. Add a domain for visitors to reach it over HTTPS.'
-            : 'None. It listens on no port, so there is nothing for visitors to reach.'}
-        </p>
-      ) : null}
+      <Hint project={project} service={service} gateway={gateway.data} failed={gateway.isError} />
       {domains.some((d) => d.certificate === 'private') && gateway.data?.authority ? (
         <Authority clusterName={clusterName} certificate={gateway.data.authority} />
       ) : null}
     </section>
   )
+}
+
+const takesTraffic = (gateway: Gateway) => gateway.installed && gateway.nodes.length > 0
+
+// What to do for visitors to reach the service, while there's something
+function Hint({ project, service, gateway, failed }: { project: Project; service: Service; gateway?: Gateway; failed: boolean }) {
+  const { clusterId, clusterName } = project.environment
+  const some = service.domains.length > 0
+  let text: ReactNode
+  if (!gateway) {
+    if (!failed) return null
+    text = "Velrod couldn't load how public traffic comes in. Reload the page to try again."
+  } else if (!takesTraffic(gateway)) {
+    text = (
+      <>
+        {some ? 'They work again once' : 'Visitors can reach it at a domain once'} {clusterName} takes public traffic, which its{' '}
+        <Link to="/clusters/$clusterId/operations" params={{ clusterId }} className={textLink(true)}>
+          operations
+        </Link>{' '}
+        turn on.
+      </>
+    )
+  } else if (some) {
+    return null
+  } else if (service.settings.ports.length > 0) {
+    text = 'None: only the project reaches it. Add a domain for visitors to reach it over HTTPS.'
+  } else {
+    text = 'None. It listens on no port, so there is nothing for visitors to reach.'
+  }
+  return <p className="text-sm text-pretty text-muted-foreground">{text}</p>
 }
 
 // One domain: its link, how it is, the records it needs, and what can be done with it
@@ -111,12 +121,10 @@ function DomainRow({
   onChanged: (message: string) => void
   onRemoved: () => void
 }) {
-  const check = useCheckDomain()
   const portRef = useRef<ConfirmDialogHandle>(null)
   const removeRef = useRef<ConfirmDialogHandle>(null)
   const state = domainState(d)
-  const records = needsRecords(d)
-  const hidden = d.certificate === 'public' && d.records.every((r) => isPrivateAddress(r.value))
+  const trouble = dnsTrouble(d)
   const port = d.port ?? service.settings.ports[0]?.number
   return (
     <li className="flex flex-col gap-2 border-b px-3 py-3 text-sm last:border-b-0">
@@ -151,63 +159,55 @@ function DomainRow({
           ? `Leads to port ${port}, with a certificate from ${issuerNames[d.certificate]}${d.expiresAt ? `, renewed before ${dayFormat.format(new Date(d.expiresAt))}` : ''}.`
           : state.detail}
       </p>
-      {/* Its DNS may be right all the same, so it isn't said to need anything */}
-      {d.dns?.leads === 'unsure' && d.dns.message && d.status !== 'ready' ? (
-        <p className="text-pretty wrap-anywhere text-muted-foreground">{d.dns.message}</p>
-      ) : null}
-      {records ? (
-        <div className="flex flex-col gap-2">
-          <p className="text-pretty">
-            {d.records.length > 1 ? 'Its DNS needs these records, one for each node:' : 'Its DNS needs this record:'}
-          </p>
-          <DnsRecords of={d.hostname} records={d.records} />
-          {hidden ? (
-            <p className="text-pretty text-muted-foreground">
-              Only your own network reaches {d.records.length > 1 ? 'those addresses' : 'that address'}, and Let's Encrypt can't. If a router sends ports 80
-              and 443 on to the cluster, use the router's public address in the record.
-            </p>
-          ) : null}
-        </div>
-      ) : null}
-      {d.dns && d.dns.leads !== 'here' && d.status !== 'off' && d.status !== 'ready' && canChange ? (
-        <Button
-          size="sm"
-          variant="outline"
-          className="self-start aria-disabled:opacity-50"
-          aria-disabled={check.isPending}
-          onClick={() =>
-            !check.isPending &&
-            check.mutate(
-              { domainId: d.id },
-              {
-                onSuccess: () => onChanged(`Looking up ${d.hostname} again.`),
-                onError: (err: Error) => onChanged(`Couldn't look ${d.hostname} up. ${err.message}`),
-              },
-            )
-          }
-        >
-          Check DNS now
-          {/* Several can need it, each with a button of its own */}
-          <span className="sr-only">for {d.hostname}</span>
-        </Button>
-      ) : null}
+      {/* When Velrod can't tell, its DNS may be right all the same, so it isn't said to need anything */}
+      {trouble?.leads === 'unsure' ? <p className="text-pretty wrap-anywhere text-muted-foreground">{trouble.message}</p> : null}
+      {trouble && trouble.leads !== 'unsure' ? <NeededRecords domain={d} /> : null}
+      {trouble && canChange ? <CheckDns domain={d} onChecked={onChanged} /> : null}
       <ChangePort ref={portRef} domain={d} service={service} onChanged={() => onChanged(`Changed where ${d.hostname} leads.`)} />
       <RemoveDomain ref={removeRef} domain={d} service={service} onRemoved={onRemoved} />
     </li>
   )
 }
 
-/** What private certificates take: the authority that gives them, trusted by whoever visits, with its certificate to download. */
-export function Authority({ clusterName, certificate }: { clusterName: string; certificate: string }) {
+// The records its DNS needs, and what to use instead when only its own network reaches them
+function NeededRecords({ domain: d }: { domain: Domain }) {
+  const several = d.records.length > 1
   return (
-    <div className="flex flex-col items-start gap-2 text-sm">
-      <p className="text-pretty text-muted-foreground">
-        Browsers warn about certificates from {clusterName}'s own authority until the device trusts it. Download its certificate, and add it to the
-        device's trusted authorities.
-      </p>
-      <Button size="sm" variant="outline" onClick={() => downloadText(`${clusterName}-authority.pem`, certificate)}>
-        Download the authority's certificate
-      </Button>
+    <div className="flex flex-col gap-2">
+      <p className="text-pretty">{several ? 'Its DNS needs these records, one for each node:' : 'Its DNS needs this record:'}</p>
+      <DnsRecords of={d.hostname} records={d.records} />
+      {d.certificate === 'public' && d.records.every((r) => isPrivateAddress(r.value)) ? (
+        <p className="text-pretty text-muted-foreground">
+          Only your own network reaches {several ? 'those addresses' : 'that address'}, and Let's Encrypt can't. If a router sends ports 80 and 443 on to the
+          cluster, use the router's public address in the record.
+        </p>
+      ) : null}
     </div>
+  )
+}
+
+function CheckDns({ domain: d, onChecked }: { domain: Domain; onChecked: (message: string) => void }) {
+  const check = useCheckDomain()
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      className="self-start aria-disabled:opacity-50"
+      aria-disabled={check.isPending}
+      onClick={() => {
+        if (check.isPending) return
+        check.mutate(
+          { domainId: d.id },
+          {
+            onSuccess: () => onChecked(`Looking up ${d.hostname} again.`),
+            onError: (err: Error) => onChecked(`Couldn't look ${d.hostname} up. ${err.message}`),
+          },
+        )
+      }}
+    >
+      Check DNS now
+      {/* Several can need it, each with a button of its own */}
+      <span className="sr-only">for {d.hostname}</span>
+    </Button>
   )
 }

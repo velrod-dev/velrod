@@ -1,33 +1,15 @@
-import { useId, useRef, useState, type Ref } from 'react'
+import { useId, useState, type Ref } from 'react'
 import { useAddDomain, useRemoveDomain, useUpdateDomain, type Domain, type DomainCertificate, type Gateway, type Service } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
-import { ChoiceGroup, type Choice } from '@/components/choice-group'
+import { CertificateChoice } from '@/components/certificates'
+import { ChoiceGroup } from '@/components/choice-group'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { TextField } from '@/components/form-field'
 import { Deploy } from '@/components/operate'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { useApiForm } from '@/hooks/use-api-form'
-import { useFieldValidity } from '@/hooks/use-field-validity'
-import { likelyCertificate } from '@/lib/domains'
-import { identifierInput, validForm } from '@/lib/forms'
-
-// Whose certificate a domain gets, as radio cards
-export function CertificateChoice({ id, defaultValue }: { id: string; defaultValue: DomainCertificate }) {
-  const choices: Choice<DomainCertificate>[] = [
-    {
-      value: 'public',
-      label: "Let's Encrypt",
-      description: "For a domain on the internet. Every browser trusts it. Let's Encrypt has to reach the domain on port 80.",
-    },
-    {
-      value: 'private',
-      label: "The cluster's own authority",
-      description: 'For a domain only your network reaches. Browsers warn about it until they trust the authority, whose certificate you can download.',
-    },
-  ]
-  return <ChoiceGroup id={id} name="certificate" legend="Certificate from" choices={choices} defaultValue={defaultValue} />
-}
+import { identifierInput } from '@/lib/forms'
 
 // The port a domain leads to: the service's first, whichever that is, or one of the others
 function PortField({ id, service, defaultValue }: { id: string; service: Service; defaultValue?: number }) {
@@ -75,44 +57,39 @@ export function AddDomain({ service, gateway, onAdded }: { service: Service; gat
         pendingLabel="Adding…"
         errorTitle="It wasn't added."
         onOpen={() => {
-          form.formRef.current?.reset()
-          form.field('hostname').onEdit('hostname')
-          form.start()
+          form.reset()
           setHow(base ? 'generated' : 'own')
         }}
-        onConfirm={() => {
-          const values = validForm(form.formRef.current)
-          if (!values) return undefined
-          const own = how === 'own'
-          return add
-            .mutateAsync({
+        onConfirm={() =>
+          form.submit((values) =>
+            add.mutateAsync({
               serviceId: service.id,
               data: {
                 port: portOf(values),
-                ...(own ? { hostname: String(values.get('hostname')).trim(), certificate: values.get('certificate') as DomainCertificate } : {}),
+                ...(how === 'own' && { hostname: String(values.get('hostname')).trim(), certificate: values.get('certificate') as DomainCertificate }),
               },
-            })
-            .catch((err: Error) => {
-              form.fail(err)
-              throw err
-            })
-        }}
+            }),
+          )
+        }
         onDone={(res) => onAdded(successData(res))}
       >
         <form ref={form.formRef} aria-label={`Add a domain to ${service.name}`} onSubmit={(e) => e.preventDefault()} className="flex flex-col gap-5">
           {base ? (
-            <div onChange={(e) => (e.target as HTMLInputElement).name === 'how' && setHow((e.target as HTMLInputElement).value as How)}>
-              <ChoiceGroup
-                id={`${id}-how`}
-                name="how"
-                legend="Which domain"
-                defaultValue="generated"
-                choices={[
-                  { value: 'generated', label: 'Generate one', description: base.dns?.leads === 'here' ? `One under ${base.domain}, which works within a minute.` : `One under ${base.domain}, which works once that has its DNS records.` },
-                  { value: 'own', label: 'Use my own', description: 'Any domain whose DNS you can change.' },
-                ]}
-              />
-            </div>
+            <ChoiceGroup<How>
+              id={`${id}-how`}
+              name="how"
+              legend="Which domain"
+              defaultValue="generated"
+              onChoose={setHow}
+              choices={[
+                {
+                  value: 'generated',
+                  label: 'Generate one',
+                  description: `One under ${base.domain}, which works ${base.dns?.leads === 'here' ? 'within a minute' : 'once that has its DNS records'}.`,
+                },
+                { value: 'own', label: 'Use my own', description: 'Any domain whose DNS you can change.' },
+              ]}
+            />
           ) : null}
           {how === 'own' ? (
             <>
@@ -128,7 +105,7 @@ export function AddDomain({ service, gateway, onAdded }: { service: Service; gat
                 constraintMessage="Enter a domain, such as shop.example.com."
                 {...form.field('hostname')}
               />
-              <CertificateChoice id={`${id}-certificate`} defaultValue={likelyCertificate(gateway)} />
+              <CertificateChoice id={`${id}-certificate`} defaultValue={gateway.suggestedCertificate} />
             </>
           ) : null}
           {service.settings.ports.length > 1 ? <PortField id={`${id}-port`} service={service} /> : null}
@@ -152,9 +129,7 @@ export function ChangePort({
   onChanged: () => void
 }) {
   const update = useUpdateDomain()
-  const formRef = useRef<HTMLFormElement>(null)
-  const announcerRef = useRef<HTMLDivElement>(null)
-  useFieldValidity(formRef, announcerRef)
+  const form = useApiForm({ port: 'The port' })
   const id = useId()
   return (
     <ConfirmDialog
@@ -164,16 +139,13 @@ export function ChangePort({
       confirm="Change port"
       pendingLabel="Changing…"
       errorTitle="It didn't change."
-      onOpen={() => formRef.current?.reset()}
-      onConfirm={() => {
-        const values = validForm(formRef.current)
-        return values && update.mutateAsync({ domainId: domain.id, data: { port: portOf(values) } })
-      }}
+      onOpen={form.reset}
+      onConfirm={() => form.submit((values) => update.mutateAsync({ domainId: domain.id, data: { port: portOf(values) } }))}
       onDone={onChanged}
     >
-      <form ref={formRef} aria-label={`Change where ${domain.hostname} leads`} onSubmit={(e) => e.preventDefault()}>
+      <form ref={form.formRef} aria-label={`Change where ${domain.hostname} leads`} onSubmit={(e) => e.preventDefault()}>
         <PortField id={id} service={service} defaultValue={domain.port} />
-        <div ref={announcerRef} aria-live="polite" className="sr-only" />
+        <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
       </form>
     </ConfirmDialog>
   )

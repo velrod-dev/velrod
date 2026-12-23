@@ -122,9 +122,13 @@ export function useFieldValidity(
       announced.add(e.target)
       sync(e.target)
     }
-    // Reset clears :user-invalid only after the event, so sync each field afterwards
+    // Reset clears :user-invalid only after the event, so sync each field afterwards. What was wrong with the values before
+    // no longer is
     const onReset = () => {
-      setTimeout(() => syncAll.current?.())
+      setTimeout(() => {
+        for (const el of fields()) el.setCustomValidity(el.dataset.rule ?? '')
+        syncAll.current?.()
+      })
     }
 
     root.addEventListener('blur', onBlur, true)

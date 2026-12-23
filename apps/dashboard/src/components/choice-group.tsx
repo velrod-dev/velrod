@@ -26,6 +26,7 @@ export function ChoiceGroup<T extends string>({
   defaultValue,
   required = false,
   constraintMessage,
+  onChoose,
   className,
 }: {
   id: string
@@ -37,6 +38,8 @@ export function ChoiceGroup<T extends string>({
   required?: boolean
   // Shown when nothing is chosen in a required group
   constraintMessage?: string
+  // For what else depends on the choice
+  onChoose?: (value: T) => void
   // For the grid of cards, e.g. its columns
   className?: string
 }) {
@@ -62,6 +65,7 @@ export function ChoiceGroup<T extends string>({
                 value={choice.value}
                 defaultChecked={choice.value === defaultValue}
                 required={required}
+                onChange={onChoose && (() => onChoose(choice.value))}
                 aria-labelledby={`${choiceId}-label`}
                 aria-describedby={choice.description ? `${choiceId}-description` : undefined}
                 data-error={required ? `${id}-error` : undefined}

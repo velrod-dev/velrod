@@ -9,17 +9,17 @@ import {
   type Gateway,
 } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
+import { CertificateChoice } from '@/components/certificates'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DnsRecords } from '@/components/dns-records'
-import { CertificateChoice } from '@/components/domain-dialogs'
 import { TextField } from '@/components/form-field'
 import { Notice } from '@/components/notice'
 import { Operate } from '@/components/operate'
 import { StateBadge } from '@/components/state-badge'
 import { useApiForm } from '@/hooks/use-api-form'
 import { plural } from '@/lib/clusters'
-import { dnsState, likelyCertificate } from '@/lib/domains'
-import { identifierInput, validForm } from '@/lib/forms'
+import { dnsState } from '@/lib/domains'
+import { identifierInput } from '@/lib/forms'
 import { gatewayQuery } from '@/lib/gateway'
 
 /** The domain services' generated ones go under: where its DNS leads, the records it needs, and setting or removing it. */
@@ -101,24 +101,15 @@ function SetBase({ cluster, gateway, onDone }: { cluster: Cluster; gateway: Gate
       confirm={base ? 'Change base domain' : 'Set base domain'}
       pendingLabel="Saving…"
       errorTitle="It wasn't saved."
-      onOpen={() => {
-        form.formRef.current?.reset()
-        form.field('domain').onEdit('domain')
-        form.start()
-      }}
-      onConfirm={() => {
-        const values = validForm(form.formRef.current)
-        if (!values) return undefined
-        return set
-          .mutateAsync({
+      onOpen={form.reset}
+      onConfirm={() =>
+        form.submit((values) =>
+          set.mutateAsync({
             clusterId: cluster.id,
             data: { domain: String(values.get('domain')).trim(), certificate: values.get('certificate') as DomainCertificate },
-          })
-          .catch((err: Error) => {
-            form.fail(err)
-            throw err
-          })
-      }}
+          }),
+        )
+      }
       onDone={(res) => {
         const g = successData(res)
         onDone(g, `Generated domains go under ${g.baseDomain?.domain} now.`)
@@ -138,7 +129,7 @@ function SetBase({ cluster, gateway, onDone }: { cluster: Cluster; gateway: Gate
           constraintMessage="Enter a domain, such as apps.example.com."
           {...form.field('domain')}
         />
-        <CertificateChoice id={`${id}-certificate`} defaultValue={base?.certificate ?? likelyCertificate(gateway)} />
+        <CertificateChoice id={`${id}-certificate`} defaultValue={base?.certificate ?? gateway.suggestedCertificate} />
         {base && base.generated > 0 ? (
           <p className="text-pretty">
             Under another domain, {plural(base.generated, 'generated domain moves', 'generated domains move')} there at once, and{' '}

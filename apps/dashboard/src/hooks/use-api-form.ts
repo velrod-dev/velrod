@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { useFieldValidity } from '@/hooks/use-field-validity'
 import { useServerErrors } from '@/hooks/use-server-errors'
+import { validForm } from '@/lib/forms'
 
 /**
  * What a form that submits to the API needs: its fields marked invalid as they become so, and announced; the field
@@ -13,6 +14,10 @@ export function useApiForm<Field extends string>(labels: Record<Field, string>) 
   useFieldValidity(formRef, announcerRef)
   const serverErrors = useServerErrors(labels)
   const [errors, setErrors] = useState<string[]>([])
+  // A rejected submit: the fields it names are marked, and the first focused; the rest are listed
+  const fail = (err: Error) => {
+    if (formRef.current) setErrors(serverErrors.show(formRef.current, err))
+  }
   return {
     formRef,
     announcerRef,
@@ -22,9 +27,23 @@ export function useApiForm<Field extends string>(labels: Record<Field, string>) 
     field: (name: Field) => ({ serverError: serverErrors.errors[name], onEdit: serverErrors.clear }),
     // As a submit starts, what the last one said no longer applies
     start: () => setErrors([]),
-    // A rejected submit: the fields it names are marked, and the first focused; the rest are listed
-    fail: (err: Error) => {
-      if (formRef.current) setErrors(serverErrors.show(formRef.current, err))
+    fail,
+    // For a ConfirmDialog's onOpen: the fields as they were given, with nothing said of the last submit
+    reset: () => {
+      formRef.current?.reset()
+      serverErrors.reset()
+      setErrors([])
+    },
+    // For its onConfirm: sends the form's values once they're filled in, and marks the fields a rejection names
+    submit: <T>(send: (values: FormData) => Promise<T>): Promise<T> | undefined => {
+      const values = validForm(formRef.current)
+      return (
+        values &&
+        send(values).catch((err: Error) => {
+          fail(err)
+          throw err
+        })
+      )
     },
   }
 }

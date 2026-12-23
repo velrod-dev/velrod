@@ -8,6 +8,11 @@ export type Choice<T extends string> = { value: T; label: string; description?: 
 const radioClass =
   'mt-0.5 size-4 shrink-0 appearance-none rounded-full border border-input bg-background outline-none focus-visible:outline-hidden checked:border-primary checked:bg-[radial-gradient(circle,var(--primary)_0_3.5px,transparent_4px)] dark:bg-input/30 forced-colors:appearance-auto'
 
+// The card an option to choose is on, which all of it selects. Selection stays neutral, so a chosen card never looks like
+// the red of an error
+export const choiceCard =
+  'flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-muted/50 has-checked:border-foreground/40 has-checked:bg-muted/60 has-focus-visible:border-ring has-focus-visible:ring-3 has-focus-visible:ring-ring has-[:user-invalid]:border-destructive pointer-coarse:p-4'
+
 /**
  * Two to five exclusive options as radio cards, so every choice and what it means is visible at once. Each radio is
  * named by its label alone, with its description linked, and the whole card selects it.
@@ -50,11 +55,7 @@ export function ChoiceGroup<T extends string>({
         {choices.map((choice) => {
           const choiceId = `${id}-${choice.value}`
           return (
-            // Selection stays neutral, so a chosen card never looks like the red of an error
-            <label
-              key={choice.value}
-              className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-muted/50 has-checked:border-foreground/40 has-checked:bg-muted/60 has-focus-visible:border-ring has-focus-visible:ring-3 has-focus-visible:ring-ring has-[:user-invalid]:border-destructive pointer-coarse:p-4"
-            >
+            <label key={choice.value} className={choiceCard}>
               <input
                 type="radio"
                 name={name}

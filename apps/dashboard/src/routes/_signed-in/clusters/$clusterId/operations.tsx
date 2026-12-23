@@ -33,7 +33,7 @@ import { useRunViews } from '@/hooks/use-run-views'
 import { clusterSummary, cniLabels, plural, runtimeLabels } from '@/lib/clusters'
 import { dayFormat, duration, finishedFormat, nameList } from '@/lib/format'
 import { gatewayQuery } from '@/lib/gateway'
-import { validateLogSearch } from '@/lib/logs'
+import { logName, validateLogSearch } from '@/lib/logs'
 import { isFinished, issuesByNode, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
 import { clusterScope } from '@/lib/run-scope'
 import { latestRollbackQuery } from '@/lib/rollbacks'
@@ -57,8 +57,8 @@ export const Route = createFileRoute('/_signed-in/clusters/$clusterId/operations
   component: ClusterPage,
 })
 
-// Which run's status takes focus, when the person starts one and the button they used goes away
-type Started = 'checks' | 'setup' | 'upgrade' | 'gateway'
+// What Velrod does to a cluster, each with its row on the page
+type Step = 'checks' | 'setup' | 'upgrade' | 'gateway'
 
 function ClusterPage() {
   const { clusterId } = Route.useParams()
@@ -68,7 +68,8 @@ function ClusterPage() {
   const { data: rollback } = useSuspenseQuery(latestRollbackQuery(clusterId))
   const { data: upgrade } = useSuspenseQuery(latestUpgradeQuery(clusterId))
   const { data: gateway } = useSuspenseQuery(gatewayQuery(clusterId))
-  const [started, setStarted] = useState<Started>()
+  // Which step's row takes focus, when the person starts a run of it and the button they used goes away
+  const [started, setStarted] = useState<Step>()
   // Which step a rollback just removed, to say so: the checks' takes their row with it
   const [rolledBack, setRolledBack] = useState<Rollback['step']>()
 
@@ -208,13 +209,10 @@ function NotChecked({ cluster, onStarted }: { cluster: Cluster; onStarted: () =>
   )
 }
 
-type Step = Rollback['step']
-
-const rolledBackMessages: Record<Step, string> = {
+const rolledBackMessages: Record<Rollback['step'], string> = {
   checks: 'Rollback finished: the node checks are removed, as if they never ran.',
   setup: 'Rollback finished: every node is as it was before setup, and the setup is removed.',
   upgrade: 'Rollback finished: every node is as it was right before the upgrade, which is removed.',
-  gateway: 'Public traffic is off: no visitors reach the cluster on ports 80 and 443.',
 }
 
 /**
@@ -297,15 +295,15 @@ function ConnectedCluster({
   upgrade: UpgradeRun | null
   gateway: Gateway
   rollback: Rollback | null
-  started: Started | undefined
-  onStarted: (started: Started) => void
+  started: Step | undefined
+  onStarted: (step: Step) => void
   onRolledBack: (step: Rollback['step']) => void
 }) {
   const search = Route.useSearch()
   const onRollbackEnd = useRollbackEnd(cluster, onRolledBack)
   const onUpgradeEnd = useUpgradeEnd(cluster)
   const onGatewayEnd = useGatewayEnd(cluster)
-  const { rollback, logs, upgrading, opening, rollingBack, latest, following } = useRunViews({
+  const { rollback, logs, upgrading, changingGateway, rollingBack, latest, following } = useRunViews({
     checks: null,
     setup: null,
     upgrade,
@@ -321,7 +319,7 @@ function ConnectedCluster({
   const status = rollback ? displayStatus(rollback.status, logs.rollback.status) : undefined
   // Removing the workers Velrod set up is a rollback of their setup, on the way to deleting the cluster
   const removing = rollback?.step === 'setup' && status ? removalState(cluster, rollback, status) : null
-  const idle = !upgrading && !opening && !rollingBack && nodesIdle(cluster)
+  const idle = !upgrading && !changingGateway && !rollingBack && nodesIdle(cluster)
 
   return (
     <>
@@ -349,8 +347,6 @@ function ConnectedCluster({
             cluster={cluster}
             gateway={gateway}
             logStatus={logs.gateway.status}
-            rollback={rollback}
-            rollbackStatus={status}
             idle={idle}
             focus={started === 'gateway'}
             onStarted={() => onStarted('gateway')}
@@ -363,7 +359,7 @@ function ConnectedCluster({
         <LogPanel
           {...following.panel}
           names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
-          fileName={`${cluster.name}-${following.view === 'rollback' ? `${{ upgrade: 'upgrade-rollback', gateway: 'public-traffic-off' }[rollback?.step as string] ?? 'removing-workers'}` : following.view}-${following.id.slice(0, 8)}.log`}
+          fileName={`${cluster.name}-${removing && following.view === 'rollback' ? 'removing-workers' : logName(following.view, rollback?.step)}-${following.id.slice(0, 8)}.log`}
         />
       ) : null}
     </>
@@ -434,8 +430,8 @@ function Runs({
   upgrade: UpgradeRun | null
   gateway: Gateway
   rollback: Rollback | null
-  started: Started | undefined
-  onStarted: (started: Started) => void
+  started: Step | undefined
+  onStarted: (step: Step) => void
   onRolledBack: (step: Rollback['step']) => void
 }) {
   const queryClient = useQueryClient()
@@ -443,7 +439,7 @@ function Runs({
   const onRollbackEnd = useRollbackEnd(cluster, onRolledBack)
   const onUpgradeEnd = useUpgradeEnd(cluster)
   const onGatewayEnd = useGatewayEnd(cluster)
-  const { rollback, logs, settingUp, upgrading, opening, rollingBack, latest, following } = useRunViews({
+  const { rollback, logs, settingUp, upgrading, changingGateway, rollingBack, latest, following } = useRunViews({
     checks: run,
     setup,
     upgrade,
@@ -466,14 +462,23 @@ function Runs({
   // What the server asks of a setup and a rollback, so their buttons only show when they would start one
   const canSetUp =
     status === 'done' && totals.failed === 0 && cluster.nodes.every((n) => checked.has(n.id)) && !settingUp && !rollingBack
-  const canRollBackSetup = !!setup && isFinished(setupStatus) && isFinished(status) && !rollingBack && !upgrading && !opening
+  const canRollBackSetup = !!setup && isFinished(setupStatus) && isFinished(status) && !rollingBack && !upgrading && !changingGateway
   // The checks once nothing rests on them: a setup is rolled back first
   const canRollBackChecks = !setup && isFinished(status) && !rollingBack
 
   // The latest step's row starts open and the other folded, until the step changes; a rollback shows in its step's row
   const step: Step = latest === 'rollback' ? (rollback?.step ?? 'checks') : (latest ?? 'checks')
   const row = useRows(step)
-  const idle = !settingUp && !upgrading && !opening && !rollingBack && nodesIdle(cluster)
+  const idle = !settingUp && !upgrading && !changingGateway && !rollingBack && nodesIdle(cluster)
+  const busyWith = settingUp
+    ? "they're being set up"
+    : upgrading
+      ? 'the cluster is upgraded'
+      : changingGateway
+        ? 'how public traffic comes in is changed'
+        : rollingBack
+          ? 'the cluster is rolled back'
+          : undefined
 
   return (
     <>
@@ -484,17 +489,11 @@ function Runs({
         status={status}
         totals={totals}
         locked={
-          settingUp
-            ? "The nodes aren't checked or fixed while they're being set up."
-            : upgrading
-              ? "The nodes aren't checked or fixed while the cluster is upgraded."
-              : opening
-              ? "The nodes aren't checked or fixed while public traffic is brought in."
-              : rollingBack
-              ? "The nodes aren't checked or fixed while the cluster is rolled back."
-              : setup
-                ? 'The checks ran before setup, which changed the nodes. Roll the setup back to check or fix them again.'
-                : undefined
+          busyWith
+            ? `The nodes aren't checked or fixed while ${busyWith}.`
+            : setup
+              ? 'The checks ran before setup, which changed the nodes. Roll the setup back to check or fix them again.'
+              : undefined
         }
         rollback={rollback?.step === 'checks' ? rollback : null}
         rollbackStatus={rollback?.step === 'checks' ? rollbackStatus : undefined}
@@ -531,13 +530,11 @@ function Runs({
           {...row('upgrade')}
         />
       ) : null}
-      {cluster.setUp || gateway.on ? (
+      {cluster.setUp || gateway.nodes.length > 0 ? (
         <GatewayStatus
           cluster={cluster}
           gateway={gateway}
           logStatus={logs.gateway.status}
-          rollback={rollback}
-          rollbackStatus={rollbackStatus}
           idle={idle}
           focus={started === 'gateway'}
           onStarted={() => onStarted('gateway')}
@@ -551,7 +548,7 @@ function Runs({
         <LogPanel
           {...following.panel}
           names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
-          fileName={`${cluster.name}-${{ setup: 'setup', upgrade: 'upgrade', gateway: 'public-traffic', rollback: `${rollback?.step ?? 'setup'}-rollback`, checks: 'node-checks' }[following.view]}-${following.id.slice(0, 8)}.log`}
+          fileName={`${cluster.name}-${logName(following.view, rollback?.step)}-${following.id.slice(0, 8)}.log`}
         />
       ) : null}
     </>
@@ -717,11 +714,6 @@ function rollbackMessage(cluster: Cluster, rollback: Rollback, status: RunStatus
     if (status === 'running') return 'Rolling the upgrade back, from the backup taken right before it.'
     if (status === 'failed') return `Rollback failed. ${rollback.error ?? ''}`
     return rolledBackMessages.upgrade
-  }
-  if (rollback.step === 'gateway') {
-    if (status === 'running') return 'Turning public traffic off.'
-    if (status === 'failed') return `Public traffic isn't all turned off. ${rollback.error ?? ''}`
-    return rolledBackMessages.gateway
   }
   if (status === 'running' && cluster.connected) return `Removing the workers Velrod set up, to delete ${cluster.name}.`
   if (status === 'running') {

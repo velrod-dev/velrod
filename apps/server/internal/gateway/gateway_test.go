@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"golang.org/x/mod/semver"
+	"k8s.io/client-go/util/jsonpath"
 	"sigs.k8s.io/yaml"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
@@ -192,6 +193,64 @@ func TestNodeProblem(t *testing.T) {
 				t.Errorf("NodeProblem = %q\nwant %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// printed is what the section of ReadScript that asks kubectl for a list prints for the objects, in YAML, as kubectl
+// evaluates its template.
+func printed(t *testing.T, section, objects string) string {
+	t.Helper()
+	_, rest, _ := strings.Cut(ReadScript, "echo '=== "+section+"'\n")
+	_, rest, _ = strings.Cut(rest, "-o 'jsonpath=")
+	template, _, found := strings.Cut(rest, "'")
+	if !found {
+		t.Fatalf("ReadScript asks for no %s", section)
+	}
+	var data any
+	if err := yaml.Unmarshal([]byte(objects), &data); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	p := jsonpath.New(section).AllowMissingKeys(true)
+	if err := p.Parse(template); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Execute(&out, data); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+// Whatever kind of Service or Pod answers at a port, it's found, but for one that only answers over UDP.
+func TestReadScriptFindsWhatTakesThePorts(t *testing.T) {
+	const services = `items:
+- {metadata: {namespace: a, name: inside}, spec: {type: ClusterIP, ports: [{port: 80, protocol: TCP}]}, status: {loadBalancer: {}}}
+- {metadata: {namespace: a, name: balanced}, spec: {type: LoadBalancer, ports: [{port: 443, protocol: TCP, nodePort: 31443}]}, status: {loadBalancer: {ingress: [{ip: 192.168.122.47}]}}}
+- {metadata: {namespace: a, name: given}, spec: {type: ClusterIP, externalIPs: [192.168.122.47], ports: [{port: 53, protocol: UDP}, {port: 80, protocol: TCP}]}, status: {loadBalancer: {}}}
+- {metadata: {namespace: a, name: everywhere}, spec: {type: NodePort, ports: [{port: 8080, protocol: TCP, nodePort: 80}]}, status: {loadBalancer: {}}}
+- {metadata: {namespace: a, name: vpn}, spec: {type: NodePort, externalIPs: [192.168.122.47], ports: [{port: 443, protocol: UDP, nodePort: 443}]}, status: {loadBalancer: {}}}
+`
+	const pods = `items:
+- {metadata: {namespace: b, name: quiet}, spec: {nodeName: worker-1, containers: [{name: a}]}}
+- {metadata: {namespace: b, name: proxy}, spec: {nodeName: worker-1, containers: [{name: a}, {name: b, ports: [{containerPort: 80, hostPort: 80, protocol: TCP}, {containerPort: 9000, protocol: TCP}]}]}}
+- {metadata: {namespace: b, name: quic}, spec: {nodeName: cp-1, containers: [{name: a, ports: [{containerPort: 443, hostPort: 443, protocol: UDP}]}]}}
+`
+	r := parse(t, with(map[string]string{"services": printed(t, "services", services), "host-ports": printed(t, "host-ports", pods)}))
+	at := NodeReading{Addresses: []netip.Addr{netip.MustParseAddr("192.168.122.47")}}
+	got := r.NodeProblem("worker-1", at)
+	for _, want := range []string{"the Service a/balanced on port 443", "the Service a/given on port 80", "the Service a/everywhere on port 80", "the Pod b/proxy on port 80"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %s in %q", want, got)
+		}
+	}
+	for _, not := range []string{"inside", "vpn", "quiet"} {
+		if strings.Contains(got, not) {
+			t.Errorf("%s in %q", not, got)
+		}
+	}
+	elsewhere := NodeReading{Addresses: []netip.Addr{netip.MustParseAddr("192.168.122.254")}}
+	if got := r.NodeProblem("cp-1", elsewhere); got != "Public traffic needs its ports 80 and 443, and it has the Service a/everywhere on port 80 already." {
+		t.Errorf("on another node: %q", got)
 	}
 }
 

@@ -23,6 +23,8 @@ var (
 	// NodeScript prints what ParseNode reads, on a node
 	//go:embed node.sh
 	NodeScript string
+	//go:embed users.sh
+	usersScript string
 )
 
 // Reading is what a cluster has that bears on public traffic.
@@ -33,10 +35,10 @@ type Reading struct {
 	Nodes map[string]Node
 	// ProxyMode is the mode kube-proxy's config names, empty for its default or without kube-proxy
 	ProxyMode string
-	// GatewayAPI, EnvoyGateway and CertManager are what's there of each
-	GatewayAPI, EnvoyGateway, CertManager Part
-	// leaving is whether Velrod's namespace is still being deleted
-	leaving bool
+	// Parts are what's there of each release, by its name
+	Parts map[string]Part
+	// Leaving is whether Velrod's namespace is still being deleted
+	Leaving bool
 	// listenerSets is whether its Gateway API serves ListenerSets
 	listenerSets bool
 	// certificatesOverGateway is whether its cert-manager has its Gateway API support on
@@ -76,7 +78,7 @@ type listener struct {
 // Parse reads what ReadScript printed.
 func Parse(out string) (Reading, error) {
 	s := remote.Sections(out)
-	r := Reading{Nodes: map[string]Node{}, ProxyMode: strings.TrimSpace(s["proxy-mode"]), leaving: strings.TrimSpace(s["namespace"]) == "Terminating"}
+	r := Reading{Nodes: map[string]Node{}, Parts: map[string]Part{}, ProxyMode: strings.TrimSpace(s["proxy-mode"]), Leaving: strings.TrimSpace(s["namespace"]) == "Terminating"}
 	var version struct {
 		GitVersion string `json:"gitVersion"`
 	}
@@ -99,13 +101,13 @@ func Parse(out string) (Reading, error) {
 	}
 	bundle, api := part("gateway-api")
 	api.Version = strings.TrimPrefix(bundle, "v")
-	r.GatewayAPI = api
-	_, r.EnvoyGateway = part("envoy-gateway")
-	_, r.CertManager = part("cert-manager")
-	r.listenerSets = slices.Contains(strings.Fields(s["listener-sets"]), "v1")
+	_, certManager := part("cert-manager")
 	for _, f := range rows(s["cert-manager-controller"], 3) {
-		r.CertManager.Version = strings.TrimPrefix(f[2], "v")
+		certManager.Version = strings.TrimPrefix(f[2], "v")
 	}
+	r.Parts[GatewayAPI.Name], r.Parts[CertManager.Name] = api, certManager
+	_, r.Parts[EnvoyGateway.Name] = part("envoy-gateway")
+	r.listenerSets = slices.Contains(strings.Fields(s["listener-sets"]), "v1")
 	r.certificatesOverGateway = gatewayAPIOn.MatchString(s["cert-manager-config"])
 	for _, f := range rows(s["load-balancers"], 3) {
 		r.loadBalancers = append(r.loadBalancers, listener{name: f[0], addresses: strings.Fields(f[1]), ports: publicPorts(f[2])})
@@ -148,7 +150,7 @@ func (r Reading) Problems() []string {
 	if semver.Compare(semver.MajorMinor("v"+r.Kubernetes), "v"+OldestKubernetes) < 0 {
 		add("The cluster runs Kubernetes %s, and %s needs %s or later. Upgrade the cluster first.", r.Kubernetes, EnvoyGateway.Name, OldestKubernetes)
 	}
-	if r.leaving {
+	if r.Leaving {
 		add("The namespace %s is still being deleted, since public traffic was last turned off. That waits for its Pods, which on a node that's out of reach stay until it's back.", Namespace)
 	}
 	// In this mode kube-proxy puts a load balancer's addresses on every node, so each would take the others' for its own
@@ -156,14 +158,14 @@ func (r Reading) Problems() []string {
 		add("kube-proxy runs in IPVS mode, where nodes can't serve public traffic at their own addresses. Kubernetes has deprecated that mode: " +
 			"set mode to nftables or iptables in the ConfigMap kube-proxy in kube-system, then restart kube-proxy.")
 	}
-	if r.EnvoyGateway.Theirs() {
+	if r.Parts[EnvoyGateway.Name].Theirs() {
 		add("The cluster has Envoy Gateway already, put there by someone else, and two of it can't share a cluster. Velrod needs to install its own.")
 	}
-	if p := r.GatewayAPI; p.Theirs() && (!r.listenerSets || p.Version != "" && semver.Compare("v"+p.Version, "v"+OldestGatewayAPI) < 0) {
+	if p := r.Parts[GatewayAPI.Name]; p.Theirs() && (!r.listenerSets || p.Version != "" && semver.Compare("v"+p.Version, "v"+OldestGatewayAPI) < 0) {
 		add("The cluster has the Gateway API%s, put there by someone else, and Velrod needs %s or later, whose standard channel has ListenerSets. Update it first.",
 			said(p.Version), OldestGatewayAPI)
 	}
-	switch p := r.CertManager; {
+	switch p := r.Parts[CertManager.Name]; {
 	case !p.Theirs():
 	case p.Version != "" && semver.Compare("v"+p.Version, "v"+OldestCertManager) < 0:
 		add("The cluster has cert-manager %s, put there by someone else, and Velrod needs %s or later. Update it first.", p.Version, OldestCertManager)
@@ -185,13 +187,35 @@ func said(version string) string {
 // Uses says what of someone else's Velrod would use as it is.
 func (r Reading) Uses() []string {
 	var uses []string
-	if r.GatewayAPI.Theirs() {
-		uses = append(uses, fmt.Sprintf("The cluster has the Gateway API%s already, so Velrod uses it and leaves it as it is.", said(r.GatewayAPI.Version)))
+	if p := r.Parts[GatewayAPI.Name]; p.Theirs() {
+		uses = append(uses, fmt.Sprintf("The cluster has the Gateway API%s already, so Velrod uses it and leaves it as it is.", said(p.Version)))
 	}
-	if r.CertManager.Theirs() {
-		uses = append(uses, fmt.Sprintf("The cluster has cert-manager%s already, so Velrod gets certificates through it and leaves it as it is.", said(r.CertManager.Version)))
+	if p := r.Parts[CertManager.Name]; p.Theirs() {
+		uses = append(uses, fmt.Sprintf("The cluster has cert-manager%s already, so Velrod gets certificates through it and leaves it as it is.", said(p.Version)))
 	}
 	return uses
+}
+
+// Installs are the releases Velrod puts in the cluster: those someone else hasn't.
+func (r Reading) Installs() []Release {
+	return slices.DeleteFunc(slices.Clone(Releases), func(release Release) bool { return r.Parts[release.Name].Theirs() })
+}
+
+// UsersScript prints what ParseUsers reads, on a control plane, after kube.Prelude: what else in the cluster uses the
+// release of that name.
+func UsersScript(release string) string {
+	i := slices.IndexFunc(Releases, func(r Release) bool { return r.Name == release })
+	return "types=" + remote.Quote(Releases[i].types) + "\n" + usersScript
+}
+
+// ParseUsers names a few of the objects that neither Velrod's namespace nor a project's holds, as UsersScript printed
+// them.
+func ParseUsers(out string) []string {
+	var users []string
+	for _, f := range rows(out, 3) {
+		users = append(users, "the "+f[0]+" "+strings.TrimPrefix(f[1]+"/"+f[2], "/"))
+	}
+	return users
 }
 
 // ControllerNodes is how many of the nodes can run Envoy Gateway's controller.

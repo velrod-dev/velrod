@@ -30,15 +30,19 @@ const (
 type Release struct {
 	Name    string
 	Version string
+	// types are the kinds of objects it brings, which go with it, whoever made them
+	types string
 }
 
 // The versions go together, as Envoy Gateway's compatibility matrix has them: 1.10 is built on Gateway API 1.6.1 and
 // tested on Kubernetes 1.34 to 1.37, and cert-manager 1.22 on the same (gateway.envoyproxy.io/news/releases/matrix,
 // cert-manager.io/docs/releases, checked 2026-12-23).
 var (
-	GatewayAPI   = Release{"Gateway API", "1.6.1"}
-	CertManager  = Release{"cert-manager", "1.22.0"}
-	EnvoyGateway = Release{"Envoy Gateway", "1.10.1"}
+	GatewayAPI   = Release{"Gateway API", "1.6.1", "gateways httproutes grpcroutes tlsroutes tcproutes udproutes listenersets"}
+	CertManager  = Release{"cert-manager", "1.22.0", "certificates certificaterequests issuers clusterissuers"}
+	EnvoyGateway = Release{"Envoy Gateway", "1.10.1", "envoyproxies backendtrafficpolicies clienttrafficpolicies securitypolicies envoyextensionpolicies envoypatchpolicies backends httproutefilters"}
+	// Releases are those three, in the order they go in
+	Releases = []Release{GatewayAPI, CertManager, EnvoyGateway}
 )
 
 const (

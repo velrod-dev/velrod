@@ -228,3 +228,36 @@ func TestStatus(t *testing.T) {
 		t.Errorf("Status = %s", got)
 	}
 }
+
+// Every object of Velrod's own says it is, and the Gateway goes before what cleans up after it.
+func TestManifest(t *testing.T) {
+	var kinds []string
+	for doc := range strings.SplitSeq(Manifest, "\n---\n") {
+		var o struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Namespace string            `json:"namespace"`
+				Labels    map[string]string `json:"labels"`
+			} `json:"metadata"`
+		}
+		if err := yaml.Unmarshal([]byte(doc), &o); err != nil {
+			t.Fatal(err)
+		}
+		kinds = append(kinds, o.Kind)
+		if o.Metadata.Labels[AddOnLabel] != "gateway" || o.Kind != "GatewayClass" && o.Metadata.Namespace != Namespace {
+			t.Errorf("%s: %+v", o.Kind, o.Metadata)
+		}
+	}
+	if len(kinds) != 9 || kinds[0] != "Gateway" {
+		t.Errorf("holds %q", kinds)
+	}
+}
+
+func TestUsers(t *testing.T) {
+	if s := UsersScript(CertManager.Name); !strings.HasPrefix(s, "types='certificates certificaterequests issuers clusterissuers'\n") {
+		t.Errorf("script = %q", s)
+	}
+	if got := ParseUsers("Certificate\tshop\tsite\nClusterIssuer\t\tacme\n"); !slices.Equal(got, []string{"the Certificate shop/site", "the ClusterIssuer acme"}) {
+		t.Errorf("users = %q", got)
+	}
+}

@@ -297,12 +297,11 @@ func (s *stageChanges) installContainerd(ctx context.Context) error {
 		return err
 	}
 
-	// The downloads go in a directory named for the run, removed however the stage ends
-	dir := "/var/tmp/" + strings.TrimPrefix(s.suffix, ".")
-	if err := s.change(ctx, "install -d -m 0700 "+remote.Quote(dir), ""); err != nil {
+	dir, done, err := s.tempDir(ctx)
+	defer done()
+	if err != nil {
 		return err
 	}
-	defer func() { _ = s.change(context.WithoutCancel(ctx), "rm -rf "+remote.Quote(dir), "") }()
 
 	before := len(s.changes)
 	version, err := s.installContainerdRelease(ctx, dir, arch)
@@ -553,6 +552,16 @@ func (s *stageChanges) latestRelease(ctx context.Context, repo string) (string, 
 		return "", fmt.Errorf("couldn't find %s's latest release on github.com", repo)
 	}
 	return tag, nil
+}
+
+// tempDir makes a directory on the node, named for the run, for what a stage needs only while it goes on. done removes
+// it, and is there to call even when it couldn't be made.
+func (s *stageChanges) tempDir(ctx context.Context) (dir string, done func(), err error) {
+	dir = "/var/tmp/" + strings.TrimPrefix(s.suffix, ".")
+	if err := s.change(ctx, "install -d -m 0700 "+remote.Quote(dir), ""); err != nil {
+		return "", func() {}, err
+	}
+	return dir, func() { _ = s.change(context.WithoutCancel(ctx), "rm -rf "+remote.Quote(dir), "") }, nil
 }
 
 // download downloads url into dir on the node, keeping its name, and returns where it put it.

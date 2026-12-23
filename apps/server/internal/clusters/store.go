@@ -49,7 +49,10 @@ const latestRun = `(SELECT jsonb_build_object('kind', kind, 'status', status, 'n
 	FROM (SELECT 'checks' AS kind, status, node_id, NULL AS step, false AS then_delete,
 			status = 'done' AND EXISTS (SELECT 1 FROM precheck_results r WHERE r.run_id = precheck_runs.id AND r.status = 'failed') AS checks_failed,
 			NULL AS from_release, NULL AS to_release, created_at, finished_at FROM precheck_runs WHERE cluster_id = clusters.id
-		UNION ALL SELECT kind, status, node_id, NULL, false, false, from_release, to_release, created_at, finished_at
+		-- With no node for public traffic to come in through, the last run that changed that turned it off
+		UNION ALL SELECT CASE WHEN kind = 'gateway' AND NOT EXISTS (SELECT 1 FROM gateway_nodes g WHERE g.cluster_id = clusters.id)
+				THEN 'gateway-off' ELSE kind END,
+			status, node_id, NULL, false, false, from_release, to_release, created_at, finished_at
 			FROM setup_runs WHERE cluster_id = clusters.id
 		UNION ALL SELECT 'rollback', status, node_id, step, then_delete, false, NULL, NULL, created_at, finished_at
 			FROM rollbacks WHERE cluster_id = clusters.id) runs

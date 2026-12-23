@@ -51,7 +51,7 @@ const (
 )
 
 var stageTitles = map[string]string{StagePackages: "Packages", StageControlPlane: "Control plane", StagePodNetwork: "Pod network", StageJoin: "Join",
-	StagePorts: "Ports", StageGatewayAPI: "Gateway API", StageCertManager: "cert-manager", StageEnvoyGateway: "Envoy Gateway", StageGateway: "Gateway",
+	StagePorts: "Ports", StageGatewayAPI: "Gateway API", StageCertManager: "cert-manager", StageEnvoyGateway: "Envoy Gateway", StageGateway: "Gateway", StageGatewayRemoval: "Removal",
 	StageBackup: "Backup", StageUpgradeControlPlane: "Control plane", StageUpgradeNode: "Node config", StageKubelet: "Kubelet"}
 
 // stages is every stage a node goes through, in order, by its role: the control plane creates the cluster and installs
@@ -116,8 +116,6 @@ type Change struct {
 	Rules []string `json:"rules,omitempty"`
 	// Manifest is what a Pod network change applied to the cluster
 	Manifest string `json:"manifest,omitempty"`
-	// Objects are what an add-on change applied to the cluster, as kubectl names them, such as deployment.apps/cert-manager
-	Objects []string `json:"objects,omitempty"`
 	// Partial is a control plane that stopped before kubeadm init finished creating it
 	Partial bool `json:"partial,omitempty"`
 	// Name is the package or service changed, or the user given a kubeconfig
@@ -161,9 +159,10 @@ const (
 	ChangeKubeconfig ChangeKind = "kubeconfig"
 	// ChangeObserver gave Velrod's read-only account, Name, its access in the cluster; undoing the control plane deletes it with the cluster's data
 	ChangeObserver ChangeKind = "observer"
-	// ChangeAddOn applied Objects to the cluster, Name's release Value, in place of Previous if it had one; turning public
-	// traffic off deletes them, and undoing the control plane deletes them with the cluster's data
-	ChangeAddOn ChangeKind = "add-on"
+	// ChangeAddOn put Name's release Value in the cluster, in place of Previous if it had one, and ChangeAddOnRemoved
+	// deleted it; what's there is deleted with the cluster's data by undoing the control plane
+	ChangeAddOn        ChangeKind = "add-on"
+	ChangeAddOnRemoved ChangeKind = "add-on-removed"
 	// ChangeBackup kept what an upgrade changes on the node in the directory at Path, making the directories Files for
 	// it; rolling the upgrade back restores it, and undoing it removes them
 	ChangeBackup ChangeKind = "backup"
@@ -225,7 +224,9 @@ func (c Change) Summary() string {
 		if c.Previous != "" {
 			return fmt.Sprintf("Updated %s in the cluster to %s, from %s.", c.Name, c.Value, c.Previous)
 		}
-		return fmt.Sprintf("Put %s in the cluster: %s.", strings.TrimSpace(c.Name+" "+c.Value), prose.Plural(len(c.Objects), "object", "objects"))
+		return fmt.Sprintf("Put %s in the cluster.", strings.TrimSpace(c.Name+" "+c.Value))
+	case ChangeAddOnRemoved:
+		return fmt.Sprintf("Deleted %s from the cluster.", strings.TrimSpace(c.Name+" "+c.Value))
 	case ChangeObserver:
 		return fmt.Sprintf("Gave Velrod's read-only account, %s, access to read the cluster's Nodes and their usage.", c.Name)
 	case ChangeKubeconfig:

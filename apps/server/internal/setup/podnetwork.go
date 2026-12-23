@@ -102,8 +102,9 @@ func (s *stageChanges) applyPodNetwork(ctx context.Context, n nodes.Node, change
 	return nil
 }
 
-// installCilium renders the chart of Cilium's latest release with Helm, and applies what it renders, as Flannel's manifest is. Its values take the Pod network from the cluster and keep private
-// keys out of the manifest, which is recorded.
+// installCilium renders the chart of Cilium's latest release with Helm, and applies what it renders, as Flannel's
+// manifest is. Its values take the Pod network from the cluster and keep private keys out of the manifest, which is
+// recorded.
 func (s *stageChanges) installCilium(ctx context.Context, c clusters.Cluster, n nodes.Node) error {
 	version, err := s.latestRelease(ctx, ciliumRepo)
 	if err != nil {

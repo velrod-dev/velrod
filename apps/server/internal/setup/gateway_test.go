@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -19,15 +20,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"golang.org/x/crypto/ssh"
-	"sigs.k8s.io/yaml"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/database/databasetest"
 	"github.com/velrod-dev/velrod/apps/server/internal/gateway"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
-	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
@@ -46,6 +47,8 @@ type gatewayCluster struct {
 	// noService is whether the Service is gone, and others what else uses the add-ons' types
 	noService bool
 	others    string
+	// leaving is how many more reads find Velrod's namespace being deleted
+	leaving int
 	// heldBy are the nodes whose Pods keep Velrod's namespace from going
 	heldBy []string
 	// fail makes a command that contains the key fail, saying the value
@@ -62,6 +65,17 @@ type gatewayNode struct {
 
 func (n gatewayNode) Close() error { return nil }
 
+func (n gatewayNode) DialContext(context.Context, string, string) (net.Conn, error) {
+	return nil, errors.New("only commands go through here")
+}
+
+// gatewayPlane logs in to the fake cluster's control plane, as kube.ControlPlanes does.
+type gatewayPlane struct{ c *gatewayCluster }
+
+func (p gatewayPlane) LogIn(ctx context.Context, _ clusters.Cluster) (*remote.RootLogin, error) {
+	return remote.NewRootLogin(ctx, gatewayNode{c: p.c, name: "cp-1"}, "root")
+}
+
 var (
 	fileRe  = regexp.MustCompile(` -f '[^']*/([^/']+)'`)
 	patchRe = regexp.MustCompile(`"ip":"([^"]+)"`)
@@ -73,6 +87,7 @@ var fakeObjects = map[string][]string{
 	"cert-manager.yaml":     {"customresourcedefinition.apiextensions.k8s.io/certificates.cert-manager.io", "deployment.apps/cert-manager"},
 	"velrod-crds.json":      {"customresourcedefinition.apiextensions.k8s.io/envoyproxies.gateway.envoyproxy.io"},
 	"velrod.yaml":           {"deployment.apps/envoy-gateway"},
+	"gateway.yaml":          {"gateway.gateway.networking.k8s.io/velrod", "gatewayclass.gateway.networking.k8s.io/velrod", "issuer.cert-manager.io/velrod-public"},
 }
 
 // objectsIn are those in the files a kubectl command names.
@@ -108,6 +123,8 @@ func (n gatewayNode) Run(_ context.Context, cmd string, stdin io.Reader) (remote
 	switch {
 	case strings.Contains(cmd, "=== listener-sets"):
 		return say("%s", c.reading())
+	case strings.Contains(cmd, "for type in $types"):
+		return say("%s", c.others)
 	case strings.Contains(cmd, "=== listening"):
 		return say("=== listening\n%s\n=== addresses\n"+`[{"ifname":"eth0","addr_info":[{"local":%q}]}]`, c.listening[n.name], n.ip)
 	case strings.Contains(cmd, "%{url_effective}"):
@@ -116,11 +133,13 @@ func (n gatewayNode) Run(_ context.Context, cmd string, stdin io.Reader) (remote
 		return say("amd64\n")
 	case strings.Contains(cmd, "create --dry-run=client"):
 		return say("%s\n", strings.Join(objectsIn(cmd), "\n"))
+	case strings.Contains(cmd, kube.Apply) && c.leaving > 0:
+		return remote.Output{Stdout: []byte("Forbidden: it is being terminated"), ExitCode: 1}, nil
+	case strings.Contains(cmd, "--dry-run=server"):
+		return say("applied\n")
 	case strings.Contains(cmd, "apply --server-side"):
 		applied := objectsIn(cmd)
-		if strings.Contains(cmd, "<<'VELROD'") {
-			applied = gatewayObjects
-		} else if applied == nil {
+		if applied == nil {
 			applied = []string{"namespace/" + gateway.Namespace}
 		}
 		for _, o := range applied {
@@ -132,28 +151,21 @@ func (n gatewayNode) Run(_ context.Context, cmd string, stdin io.Reader) (remote
 	case strings.Contains(cmd, "delete --ignore-not-found --timeout"):
 		c.objects = slices.DeleteFunc(c.objects, func(o string) bool { return strings.Contains(cmd, "'"+o+"'") })
 		return say("deleted\n")
-	case strings.Contains(cmd, "delete --ignore-not-found --wait=false namespace/"):
+	case strings.Contains(cmd, "delete namespace -l velrod.dev/add-on=gateway"):
 		if len(c.heldBy) == 0 {
 			c.objects = slices.DeleteFunc(c.objects, func(o string) bool { return o == "namespace/"+gateway.Namespace })
 		}
-	case strings.Contains(cmd, "get --ignore-not-found namespace/"):
+	case strings.Contains(cmd, "get namespace -l velrod.dev/add-on=gateway"):
 		if has("namespace/" + gateway.Namespace) {
 			return say("namespace/%s", gateway.Namespace)
 		}
 	case strings.Contains(cmd, "get pods -o"):
 		return say("%s\n", strings.Join(c.heldBy, "\n"))
-	case strings.Contains(cmd, "get 'deployment/"):
-		return say(`{"metadata":{"generation":1},"spec":{"replicas":2},"status":{"observedGeneration":1,"replicas":2,"updatedReplicas":2,"availableReplicas":2}}`)
-	case strings.Contains(cmd, "get daemonset "):
-		if !has(gatewayObjects[0]) {
-			return remote.Output{ExitCode: 1}, nil
-		}
-		return say("3")
 	case strings.Contains(cmd, "get pods -l gateway.envoyproxy.io/owning-gateway-name=velrod"):
 		var out strings.Builder
 		for _, name := range c.labels {
-			// One from before the last change, on its way out, beside the new one
-			fmt.Fprintf(&out, "%s\t2\t2026-12-23T00:00:00Z\tTrue\n%s\t3\t\t%s\n", name, name, map[bool]string{true: "False", false: "True"}[c.broken == name])
+			// One on its way out, beside the one that takes its place
+			fmt.Fprintf(&out, "%s\t2026-12-23T00:00:00Z\tTrue\n%s\t\t%s\n", name, name, map[bool]string{true: "False", false: "True"}[c.broken == name])
 		}
 		return say("%s", out.String())
 	case strings.Contains(cmd, "get nodes -l "+gateway.NodeLabel):
@@ -184,8 +196,6 @@ func (n gatewayNode) Run(_ context.Context, cmd string, stdin io.Reader) (remote
 		return say("True\t")
 	case strings.Contains(cmd, "%{http_code}"):
 		return say("404")
-	case strings.Contains(cmd, "for t in $(tr"):
-		return say("%s", c.others)
 	}
 	if stdin != nil {
 		_, _ = io.Copy(io.Discard, stdin)
@@ -209,6 +219,10 @@ func (c *gatewayCluster) reading() string {
 	if slices.Contains(c.objects, "deployment.apps/envoy-gateway") {
 		s["envoy-gateway"] = "envoyproxies.gateway.envoyproxy.io\tgateway"
 	}
+	if c.leaving > 0 {
+		c.leaving--
+		s["namespace"] = "Terminating"
+	}
 	maps.Copy(s, c.sections)
 	var out strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(s)) {
@@ -225,6 +239,7 @@ type gatewayLab struct {
 	fake     *gatewayCluster
 	gateways *Gateways
 	keep     *KeepWorker
+	back     *RollbackWorker
 	next     func() river.EventKind
 }
 
@@ -254,13 +269,13 @@ func newGatewayLab(t *testing.T) *gatewayLab {
 	}
 	cs := clusters.NewStore(pool)
 	l.gateways = NewGateways(NewStore(pool, inserter), cs, keys)
-	worker, back := NewGatewayWorker(NewStore(pool, nil), cs, keys), NewRollbackWorker(NewStore(pool, nil), cs, keys)
-	l.keep = NewKeepWorker(NewStore(pool, nil), cs, keys)
-	l.gateways.dial, worker.dial, back.dial, l.keep.dial = dial, dial, dial, dial
+	worker := NewGatewayWorker(NewStore(pool, nil), cs, keys)
+	l.back, l.keep = NewRollbackWorker(NewStore(pool, nil), cs, keys), NewKeepWorker(NewStore(pool, nil), cs, gatewayPlane{l.fake})
+	l.gateways.dial, worker.dial, l.back.dial = dial, dial, dial
 	worker.reach = func(context.Context, netip.Addr) error { return nil }
 	l.next = work(t, pool, func(workers *river.Workers) {
 		river.AddWorker(workers, worker)
-		river.AddWorker(workers, back)
+		river.AddWorker(workers, l.back)
 	})
 	return l
 }
@@ -274,35 +289,21 @@ func (l *gatewayLab) get(t *testing.T) Gateway {
 	return g
 }
 
-// start brings public traffic in through the cluster's nodes at the indexes given, and waits for the run.
-func (l *gatewayLab) start(t *testing.T, at ...int) Gateway {
+// change has public traffic come in through the cluster's nodes at the indexes given, or with none, turns it off, and
+// waits for the run.
+func (l *gatewayLab) change(t *testing.T, at ...int) Gateway {
 	t.Helper()
 	var ids []uuid.UUID
 	for _, i := range at {
 		ids = append(ids, l.cluster.Nodes[i].ID)
 	}
-	if _, err := l.gateways.Start(t.Context(), l.cluster.ID, ids); err != nil {
+	if _, err := l.gateways.Change(t.Context(), l.cluster.ID, ids); err != nil {
 		t.Fatal(err)
 	}
 	if kind := l.next(); kind != river.EventKindJobCompleted {
 		t.Fatalf("the run ended as %s", kind)
 	}
 	return l.get(t)
-}
-
-func (l *gatewayLab) turnOff(t *testing.T) rollback.Rollback {
-	t.Helper()
-	if _, err := l.gateways.StartRollback(t.Context(), l.cluster.ID); err != nil {
-		t.Fatal(err)
-	}
-	if kind := l.next(); kind != river.EventKindJobCompleted {
-		t.Fatalf("the rollback ended as %s", kind)
-	}
-	r, err := rollback.NewStore(l.pool).Latest(t.Context(), l.cluster.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
 }
 
 // log is what the run or rollback logged, in one string.
@@ -316,12 +317,12 @@ func (l *gatewayLab) log(t *testing.T, table string, id uuid.UUID) string {
 	return strings.Join(lines, "\n")
 }
 
-var everything = slices.Concat([]string{"namespace/velrod-system"}, fakeObjects["standard-install.json"], fakeObjects["cert-manager.yaml"], fakeObjects["velrod-crds.json"], fakeObjects["velrod.yaml"], gatewayObjects)
+var everything = slices.Concat([]string{"namespace/velrod-system"}, fakeObjects["standard-install.json"], fakeObjects["cert-manager.yaml"], fakeObjects["velrod-crds.json"], fakeObjects["velrod.yaml"], fakeObjects["gateway.yaml"])
 
 // Runs only when VELROD_TEST_DATABASE_URL points at a real database, e.g. the compose one.
 func TestGatewayBringsPublicTrafficIn(t *testing.T) {
 	l := newGatewayLab(t)
-	if g := l.get(t); g.On || g.Installed || g.Run != nil {
+	if g := l.get(t); g.Installed || g.Run != nil || len(g.Nodes) > 0 {
 		t.Errorf("before: %+v", g)
 	}
 	plan, err := l.gateways.Plan(t.Context(), l.cluster.ID)
@@ -341,8 +342,8 @@ func TestGatewayBringsPublicTrafficIn(t *testing.T) {
 		t.Errorf("planning changed the cluster: %q", l.fake.changed)
 	}
 
-	g := l.start(t, 1, 2)
-	if !g.On || !g.Installed || g.Outdated || g.Run.Status != RunDone {
+	g := l.change(t, 1, 2)
+	if !g.Installed || g.Outdated || g.Run.Status != RunDone {
 		t.Errorf("after: %+v\n%s", g, l.log(t, "setup_logs", g.Run.ID))
 	}
 	if len(g.Nodes) != 2 || g.Nodes[0].Addresses[0].String() != "192.168.122.11" {
@@ -381,9 +382,9 @@ func TestGatewayBringsPublicTrafficIn(t *testing.T) {
 
 func TestGatewayMovesToOtherNodes(t *testing.T) {
 	l := newGatewayLab(t)
-	l.start(t, 1)
+	l.change(t, 1)
 	l.fake.changed = nil
-	g := l.start(t, 2)
+	g := l.change(t, 2)
 	if len(g.Nodes) != 1 || g.Nodes[0].ID != l.cluster.Nodes[2].ID || !slices.Equal(l.fake.addresses, []string{"192.168.122.12"}) || !slices.Equal(l.fake.labels, []string{"worker-2"}) {
 		t.Errorf("nodes = %+v, addresses = %q, labels = %q", g.Nodes, l.fake.addresses, l.fake.labels)
 	}
@@ -395,9 +396,9 @@ func TestGatewayMovesToOtherNodes(t *testing.T) {
 		t.Errorf("labelled at %d, given its address at %d, and the old one left at %d", label, patch, unlabel)
 	}
 	// Nothing to turn off but one of each
-	addOns, err := NewStore(l.pool, nil).addOns(t.Context(), l.cluster.ID)
-	if err != nil || len(addOns) != 5 {
-		t.Errorf("addOns = %+v, %v", addOns, err)
+	put, err := NewStore(l.pool, nil).addOns(t.Context(), l.cluster.ID)
+	if err != nil || len(put) != 4 {
+		t.Errorf("addOns = %+v, %v", put, err)
 	}
 }
 
@@ -405,13 +406,18 @@ func TestGatewayMovesToOtherNodes(t *testing.T) {
 func TestGatewayUpdatesWhatAnOlderVelrodPutThere(t *testing.T) {
 	l := newGatewayLab(t)
 	ctx := t.Context()
-	l.start(t, 1)
+	l.change(t, 1)
 	const dropped = "deployment.apps/envoy-gateway-old"
 	if _, err := l.pool.Exec(ctx, `UPDATE gateways SET revision = 'older'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.pool.Exec(ctx, `UPDATE setup_stages SET changes = jsonb_set(jsonb_set(changes, '{0,value}', '"1.9.0"'), '{0,objects}', changes->0->'objects' || to_jsonb($1::text))
-		WHERE stage = 'envoy-gateway'`, dropped); err != nil {
+	store := NewStore(l.pool, nil)
+	put, err := store.addOns(ctx, l.cluster.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put[2].Version, put[2].Objects = "1.9.0", append(put[2].Objects, dropped)
+	if err := store.recordAddOns(ctx, l.cluster.ID, put); err != nil {
 		t.Fatal(err)
 	}
 	l.fake.objects = append(l.fake.objects, dropped)
@@ -419,7 +425,7 @@ func TestGatewayUpdatesWhatAnOlderVelrodPutThere(t *testing.T) {
 		t.Errorf("before: %+v", g)
 	}
 	l.fake.changed = nil
-	g := l.start(t, 1)
+	g := l.change(t, 1)
 	if g.Outdated || !g.Installed {
 		t.Errorf("after: %+v", g)
 	}
@@ -434,12 +440,11 @@ func TestGatewayUpdatesWhatAnOlderVelrodPutThere(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(said, "Updated Envoy Gateway in the cluster to 1.10.1, from 1.9.0.") || !strings.Contains(said, "Put cert-manager 1.22.0 in the cluster: 2 objects.") {
+	if !strings.Contains(said, "Updated Envoy Gateway in the cluster to 1.10.1, from 1.9.0.") || !strings.Contains(said, "Put cert-manager 1.22.0 in the cluster.") {
 		t.Errorf("changes:\n%s", said)
 	}
-	// Turning it off takes both releases' objects out
-	l.turnOff(t)
-	if slices.Contains(l.fake.objects, "deployment.apps/envoy-gateway") {
+	// Turning it off takes both releases' objects out, as a restore may have brought the older one's back
+	if l.change(t); len(l.fake.objects) > 0 {
 		t.Errorf("left: %q", l.fake.objects)
 	}
 }
@@ -447,9 +452,9 @@ func TestGatewayUpdatesWhatAnOlderVelrodPutThere(t *testing.T) {
 // A node that died is no reason to wait: that's when its traffic is moved.
 func TestGatewayMovesOffANodeThatDied(t *testing.T) {
 	l := newGatewayLab(t)
-	l.start(t, 1, 2)
+	l.change(t, 1, 2)
 	l.fake.broken, l.fake.changed = "worker-2", nil
-	g := l.start(t, 1)
+	g := l.change(t, 1)
 	if !g.Installed || g.Run.Status != RunDone || !slices.Equal(l.fake.labels, []string{"worker-1"}) || !slices.Equal(l.fake.addresses, []string{"192.168.122.11"}) {
 		t.Errorf("run = %+v, labels = %q, addresses = %q", g.Run, l.fake.labels, l.fake.addresses)
 	}
@@ -463,21 +468,18 @@ func TestGatewayRefusals(t *testing.T) {
 	l := newGatewayLab(t)
 	ctx := t.Context()
 	w1 := l.cluster.Nodes[1].ID
-	if _, err := l.gateways.Start(ctx, l.cluster.ID, nil); !errors.Is(err, ErrNoGatewayNodes) {
-		t.Errorf("without nodes: %v", err)
+	if _, err := l.gateways.Change(ctx, l.cluster.ID, nil); !errors.Is(err, ErrNoGateway) {
+		t.Errorf("turning off what never came in: %v", err)
 	}
-	if _, err := l.gateways.Start(ctx, l.cluster.ID, []uuid.UUID{uuid.New()}); !errors.Is(err, ErrNodeNotFound) {
+	if _, err := l.gateways.Change(ctx, l.cluster.ID, []uuid.UUID{uuid.New()}); !errors.Is(err, ErrNodeNotFound) {
 		t.Errorf("another cluster's node: %v", err)
 	}
-	if _, err := l.gateways.Start(ctx, uuid.New(), []uuid.UUID{w1}); !errors.Is(err, ErrClusterNotFound) {
+	if _, err := l.gateways.Change(ctx, uuid.New(), []uuid.UUID{w1}); !errors.Is(err, ErrClusterNotFound) {
 		t.Errorf("no such cluster: %v", err)
-	}
-	if _, err := l.gateways.StartRollback(ctx, l.cluster.ID); !errors.Is(err, ErrNoGateway) {
-		t.Errorf("turning off what's off: %v", err)
 	}
 	blocked := func(want string) {
 		t.Helper()
-		_, err := l.gateways.Start(ctx, l.cluster.ID, []uuid.UUID{w1})
+		_, err := l.gateways.Change(ctx, l.cluster.ID, []uuid.UUID{w1})
 		if b, ok := errors.AsType[*GatewayBlockedError](err); !ok || !strings.Contains(b.Error(), want) {
 			t.Errorf("err = %v, want one with %q", err, want)
 		}
@@ -493,7 +495,7 @@ func TestGatewayRefusals(t *testing.T) {
 	if _, err := l.pool.Exec(ctx, `INSERT INTO setup_runs (cluster_id, kind) VALUES ($1, 'gateway')`, l.cluster.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.gateways.Start(ctx, l.cluster.ID, []uuid.UUID{w1}); !errors.Is(err, scope.ErrOpening) {
+	if _, err := l.gateways.Change(ctx, l.cluster.ID, []uuid.UUID{w1}); !errors.Is(err, scope.ErrChangingGateway) {
 		t.Errorf("beside another: %v", err)
 	}
 	if len(l.fake.changed) > 0 {
@@ -503,7 +505,7 @@ func TestGatewayRefusals(t *testing.T) {
 
 func TestGatewayLeavesTheClusterAloneUntilItsNodesCanTakeIt(t *testing.T) {
 	l := newGatewayLab(t)
-	if _, err := l.gateways.Start(t.Context(), l.cluster.ID, []uuid.UUID{l.cluster.Nodes[1].ID, l.cluster.Nodes[2].ID}); err != nil {
+	if _, err := l.gateways.Change(t.Context(), l.cluster.ID, []uuid.UUID{l.cluster.Nodes[1].ID, l.cluster.Nodes[2].ID}); err != nil {
 		t.Fatal(err)
 	}
 	l.fake.mu.Lock()
@@ -519,23 +521,23 @@ func TestGatewayLeavesTheClusterAloneUntilItsNodesCanTakeIt(t *testing.T) {
 	}
 	// Once it can, another run gets through
 	delete(l.fake.listening, "worker-2")
-	if g := l.start(t, 1, 2); !g.Installed {
+	if g := l.change(t, 1, 2); !g.Installed {
 		t.Errorf("run = %+v", g.Run)
 	}
 }
 
 func TestGatewayTurnedOffAfterAFailedRun(t *testing.T) {
 	l := newGatewayLab(t)
-	l.fake.fail["get 'deployment/envoy-gateway'"] = "not found"
-	before := addOnTimeout
-	addOnTimeout = 5 * time.Millisecond
-	t.Cleanup(func() { addOnTimeout = before })
-	g := l.start(t, 1)
+	l.fake.fail["rollout status deployment/envoy-gateway"] = "Waiting for deployment...\nerror: timed out waiting for the condition"
+	g := l.change(t, 1)
 	if g.Installed || g.Run.Status != RunFailed || !slices.Contains(l.fake.objects, "deployment.apps/envoy-gateway") {
 		t.Errorf("run = %+v, objects = %q", g.Run, l.fake.objects)
 	}
-	if r := l.turnOff(t); r.Status != rollback.Done {
-		t.Errorf("rollback = %+v\n%s", r, l.log(t, "rollback_logs", r.ID))
+	if log := l.log(t, "setup_logs", g.Run.ID); !strings.Contains(log, "Envoy Gateway wasn't ready in time: timed out waiting for the condition; kubectl -n velrod-system describe deployment/envoy-gateway") {
+		t.Errorf("log:\n%s", log)
+	}
+	if g := l.change(t); g.Run.Status != RunDone {
+		t.Errorf("turned off: %+v\n%s", g, l.log(t, "setup_logs", g.Run.ID))
 	}
 	if len(l.fake.objects) > 0 {
 		t.Errorf("left in the cluster: %q", l.fake.objects)
@@ -544,14 +546,11 @@ func TestGatewayTurnedOffAfterAFailedRun(t *testing.T) {
 
 func TestGatewayTurnedOff(t *testing.T) {
 	l := newGatewayLab(t)
-	l.start(t, 1)
+	l.change(t, 1)
 	l.fake.changed = nil
-	r := l.turnOff(t)
-	if r.Status != rollback.Done || r.Step != rollback.StepGateway {
-		t.Fatalf("rollback = %+v\n%s", r, l.log(t, "rollback_logs", r.ID))
-	}
-	if g := l.get(t); g.On || g.Installed || g.Run != nil || len(g.Nodes) > 0 {
-		t.Errorf("after: %+v", g)
+	g := l.change(t)
+	if g.Installed || len(g.Nodes) > 0 || g.Run.Status != RunDone {
+		t.Fatalf("after: %+v\n%s", g, l.log(t, "setup_logs", g.Run.ID))
 	}
 	if len(l.fake.objects) > 0 || len(l.fake.labels) > 0 {
 		t.Errorf("left: %q, labels %q", l.fake.objects, l.fake.labels)
@@ -569,8 +568,12 @@ func TestGatewayTurnedOff(t *testing.T) {
 		}
 	}
 	// The cluster's own setup stays
-	if c, err := clusters.NewStore(l.pool).Get(t.Context(), l.cluster.ID); err != nil || !c.SetUp || c.Nodes[0].Status != nodes.StatusSetUp {
+	if c, err := clusters.NewStore(l.pool).Get(t.Context(), l.cluster.ID); err != nil || !c.SetUp || c.Nodes[0].Status != nodes.StatusSetUp || c.Activity.Kind != "gateway-off" {
 		t.Errorf("cluster = %+v, %v", c, err)
+	}
+	// Once is enough, and again changes nothing
+	if g := l.change(t); g.Run.Status != RunDone {
+		t.Errorf("turned off twice: %+v", g)
 	}
 }
 
@@ -579,34 +582,31 @@ func TestGatewayTurnedOffWithANodeOutOfReach(t *testing.T) {
 	before := namespaceTimeout
 	namespaceTimeout = 5 * time.Millisecond
 	t.Cleanup(func() { namespaceTimeout = before })
-	l.start(t, 1)
+	l.change(t, 1)
 	l.fake.heldBy = []string{"worker-2"}
-	r := l.turnOff(t)
-	if log := l.log(t, "rollback_logs", r.ID); r.Status != rollback.Done || !strings.Contains(log, "waits for Pods on worker-2") {
-		t.Errorf("rollback = %+v\n%s", r, log)
-	}
-	if g := l.get(t); g.On {
-		t.Errorf("after: %+v", g)
+	g := l.change(t)
+	if log := l.log(t, "setup_logs", g.Run.ID); g.Installed || g.Run.Status != RunDone || !strings.Contains(log, "waits for Pods on worker-2") {
+		t.Errorf("after: %+v\n%s", g, log)
 	}
 }
 
 func TestGatewayKeepsWhatOthersUse(t *testing.T) {
 	l := newGatewayLab(t)
-	l.start(t, 1)
-	l.fake.others = "Certificate shop/site\nClusterIssuer /acme\n"
-	r := l.turnOff(t)
-	if r.Status != rollback.Done {
-		t.Fatalf("rollback = %+v", r)
+	l.change(t, 1)
+	l.fake.others = "Certificate\tshop\tsite\nClusterIssuer\t\tacme\n"
+	g := l.change(t)
+	if g.Installed || g.Run.Status != RunDone {
+		t.Fatalf("after: %+v", g)
 	}
 	for _, o := range []string{"namespace/velrod-system", "deployment.apps/cert-manager"} {
 		if !slices.Contains(l.fake.objects, o) {
 			t.Errorf("%s went, though something uses it", o)
 		}
 	}
-	if slices.Contains(l.fake.objects, gatewayObjects[0]) {
+	if slices.Contains(l.fake.objects, fakeObjects["gateway.yaml"][0]) {
 		t.Error("Velrod's own gateway stayed")
 	}
-	if log := l.log(t, "rollback_logs", r.ID); !strings.Contains(log, "uses it by now: the Certificate shop/site and the ClusterIssuer acme.") {
+	if log := l.log(t, "setup_logs", g.Run.ID); !strings.Contains(log, "uses it by now: the Certificate shop/site and the ClusterIssuer acme.") {
 		t.Errorf("log:\n%s", log)
 	}
 }
@@ -616,14 +616,14 @@ func TestGatewayUsesSomeoneElsesCertManager(t *testing.T) {
 	l.fake.sections["cert-manager"] = "certificates.cert-manager.io\t"
 	l.fake.sections["cert-manager-controller"] = "cert-manager\tcert-manager\tv1.19.2"
 	l.fake.sections["cert-manager-config"] = "--enable-gateway-api"
-	if g := l.start(t, 1); !g.Installed {
+	if g := l.change(t, 1); !g.Installed {
 		t.Fatalf("run = %+v", g.Run)
 	}
 	if slices.Contains(l.fake.objects, "deployment.apps/cert-manager") {
 		t.Error("Velrod put its own beside it")
 	}
 	l.fake.changed = nil
-	l.turnOff(t)
+	l.change(t)
 	for _, c := range l.fake.changed {
 		if strings.Contains(c, "delete") && strings.Contains(c, "deployment.apps/cert-manager") {
 			t.Errorf("deleted someone else's: %s", c)
@@ -650,11 +650,11 @@ func TestGatewayNeverDeletesWhatSomeoneElsePutThereSince(t *testing.T) {
 	}
 	t.Run("on and off again", func(t *testing.T) {
 		l := newGatewayLab(t)
-		l.start(t, 1)
-		l.turnOff(t)
+		l.change(t, 1)
+		l.change(t)
 		theirs(l)
-		l.start(t, 1)
-		l.turnOff(t)
+		l.change(t, 1)
+		l.change(t)
 		kept(t, l)
 		if len(l.fake.objects) > 0 {
 			t.Errorf("Velrod's own stayed: %q", l.fake.objects)
@@ -662,14 +662,11 @@ func TestGatewayNeverDeletesWhatSomeoneElsePutThereSince(t *testing.T) {
 	})
 	t.Run("after a restore", func(t *testing.T) {
 		l := newGatewayLab(t)
-		l.start(t, 1)
-		l.turnOff(t)
+		l.change(t, 1)
+		l.change(t)
 		theirs(l)
 		err := pgx.BeginFunc(t.Context(), l.pool, func(tx pgx.Tx) error {
-			if err := loseGateway(t.Context(), tx, l.cluster.ID, time.Now().Add(-time.Hour)); err != nil {
-				return err
-			}
-			return putGatewayBack(t.Context(), tx, l.inserter, l.cluster.ID)
+			return putGatewayBack(t.Context(), tx, l.inserter, l.cluster.ID, time.Now().Add(-time.Hour))
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -686,19 +683,20 @@ func TestGatewayPutBackAfterARestore(t *testing.T) {
 			l := newGatewayLab(t)
 			ctx := t.Context()
 			since := time.Now().Add(-time.Hour)
-			l.start(t, 1)
+			l.change(t, 1)
 			held := slices.Clone(l.fake.objects)
 			l.fake.objects = nil
+			if on {
+				// The backup was taken as an earlier one was still being deleted
+				l.fake.leaving = 3
+			}
 			if !on {
 				l.fake.objects = slices.Clone(held)
-				l.turnOff(t)
+				l.change(t)
 				l.fake.objects = slices.Clone(held)
 			}
 			err := pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error {
-				if err := loseGateway(ctx, tx, l.cluster.ID, since); err != nil {
-					return err
-				}
-				return putGatewayBack(ctx, tx, l.inserter, l.cluster.ID)
+				return putGatewayBack(ctx, tx, l.inserter, l.cluster.ID, since)
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -706,28 +704,17 @@ func TestGatewayPutBackAfterARestore(t *testing.T) {
 			if kind := l.next(); kind != river.EventKindJobCompleted {
 				t.Fatalf("putting it back ended as %s", kind)
 			}
-			if got := l.get(t); got.On != on || on != (len(l.fake.objects) == len(everything)) || !on && len(l.fake.objects) > 0 {
+			if got := l.get(t); got.Installed != on || on != (len(l.fake.objects) == len(everything)) || !on && len(l.fake.objects) > 0 {
 				t.Errorf("after: %+v, objects %q", got, l.fake.objects)
-			}
-			// Once is enough
-			if err := pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error { return putGatewayBack(ctx, tx, l.inserter, l.cluster.ID) }); err != nil {
-				t.Fatal(err)
-			}
-			var queued int
-			if err := l.pool.QueryRow(ctx, `SELECT count(*) FROM river.river_job WHERE state = 'available'`).Scan(&queued); err != nil || queued > 0 {
-				t.Errorf("%d more queued, %v", queued, err)
 			}
 		})
 	}
 	t.Run("from before the backup", func(t *testing.T) {
 		l := newGatewayLab(t)
 		ctx := t.Context()
-		l.start(t, 1)
+		l.change(t, 1)
 		err := pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error {
-			if err := loseGateway(ctx, tx, l.cluster.ID, time.Now().Add(time.Hour)); err != nil {
-				return err
-			}
-			return putGatewayBack(ctx, tx, l.inserter, l.cluster.ID)
+			return putGatewayBack(ctx, tx, l.inserter, l.cluster.ID, time.Now().Add(time.Hour))
 		})
 		var active int
 		if err == nil {
@@ -748,7 +735,7 @@ func TestGatewayKeepsItsAddresses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	l.start(t, 1, 2)
+	l.change(t, 1, 2)
 	l.fake.changed = nil
 	keep()
 	if len(l.fake.changed) > 0 {
@@ -789,7 +776,7 @@ func TestGatewayKeepsItsAddresses(t *testing.T) {
 func TestTheOnlyWayInCannotLeave(t *testing.T) {
 	l := newGatewayLab(t)
 	ctx := t.Context()
-	l.start(t, 1)
+	l.change(t, 1)
 	store := NewStore(l.pool, l.inserter)
 	leave := func(n nodes.Node) error {
 		return pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error {
@@ -797,58 +784,70 @@ func TestTheOnlyWayInCannotLeave(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return sc.Leaving(ctx, tx)
+			return LeaveGateway(ctx, tx, sc)
 		})
 	}
-	if _, err := store.StartNodeRollback(ctx, l.cluster.Nodes[1].ID); !errors.Is(err, scope.ErrOnlyWayIn) {
+	if _, err := store.StartNodeRollback(ctx, l.cluster.Nodes[1].ID); !errors.Is(err, ErrOnlyWayIn) {
 		t.Errorf("rolling back the only way in: %v", err)
 	}
 	if err := leave(l.cluster.Nodes[2]); err != nil {
 		t.Errorf("another node: %v", err)
 	}
-	l.start(t, 1, 2)
+	if g := l.get(t); len(g.Nodes) != 1 {
+		t.Errorf("a refusal took it out: %+v", g.Nodes)
+	}
+	l.change(t, 1, 2)
 	if err := leave(l.cluster.Nodes[1]); err != nil {
 		t.Errorf("one of two ways in: %v", err)
 	}
-	// The other one's removal stopped part way, so it's out of the cluster
-	if _, err := l.pool.Exec(ctx, `INSERT INTO rollbacks (cluster_id, node_id, step, status) VALUES ($1, $2, 'setup', 'failed')`, l.cluster.ID, l.cluster.Nodes[2].ID); err != nil {
+	// Its address goes with it, and leaves the other the only way in
+	if err := l.keep.Work(ctx, nil); err != nil || !slices.Equal(l.fake.addresses, []string{"192.168.122.12"}) {
+		t.Errorf("addresses = %q, %v", l.fake.addresses, err)
+	}
+	if err := leave(l.cluster.Nodes[2]); !errors.Is(err, ErrOnlyWayIn) {
+		t.Errorf("the only way in that's left: %v", err)
+	}
+}
+
+// A connected cluster stays up as Velrod leaves it, without what Velrod put there. What's gone stays gone in the
+// records too, should the rest of the rollback fail.
+func TestGatewayGoesBeforeVelrodLeavesAConnectedCluster(t *testing.T) {
+	l := newGatewayLab(t)
+	ctx := t.Context()
+	l.change(t, 1)
+	known, err := nodes.HostKeys(ctx, l.pool, l.cluster.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := leave(l.cluster.Nodes[1]); !errors.Is(err, scope.ErrOnlyWayIn) {
-		t.Errorf("the only way in that's left: %v", err)
+	leave := func() (string, error) {
+		return l.back.closeGateway(ctx, l.cluster, newSigner(t), known, func(uuid.UUID, runlog.Level, string) {})
+	}
+	l.fake.fail["delete --ignore-not-found --timeout"] = "the server is currently unable to handle the request"
+	if failure, err := leave(); err != nil || !strings.Contains(failure, "Delete it again to carry on.") {
+		t.Errorf("failure = %q, %v", failure, err)
+	}
+	if g := l.get(t); !g.Installed || len(g.Nodes) != 1 {
+		t.Errorf("after it failed: %+v", g)
+	}
+	clear(l.fake.fail)
+	if failure, err := leave(); err != nil || failure != "" || len(l.fake.objects) > 0 {
+		t.Errorf("failure = %q, %v, left %q", failure, err, l.fake.objects)
+	}
+	if g := l.get(t); g.Installed || len(g.Nodes) > 0 {
+		t.Errorf("after: %+v", g)
+	}
+	// With none, there's nothing to log in for
+	l.fake.changed = nil
+	if failure, err := leave(); err != nil || failure != "" || len(l.fake.changed) > 0 {
+		t.Errorf("without any: %q, %v, changed %q", failure, err, l.fake.changed)
 	}
 }
 
 // Rolling the cluster's own setup back resets it, and its gateway goes with it.
 func TestGatewayGoesWithTheCluster(t *testing.T) {
-	if err := (&undoer{}).undo(t.Context(), []recorded{{change: Change{Kind: ChangeAddOn, Name: "cert-manager"}}}); err != nil {
-		t.Errorf("undoing an add-on: %v", err)
-	}
-}
-
-// gatewayObjects are what gateway.yaml holds, as kubectl names them.
-func TestGatewayObjectsAreTheManifests(t *testing.T) {
-	var held []string
-	for doc := range strings.SplitSeq(gateway.Manifest, "\n---\n") {
-		var o struct {
-			APIVersion string `json:"apiVersion"`
-			Kind       string `json:"kind"`
-			Metadata   struct {
-				Name      string            `json:"name"`
-				Namespace string            `json:"namespace"`
-				Labels    map[string]string `json:"labels"`
-			} `json:"metadata"`
+	for _, kind := range []ChangeKind{ChangeAddOn, ChangeAddOnRemoved} {
+		if err := (&undoer{}).undo(t.Context(), []recorded{{change: Change{Kind: kind, Name: "cert-manager"}}}); err != nil {
+			t.Errorf("undoing %s: %v", kind, err)
 		}
-		if err := yaml.Unmarshal([]byte(doc), &o); err != nil {
-			t.Fatal(err)
-		}
-		group, _, _ := strings.Cut(o.APIVersion, "/")
-		held = append(held, strings.ToLower(o.Kind)+"."+group+"/"+o.Metadata.Name)
-		if o.Metadata.Labels[gateway.AddOnLabel] != "gateway" || o.Kind != "GatewayClass" && o.Metadata.Namespace != gateway.Namespace {
-			t.Errorf("%s: %+v", held[len(held)-1], o.Metadata)
-		}
-	}
-	if want := slices.Sorted(slices.Values(gatewayObjects)); !slices.Equal(slices.Sorted(slices.Values(held)), want) {
-		t.Errorf("the manifest holds %q\nand gatewayObjects %q", slices.Sorted(slices.Values(held)), want)
 	}
 }

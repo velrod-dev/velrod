@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/netip"
 
-	"github.com/velrod-dev/velrod/apps/server/internal/gateway"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
@@ -35,46 +34,23 @@ func (s *server) GetGatewayPlan(ctx context.Context, req GetGatewayPlanRequestOb
 	return GetGatewayPlan200JSONResponse(toAPIGatewayPlan(p)), nil
 }
 
-// StartGateway queues a run that brings public traffic into the cluster through the nodes named, or changes them.
-func (s *server) StartGateway(ctx context.Context, req StartGatewayRequestObject) (StartGatewayResponseObject, error) {
-	invalid := func(message string) (StartGatewayResponseObject, error) {
-		p := problem(http.StatusBadRequest, "Invalid nodes", "The request has a field that isn't valid.")
-		p.Errors = &[]FieldError{{Field: "nodeIds", Message: message}}
-		return StartGateway400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+// ChangeGateway queues a run that brings public traffic into the cluster through the nodes named, or with none, takes it
+// out.
+func (s *server) ChangeGateway(ctx context.Context, req ChangeGatewayRequestObject) (ChangeGatewayResponseObject, error) {
+	conflict := func(title, detail string) (ChangeGatewayResponseObject, error) {
+		return ChangeGateway409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, title, detail))}, nil
 	}
-	conflict := func(title, detail string) (StartGatewayResponseObject, error) {
-		return StartGateway409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, title, detail))}, nil
-	}
-	g, err := s.Gateways.Start(ctx, req.ClusterID, req.Body.NodeIds)
+	g, err := s.Gateways.Change(ctx, req.ClusterID, req.Body.NodeIds)
 	if blocked, ok := errors.AsType[*setup.GatewayBlockedError](err); ok {
 		return conflict("Can't take public traffic yet", blocked.Error())
 	}
 	switch {
 	case errors.Is(err, setup.ErrClusterNotFound):
-		return StartGateway404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
-	case errors.Is(err, setup.ErrNoGatewayNodes):
-		return invalid("must name at least one node")
+		return ChangeGateway404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
 	case errors.Is(err, setup.ErrNodeNotFound):
-		return invalid("must be nodes of the cluster")
-	case errors.Is(err, scope.ErrChecking):
-		return conflict("Checking", "Nodes of the cluster are being checked. Try again once that's over.")
-	case errors.Is(err, scope.ErrSettingUp):
-		return conflict("Setting up", "A node is joining the cluster. Try again once that's over.")
-	case err != nil:
-		return nil, err
-	}
-	return StartGateway202JSONResponse(toAPIGateway(g)), nil
-}
-
-// StartGatewayRollback queues taking public traffic out of the cluster.
-func (s *server) StartGatewayRollback(ctx context.Context, req StartGatewayRollbackRequestObject) (StartGatewayRollbackResponseObject, error) {
-	r, err := s.Gateways.StartRollback(ctx, req.ClusterID)
-	conflict := func(title, detail string) (StartGatewayRollbackResponseObject, error) {
-		return StartGatewayRollback409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, title, detail))}, nil
-	}
-	switch {
-	case errors.Is(err, setup.ErrClusterNotFound):
-		return StartGatewayRollback404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
+		p := problem(http.StatusBadRequest, "Invalid nodes", "The request has a field that isn't valid.")
+		p.Errors = &[]FieldError{{Field: "nodeIds", Message: "must be nodes of the cluster"}}
+		return ChangeGateway400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
 	case errors.Is(err, setup.ErrNoGateway):
 		return conflict("No public traffic", "Public traffic doesn't come into the cluster, so there's nothing to turn off.")
 	case errors.Is(err, scope.ErrChecking):
@@ -84,11 +60,11 @@ func (s *server) StartGatewayRollback(ctx context.Context, req StartGatewayRollb
 	case err != nil:
 		return nil, err
 	}
-	return StartGatewayRollback202JSONResponse(toAPIRollback(r)), nil
+	return ChangeGateway202JSONResponse(toAPIGateway(g)), nil
 }
 
 func toAPIGateway(g setup.Gateway) Gateway {
-	out := Gateway{On: g.On, Installed: g.Installed, Outdated: g.Outdated, Nodes: make([]GatewayNode, len(g.Nodes))}
+	out := Gateway{Installed: g.Installed, Outdated: g.Outdated, Nodes: make([]GatewayNode, len(g.Nodes))}
 	for i, n := range g.Nodes {
 		out.Nodes[i] = GatewayNode{ID: n.ID, Addresses: addressStrings(n.Addresses)}
 	}
@@ -112,13 +88,9 @@ func toAPIGatewayPlan(p setup.GatewayPlan) GatewayPlan {
 			Problem: omitEmpty(n.Problem), Suggested: n.Suggested}
 	}
 	for i, r := range p.Installs {
-		out.Installs[i] = toAPIGatewayRelease(r)
+		out.Installs[i] = GatewayRelease{Name: r.Name, Version: r.Version}
 	}
 	return out
-}
-
-func toAPIGatewayRelease(r gateway.Release) GatewayRelease {
-	return GatewayRelease{Name: r.Name, Version: r.Version}
 }
 
 func addressStrings(list []netip.Addr) []string {

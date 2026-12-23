@@ -129,22 +129,18 @@ func (u *Upgrades) Plan(ctx context.Context, clusterID uuid.UUID) (UpgradePlan, 
 	if p.Problems = recordProblems(c); len(p.Problems) > 0 {
 		return p, nil
 	}
-	way, err := (&Gateways{store: u.store}).Get(ctx, c.ID)
+	outdated, err := u.store.gatewayOutdated(ctx, c.ID)
 	if err != nil {
 		return UpgradePlan{}, err
 	}
-	signer, err := u.keys.Signer(ctx)
-	if err != nil {
-		return UpgradePlan{}, fmt.Errorf("read Velrod's SSH key: %w", err)
-	}
-	known, err := nodes.HostKeys(ctx, u.store.pool, c.ID)
+	signer, known, err := credentials(ctx, u.store.pool, u.keys, c.ID)
 	if err != nil {
 		return UpgradePlan{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, planTimeout)
 	defer cancel()
 	err = u.read(ctx, c, signer, known, &p)
-	if p.Target != "" && way.Outdated {
+	if p.Target != "" && outdated {
 		p.Warnings = append(p.Warnings, UpgradeWarning{Message: "Public traffic comes in through an Envoy Gateway and cert-manager from an older Velrod. " +
 			"Update them first, under Public traffic, so they support the release you upgrade to."})
 	}
@@ -188,7 +184,11 @@ func (u *Upgrades) read(ctx context.Context, c clusters.Cluster, signer ssh.Sign
 	if bug != nil {
 		return bug
 	}
-	p.Problems = slices.DeleteFunc(loginProblems, func(s string) bool { return s == "" })
+	for i, why := range loginProblems {
+		if why != "" {
+			p.Problems = append(p.Problems, c.Nodes[i].Name+": "+why)
+		}
+	}
 	// The cluster has one control plane, listed first, which the cluster is read through
 	cp := conns[0]
 	if cp == nil {

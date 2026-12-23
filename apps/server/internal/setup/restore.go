@@ -17,6 +17,7 @@ import (
 	"github.com/riverqueue/river"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
@@ -136,7 +137,7 @@ func (w *RollbackWorker) restore(ctx context.Context, job *river.Job[RollbackArg
 	}
 	if failure == "" {
 		// The upgrade goes before its backups do, so a try after this one finds nothing left to roll back
-		if err := w.store.dropUpgrade(ctx, up, changed); err != nil {
+		if err := w.store.dropUpgrade(actor.With(ctx, r.RequestedBy), up, changed); err != nil {
 			return w.retryOrFail(ctx, job, err)
 		}
 		if changed {
@@ -148,19 +149,20 @@ func (w *RollbackWorker) restore(ctx context.Context, job *river.Job[RollbackArg
 }
 
 // dropUpgrade removes the upgrade, rolled back, and makes the cluster's version the one from before it again. When its
-// backup was restored, it queues putting the cluster's services back too, as they were changed since.
+// backup was restored, it queues putting back too what changed since: how public traffic comes in, for whoever ctx acts
+// for, and the cluster's services.
 func (s *Store) dropUpgrade(ctx context.Context, up UpgradeRun, restored bool) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `WITH gone AS (DELETE FROM setup_runs WHERE id = $1 RETURNING cluster_id)
 			UPDATE clusters c SET kubernetes_version = $2 FROM gone WHERE c.id = gone.cluster_id`, up.ID, minorOf(up.From)); err != nil || !restored {
 			return err
 		}
-		if err := loseGateway(ctx, tx, up.ClusterID, backedUp(up)); err != nil {
-			return err
-		}
 		// The client working this job queues the next: the worker's store has none, as it's made before the client
 		jobs, err := river.ClientFromContextSafely[pgx.Tx](ctx)
 		if err != nil {
+			return err
+		}
+		if err := putGatewayBack(ctx, tx, jobs, up.ClusterID, backedUp(up)); err != nil {
 			return err
 		}
 		_, err = jobs.InsertTx(ctx, tx, services.PutBackArgs{ClusterID: up.ClusterID, Since: backedUp(up)}, nil)
@@ -213,13 +215,7 @@ func backupOf(changes []Change) string {
 func (w *RollbackWorker) restoreNodes(ctx context.Context, c clusters.Cluster, up UpgradeRun, byNode map[uuid.UUID][]Change, signer ssh.Signer,
 	known map[uuid.UUID]ssh.PublicKey, log runlog.Logger) (string, error) {
 	conns := make([]*node, len(c.Nodes))
-	defer func() {
-		for _, conn := range conns {
-			if conn != nil {
-				conn.close()
-			}
-		}
-	}()
+	defer func() { closeAll(conns) }()
 	// The release each node's kubelet ran before the upgrade, which its backup holds; skew lets a worker's be older
 	releases := make([]string, len(c.Nodes))
 	var failed []string

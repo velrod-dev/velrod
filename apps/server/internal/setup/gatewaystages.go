@@ -3,7 +3,6 @@ package setup
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -21,8 +20,12 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
-// kubectlVelrod is kubectl in Velrod's namespace, with a request's time for what the API server takes longer over
-const kubectlVelrod = "kubectl --kubeconfig " + adminConf + " --cache-dir /dev/null --request-timeout 60s -n " + gateway.Namespace
+// kubectlVelrod is kubectl in Velrod's namespace, with a request's time for what the API server takes longer over, and
+// applyVelrod applies files with it as kube.Apply does
+const (
+	kubectlVelrod = "kubectl --kubeconfig " + adminConf + " --cache-dir /dev/null --request-timeout 60s -n " + gateway.Namespace
+	applyVelrod   = kubectlVelrod + " apply --server-side --field-manager velrod --force-conflicts"
+)
 
 // Tests shorten these
 var (
@@ -30,37 +33,33 @@ var (
 	addOnTimeout = 10 * time.Minute
 	// answerTimeout is how long the gateway has to answer at a node's address once its Envoy is ready
 	answerTimeout = 2 * time.Minute
-	// namespaceTimeout is how long Velrod waits for its namespace to go
-	namespaceTimeout = time.Minute
 )
 
-// gatewayRun is one run that brings public traffic into a cluster, as its stages see it.
+// gatewayRun is one run that changes how public traffic comes into a cluster, as its stages see it.
 type gatewayRun struct {
 	store *Store
-	// before are the changes earlier runs recorded, by the name of what they installed
-	before map[string]Change
+	// addOns is what Velrod has put in the cluster by now, as recorded
+	addOns addOns
 	// reach requests a node's address from where Velrod runs
 	reach func(ctx context.Context, address netip.Addr) error
 }
 
 func (g *gatewayRun) runStage(ctx context.Context, r stageRun, stage string) ([]Change, error) {
 	s := &stageChanges{node: r.conn, suffix: ".velrod-" + r.runID.String()[:8]}
-	if stage == StagePorts {
-		return nil, g.readPorts(ctx, r)
-	}
-	have, err := s.readGateway(ctx)
-	if err != nil {
-		return nil, err
-	}
+	var err error
 	switch stage {
+	case StagePorts:
+		err = g.readPorts(ctx, r)
 	case StageGatewayAPI:
-		err = g.installGatewayAPI(ctx, s, have)
+		err = g.installGatewayAPI(ctx, s, r)
 	case StageCertManager:
-		err = g.installCertManager(ctx, s, have)
+		err = g.installCertManager(ctx, s, r)
 	case StageEnvoyGateway:
-		err = g.installEnvoyGateway(ctx, s, have)
+		err = g.installEnvoyGateway(ctx, s, r)
 	case StageGateway:
 		err = g.openGateway(ctx, s, r)
+	case StageGatewayRemoval:
+		err = s.removeAddOns(ctx, g.addOns)
 	default:
 		err = fmt.Errorf("unknown stage %q", stage)
 	}
@@ -97,20 +96,36 @@ func (s *Store) recordAddresses(ctx context.Context, nodeID uuid.UUID, addresses
 }
 
 // installGatewayAPI makes Velrod's namespace, and puts the Gateway API's types there unless someone else has.
-func (g *gatewayRun) installGatewayAPI(ctx context.Context, s *stageChanges, have gateway.Reading) error {
-	s.record(Change{Kind: ChangeAddOn, Name: "Velrod's namespace", Value: gateway.Namespace, Objects: []string{"namespace/" + gateway.Namespace}})
+func (g *gatewayRun) installGatewayAPI(ctx context.Context, s *stageChanges, r stageRun) error {
+	have, err := s.readGateway(ctx)
+	if err != nil {
+		return err
+	}
+	// A cluster restored to while it was being deleted has it so again, and nothing goes in it until it's gone
+	if have.Leaving {
+		s.log(runlog.Info, fmt.Sprintf("Waiting for the namespace %s to go, as it's being deleted.", gateway.Namespace))
+		if err := waitFor(ctx, addOnTimeout, func() (string, error) {
+			now, err := s.readGateway(ctx)
+			if now.Leaving {
+				return "something in it holds it", nil
+			}
+			return "", err
+		}); err != nil {
+			return fmt.Errorf("the namespace %s didn't go in time: %w", gateway.Namespace, err)
+		}
+	}
 	if err := s.change(ctx, kube.Apply, gateway.NamespaceManifest); err != nil {
 		return err
 	}
-	if have.GatewayAPI.Theirs() {
-		s.log(runlog.Info, fmt.Sprintf("The cluster has the Gateway API %s already, put there by someone else, so it stays as it is.", have.GatewayAPI.Version))
+	if there := have.Parts[gateway.GatewayAPI.Name]; there.Theirs() {
+		s.log(runlog.Info, fmt.Sprintf("The cluster has the Gateway API %s already, put there by someone else, so it stays as it is.", there.Version))
 		return nil
 	}
-	dir := "/var/tmp/" + strings.TrimPrefix(s.suffix, ".")
-	if err := s.change(ctx, "install -d -m 0700 "+remote.Quote(dir), ""); err != nil {
+	dir, done, err := s.tempDir(ctx)
+	defer done()
+	if err != nil {
 		return err
 	}
-	defer func() { _ = s.change(context.WithoutCancel(ctx), "rm -rf "+remote.Quote(dir), "") }()
 	file, err := s.download(ctx, dir, gateway.GatewayAPIManifest)
 	if err != nil {
 		return err
@@ -121,7 +136,7 @@ func (g *gatewayRun) installGatewayAPI(ctx context.Context, s *stageChanges, hav
 	if file, err = s.labelled(ctx, file); err != nil {
 		return err
 	}
-	return g.apply(ctx, s, gateway.GatewayAPI, file)
+	return g.apply(ctx, s, r, gateway.GatewayAPI, file)
 }
 
 // labelled is a copy of the manifest in file with Velrod's label on its objects, for one that has no way to ask for it.
@@ -133,9 +148,13 @@ func (s *stageChanges) labelled(ctx context.Context, file string) (string, error
 }
 
 // installCertManager renders and applies cert-manager's chart, unless someone else put it there.
-func (g *gatewayRun) installCertManager(ctx context.Context, s *stageChanges, have gateway.Reading) error {
-	if have.CertManager.Theirs() {
-		s.log(runlog.Info, fmt.Sprintf("The cluster has cert-manager %s already, put there by someone else, so Velrod uses it and leaves it as it is.", have.CertManager.Version))
+func (g *gatewayRun) installCertManager(ctx context.Context, s *stageChanges, r stageRun) error {
+	have, err := s.readGateway(ctx)
+	if err != nil {
+		return err
+	}
+	if there := have.Parts[gateway.CertManager.Name]; there.Theirs() {
+		s.log(runlog.Info, fmt.Sprintf("The cluster has cert-manager %s already, put there by someone else, so Velrod uses it and leaves it as it is.", there.Version))
 		return nil
 	}
 	h, done, err := s.helm(ctx)
@@ -143,28 +162,32 @@ func (g *gatewayRun) installCertManager(ctx context.Context, s *stageChanges, ha
 	if err != nil {
 		return err
 	}
-	file, err := h.render(ctx, "cert-manager", gateway.CertManagerChart, gateway.CertManagerValues, have.Kubernetes)
+	file, err := h.render(ctx, "cert-manager", gateway.CertManagerChart, gateway.CertManagerValues, gateway.Namespace, have.Kubernetes)
 	if err != nil {
 		return err
 	}
-	if err := g.apply(ctx, s, gateway.CertManager, file); err != nil {
+	if err := g.apply(ctx, s, r, gateway.CertManager, file); err != nil {
 		return err
 	}
-	return s.waitReady(ctx, gateway.CertManager, "deployment/cert-manager", "deployment/cert-manager-webhook", "deployment/cert-manager-cainjector")
+	return s.waitForRollout(ctx, gateway.CertManager.Name, "deployment/cert-manager", "deployment/cert-manager-webhook", "deployment/cert-manager-cainjector")
 }
 
 // installEnvoyGateway renders and applies Envoy Gateway's types and controller, from its charts.
-func (g *gatewayRun) installEnvoyGateway(ctx context.Context, s *stageChanges, have gateway.Reading) error {
+func (g *gatewayRun) installEnvoyGateway(ctx context.Context, s *stageChanges, r stageRun) error {
+	have, err := s.readGateway(ctx)
+	if err != nil {
+		return err
+	}
 	h, done, err := s.helm(ctx)
 	defer done()
 	if err != nil {
 		return err
 	}
-	types, err := h.render(ctx, "velrod-crds", gateway.EnvoyGatewayCRDsChart, gateway.EnvoyGatewayCRDsValues, have.Kubernetes)
+	types, err := h.render(ctx, "velrod-crds", gateway.EnvoyGatewayCRDsChart, gateway.EnvoyGatewayCRDsValues, gateway.Namespace, have.Kubernetes)
 	if err != nil {
 		return err
 	}
-	controller, err := h.render(ctx, "velrod", gateway.EnvoyGatewayChart, gateway.EnvoyGatewayValues(have.ControllerNodes()), have.Kubernetes)
+	controller, err := h.render(ctx, "velrod", gateway.EnvoyGatewayChart, gateway.EnvoyGatewayValues(have.ControllerNodes()), gateway.Namespace, have.Kubernetes)
 	if err != nil {
 		return err
 	}
@@ -175,38 +198,15 @@ func (g *gatewayRun) installEnvoyGateway(ctx context.Context, s *stageChanges, h
 	if err := s.change(ctx, kubectlVelrod+" delete job velrod-gateway-helm-certgen --ignore-not-found", ""); err != nil {
 		return err
 	}
-	if err := g.apply(ctx, s, gateway.EnvoyGateway, types, controller); err != nil {
+	if err := g.apply(ctx, s, r, gateway.EnvoyGateway, types, controller); err != nil {
 		return err
 	}
-	return s.waitReady(ctx, gateway.EnvoyGateway, "deployment/envoy-gateway")
+	return s.waitForRollout(ctx, gateway.EnvoyGateway.Name, "deployment/envoy-gateway")
 }
 
-// render renders the chart with values, for the namespace and the Kubernetes release given, into a file.
-func (h helm) render(ctx context.Context, name, chart, values, kubernetes string) (string, error) {
-	file, valuesFile := h.dir+"/"+name+".yaml", h.dir+"/"+name+"-values.yaml"
-	if err := h.n.change(ctx, "cat > "+remote.Quote(valuesFile), values); err != nil {
-		return "", err
-	}
-	h.n.log(runlog.Info, fmt.Sprintf("Rendering %s, with these values:", chart))
-	for line := range strings.SplitSeq(strings.TrimSpace(values), "\n") {
-		h.n.log(runlog.Info, "  "+line)
-	}
-	_, ok, err := h.n.read(ctx, h.command(fmt.Sprintf("template %s %s --namespace %s --kube-version %s --values %s > %s",
-		name, remote.Quote(chart), gateway.Namespace, kubernetes, remote.Quote(valuesFile), remote.Quote(file))))
-	if err != nil {
-		return "", err
-	}
-	if !ok {
-		return "", fmt.Errorf("Helm couldn't render %s: %s", chart, h.why(ctx))
-	}
-	return file, nil
-}
-
-func (s *stageChanges) record(c Change) { s.changes = append(s.changes, c) }
-
-// apply applies the manifests in files, on the node, recording their objects first so whatever it applies is deleted with
-// them, and deletes those an older release of it had that this one doesn't.
-func (g *gatewayRun) apply(ctx context.Context, s *stageChanges, release gateway.Release, files ...string) error {
+// apply applies the release's manifests, in files on the node, and deletes the objects an older release of it had that
+// this one doesn't. It records the objects first, so whatever it applies is deleted with them.
+func (g *gatewayRun) apply(ctx context.Context, s *stageChanges, r stageRun, release gateway.Release, files ...string) error {
 	from := ""
 	for _, f := range files {
 		from += " -f " + remote.Quote(f)
@@ -219,69 +219,39 @@ func (g *gatewayRun) apply(ctx context.Context, s *stageChanges, release gateway
 	if !ok || len(objects) == 0 {
 		return fmt.Errorf("couldn't list what's in %s %s", release.Name, release.Version)
 	}
-	before := g.before[release.Name]
-	change := Change{Kind: ChangeAddOn, Name: release.Name, Value: release.Version, Objects: objects}
-	if before.Value != release.Version {
-		change.Previous = before.Value
+	before := g.addOns.put(release, objects)
+	if err := g.store.recordAddOns(ctx, r.cluster.ID, g.addOns); err != nil {
+		return err
 	}
-	s.record(change)
-	if err := s.change(ctx, strings.TrimSuffix(kube.Apply, " -f -")+from, ""); err != nil {
+	change := Change{Kind: ChangeAddOn, Name: release.Name, Value: release.Version}
+	if before.Version != release.Version {
+		change.Previous = before.Version
+	}
+	s.changes = append(s.changes, change)
+	if err := s.change(ctx, applyVelrod+from, ""); err != nil {
 		return err
 	}
 	if gone := without(before.Objects, objects); len(gone) > 0 {
-		s.log(runlog.Info, fmt.Sprintf("%s %s had objects %s doesn't.", release.Name, before.Value, release.Version))
+		s.log(runlog.Info, fmt.Sprintf("Deleting what %s had before and doesn't now.", release.Name))
 		return s.change(ctx, kubectlVelrod+" delete --ignore-not-found "+quoteAll(gone), "")
 	}
 	return nil
 }
 
-// workloadStatus is what a Deployment says of its Pods.
-type workloadStatus struct {
-	Metadata struct {
-		Generation int64 `json:"generation"`
-	} `json:"metadata"`
-	Spec struct {
-		Replicas *int `json:"replicas"`
-	} `json:"spec"`
-	Status struct {
-		ObservedGeneration int64 `json:"observedGeneration"`
-		UpdatedReplicas    int   `json:"updatedReplicas"`
-		AvailableReplicas  int   `json:"availableReplicas"`
-		Replicas           int   `json:"replicas"`
-	} `json:"status"`
-}
-
-// waitReady waits for the release's workloads to run its Pods, and only those.
-func (s *stageChanges) waitReady(ctx context.Context, release gateway.Release, workloads ...string) error {
-	s.log(runlog.Info, fmt.Sprintf("Waiting for %s to be ready.", release.Name))
+// waitForRollout waits for each of the workloads, as kubectl names them, to run the Pods it asks for now, and no others.
+func (s *stageChanges) waitForRollout(ctx context.Context, what string, workloads ...string) error {
+	s.log(runlog.Info, fmt.Sprintf("Waiting for %s to be ready.", what))
 	for _, w := range workloads {
-		if err := waitFor(ctx, addOnTimeout, func() (string, error) {
-			d, ok, err := s.workload(ctx, w)
-			if err != nil || !ok {
-				return w + " isn't there yet", err
-			}
-			want := 1
-			if d.Spec.Replicas != nil {
-				want = *d.Spec.Replicas
-			}
-			if st := d.Status; st.ObservedGeneration < d.Metadata.Generation || st.UpdatedReplicas < want || st.AvailableReplicas < want || st.Replicas > want {
-				return fmt.Sprintf("%s has %d of its %s ready", w, st.AvailableReplicas, prose.Plural(want, "Pod", "Pods")), nil
-			}
-			return "", nil
-		}); err != nil {
-			return s.notReadyInTime(ctx, release.Name, w, err)
+		// It watches for as long as it takes, which a request's time would cut short
+		out, ok, err := s.read(ctx, fmt.Sprintf("exec 2>&1\n%s rollout status %s --request-timeout 0 --timeout %s", kubectlVelrod, w, addOnTimeout))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return s.notReadyInTime(ctx, what, w, errors.New(strings.TrimPrefix(remote.LastLine(out), "error: ")))
 		}
 	}
 	return nil
-}
-
-func (s *stageChanges) workload(ctx context.Context, name string) (workloadStatus, bool, error) {
-	var w workloadStatus
-	out, ok, err := s.read(ctx, kubectlVelrod+" get "+remote.Quote(name)+" -o json")
-	if err != nil || !ok {
-		return w, false, err
-	}
-	return w, true, json.Unmarshal([]byte(out), &w)
 }
 
 // notReadyInTime says a workload wasn't ready in time, with what its namespace last warned of, which is most often why.
@@ -307,29 +277,26 @@ func (g *gatewayRun) openGateway(ctx context.Context, s *stageChanges, r stageRu
 			names, addresses = append(names, n.Name), append(addresses, list[i].Addresses...)
 		}
 	}
-	if len(names) == 0 {
-		return ErrNoGatewayNodes
-	}
 	picked := func(node string) bool { return slices.Contains(names, node) }
 
 	// A node it's leaving whose Envoy isn't working has no visitors to keep, and would hold up the others'
-	envoys, err := s.envoys(ctx)
+	ready, err := s.readyEnvoys(ctx)
 	if err != nil {
 		return err
 	}
-	if err := s.stopTaking(ctx, func(node string) bool { return picked(node) || envoys[node].ready }); err != nil {
+	if err := s.stopTaking(ctx, func(node string) bool { return picked(node) || slices.Contains(ready, node) }); err != nil {
 		return err
 	}
 	if err := s.change(ctx, kubectlVelrod+" label node --overwrite "+quoteAll(names)+" "+gateway.NodeLabel+"=true", ""); err != nil {
 		return err
 	}
-	if err := s.applyGateway(ctx); err != nil {
+	if err := g.applyGateway(ctx, s, r); err != nil {
 		return err
 	}
 	if err := s.waitForEnvoys(ctx, names); err != nil {
 		return err
 	}
-	if err := s.change(ctx, kubectlVelrod+" patch service "+gateway.Workload+" --subresource=status --type=merge -p "+remote.Quote(gateway.Status(addresses)), ""); err != nil {
+	if err := s.change(ctx, giveAddresses(addresses), ""); err != nil {
 		return err
 	}
 	if err := s.waitForCondition(ctx, answerTimeout, "gateway/velrod", "Programmed"); err != nil {
@@ -350,12 +317,25 @@ func (g *gatewayRun) openGateway(ctx context.Context, s *stageChanges, r stageRu
 	return nil
 }
 
+// giveAddresses is the command that gives the Envoys' Service the addresses, as a load balancer's controller does.
+func giveAddresses(addresses []netip.Addr) string {
+	return kubectlVelrod + " patch service " + gateway.Workload + " --subresource=status --type=merge -p " + remote.Quote(gateway.Status(addresses))
+}
+
 // applyGateway applies gateway.Manifest once the cluster takes it: cert-manager's webhook checks its objects, and
 // answers a little after its Pod is ready.
-func (s *stageChanges) applyGateway(ctx context.Context) error {
-	s.record(Change{Kind: ChangeAddOn, Name: "Velrod's gateway", Objects: gatewayObjects})
+func (g *gatewayRun) applyGateway(ctx context.Context, s *stageChanges, r stageRun) error {
+	dir, done, err := s.tempDir(ctx)
+	defer done()
+	if err != nil {
+		return err
+	}
+	file := dir + "/gateway.yaml"
+	if err := s.change(ctx, "cat > "+remote.Quote(file), gateway.Manifest); err != nil {
+		return err
+	}
 	if err := waitFor(ctx, answerTimeout, func() (string, error) {
-		out, ok, err := s.read(ctx, "exec 2>&1\n"+kube.Apply+" <<'VELROD'\n"+gateway.Manifest+"VELROD\n")
+		out, ok, err := s.read(ctx, "exec 2>&1\n"+applyVelrod+" --dry-run=server -f "+remote.Quote(file))
 		if err != nil || ok {
 			return "", err
 		}
@@ -363,27 +343,23 @@ func (s *stageChanges) applyGateway(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("the cluster didn't take the gateway: %w", err)
 	}
-	s.log(runlog.Info, "Applied Velrod's gateway, with what it asks of Envoy and cert-manager.")
-	return nil
+	return g.apply(ctx, s, r, gateway.Release{Name: "Velrod's gateway"}, file)
 }
 
-// waitForEnvoys waits for an Envoy to be ready on each of the nodes.
+// waitForEnvoys waits for a ready Envoy on each of the nodes, then for every node's to be the one asked for now.
 func (s *stageChanges) waitForEnvoys(ctx context.Context, names []string) error {
+	const envoys = "daemonset/" + gateway.Workload
 	s.log(runlog.Info, fmt.Sprintf("Waiting for an Envoy on %s.", prose.JoinAnd(names)))
 	if err := waitFor(ctx, addOnTimeout, func() (string, error) {
-		envoys, err := s.envoys(ctx)
-		if err != nil {
-			return "", err
-		}
-		waiting := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return envoys[n].ready && envoys[n].current })
-		if len(waiting) > 0 {
+		ready, err := s.readyEnvoys(ctx)
+		if waiting := without(names, ready); err == nil && len(waiting) > 0 {
 			return "there's none ready on " + prose.JoinAnd(waiting), nil
 		}
-		return "", nil
+		return "", err
 	}); err != nil {
-		return s.notReadyInTime(ctx, "Envoy", "daemonset/"+gateway.Workload, err)
+		return s.notReadyInTime(ctx, "Envoy", envoys, err)
 	}
-	return nil
+	return s.waitForRollout(ctx, "Envoy", envoys)
 }
 
 // waitForCondition waits for the object in Velrod's namespace to have the condition, and returns what it says when it
@@ -400,36 +376,16 @@ func (s *stageChanges) waitForCondition(ctx context.Context, timeout time.Durati
 	})
 }
 
-// envoy is the Envoy on a node.
-type envoy struct {
-	ready bool
-	// current is whether it runs what the DaemonSet asks for now, rather than before it last changed
-	current bool
-}
-
-// envoys are the nodes' Envoys, by node, none before Envoy Gateway has made the DaemonSet. A node that's getting a new
-// one has the new one's here.
-func (s *stageChanges) envoys(ctx context.Context) (map[string]envoy, error) {
-	generation, there, err := s.read(ctx, kubectlVelrod+" get daemonset "+gateway.Workload+` -o 'jsonpath={.metadata.annotations.deprecated\.daemonset\.template\.generation}'`)
-	if err != nil || !there {
-		return nil, err
-	}
-	out, _, err := s.read(ctx, kubectlVelrod+` get pods -l gateway.envoyproxy.io/owning-gateway-name=velrod -o 'jsonpath={range .items[*]}{.spec.nodeName}{"\t"}{.metadata.labels.pod-template-generation}{"\t"}{.metadata.deletionTimestamp}{"\t"}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}'`)
-	if err != nil {
-		return nil, err
-	}
-	found := map[string]envoy{}
+// readyEnvoys are the nodes with a ready Envoy that isn't stopping, none before Envoy Gateway has made any.
+func (s *stageChanges) readyEnvoys(ctx context.Context) ([]string, error) {
+	out, _, err := s.read(ctx, kubectlVelrod+` get pods -l gateway.envoyproxy.io/owning-gateway-name=velrod -o 'jsonpath={range .items[*]}{.spec.nodeName}{"\t"}{.metadata.deletionTimestamp}{"\t"}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}'`)
+	var ready []string
 	for line := range strings.SplitSeq(out, "\n") {
-		f := strings.Split(line, "\t")
-		if len(f) != 4 || f[0] == "" || f[2] != "" {
-			continue
-		}
-		e := envoy{ready: f[3] == "True", current: f[1] == strings.TrimSpace(generation)}
-		if have, ok := found[f[0]]; !ok || e.current && !have.current {
-			found[f[0]] = e
+		if f := strings.Split(line, "\t"); len(f) == 3 && f[1] == "" && f[2] == "True" {
+			ready = append(ready, f[0])
 		}
 	}
-	return found, nil
+	return ready, err
 }
 
 // stopTaking takes Velrod's label off the nodes that have it, but for those keep says to, and with it their Envoys.
@@ -445,14 +401,6 @@ func (s *stageChanges) stopTaking(ctx context.Context, keep func(node string) bo
 		return s.change(ctx, kubectlVelrod+" label node "+quoteAll(leave)+" "+gateway.NodeLabel+"-", "")
 	}
 	return nil
-}
-
-// gatewayObjects are the objects in gateway.Manifest, which go in this order: what Envoy and cert-manager made for them
-// first, while both are there to clean up.
-var gatewayObjects = []string{
-	"gateway.gateway.networking.k8s.io/velrod", "clienttrafficpolicy.gateway.envoyproxy.io/velrod", "backendtrafficpolicy.gateway.envoyproxy.io/velrod",
-	"gatewayclass.gateway.networking.k8s.io/velrod", "envoyproxy.gateway.envoyproxy.io/velrod", "certificate.cert-manager.io/velrod-authority",
-	"issuer.cert-manager.io/velrod-private", "issuer.cert-manager.io/velrod-self-signed", "issuer.cert-manager.io/" + gateway.PublicIssuer,
 }
 
 // checkAnswers makes sure the gateway answers at each address, asked from the control plane, and says when it doesn't

@@ -1327,8 +1327,8 @@ paths:
       tags: [gateway]
       summary: Get how public traffic reaches the cluster
       description: >-
-        Whether public traffic comes into the cluster, the nodes it comes in through, at their own
-        addresses, and the latest run that brought it in or changed that.
+        The nodes public traffic comes into the cluster through, at their own addresses, whether
+        what it needs is there, and the latest run that changed that.
       responses:
         '200':
           description: How it comes in, or that it doesn't.
@@ -1340,12 +1340,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-    post:
-      operationId: startGateway
+    put:
+      operationId: changeGateway
       security:
         - session: [operate]
       tags: [gateway]
-      summary: Bring public traffic into the cluster
+      summary: Change the nodes public traffic comes into the cluster through
       description: >-
         Queues a run that lets public traffic in through the nodes named, on ports 80 and 443 of
         their own addresses. It makes sure nothing else answers there, then puts the Gateway API,
@@ -1353,14 +1353,16 @@ paths:
         with one Gateway of Velrod's own, which an Envoy on each of the nodes serves, and a Let's
         Encrypt account. Asked for again, it changes the nodes, new ones first, and updates what an
         older Velrod put there, while traffic goes on; after a run that failed, it tries again. It
-        reads the cluster's plan first, and is refused with its problems. Follow it with
-        streamSetupLogs.
+        reads the cluster's plan first, and is refused with its problems. With no nodes, the run
+        takes public traffic out again: it closes the ports and deletes what Velrod put in the
+        cluster for it, but for what something else there uses by now. What someone else put there
+        stays. Follow it with streamSetupLogs.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/StartGatewayRequest'
+              $ref: '#/components/schemas/ChangeGatewayRequest'
       responses:
         '202':
           description: The run is queued.
@@ -1401,35 +1403,6 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-
-  /api/v1/clusters/{clusterId}/gateway/rollback:
-    parameters:
-      - $ref: '#/components/parameters/ClusterID'
-    post:
-      operationId: startGatewayRollback
-      security:
-        - session: [operate]
-      tags: [gateway]
-      summary: Take public traffic out of the cluster
-      description: >-
-        Queues a rollback that closes ports 80 and 443 again and deletes what Velrod put in the
-        cluster for public traffic, but for what something else there uses by now. What someone else
-        put there stays. Follow it with streamRollbackLogs.
-      responses:
-        '202':
-          description: The rollback is queued.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Rollback'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
 
   /api/v1/ssh-key:
     get:
@@ -3705,13 +3678,14 @@ components:
       type: object
       description: >-
         One of Velrod's runs on a cluster or one of its nodes: its checks, with any fixes, a setup,
-        an upgrade, one that brings public traffic in, or a rollback.
+        an upgrade, one that brings public traffic in or changes its nodes, one that takes it out,
+        or a rollback.
       required: [kind, status, thenDelete, checksFailed, createdAt]
       properties:
         kind:
           type: string
-          enum: [checks, setup, upgrade, gateway, rollback]
-          x-enum-varnames: [ActivityChecks, ActivitySetup, ActivityUpgrade, ActivityGateway, ActivityRollback]
+          enum: [checks, setup, upgrade, gateway, gateway-off, rollback]
+          x-enum-varnames: [ActivityChecks, ActivitySetup, ActivityUpgrade, ActivityGateway, ActivityGatewayOff, ActivityRollback]
         status:
           $ref: '#/components/schemas/SetupRunStatus'
         nodeId:
@@ -3839,28 +3813,27 @@ components:
     Gateway:
       type: object
       description: How public traffic reaches a cluster.
-      required: [on, installed, outdated, nodes]
+      required: [installed, outdated, nodes]
       properties:
-        on:
-          type: boolean
-          description: Whether someone asked for it, and not since for it to go, whether or not a run has got there.
         installed:
           type: boolean
-          description: Whether a run got through since, so it comes in.
+          description: Whether what it needs is in the cluster, as a run left it.
         outdated:
           type: boolean
-          description: Whether what's installed isn't what this Velrod would install, so starting it again updates it.
+          description: Whether what's installed isn't what this Velrod would install, so another run updates it.
         nodes:
           type: array
-          description: The nodes it comes in through, the control plane first.
+          description: >-
+            The nodes it should come in through, the control plane first, whether or not a run has
+            got there yet. None when it's off.
           items:
             $ref: '#/components/schemas/GatewayNode'
         run:
           $ref: '#/components/schemas/SetupRun'
           description: >-
-            The latest run, absent before the first and once public traffic is taken out. Each of its
-            nodes goes through ports, and the control plane then through gateway-api, cert-manager,
-            envoy-gateway and gateway.
+            The latest run, absent before the first. Each of its nodes goes through ports, and the
+            control plane then through gateway-api, cert-manager, envoy-gateway and gateway; or when
+            it takes public traffic out, the control plane alone through gateway-removal.
 
     GatewayNode:
       type: object
@@ -3876,14 +3849,14 @@ components:
             type: string
           examples: [[203.0.113.7]]
 
-    StartGatewayRequest:
+    ChangeGatewayRequest:
       type: object
       additionalProperties: false
       required: [nodeIds]
       properties:
         nodeIds:
           type: array
-          description: The nodes public traffic comes in through, at least one.
+          description: The nodes public traffic comes in through, or none to take it out.
           items:
             type: string
             format: uuid
@@ -4382,10 +4355,10 @@ components:
     RollbackStep:
       type: string
       description: >-
-        The step a rollback undoes: the checks, setup, the cluster's latest upgrade, which it
-        restores from the backup taken right before it, or the gateway public traffic comes in by.
-      enum: [checks, setup, upgrade, gateway]
-      x-enum-varnames: [RollbackStepChecks, RollbackStepSetup, RollbackStepUpgrade, RollbackStepGateway]
+        The step a rollback undoes: the checks, setup, or the cluster's latest upgrade, which it
+        restores from the backup taken right before it.
+      enum: [checks, setup, upgrade]
+      x-enum-varnames: [RollbackStepChecks, RollbackStepSetup, RollbackStepUpgrade]
 
     Rollback:
       type: object
@@ -4488,10 +4461,11 @@ components:
             directory made, the directories a runtime made for its data as it first started, the
             cluster's control plane created with kubeadm init, its Pod network installed, a worker
             joined to it with kubeadm join, a user given a copy of the admin kubeconfig, Velrod's
-            read-only account given its access in the cluster, what an upgrade changes backed up, or
-            a node upgraded with kubeadm.
-          enum: [file, package, package-removed, package-held, release, service, directory, runtime-data, control-plane, pod-network, join, kubeconfig, observer, backup, upgrade]
-          x-enum-varnames: [File, Package, PackageRemoved, PackageHeld, Release, Service, Directory, RuntimeData, SetupChangeKindControlPlane, PodNetwork, Join, Kubeconfig, Observer, Backup, Upgrade]
+            read-only account given its access in the cluster, what an upgrade changes backed up, a
+            node upgraded with kubeadm, or something public traffic needs put in the cluster, or
+            deleted from it.
+          enum: [file, package, package-removed, package-held, release, service, directory, runtime-data, control-plane, pod-network, join, kubeconfig, observer, backup, upgrade, add-on, add-on-removed]
+          x-enum-varnames: [File, Package, PackageRemoved, PackageHeld, Release, Service, Directory, RuntimeData, SetupChangeKindControlPlane, PodNetwork, Join, Kubeconfig, Observer, Backup, Upgrade, AddOn, AddOnRemoved]
         summary:
           type: string
           description: What the change did, in a sentence.

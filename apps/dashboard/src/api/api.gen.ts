@@ -889,6 +889,8 @@ export interface Gateway {
   run?: SetupRun;
   /** How many domains the cluster's services have, which need public traffic. */
   domains: number;
+  /** The certificate a new domain most likely wants: private when the internet reaches none of the cluster's addresses, as far as Velrod knows, unless a router leads to it. */
+  suggestedCertificate: DomainCertificate;
   baseDomain?: BaseDomain;
   /** The certificate of the cluster's own authority, in PEM, which gives private certificates: browsers trust those once they trust it. Absent until public traffic has come in. */
   authority?: string;

@@ -101,6 +101,9 @@ func (g *gatewayRun) installGatewayAPI(ctx context.Context, s *stageChanges, r s
 	if err != nil {
 		return err
 	}
+	if have.Namespace.Theirs() {
+		return errors.New(gateway.NamespaceTaken)
+	}
 	// A cluster restored to while it was being deleted has it so again, and nothing goes in it until it's gone
 	if have.Leaving {
 		s.log(runlog.Info, fmt.Sprintf("Waiting for the namespace %s to go, as it's being deleted.", gateway.Namespace))
@@ -282,19 +285,25 @@ func (s *stageChanges) notReadyInTime(ctx context.Context, what, namespace, work
 }
 
 // openGateway applies Velrod's own objects, and gives the Envoys' Service the nodes' addresses, which lets public
-// traffic in. New nodes take it before those it no longer comes in through stop.
+// traffic in. Where it came in before stays open until the gateway answers at the new ones, so a change that fails leaves
+// visitors what they had: the addresses added are KeepWorker's to take out again.
 func (g *gatewayRun) openGateway(ctx context.Context, s *stageChanges, r stageRun) error {
 	list, err := g.store.gatewayNodes(ctx, r.cluster.ID, picked)
 	if err != nil {
 		return err
 	}
+	before, err := g.store.gatewayNodes(ctx, r.cluster.ID, serving)
+	if err != nil {
+		return err
+	}
 	var names []string
-	var addresses []netip.Addr
 	for _, n := range r.cluster.Nodes {
-		if i := slices.IndexFunc(list, func(g GatewayNode) bool { return g.ID == n.ID }); i >= 0 {
-			names, addresses = append(names, n.Name), append(addresses, list[i].Addresses...)
+		if slices.ContainsFunc(list, func(g GatewayNode) bool { return g.ID == n.ID }) {
+			names = append(names, n.Name)
 		}
 	}
+	old, addresses := addressesOf(before), addressesOf(list)
+	leaving := without(old, addresses)
 	isPicked := func(node string) bool { return slices.Contains(names, node) }
 
 	// A node it's leaving whose Envoy isn't working has no visitors to keep, and would hold up the others'
@@ -314,20 +323,34 @@ func (g *gatewayRun) openGateway(ctx context.Context, s *stageChanges, r stageRu
 	if err := s.waitForEnvoys(ctx, names); err != nil {
 		return err
 	}
-	if err := s.change(ctx, giveAddresses(addresses), ""); err != nil {
-		return err
-	}
-	if err := g.store.recordServing(ctx, r.cluster.ID); err != nil {
+	if err := s.change(ctx, giveAddresses(slices.Concat(addresses, leaving), ""), ""); err != nil {
 		return err
 	}
 	if err := s.waitForCondition(ctx, answerTimeout, "gateway/velrod", "Programmed"); err != nil {
 		return fmt.Errorf("Envoy Gateway didn't open the gateway in time: %w", err)
 	}
+	if err := s.checkAnswers(ctx, addresses); err != nil {
+		return err
+	}
+	unreached, err := g.checkReach(ctx, old, addresses)
+	if err != nil {
+		return err
+	}
+	if len(leaving) > 0 {
+		if err := s.change(ctx, giveAddresses(addresses, ""), ""); err != nil {
+			return err
+		}
+	}
+	if err := g.store.recordServing(ctx, r.cluster.ID); err != nil {
+		return err
+	}
 	if err := s.stopTaking(ctx, isPicked); err != nil {
 		return err
 	}
-	if err := g.checkAnswers(ctx, s, addresses); err != nil {
-		return err
+	s.log(runlog.Success, fmt.Sprintf("Public traffic comes in at %s, on ports 80 and 443.", addressList(addresses)))
+	if len(unreached) > 0 {
+		s.log(runlog.Warning, fmt.Sprintf("Velrod's own server couldn't reach %s on port 80, though the cluster can. If visitors can't either, open ports 80 and 443 to %s in the firewall in between.",
+			addressList(unreached), prose.Agree(len(unreached), "it", "them")))
 	}
 	// Certificates for public names need Let's Encrypt, and nothing else does
 	if err := s.waitForCondition(ctx, answerTimeout/2, "issuer/"+gateway.PublicIssuer, "Ready"); err != nil {
@@ -338,9 +361,19 @@ func (g *gatewayRun) openGateway(ctx context.Context, s *stageChanges, r stageRu
 	return nil
 }
 
-// giveAddresses is the command that gives the Envoys' Service the addresses, as a load balancer's controller does.
-func giveAddresses(addresses []netip.Addr) string {
-	return kubectlVelrod + " patch service " + gateway.Workload + " --subresource=status --type=merge -p " + remote.Quote(gateway.Status(addresses))
+// addressesOf are the nodes' addresses, in their order.
+func addressesOf(list []GatewayNode) []netip.Addr {
+	var out []netip.Addr
+	for _, n := range list {
+		out = append(out, n.Addresses...)
+	}
+	return out
+}
+
+// giveAddresses is the command that gives the Envoys' Service the addresses, as a load balancer's controller does. With
+// a version of the Service, as Kubernetes numbers them, it fails once the Service has changed since.
+func giveAddresses(addresses []netip.Addr, version string) string {
+	return kubectlVelrod + " patch service " + gateway.Workload + " --subresource=status --type=merge -p " + remote.Quote(gateway.Status(addresses, version))
 }
 
 // applyGateway applies gateway.Manifest once the cluster takes it: cert-manager's webhook checks its objects, and
@@ -424,10 +457,10 @@ func (s *stageChanges) stopTaking(ctx context.Context, keep func(node string) bo
 	return nil
 }
 
-// checkAnswers makes sure the gateway answers at each address, asked from the control plane, and says when it doesn't
-// from where Velrod runs, as a firewall in between would have it.
-func (g *gatewayRun) checkAnswers(ctx context.Context, s *stageChanges, addresses []netip.Addr) error {
-	var unreachable []netip.Addr
+// checkAnswers makes sure the gateway answers at each address, asked from the control plane. Kubernetes has any of the
+// Envoys answer what's asked from inside the cluster, so it says that the cluster takes the address for its own, and
+// checkReach whether the node it's on does.
+func (s *stageChanges) checkAnswers(ctx context.Context, addresses []netip.Addr) error {
 	for _, a := range addresses {
 		if err := waitFor(ctx, answerTimeout, func() (string, error) {
 			// Envoy has nothing for the address itself, which it says with a 404, and a proxy the node may use isn't asked
@@ -439,16 +472,28 @@ func (g *gatewayRun) checkAnswers(ctx context.Context, s *stageChanges, addresse
 		}); err != nil {
 			return fmt.Errorf("the gateway doesn't answer at http://%s from the control plane: %w. Something in the cluster's network keeps kube-proxy from sending the node's own address on", a, err)
 		}
-		if err := g.reach(ctx, a); err != nil {
-			unreachable = append(unreachable, a)
-		}
-	}
-	s.log(runlog.Success, fmt.Sprintf("Public traffic comes in at %s, on ports 80 and 443.", addressList(addresses)))
-	if len(unreachable) > 0 {
-		s.log(runlog.Warning, fmt.Sprintf("Velrod's own server couldn't reach %s on port 80, though the cluster can. If visitors can't either, open ports 80 and 443 to %s in the firewall in between.",
-			addressList(unreachable), prose.Agree(len(unreachable), "it", "them")))
 	}
 	return nil
+}
+
+// checkReach returns those of the addresses that don't answer from where Velrod runs, as with a firewall in between,
+// which may be open to visitors. It's an error when none does, though one of old, where public traffic comes in until
+// now, still does: visitors would lose what they have.
+func (g *gatewayRun) checkReach(ctx context.Context, old, addresses []netip.Addr) (unreached []netip.Addr, err error) {
+	reached := func(a netip.Addr) bool { return g.reach(ctx, a) == nil }
+	err = waitFor(ctx, answerTimeout/2, func() (string, error) {
+		unreached = slices.DeleteFunc(slices.Clone(addresses), reached)
+		if len(unreached) < len(addresses) {
+			return "", nil
+		}
+		if i := slices.IndexFunc(old, reached); i >= 0 {
+			return fmt.Sprintf("Velrod's own server reaches %s on port 80, where public traffic comes in now, but not %s, so visitors likely couldn't either. "+
+				"It still comes in where it did. Open ports 80 and 443 to %s in the firewall in between, then try again",
+				old[i], addressList(unreached), prose.Agree(len(unreached), "it", "them")), nil
+		}
+		return "", nil
+	})
+	return unreached, err
 }
 
 // reachAddress requests an address on port 80, which any answer at all shows is open.

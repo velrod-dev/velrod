@@ -32,15 +32,17 @@ type Release struct {
 	Version string
 	// types are the kinds of objects it brings, by their full names, which go with it, whoever made them
 	types string
+	// controller is the name GatewayClasses ask for it by, as other projects' Gateways may, empty when none can
+	controller string
 }
 
 // The versions go together, as Envoy Gateway's compatibility matrix has them: 1.10 is built on Gateway API 1.6.1 and
 // tested on Kubernetes 1.34 to 1.37, and cert-manager 1.22 on the same (gateway.envoyproxy.io/news/releases/matrix,
 // cert-manager.io/docs/releases, checked 2026-12-23).
 var (
-	GatewayAPI   = Release{"Gateway API", "1.6.1", full("gateway.networking.k8s.io", "gatewayclasses gateways listenersets httproutes grpcroutes tlsroutes tcproutes udproutes backendtlspolicies referencegrants")}
-	CertManager  = Release{"cert-manager", "1.22.0", full("cert-manager.io", "certificates certificaterequests issuers clusterissuers")}
-	EnvoyGateway = Release{"Envoy Gateway", "1.10.1", full("gateway.envoyproxy.io", "envoyproxies backendtrafficpolicies clienttrafficpolicies securitypolicies envoyextensionpolicies envoypatchpolicies backends httproutefilters")}
+	GatewayAPI   = Release{"Gateway API", "1.6.1", full("gateway.networking.k8s.io", "gatewayclasses gateways listenersets httproutes grpcroutes tlsroutes tcproutes udproutes backendtlspolicies referencegrants"), ""}
+	CertManager  = Release{"cert-manager", "1.22.0", full("cert-manager.io", "certificates certificaterequests issuers clusterissuers"), ""}
+	EnvoyGateway = Release{"Envoy Gateway", "1.10.1", full("gateway.envoyproxy.io", "envoyproxies backendtrafficpolicies clienttrafficpolicies securitypolicies envoyextensionpolicies envoypatchpolicies backends httproutefilters"), "gateway.envoyproxy.io/gatewayclass-controller"}
 	// Releases are those three, in the order they go in
 	Releases = []Release{GatewayAPI, CertManager, EnvoyGateway}
 )
@@ -119,6 +121,11 @@ deployment:
 `, AddOnLabel, min(max(nodes, 1), 2), strings.ReplaceAll(tolerations, "\n  - ", "\n      - "))
 }
 
+// NamespaceTaken says why Velrod leaves a cluster alone that has a namespace of that name already: it would be deleted
+// with everything in it when public traffic is turned off.
+const NamespaceTaken = "The cluster has a namespace " + Namespace + " that Velrod didn't make, and Velrod needs one of that name for itself. " +
+	"Move what's in it to another, and delete it first."
+
 // NamespaceManifest is Velrod's namespace, whose Pods Pod Security keeps to the baseline profile. It isn't labelled as
 // managed by Velrod, which projects' namespaces are and Velrod's policy over their workloads goes by.
 const NamespaceManifest = `apiVersion: v1
@@ -144,12 +151,17 @@ func revision() string {
 	return hex.EncodeToString(sum[:6])
 }
 
-// Status is the status Velrod gives the Envoys' Service, as a load balancer's controller does: the nodes' addresses,
-// which kube-proxy then sends on to the Envoy on the node they're on.
-func Status(addresses []netip.Addr) string {
+// Status is a patch with the status Velrod gives the Envoys' Service, as a load balancer's controller does: the nodes'
+// addresses, which kube-proxy then sends on to the Envoy on the node they're on. With a resource version, it's for that
+// version of the Service alone.
+func Status(addresses []netip.Addr, version string) string {
 	ingress := make([]string, len(addresses))
 	for i, a := range addresses {
 		ingress[i] = fmt.Sprintf(`{"ip":%q,"ipMode":"VIP"}`, a)
 	}
-	return `{"status":{"loadBalancer":{"ingress":[` + strings.Join(ingress, ",") + `]}}}`
+	only := ""
+	if version != "" {
+		only = fmt.Sprintf(`"metadata":{"resourceVersion":%q},`, version)
+	}
+	return `{` + only + `"status":{"loadBalancer":{"ingress":[` + strings.Join(ingress, ",") + `]}}}`
 }

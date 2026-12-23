@@ -143,10 +143,15 @@ func (g *Gateways) Get(ctx context.Context, clusterID uuid.UUID) (Gateway, error
 	return out, nil
 }
 
-// Conditions on gateway_nodes: picked are those public traffic should come in through, and serving those it does
+// Conditions on gateway_nodes: picked are those public traffic should come in through, and serving those it does. Kept are
+// the serving ones whose addresses are KeepWorker's to keep: in a cluster that nothing is changing now, and that public
+// traffic isn't part way turned off in.
 const (
 	picked  = "g.picked"
 	serving = "g.serving"
+	kept    = serving + ` AND EXISTS (SELECT 1 FROM gateway_nodes p WHERE p.cluster_id = g.cluster_id AND p.picked)
+		AND NOT EXISTS (SELECT 1 FROM setup_runs r WHERE r.cluster_id = g.cluster_id AND r.node_id IS NULL AND r.status IN ('queued', 'running'))
+		AND NOT EXISTS (SELECT 1 FROM rollbacks b WHERE b.cluster_id = g.cluster_id AND b.node_id IS NULL AND b.status IN ('queued', 'running'))`
 )
 
 // gatewayNodes are the cluster's nodes that which is true of, in the cluster's order.
@@ -323,7 +328,7 @@ func (g *Gateways) Change(ctx context.Context, clusterID uuid.UUID, nodeIDs []uu
 	if _, err := tx.Exec(ctx, `UPDATE gateway_nodes SET picked = false WHERE cluster_id = $1`, clusterID); err != nil {
 		return Gateway{}, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO gateway_nodes (cluster_id, node_id) SELECT $1, unnest($2::uuid[])
+	_, err = tx.Exec(ctx, `INSERT INTO gateway_nodes (cluster_id, node_id) SELECT DISTINCT $1::uuid, unnest($2::uuid[])
 		ON CONFLICT (node_id) DO UPDATE SET picked = true, leaving = false`, clusterID, nodeIDs)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "gateway_nodes_node_id_fkey" {
 		return Gateway{}, ErrNodeNotFound

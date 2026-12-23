@@ -199,8 +199,8 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 }
 
 // without is what of items isn't in kept.
-func without(items, kept []string) []string {
-	var out []string
+func without[T comparable](items, kept []T) []T {
+	var out []T
 	for _, item := range items {
 		if !slices.Contains(kept, item) {
 			out = append(out, item)

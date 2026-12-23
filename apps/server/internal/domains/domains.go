@@ -219,14 +219,18 @@ func checkCertificate(c Certificate, errs *validation.Errors) {
 // maxLabel is the longest label DNS takes
 const maxLabel = 63
 
-// labelFor is the first label of a service's generated name: its hostname, then its project's namespace without the
-// environment's name, as web-shop for web in shop-production. Cut short, or another's already, it ends in the last digits
-// of the service's ID.
-func labelFor(hostname, namespace, environment string, id uuid.UUID, taken bool) string {
+// labelsFor are first labels for a service's generated name, the best first: its hostname, then its project's namespace
+// without the environment's name, as web-shop for web in shop-production. The rest, for when that's too long or another's
+// already, end in the last digits of the service's ID, or in random ones.
+func labelsFor(hostname, namespace, environment string, id uuid.UUID) []string {
 	label := hostname + "-" + strings.TrimSuffix(namespace, "-"+environment)
-	if len(label) <= maxLabel && !taken {
-		return label
+	var out []string
+	if len(label) <= maxLabel {
+		out = append(out, label)
 	}
-	suffix := "-" + id.String()[28:]
-	return strings.TrimRight(label[:min(len(label), maxLabel-len(suffix))], "-") + suffix
+	for _, end := range []uuid.UUID{id, uuid.New(), uuid.New(), uuid.New()} {
+		suffix := "-" + end.String()[28:]
+		out = append(out, strings.TrimRight(label[:min(len(label), maxLabel-len(suffix))], "-")+suffix)
+	}
+	return out
 }

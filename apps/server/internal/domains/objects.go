@@ -41,7 +41,7 @@ var (
 	challenges = schema.GroupVersionResource{Group: "acme.cert-manager.io", Version: "v1", Resource: "challenges"}
 )
 
-// hashAnnotation is a hash of an object as Velrod applied it, which tells whether it needs applying again
+// hashAnnotation is a hash of an object as Velrod applied it, which tells when a newer Velrod would have it otherwise
 const hashAnnotation = "velrod.dev/hash"
 
 // wanted is a domain as its cluster should have it.
@@ -133,6 +133,27 @@ func render(w wanted, cluster uuid.UUID) objects {
 		}}}},
 	})
 	return out
+}
+
+// current is whether the cluster has o as Velrod last applied it, and no one has changed what it says since.
+func current(o, had *unstructured.Unstructured) bool {
+	return had != nil && had.GetAnnotations()[hashAnnotation] == o.GetAnnotations()[hashAnnotation] && holds(had.Object["spec"], o.Object["spec"])
+}
+
+// holds is whether have is as want says, whatever else it has, as what the API server fills in.
+func holds(have, want any) bool {
+	switch want := want.(type) {
+	case object:
+		have, ok := have.(object)
+		for k, v := range want {
+			ok = ok && holds(have[k], v)
+		}
+		return ok
+	case []any:
+		have, ok := have.([]any)
+		return ok && slices.EqualFunc(have, want, holds)
+	}
+	return have == want
 }
 
 func hash(o *unstructured.Unstructured) string {

@@ -130,20 +130,15 @@ func (s *Store) Add(ctx context.Context, serviceID uuid.UUID, n New) (Domain, er
 	return s.Get(ctx, id)
 }
 
-// generate is the label of a name for the service under its cluster's base domain, or ErrNoBaseDomain.
-func generate(ctx context.Context, q querier, serviceID uuid.UUID, svc owner) (string, error) {
+// generate is the label of a name for the service under its cluster's base domain that nothing has yet, or ErrNoBaseDomain.
+func generate(ctx context.Context, q querier, serviceID uuid.UUID, svc owner) (label string, err error) {
 	if svc.gateway.base == "" {
 		return "", ErrNoBaseDomain
 	}
-	label := labelFor(svc.hostname, svc.namespace, svc.environmentName, serviceID, false)
-	var taken bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM domains WHERE hostname = $1)`, label+"."+svc.gateway.base).Scan(&taken); err != nil {
-		return "", err
-	}
-	if taken {
-		label = labelFor(svc.hostname, svc.namespace, svc.environmentName, serviceID, true)
-	}
-	return label, nil
+	err = q.QueryRow(ctx, `SELECT label FROM unnest($1::text[]) WITH ORDINALITY l (label, n)
+		WHERE NOT EXISTS (SELECT 1 FROM domains WHERE hostname = l.label || '.' || $2) ORDER BY n LIMIT 1`,
+		labelsFor(svc.hostname, svc.namespace, svc.environmentName, serviceID), svc.gateway.base).Scan(&label)
+	return label, err
 }
 
 // taken is a *TakenError that says where the hostname leads.

@@ -1,16 +1,18 @@
 package domains
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
@@ -88,14 +90,25 @@ func (c *checker) find(ctx context.Context, name, cluster string, e entry) *DNS 
 	if len(rest) == 0 {
 		return d
 	}
-	// Others can be a proxy's or a router's, which sends visitors on to the cluster
+	// Others can be a proxy's or a router's, which sends visitors on to the cluster. They're asked side by side, as those that
+	// don't answer each take a while
+	type answer struct {
+		cluster string
+		err     error
+	}
+	answers := make([]answer, len(rest))
+	var wg sync.WaitGroup
+	for i, a := range rest {
+		wg.Go(func() { answers[i].cluster, answers[i].err = c.probe(ctx, name, a) })
+	}
+	wg.Wait()
 	var wrong, silent []string
 	through := false
-	for _, a := range rest {
-		switch got, err := c.probe(ctx, name, a); {
-		case err != nil:
+	for i, a := range rest {
+		switch got := answers[i]; {
+		case got.err != nil:
 			silent = append(silent, a.String())
-		case got == cluster:
+		case got.cluster == cluster:
 			through = true
 		default:
 			wrong = append(wrong, a.String())
@@ -132,7 +145,7 @@ func lookup(ctx context.Context, name string) ([]netip.Addr, error) {
 	if zone, err := publicsuffix.EffectiveTLDPlusOne(name); err == nil {
 		servers, _ := net.DefaultResolver.LookupNS(ctx, zone+".")
 		for _, server := range servers[:min(len(servers), 2)] {
-			if found, sure := askServer(ctx, server.Host, name); sure {
+			if found, sure := askServer(ctx, net.JoinHostPort(server.Host, "53"), name); sure {
 				return found, nil
 			}
 		}
@@ -140,23 +153,65 @@ func lookup(ctx context.Context, name string) ([]netip.Addr, error) {
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", name+".")
 }
 
-// askServer asks one of a zone's servers for the name's addresses, and reports whether what it says is all there is to
-// know: it knows nothing of a name that's another's, or in a zone below that has servers of its own.
-func askServer(ctx context.Context, server, name string) (found []netip.Addr, sure bool) {
+// askServer asks one of a zone's servers, at its address, for the name's addresses, and reports whether what it says is all
+// there is to know. It isn't of a name that's another's, nor of one in a zone below that has servers of its own: it only
+// refers to those, which Go's resolver takes for there being no such name.
+func askServer(ctx context.Context, at, name string) (found []netip.Addr, sure bool) {
 	ctx, cancel := context.WithTimeout(ctx, serverTimeout)
 	defer cancel()
-	r := &net.Resolver{PreferGo: true, StrictErrors: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(server, "53"))
-	}}
-	found, err := r.LookupNetIP(ctx, "ip", name+".")
-	if err == nil {
-		return found, true
-	}
-	if !notFound(err) {
+	asked, err := dnsmessage.NewName(name + ".")
+	if err != nil {
 		return nil, false
 	}
-	alias, err := r.LookupCNAME(ctx, name+".")
-	return nil, notFound(err) || err == nil && cmp.Or(alias, name+".") == name+"."
+	alias := false
+	for _, kind := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+		said, err := ask(ctx, at, dnsmessage.Question{Name: asked, Type: kind, Class: dnsmessage.ClassINET})
+		if err != nil || !said.Authoritative || said.Truncated || said.RCode != dnsmessage.RCodeSuccess && said.RCode != dnsmessage.RCodeNameError {
+			return nil, false
+		}
+		for _, a := range said.Answers {
+			switch b := a.Body.(type) {
+			case *dnsmessage.AResource:
+				found = append(found, netip.AddrFrom4(b.A))
+			case *dnsmessage.AAAAResource:
+				found = append(found, netip.AddrFrom16(b.AAAA))
+			case *dnsmessage.CNAMEResource:
+				alias = true
+			}
+		}
+	}
+	return found, len(found) > 0 || !alias
+}
+
+// ask sends the question to a DNS server, and returns its answer.
+func ask(ctx context.Context, at string, q dnsmessage.Question) (dnsmessage.Message, error) {
+	id := uint16(rand.Uint32())
+	out, err := (&dnsmessage.Message{Header: dnsmessage.Header{ID: id}, Questions: []dnsmessage.Question{q}}).Pack()
+	if err != nil {
+		return dnsmessage.Message{}, err
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "udp", at)
+	if err != nil {
+		return dnsmessage.Message{}, err
+	}
+	defer conn.Close()
+	if by, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(by)
+	}
+	if _, err := conn.Write(out); err != nil {
+		return dnsmessage.Message{}, err
+	}
+	in := make([]byte, 1232)
+	for {
+		n, err := conn.Read(in)
+		if err != nil {
+			return dnsmessage.Message{}, err
+		}
+		var said dnsmessage.Message
+		if said.Unpack(in[:n]) == nil && said.Response && said.ID == id {
+			return said, nil
+		}
+	}
 }
 
 // probe requests the name on port 80 at the address, and returns the cluster the answer says it's from. One that would be

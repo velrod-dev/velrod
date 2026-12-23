@@ -21,24 +21,25 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
-	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
 // Stages of a run that brings public traffic in: the first on each node it comes in through, the rest, in order, on the
-// control plane.
+// control plane. One that takes it out again has the last alone, there too.
 const (
-	StagePorts        = "ports"
-	StageGatewayAPI   = "gateway-api"
-	StageCertManager  = "cert-manager"
-	StageEnvoyGateway = "envoy-gateway"
-	StageGateway      = "gateway"
+	StagePorts          = "ports"
+	StageGatewayAPI     = "gateway-api"
+	StageCertManager    = "cert-manager"
+	StageEnvoyGateway   = "envoy-gateway"
+	StageGateway        = "gateway"
+	StageGatewayRemoval = "gateway-removal"
 )
 
 var gatewayStages = []string{StageGatewayAPI, StageCertManager, StageEnvoyGateway, StageGateway}
 
-// Gateways brings public traffic into clusters, changes the nodes it comes in through, and takes it out again. Each
-// change is a setup run of its own kind.
+// Gateways changes the nodes public traffic comes into clusters through. Each change is a setup run of its own kind,
+// which brings the cluster to the nodes recorded: it puts there what public traffic needs, or with no nodes, takes it
+// out.
 type Gateways struct {
 	store    *Store
 	clusters ClusterGetter
@@ -53,13 +54,11 @@ func NewGateways(store *Store, clusters ClusterGetter, keys SignerSource) *Gatew
 
 // Gateway is how public traffic reaches a cluster.
 type Gateway struct {
-	// On is whether someone asked for it, and not since for it to go, whether or not a run has got there
-	On bool
-	// Installed is whether a run got through since, and Outdated whether what it put there isn't what this Velrod would
-	Installed, Outdated bool
-	// Nodes are those it comes in through, in the cluster's order
+	// Nodes are those it should come in through, in the cluster's order, none when it shouldn't
 	Nodes []GatewayNode
-	// Run is the latest run that brought it in, or changed it, nil before the first and once it's gone
+	// Installed is whether what a run put there for it is, and Outdated whether that isn't what this Velrod would put
+	Installed, Outdated bool
+	// Run is the latest run that brought it in, changed its nodes or took it out, nil before the first
 	Run *Run
 }
 
@@ -91,10 +90,10 @@ type GatewayPlanNode struct {
 }
 
 var (
-	// ErrNoGateway means public traffic doesn't come into the cluster, so there's nothing to turn off.
+	// ErrNoGateway means public traffic never came into the cluster, so there's nothing to take out.
 	ErrNoGateway = errors.New("the cluster takes no public traffic")
-	// ErrNoGatewayNodes means a start named no node.
-	ErrNoGatewayNodes = errors.New("public traffic needs a node to come in through")
+	// ErrOnlyWayIn means public traffic comes into the cluster through the node alone, which can't leave while it does.
+	ErrOnlyWayIn = errors.New("public traffic comes into the cluster through the node alone")
 )
 
 // GatewayBlockedError says what keeps public traffic from coming in, as its plan does.
@@ -117,17 +116,14 @@ func (GatewayArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAt
 // Get returns how public traffic reaches the cluster.
 func (g *Gateways) Get(ctx context.Context, clusterID uuid.UUID) (Gateway, error) {
 	var out Gateway
-	var revision *string
-	err := g.store.pool.QueryRow(ctx, `SELECT coalesce(g.wanted, false), g.revision FROM clusters c LEFT JOIN gateways g ON g.cluster_id = c.id
-		WHERE c.id = $1`, clusterID).Scan(&out.On, &revision)
+	err := g.store.pool.QueryRow(ctx, `SELECT g.revision IS NOT NULL, coalesce(g.revision <> $2, false) FROM clusters c
+		LEFT JOIN gateways g ON g.cluster_id = c.id WHERE c.id = $1`, clusterID, gateway.Revision).Scan(&out.Installed, &out.Outdated)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Gateway{}, ErrClusterNotFound
 	}
 	if err != nil {
 		return Gateway{}, err
 	}
-	out.Installed = out.On && revision != nil
-	out.Outdated = out.Installed && *revision != gateway.Revision
 	if out.Nodes, err = g.store.gatewayNodes(ctx, clusterID); err != nil {
 		return Gateway{}, err
 	}
@@ -147,7 +143,7 @@ func (g *Gateways) Get(ctx context.Context, clusterID uuid.UUID) (Gateway, error
 	return out, nil
 }
 
-// gatewayNodes are the nodes public traffic comes into the cluster through, in the cluster's order.
+// gatewayNodes are the nodes public traffic should come into the cluster through, in the cluster's order.
 func (s *Store) gatewayNodes(ctx context.Context, clusterID uuid.UUID) ([]GatewayNode, error) {
 	rows, _ := s.pool.Query(ctx, `SELECT g.node_id, g.addresses FROM gateway_nodes g JOIN nodes n ON n.id = g.node_id
 		WHERE g.cluster_id = $1 ORDER BY n.role = 'worker', n.created_at, n.id`, clusterID)
@@ -177,11 +173,7 @@ func (g *Gateways) Plan(ctx context.Context, clusterID uuid.UUID) (GatewayPlan, 
 	if err != nil {
 		return GatewayPlan{}, err
 	}
-	signer, err := g.keys.Signer(ctx)
-	if err != nil {
-		return GatewayPlan{}, fmt.Errorf("read Velrod's SSH key: %w", err)
-	}
-	known, err := nodes.HostKeys(ctx, g.store.pool, c.ID)
+	signer, known, err := credentials(ctx, g.store.pool, g.keys, c.ID)
 	if err != nil {
 		return GatewayPlan{}, err
 	}
@@ -194,7 +186,7 @@ func (g *Gateways) Plan(ctx context.Context, clusterID uuid.UUID) (GatewayPlan, 
 	}
 	// The cluster has one control plane, listed first, which it's read through
 	if conns[0] == nil {
-		p.Problems = []string{loginProblems[0]}
+		p.Problems = []string{c.Nodes[0].Name + ": " + loginProblems[0]}
 		return p, nil
 	}
 	r, err := conns[0].readGateway(ctx)
@@ -202,15 +194,7 @@ func (g *Gateways) Plan(ctx context.Context, clusterID uuid.UUID) (GatewayPlan, 
 		p.Problems = []string{fmt.Sprintf("Velrod couldn't read the cluster from %s: %s", c.Nodes[0].Name, prose.Sentence(err))}
 		return p, nil
 	}
-	p.Problems, p.Notes = r.Problems(), r.Uses()
-	for _, part := range []struct {
-		release gateway.Release
-		there   gateway.Part
-	}{{gateway.GatewayAPI, r.GatewayAPI}, {gateway.CertManager, r.CertManager}, {gateway.EnvoyGateway, r.EnvoyGateway}} {
-		if !part.there.Theirs() {
-			p.Installs = append(p.Installs, part.release)
-		}
-	}
+	p.Problems, p.Notes, p.Installs = r.Problems(), r.Uses(), r.Installs()
 
 	var reads jobs.Group
 	for i, n := range c.Nodes {
@@ -218,8 +202,7 @@ func (g *Gateways) Plan(ctx context.Context, clusterID uuid.UUID) (GatewayPlan, 
 		case n.Status != nodes.StatusSetUp && statusPhrases[n.Status] != "":
 			p.Nodes[i].Problem = "It's " + statusPhrases[n.Status] + "."
 		case conns[i] == nil:
-			_, why, _ := strings.Cut(loginProblems[i], ": ")
-			p.Nodes[i].Problem = why
+			p.Nodes[i].Problem = loginProblems[i]
 		default:
 			reads.Go(func() {
 				have, err := conns[i].readGatewayNode(ctx, c)
@@ -287,34 +270,19 @@ func (n *node) readGatewayNode(ctx context.Context, c clusters.Cluster) (gateway
 	return gateway.ParseNode(out, c.PodNetworkCIDR, c.ServiceCIDR)
 }
 
-// Start queues a run that brings public traffic into the cluster through the nodes, or changes the nodes it comes in
-// through, and updates what an older Velrod put there. It reads the cluster's plan first, and returns a
-// *GatewayBlockedError with its problems, or those of the nodes named; ErrNoGatewayNodes with none; ErrNodeNotFound for
-// one that isn't the cluster's; ErrClusterNotFound for an unknown cluster; and scope's busy errors while anything of the
+// Change queues a run that brings public traffic into the cluster through the nodes, or changes the nodes it comes in
+// through, and updates what an older Velrod put there; with no nodes, it takes public traffic out, with what Velrod put
+// there for it. Bringing it in reads the cluster's plan first, and returns a *GatewayBlockedError with its problems, or
+// those of the nodes named. It returns ErrNodeNotFound for a node that isn't the cluster's; ErrNoGateway when there's
+// nothing to take out; ErrClusterNotFound for an unknown cluster; and scope's busy errors while anything of the
 // cluster's waits or runs.
-func (g *Gateways) Start(ctx context.Context, clusterID uuid.UUID, nodeIDs []uuid.UUID) (Gateway, error) {
-	if len(nodeIDs) == 0 {
-		return Gateway{}, ErrNoGatewayNodes
-	}
-	// Read before the lock, which a plan's minute of reading would hold up every other start for
-	plan, err := g.Plan(ctx, clusterID)
-	if err != nil {
-		return Gateway{}, err
-	}
-	problems := plan.Problems
-	for _, id := range nodeIDs {
-		i := slices.IndexFunc(plan.Nodes, func(n GatewayPlanNode) bool { return n.ID == id })
-		if i == -1 {
-			return Gateway{}, ErrNodeNotFound
-		}
-		if n := plan.Nodes[i]; n.Problem != "" && len(plan.Problems) == 0 {
-			problems = append(problems, fmt.Sprintf("Public traffic can't come in through %s. %s", n.Name, n.Problem))
+func (g *Gateways) Change(ctx context.Context, clusterID uuid.UUID, nodeIDs []uuid.UUID) (Gateway, error) {
+	if len(nodeIDs) > 0 {
+		// Before the lock, which a plan's minute of reading would hold up every other start for
+		if err := g.check(ctx, clusterID, nodeIDs); err != nil {
+			return Gateway{}, err
 		}
 	}
-	if len(problems) > 0 {
-		return Gateway{}, &GatewayBlockedError{Problems: problems}
-	}
-
 	tx, err := g.store.pool.Begin(ctx)
 	if err != nil {
 		return Gateway{}, err
@@ -327,11 +295,20 @@ func (g *Gateways) Start(ctx context.Context, clusterID uuid.UUID, nodeIDs []uui
 	if err := busy.Err(); err != nil {
 		return Gateway{}, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO gateways (cluster_id, wanted) VALUES ($1, true)
-		ON CONFLICT (cluster_id) DO UPDATE SET wanted = true, changed_at = now(), removed = '[]', lost = false, revision = CASE WHEN gateways.wanted THEN gateways.revision END`, clusterID); err != nil {
+	if len(nodeIDs) > 0 {
+		if _, err := tx.Exec(ctx, `INSERT INTO gateways (cluster_id) VALUES ($1) ON CONFLICT DO NOTHING`, clusterID); err != nil {
+			return Gateway{}, err
+		}
+	}
+	var there bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM gateways WHERE cluster_id = $1)`, clusterID).Scan(&there); err != nil {
 		return Gateway{}, err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM gateway_nodes WHERE cluster_id = $1 AND node_id <> ALL($2)`, clusterID, nodeIDs); err != nil {
+	if !there {
+		return Gateway{}, ErrNoGateway
+	}
+	// No IDs come as NULL, which no node differs from
+	if _, err := tx.Exec(ctx, `DELETE FROM gateway_nodes WHERE cluster_id = $1 AND node_id <> ALL(coalesce($2::uuid[], '{}'))`, clusterID, nodeIDs); err != nil {
 		return Gateway{}, err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO gateway_nodes (cluster_id, node_id) SELECT $1, unnest($2::uuid[]) ON CONFLICT (node_id) DO NOTHING`, clusterID, nodeIDs)
@@ -350,9 +327,43 @@ func (g *Gateways) Start(ctx context.Context, clusterID uuid.UUID, nodeIDs []uui
 	return g.Get(ctx, clusterID)
 }
 
-// queueGateway queues a run, in tx, that brings the cluster to how its gateway's records say public traffic comes in,
+// check reads the cluster's plan, and returns what in it keeps public traffic from coming in through the nodes, as
+// Change does.
+func (g *Gateways) check(ctx context.Context, clusterID uuid.UUID, nodeIDs []uuid.UUID) error {
+	plan, err := g.Plan(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	var problems []string
+	for _, id := range nodeIDs {
+		i := slices.IndexFunc(plan.Nodes, func(n GatewayPlanNode) bool { return n.ID == id })
+		if i == -1 {
+			return ErrNodeNotFound
+		}
+		if n := plan.Nodes[i]; n.Problem != "" {
+			problems = append(problems, fmt.Sprintf("Public traffic can't come in through %s. %s", n.Name, n.Problem))
+		}
+	}
+	if len(plan.Problems) > 0 {
+		problems = plan.Problems
+	}
+	if len(problems) > 0 {
+		return &GatewayBlockedError{Problems: problems}
+	}
+	return nil
+}
+
+// queueGateway queues a run, in tx, that brings the cluster to the nodes recorded for public traffic to come in through,
 // for whoever ctx acts for.
 func queueGateway(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], clusterID uuid.UUID) error {
+	var on bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM gateway_nodes WHERE cluster_id = $1)`, clusterID).Scan(&on); err != nil {
+		return err
+	}
+	stages := gatewayStages
+	if !on {
+		stages = []string{StageGatewayRemoval}
+	}
 	by := actor.From(ctx)
 	var runID uuid.UUID
 	// An account removed by now records no ID, and keeps its name
@@ -363,72 +374,44 @@ func queueGateway(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], 
 	if _, err := tx.Exec(ctx, `INSERT INTO setup_stages (run_id, node_id, stage, position)
 			SELECT $1::uuid, node_id, $3::text, 0 FROM gateway_nodes WHERE cluster_id = $2
 		UNION ALL SELECT $1::uuid, n.id, s.stage, s.position FROM nodes n, unnest($4::text[]) WITH ORDINALITY AS s (stage, position)
-			WHERE n.cluster_id = $2 AND n.role = 'control-plane'`, runID, clusterID, StagePorts, gatewayStages); err != nil {
+			WHERE n.cluster_id = $2 AND n.role = 'control-plane'`, runID, clusterID, StagePorts, stages); err != nil {
 		return err
 	}
 	_, err := client.InsertTx(ctx, tx, GatewayArgs{RunID: runID}, nil)
 	return err
 }
 
-// StartRollback queues taking public traffic out of the cluster again: what Velrod put there for it is deleted, and what
-// someone else did stays. It returns ErrNoGateway when it doesn't come in, ErrClusterNotFound for an unknown cluster, and
-// scope's busy errors while anything of the cluster's waits or runs.
-func (g *Gateways) StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error) {
-	tx, err := g.store.pool.Begin(ctx)
-	if err != nil {
-		return rollback.Rollback{}, err
+// putGatewayBack queues, in tx, a run that brings a cluster restored to how it was at since back to the nodes recorded,
+// when a run changed how public traffic comes in after that.
+func putGatewayBack(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], clusterID uuid.UUID, since time.Time) error {
+	var changed bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = $1 AND kind = 'gateway' AND created_at > $2)`,
+		clusterID, since).Scan(&changed); err != nil || !changed {
+		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	_, busy, err := scope.LockCluster(ctx, tx, clusterID)
-	if err != nil {
-		return rollback.Rollback{}, err
-	}
-	if err := busy.Err(); err != nil {
-		return rollback.Rollback{}, err
-	}
-	var on bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM gateways WHERE cluster_id = $1 AND wanted)`, clusterID).Scan(&on); err != nil {
-		return rollback.Rollback{}, err
-	}
-	if !on {
-		return rollback.Rollback{}, ErrNoGateway
-	}
-	r, err := queueGatewayRollback(ctx, tx, g.store.jobs, clusterID)
-	if err != nil {
-		return rollback.Rollback{}, err
-	}
-	return r, tx.Commit(ctx)
+	return queueGateway(ctx, tx, client, clusterID)
 }
 
-func queueGatewayRollback(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], clusterID uuid.UUID) (rollback.Rollback, error) {
-	r, err := rollback.Insert(ctx, tx, scope.Scope{Cluster: clusterID}, rollback.StepGateway, false, false)
-	if err != nil {
-		return rollback.Rollback{}, err
-	}
-	_, err = client.InsertTx(ctx, tx, RollbackArgs{RollbackID: r.ID}, nil)
-	return r, err
-}
-
-// loseGateway records, in tx, that the cluster was restored to how it was at since, when that was before how public
-// traffic comes in last changed.
-func loseGateway(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, since time.Time) error {
-	_, err := tx.Exec(ctx, `UPDATE gateways SET lost = true WHERE cluster_id = $1 AND changed_at > $2`, clusterID, since)
-	return err
-}
-
-// putGatewayBack queues, in tx, what brings a cluster whose gateway was lost back to how its records say public traffic
-// comes in: a run, or once it was turned off, a rollback.
-func putGatewayBack(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], clusterID uuid.UUID) error {
-	var wanted bool
-	err := tx.QueryRow(ctx, `UPDATE gateways SET lost = false WHERE cluster_id = $1 AND lost RETURNING wanted`, clusterID).Scan(&wanted)
+// LeaveGateway takes the node that sc covers out of those public traffic comes in through, in tx, as it leaves its
+// cluster. It returns ErrOnlyWayIn when that would leave none.
+func LeaveGateway(ctx context.Context, tx pgx.Tx, sc scope.Scope) error {
+	var ways int
+	err := tx.QueryRow(ctx, `DELETE FROM gateway_nodes WHERE node_id = $1
+		RETURNING (SELECT count(*) FROM gateway_nodes WHERE cluster_id = $2)`, sc.Node, sc.Cluster).Scan(&ways)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
 		return err
-	case wanted:
-		return queueGateway(ctx, tx, client, clusterID)
+	case ways == 1:
+		return ErrOnlyWayIn
 	}
-	_, err = queueGatewayRollback(ctx, tx, client, clusterID)
-	return err
+	return nil
+}
+
+// gatewayOutdated is whether an older Velrod put there what public traffic comes into the cluster by.
+func (s *Store) gatewayOutdated(ctx context.Context, clusterID uuid.UUID) (bool, error) {
+	var outdated bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM gateways WHERE cluster_id = $1 AND revision <> $2)`, clusterID, gateway.Revision).Scan(&outdated)
+	return outdated, err
 }

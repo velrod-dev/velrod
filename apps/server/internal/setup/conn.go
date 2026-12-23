@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
@@ -71,8 +72,18 @@ func connect(ctx context.Context, dial dialFunc, t remote.Target, signer ssh.Sig
 
 func (n *node) close() { n.s.Close() }
 
+// credentials are what logging in to the cluster's nodes takes: Velrod's SSH key, and the host keys it recorded for them.
+func credentials(ctx context.Context, pool *pgxpool.Pool, keys SignerSource, clusterID uuid.UUID) (ssh.Signer, map[uuid.UUID]ssh.PublicKey, error) {
+	signer, err := keys.Signer(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read Velrod's SSH key: %w", err)
+	}
+	known, err := nodes.HostKeys(ctx, pool, clusterID)
+	return signer, known, err
+}
+
 // connectAll logs in to every node of the cluster at once, logging nothing. For a node it couldn't log in to, it returns
-// no login, and says why, starting with the node's name. Its error is only for a bug.
+// no login, and says why in a sentence. Its error is only for a bug.
 func connectAll(ctx context.Context, dial dialFunc, c clusters.Cluster, signer ssh.Signer, known map[uuid.UUID]ssh.PublicKey) (conns []*node, problems []string, bug error) {
 	conns, problems = make([]*node, len(c.Nodes)), make([]string, len(c.Nodes))
 	var logins jobs.Group
@@ -80,7 +91,7 @@ func connectAll(ctx context.Context, dial dialFunc, c clusters.Cluster, signer s
 		logins.Go(func() {
 			conn, err := connect(ctx, dial, targetOf(n), signer, known[n.ID], func(runlog.Level, string) {})
 			if err != nil {
-				problems[i] = n.Name + ": " + prose.Sentence(err)
+				problems[i] = prose.Sentence(err)
 				return
 			}
 			conns[i] = conn

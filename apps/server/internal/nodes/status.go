@@ -105,7 +105,7 @@ func (p progress) runStatus() Status {
 // nothing of a node's own progress.
 const progressJoins = `
 	LEFT JOIN LATERAL (SELECT status, step, created_at, node_id IS NOT NULL AS own FROM rollbacks
-		WHERE cluster_id = n.cluster_id AND (node_id IS NULL OR node_id = n.id) AND step <> 'gateway' ORDER BY created_at DESC, id DESC LIMIT 1) rb ON true
+		WHERE cluster_id = n.cluster_id AND (node_id IS NULL OR node_id = n.id) ORDER BY created_at DESC, id DESC LIMIT 1) rb ON true
 	LEFT JOIN LATERAL (SELECT r.status, r.created_at, r.kind, count(st.stage) AS stages,
 			count(*) FILTER (WHERE st.status = 'done') AS done, count(*) FILTER (WHERE st.status = 'failed') AS failed
 		FROM (SELECT id, status, created_at, kind FROM setup_runs WHERE cluster_id = n.cluster_id AND (node_id IS NULL OR node_id = n.id) AND kind <> 'gateway'

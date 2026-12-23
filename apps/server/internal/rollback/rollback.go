@@ -26,8 +26,6 @@ const (
 	StepSetup  Step = "setup"
 	// StepUpgrade restores the cluster's latest upgrade's backup, which removes the upgrade
 	StepUpgrade Step = "upgrade"
-	// StepGateway takes public traffic, and what Velrod put in the cluster for it, out again
-	StepGateway Step = "gateway"
 )
 
 // Status is where a rollback is.

@@ -19,8 +19,7 @@ type helm struct {
 	dir, bin string
 }
 
-// helm downloads Helm's latest release to the node, in a directory named for the run. done removes the directory, and
-// is there to call even when it couldn't.
+// helm downloads Helm's latest release to the node, in a directory that done removes, as tempDir's does.
 func (s *stageChanges) helm(ctx context.Context) (h helm, done func(), err error) {
 	done = func() {}
 	version, err := s.latestRelease(ctx, helmRepo)
@@ -31,11 +30,10 @@ func (s *stageChanges) helm(ctx context.Context) (h helm, done func(), err error
 	if err != nil {
 		return h, done, err
 	}
-	dir := "/var/tmp/" + strings.TrimPrefix(s.suffix, ".")
-	if err := s.change(ctx, "install -d -m 0700 "+remote.Quote(dir), ""); err != nil {
+	dir, done, err := s.tempDir(ctx)
+	if err != nil {
 		return h, done, err
 	}
-	done = func() { _ = s.change(context.WithoutCancel(ctx), "rm -rf "+remote.Quote(dir), "") }
 	s.log(runlog.Info, fmt.Sprintf("Downloading Helm %s, its latest release, to render charts with.", version))
 	name := fmt.Sprintf("helm-v%s-linux-%s.tar.gz", version, arch)
 	archive, err := s.download(ctx, dir, "https://get.helm.sh/"+name)
@@ -64,4 +62,25 @@ func (h helm) command(args string) string {
 func (h helm) why(ctx context.Context) string {
 	out, _, _ := h.n.read(ctx, "tail -n 1 "+remote.Quote(h.dir+"/helm.log"))
 	return strings.TrimSpace(out)
+}
+
+// render renders the chart, with values, for the namespace and the Kubernetes release given, into a file.
+func (h helm) render(ctx context.Context, name, chart, values, namespace, kubernetes string) (string, error) {
+	file, valuesFile := h.dir+"/"+name+".yaml", h.dir+"/"+name+"-values.yaml"
+	if err := h.n.change(ctx, "cat > "+remote.Quote(valuesFile), values); err != nil {
+		return "", err
+	}
+	h.n.log(runlog.Info, fmt.Sprintf("Rendering %s, with these values:", chart))
+	for line := range strings.SplitSeq(strings.TrimSpace(values), "\n") {
+		h.n.log(runlog.Info, "  "+line)
+	}
+	_, ok, err := h.n.read(ctx, h.command(fmt.Sprintf("template %s %s --namespace %s --kube-version %s --values %s > %s",
+		name, remote.Quote(chart), namespace, kubernetes, remote.Quote(valuesFile), remote.Quote(file))))
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", fmt.Errorf("Helm couldn't render %s: %s", chart, h.why(ctx))
+	}
+	return file, nil
 }

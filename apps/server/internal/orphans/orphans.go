@@ -96,7 +96,7 @@ var sweeps = []sweep{
 		what:  "gateways",
 		kinds: []string{setup.GatewayArgs{}.Kind()},
 		query: setupRuns("gateway"),
-		error: "Velrod couldn't finish bringing public traffic in",
+		error: "Velrod couldn't finish changing how public traffic comes in",
 	},
 	{
 		what:  "rollbacks",

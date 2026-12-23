@@ -84,7 +84,7 @@ func (s *Store) delete(ctx context.Context, rollBack bool, lock func(pgx.Tx) (sc
 	if err := busy.Err(); err != nil {
 		return nil, err
 	}
-	if err := sc.Leaving(ctx, tx); err != nil {
+	if err := setup.LeaveGateway(ctx, tx, sc); err != nil {
 		return nil, err
 	}
 	var checked, setUp, connected bool

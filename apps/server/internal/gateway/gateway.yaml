@@ -1,47 +1,7 @@
 # How public traffic reaches projects' services, in Velrod's own namespace: one Gateway, which Envoy serves from each
 # node labelled velrod.dev/gateway, and the issuers of its certificates. Every object is Velrod's alone, and goes when
-# public traffic is turned off.
-apiVersion: gateway.networking.k8s.io/v1
-kind: GatewayClass
-metadata:
-  name: velrod
-  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
-spec:
-  controllerName: gateway.envoyproxy.io/gatewayclass-controller
-  parametersRef: {group: gateway.envoyproxy.io, kind: EnvoyProxy, name: velrod, namespace: velrod-system}
----
-# One Envoy on each of the nodes, which a new one joins before the old one goes. Its Service has the nodes' own
-# addresses, which Velrod writes in its status, as its class says: no other load balancer takes it, and traffic stays on
-# the node it came in at, which keeps the visitor's address.
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: EnvoyProxy
-metadata:
-  name: velrod
-  namespace: velrod-system
-  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
-spec:
-  provider:
-    type: Kubernetes
-    kubernetes:
-      envoyDaemonSet:
-        name: velrod-gateway
-        strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
-        pod:
-          nodeSelector: {velrod.dev/gateway: "true"}
-          priorityClassName: system-cluster-critical
-          # Any of the nodes may be the control plane
-          tolerations: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
-        container:
-          resources:
-            requests: {cpu: 100m, memory: 128Mi}
-            limits: {memory: 1Gi}
-      envoyService:
-        name: velrod-gateway
-        type: LoadBalancer
-        loadBalancerClass: velrod.dev/node-addresses
-        allocateLoadBalancerNodePorts: false
-        externalTrafficPolicy: Local
----
+# public traffic is turned off, in this order: what Envoy made for the Gateway while what cleans up after it is there.
+
 # Its own listener serves plain HTTP, for redirects and Let's Encrypt's checks. Each project's domains come with
 # ListenerSets, from this namespace too, so no project's namespace holds a certificate's key.
 apiVersion: gateway.networking.k8s.io/v1
@@ -89,6 +49,47 @@ spec:
   healthCheck:
     passive: {splitExternalLocalOriginErrors: true, consecutiveLocalOriginFailures: 2, interval: 2s, baseEjectionTime: 30s, maxEjectionPercent: 50}
   circuitBreaker: {maxConnections: 65536, maxPendingRequests: 65536, maxParallelRequests: 65536}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: velrod
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef: {group: gateway.envoyproxy.io, kind: EnvoyProxy, name: velrod, namespace: velrod-system}
+---
+# One Envoy on each of the nodes, which a new one joins before the old one goes. Its Service has the nodes' own
+# addresses, which Velrod writes in its status, as its class says: no other load balancer takes it, and traffic stays on
+# the node it came in at, which keeps the visitor's address.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: velrod
+  namespace: velrod-system
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDaemonSet:
+        name: velrod-gateway
+        strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+        pod:
+          nodeSelector: {velrod.dev/gateway: "true"}
+          priorityClassName: system-cluster-critical
+          # Any of the nodes may be the control plane
+          tolerations: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
+        container:
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 1Gi}
+      envoyService:
+        name: velrod-gateway
+        type: LoadBalancer
+        loadBalancerClass: velrod.dev/node-addresses
+        allocateLoadBalancerNodePorts: false
+        externalTrafficPolicy: Local
 ---
 # Certificates for names the internet reaches, which Let's Encrypt checks over HTTP
 apiVersion: cert-manager.io/v1

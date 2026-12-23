@@ -25,6 +25,9 @@ var (
 	NodeScript string
 	//go:embed users.sh
 	usersScript string
+	// RemoveDomainsScript deletes what's in the cluster for services' domains, on a control plane, after kube.Prelude
+	//go:embed domains.sh
+	RemoveDomainsScript string
 )
 
 // Reading is what a cluster has that bears on public traffic.

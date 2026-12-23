@@ -3,6 +3,7 @@ package setup
 import (
 	"cmp"
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/gateway"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
@@ -352,6 +354,9 @@ func (g *gatewayRun) openGateway(ctx context.Context, s *stageChanges, r stageRu
 		s.log(runlog.Warning, fmt.Sprintf("Velrod's own server couldn't reach %s on port 80, though the cluster can. If visitors can't either, open ports 80 and 443 to %s in the firewall in between.",
 			addressList(unreached), prose.Agree(len(unreached), "it", "them")))
 	}
+	if err := g.readAuthority(ctx, s, r); err != nil {
+		return err
+	}
 	// Certificates for public names need Let's Encrypt, and nothing else does
 	if err := s.waitForCondition(ctx, answerTimeout/2, "issuer/"+gateway.PublicIssuer, "Ready"); err != nil {
 		s.log(runlog.Warning, fmt.Sprintf("Let's Encrypt isn't ready to give certificates for public names: %s Everything else works, and cert-manager keeps trying.", prose.Sentence(err)))
@@ -359,6 +364,22 @@ func (g *gatewayRun) openGateway(ctx context.Context, s *stageChanges, r stageRu
 	}
 	s.log(runlog.Info, "Let's Encrypt is ready to give certificates for public names.")
 	return nil
+}
+
+// readAuthority records the certificate of the cluster's own authority, once it has one, for people to have their browsers
+// trust the names it gives certificates for.
+func (g *gatewayRun) readAuthority(ctx context.Context, s *stageChanges, r stageRun) error {
+	if err := s.waitForCondition(ctx, answerTimeout/2, "certificate/"+gateway.Authority, "Ready"); err != nil {
+		return fmt.Errorf("the cluster's own authority has no certificate: %w", err)
+	}
+	out, ok, err := s.read(ctx, kubectlVelrod+" get secret "+gateway.Authority+` -o 'jsonpath={.data.tls\.crt}' | base64 -d`)
+	if err != nil {
+		return err
+	}
+	if block, _ := pem.Decode([]byte(out)); !ok || block == nil || block.Type != "CERTIFICATE" {
+		return errors.New("couldn't read the certificate of the cluster's own authority")
+	}
+	return domains.RecordAuthority(ctx, g.store.pool, r.cluster.ID, out)
 }
 
 // addressesOf are the nodes' addresses, in their order.

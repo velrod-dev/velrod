@@ -228,8 +228,10 @@ func (n gatewayNode) Run(_ context.Context, cmd string, stdin io.Reader) (remote
 			return remote.Output{ExitCode: 1}, nil
 		}
 		return say("%d\t%s", c.version, strings.Join(c.addresses, " "))
-	case strings.Contains(cmd, "get gateway/velrod"), strings.Contains(cmd, "get issuer/"):
+	case strings.Contains(cmd, "get gateway/velrod"), strings.Contains(cmd, "get issuer/"), strings.Contains(cmd, "get certificate/"+gateway.Authority):
 		return say("True\t")
+	case strings.Contains(cmd, "get secret "+gateway.Authority):
+		return say("%s", authority)
 	case strings.Contains(cmd, "%{http_code}"):
 		if !strings.Contains(cmd, "--noproxy '*'") {
 			return say("502")
@@ -241,6 +243,9 @@ func (n gatewayNode) Run(_ context.Context, cmd string, stdin io.Reader) (remote
 	}
 	return remote.Output{}, nil
 }
+
+// authority is the certificate of the cluster's own authority
+const authority = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
 
 // reading is what ReadScript prints: what someone else put there, and what Velrod has.
 func (c *gatewayCluster) reading() string {
@@ -395,6 +400,12 @@ func TestGatewayBringsPublicTrafficIn(t *testing.T) {
 	}
 
 	g := l.change(t, 1, 2)
+	// Its domains can go in at once, and their private certificates be trusted
+	var recorded string
+	var due bool
+	if err := l.pool.QueryRow(t.Context(), `SELECT coalesce(authority, ''), domains_due_at <= now() FROM gateways`).Scan(&recorded, &due); err != nil || recorded != authority || !due {
+		t.Errorf("authority %q, due %v, %v", recorded, due, err)
+	}
 	if !g.Installed || g.Outdated || g.Run.Status != RunDone {
 		t.Errorf("after: %+v\n%s", g, l.log(t, "setup_logs", g.Run.ID))
 	}
@@ -602,6 +613,14 @@ func TestGatewayTurnedOffAfterAFailedRun(t *testing.T) {
 func TestGatewayTurnedOff(t *testing.T) {
 	l := newGatewayLab(t)
 	l.change(t, 1)
+	if _, err := l.pool.Exec(t.Context(), `WITH p AS (INSERT INTO projects (name) VALUES ('Shop') RETURNING id),
+			e AS (INSERT INTO environments (project_id, name, cluster_id, namespace) SELECT id, 'production', $1, 'shop-production' FROM p RETURNING id),
+			s AS (INSERT INTO services (project_id, name, hostname) SELECT id, 'web', 'web' FROM p RETURNING id),
+			st AS (INSERT INTO service_settings (service_id, environment_id, settings) SELECT s.id, e.id, '{}' FROM s, e RETURNING service_id, environment_id)
+		INSERT INTO domains (service_id, environment_id, hostname, certificate, state) SELECT service_id, environment_id, 'shop.test', 'private', '{"certified": true, "routed": true}' FROM st`,
+		l.cluster.ID); err != nil {
+		t.Fatal(err)
+	}
 	l.fake.changed = nil
 	g := l.change(t)
 	if g.Installed || len(g.Nodes) > 0 || g.Run.Status != RunDone {
@@ -609,6 +628,15 @@ func TestGatewayTurnedOff(t *testing.T) {
 	}
 	if len(l.fake.objects) > 0 || len(l.fake.labels) > 0 {
 		t.Errorf("left: %q, labels %q", l.fake.objects, l.fake.labels)
+	}
+	// What was read of a domain before says nothing of it any more
+	var known bool
+	if err := l.pool.QueryRow(t.Context(), `SELECT state IS NOT NULL FROM domains`).Scan(&known); err != nil || known {
+		t.Errorf("still has how its domain was: %v, %v", known, err)
+	}
+	// Its domains go before what they're made with, wherever they are
+	if i := slices.IndexFunc(l.fake.changed, func(c string) bool { return strings.Contains(c, "-l velrod.dev/domain") }); i != 0 {
+		t.Errorf("its domains were change %d of %q", i, l.fake.changed)
 	}
 	// The last put there goes first, while what cleans up after it is there
 	var deleted []string

@@ -16,6 +16,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/connect"
 	"github.com/velrod-dev/velrod/apps/server/internal/database"
 	"github.com/velrod-dev/velrod/apps/server/internal/deletion"
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
@@ -119,6 +120,7 @@ func newAPICmd() *cobra.Command {
 				Connector:   connect.NewConnector(keys),
 				Upgrades:    setup.NewUpgrades(setups, clusterStore, keys),
 				Gateways:    setup.NewGateways(setups, clusterStore, keys),
+				Domains:     domains.NewStore(pool),
 				FirstAdmin:  firstAdmin,
 				Sessions:    accounts,
 				Credentials: users.NewSignIn(accounts),
@@ -128,7 +130,7 @@ func newAPICmd() *cobra.Command {
 				Services:    serviceStore,
 				Images:      images.NewCache(images.Reader{}),
 				AppLogs:     services.NewTailer(clusterStore, planes),
-				Operator:    services.NewDeployer(serviceStore, clusterStore, namespaces, planes, images.Reader{}),
+				Operator:    services.NewDeployer(serviceStore, clusterStore, namespaces, planes, images.Reader{}, domains.NewKeeper(pool, clusterStore, planes)),
 			}, web.Handler(dashboard), hostnames(hosts)), tlsConfig)
 		},
 	}

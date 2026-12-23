@@ -14,7 +14,7 @@ metadata:
 ---
 # What the account may do in a project's namespace, where a RoleBinding grants it: run services, with their variables
 # in Secrets, read and restart their Pods and logs, stop and start them, run their pre-deploy commands as Jobs, open
-# ports on every node to them, and keep two or more replicas up through drains
+# ports on every node to them, send their domains' visitors to them, and keep two or more replicas up through drains
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -54,9 +54,12 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [httproutes]
+    verbs: [get, list, watch, create, update, patch, delete]
 ---
-# What the account may read across the cluster: projects' Pods, workloads and events, which it follows by label, and
-# the Nodes they run on
+# What the account may read across the cluster: projects' Pods, workloads, events and domains, which it follows by label,
+# and the Nodes they run on
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -75,6 +78,12 @@ rules:
   - apiGroups: [apps]
     resources: [deployments, replicasets]
     verbs: [list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [httproutes]
+    verbs: [list]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

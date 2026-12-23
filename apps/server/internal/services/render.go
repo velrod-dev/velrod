@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -45,6 +46,8 @@ type target struct {
 	userNamespaces bool
 	// archs are the architectures the Pods may run on, when the image isn't built for every node's; nil means any
 	archs []string
+	// lead sends visitors of the service's domains to its port, 0 for none; nil where nothing would
+	lead func(ctx context.Context, port int) error
 }
 
 // targetOf is where the service runs, before anything's read of its cluster.
@@ -214,6 +217,14 @@ func reach(t target, ports []Port) (services []*corev1ac.ServiceApplyConfigurati
 		policies = append(policies, networkingv1ac.NetworkPolicy(name, t.namespace).WithLabels(t.labels()).WithSpec(open))
 	}
 	return services, policies
+}
+
+// mainPort is the first of the ports, which domains lead to unless they name another, 0 with none.
+func mainPort(ports []Port) int {
+	if len(ports) == 0 {
+		return 0
+	}
+	return ports[0].Number
 }
 
 func portName(p Port) string { return "port-" + strconv.Itoa(p.Number) }

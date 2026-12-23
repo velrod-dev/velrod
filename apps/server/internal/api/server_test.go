@@ -92,6 +92,9 @@ func testStores(s Stores) Stores {
 	if s.Clusters == nil {
 		s.Clusters = &fakeClusters{}
 	}
+	if s.Domains == nil {
+		s.Domains = &fakeDomains{}
+	}
 	if s.Nodes == nil {
 		s.Nodes = &fakeNodes{}
 	}

@@ -328,7 +328,7 @@ func TestManifest(t *testing.T) {
 			t.Errorf("%s: %+v", o.Kind, o.Metadata)
 		}
 	}
-	if len(kinds) != 9 || kinds[0] != "Gateway" {
+	if len(kinds) != 11 || kinds[0] != "Gateway" {
 		t.Errorf("holds %q", kinds)
 	}
 }

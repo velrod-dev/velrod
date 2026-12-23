@@ -144,3 +144,34 @@ metadata:
   labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
 spec:
   ca: {secretName: velrod-authority}
+---
+# What Velrod's account for deploying services may do here, for their domains: put their certificates and listeners in,
+# and read why one has no certificate yet. It may delete a key, with its certificate, and read none
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: velrod-domains
+  namespace: velrod-system
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+rules:
+  - apiGroups: [cert-manager.io]
+    resources: [certificates]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [acme.cert-manager.io]
+    resources: [challenges]
+    verbs: [get, list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [listenersets, httproutes]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: velrod-domains
+  namespace: velrod-system
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: velrod-domains}
+subjects: [{kind: ServiceAccount, name: velrod-deployer, namespace: kube-system}]

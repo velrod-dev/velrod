@@ -44,6 +44,10 @@ tags:
     description: >-
       How public traffic reaches a cluster: through the nodes someone picks, at their own addresses,
       where Envoy serves it with certificates from cert-manager.
+  - name: domains
+    description: >-
+      The names visitors reach services at over HTTPS, through their cluster's public traffic: any of
+      your own, or generated ones under the cluster's base domain.
   - name: users
     description: >-
       The people who sign in to Velrod, each with one role over everything it manages, and the
@@ -1381,6 +1385,66 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /api/v1/clusters/{clusterId}/gateway/base-domain:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    put:
+      operationId: setBaseDomain
+      security:
+        - session: [operate]
+      tags: [gateway]
+      summary: Set the domain services' generated names are under
+      description: >-
+        Gives the cluster a base domain, such as apps.example.com, which services' generated names go
+        under, as web-shop.apps.example.com, once one DNS record leads every name under it to the
+        cluster. Names generated under another move to it, and stop working where they were. 409
+        when the cluster takes no public traffic, or a name it would make leads to a service already.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BaseDomainRequest'
+      responses:
+        '200':
+          description: How public traffic comes in, with the base domain.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Gateway'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      operationId: removeBaseDomain
+      security:
+        - session: [operate]
+      tags: [gateway]
+      summary: Take the cluster's base domain away
+      description: Takes it away, and with it every name generated under it, which stop working.
+      responses:
+        '200':
+          description: How public traffic comes in, without one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Gateway'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /api/v1/clusters/{clusterId}/gateway-plan:
     parameters:
       - $ref: '#/components/parameters/ClusterID'
@@ -2240,6 +2304,124 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/services/{serviceId}/domains:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    post:
+      operationId: addDomain
+      security:
+        - session: [deploy]
+      tags: [domains]
+      summary: Give a service a domain
+      description: >-
+        Gives the service a name visitors reach it at over HTTPS, at once, with no deploy: one of
+        your own, or without a hostname, one generated under the cluster's base domain. Velrod gets
+        its certificate once the name's DNS leads to the cluster, and redirects HTTP to HTTPS. 409
+        when the name leads to a service already, when the cluster takes no public traffic, or when
+        it has no base domain for a generated one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewDomain'
+      responses:
+        '201':
+          description: The domain, on its way.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Domain'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/domains/{domainId}:
+    parameters:
+      - $ref: '#/components/parameters/DomainID'
+    patch:
+      operationId: updateDomain
+      security:
+        - session: [deploy]
+      tags: [domains]
+      summary: Change the port a domain leads to
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DomainUpdate'
+      responses:
+        '200':
+          description: The domain, changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Domain'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      operationId: removeDomain
+      security:
+        - session: [deploy]
+      tags: [domains]
+      summary: Take a domain from its service
+      description: Visitors no longer reach the service at it, and its certificate is deleted.
+      responses:
+        '204':
+          description: It's gone.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/domains/{domainId}/check:
+    parameters:
+      - $ref: '#/components/parameters/DomainID'
+    post:
+      operationId: checkDomain
+      security:
+        - session: [deploy]
+      tags: [domains]
+      summary: Look a domain's DNS up again now
+      description: >-
+        Velrod does so on its own every few seconds after a domain is added, then every few minutes
+        until its DNS leads to the cluster.
+      responses:
+        '202':
+          description: The domain, as it was found last.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Domain'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/services/{serviceId}/restart:
     parameters:
@@ -3813,7 +3995,7 @@ components:
     Gateway:
       type: object
       description: How public traffic reaches a cluster.
-      required: [installed, outdated, nodes]
+      required: [installed, outdated, nodes, domains]
       properties:
         installed:
           type: boolean
@@ -3834,6 +4016,172 @@ components:
             The latest run, absent before the first. Each of its nodes goes through ports, and the
             control plane then through gateway-api, cert-manager, envoy-gateway and gateway; or when
             it takes public traffic out, the control plane alone through gateway-removal.
+        domains:
+          type: integer
+          description: How many domains the cluster's services have, which need public traffic.
+        baseDomain:
+          $ref: '#/components/schemas/BaseDomain'
+        authority:
+          type: string
+          description: >-
+            The certificate of the cluster's own authority, in PEM, which gives private certificates:
+            browsers trust those once they trust it. Absent until public traffic has come in.
+
+    BaseDomain:
+      type: object
+      description: The domain services' generated names are under.
+      required: [domain, certificate, records, generated]
+      properties:
+        domain:
+          type: string
+          examples: [apps.example.com]
+        certificate:
+          $ref: '#/components/schemas/DomainCertificate'
+        records:
+          type: array
+          description: The DNS records that lead every name under it to the cluster.
+          items:
+            $ref: '#/components/schemas/DnsRecord'
+        dns:
+          $ref: '#/components/schemas/DomainDns'
+        generated:
+          type: integer
+          description: How many names are under it.
+
+    BaseDomainRequest:
+      type: object
+      additionalProperties: false
+      required: [domain, certificate]
+      properties:
+        domain:
+          type: string
+          maxLength: 255
+          examples: [apps.example.com]
+        certificate:
+          $ref: '#/components/schemas/DomainCertificate'
+
+    DomainCertificate:
+      type: string
+      description: >-
+        Whose certificate: Let's Encrypt's, for public names, which it checks over the internet on
+        port 80, or for private ones, which only a network of yours reaches, the cluster's own
+        authority's.
+      enum: [public, private]
+
+    DnsRecord:
+      type: object
+      required: [type, name, value]
+      properties:
+        type:
+          type: string
+          examples: [A]
+        name:
+          type: string
+          examples: [shop.example.com]
+        value:
+          type: string
+          examples: [203.0.113.7]
+
+    DomainDns:
+      type: object
+      description: Where a name's DNS led when Velrod last looked.
+      required: [leads, addresses]
+      properties:
+        leads:
+          type: string
+          description: >-
+            To the cluster, itself or through a proxy or router; to nowhere, with no record;
+            elsewhere; or unsure, when Velrod's own server can't tell.
+          enum: [here, nowhere, elsewhere, unsure]
+        addresses:
+          type: array
+          description: The addresses its records have.
+          items:
+            type: string
+        message:
+          type: string
+          description: What's wrong with them, or why Velrod can't tell.
+        checkedAt:
+          type: string
+          format: date-time
+          description: When, absent while Velrod looks again.
+
+    Domain:
+      type: object
+      description: A name visitors reach a service at, over HTTPS.
+      required: [id, serviceId, hostname, generated, certificate, status, message, records, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        serviceId:
+          type: string
+          format: uuid
+        hostname:
+          type: string
+          examples: [shop.example.com]
+        generated:
+          type: boolean
+          description: Whether it's under the cluster's base domain, and moves with it.
+        port:
+          type: integer
+          description: The service's port it leads to. Absent, it's the first, whichever that is.
+        certificate:
+          $ref: '#/components/schemas/DomainCertificate'
+        status:
+          $ref: '#/components/schemas/DomainStatus'
+        message:
+          type: string
+          description: What the status means for it, and what to do.
+        records:
+          type: array
+          description: The DNS records that lead it to the cluster. A generated one's lead every name under the base domain.
+          items:
+            $ref: '#/components/schemas/DnsRecord'
+        dns:
+          $ref: '#/components/schemas/DomainDns'
+        expiresAt:
+          type: string
+          format: date-time
+          description: When its certificate expires, well before which it's renewed. Absent while it has none.
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          description: The name of whoever added it, as it was then.
+
+    DomainStatus:
+      type: string
+      description: >-
+        off while its cluster takes no public traffic; no_dns while it has no DNS record; pending
+        while it's on its way; problem when something keeps it from working; ready once visitors
+        reach the service at it.
+      enum: ['off', no_dns, pending, problem, ready]
+
+    NewDomain:
+      type: object
+      additionalProperties: false
+      properties:
+        hostname:
+          type: string
+          maxLength: 255
+          description: Absent, one is generated under the cluster's base domain, with its kind of certificate.
+          examples: [shop.example.com]
+        port:
+          type: integer
+          description: One of the service's ports. Absent, it's the first, whichever that is.
+        certificate:
+          description: public unless given.
+          $ref: '#/components/schemas/DomainCertificate'
+
+    DomainUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        port:
+          type: integer
+          description: One of the service's ports. Absent, it's the first, whichever that is.
 
     GatewayNode:
       type: object
@@ -4535,7 +4883,7 @@ components:
       description: >-
         One image with its settings, running in its project's environment: its draft, which a
         deploy copies into a release, with its releases and replicas.
-      required: [id, projectId, name, hostname, position, createdAt, deleting, settings, login, staged, stopped]
+      required: [id, projectId, name, hostname, position, createdAt, deleting, settings, login, staged, stopped, domains]
       properties:
         id:
           type: string
@@ -4587,6 +4935,11 @@ components:
           $ref: '#/components/schemas/Release'
         status:
           $ref: '#/components/schemas/ServiceStatus'
+        domains:
+          type: array
+          description: The names visitors reach it at, in the order they were added.
+          items:
+            $ref: '#/components/schemas/Domain'
 
     ServiceEventList:
       type: object
@@ -5517,6 +5870,13 @@ components:
         format: uuid
     ServiceID:
       name: serviceId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    DomainID:
+      name: domainId
       in: path
       required: true
       schema:

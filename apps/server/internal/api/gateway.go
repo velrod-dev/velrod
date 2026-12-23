@@ -6,20 +6,33 @@ import (
 	"net/http"
 	"net/netip"
 
+	"github.com/google/uuid"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
 
 // GetGateway reads how public traffic reaches the cluster.
 func (s *server) GetGateway(ctx context.Context, req GetGatewayRequestObject) (GetGatewayResponseObject, error) {
-	g, err := s.Gateways.Get(ctx, req.ClusterID)
+	g, err := s.gateway(ctx, req.ClusterID)
 	if errors.Is(err, setup.ErrClusterNotFound) {
 		return GetGateway404ApplicationProblemPlusJSONResponse{clusterNotFound()}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return GetGateway200JSONResponse(toAPIGateway(g)), nil
+	return GetGateway200JSONResponse(g), nil
+}
+
+// gateway reads how public traffic reaches the cluster, with what its services' domains go by.
+func (s *server) gateway(ctx context.Context, clusterID uuid.UUID) (Gateway, error) {
+	g, err := s.Gateways.Get(ctx, clusterID)
+	if err != nil {
+		return Gateway{}, err
+	}
+	base, err := s.Domains.Base(ctx, clusterID)
+	return toAPIGateway(g, base), err
 }
 
 // GetGatewayPlan reads what bringing public traffic into the cluster would do, from its nodes.
@@ -49,7 +62,7 @@ func (s *server) ChangeGateway(ctx context.Context, req ChangeGatewayRequestObje
 	if req.Body == nil || req.Body.NodeIds == nil {
 		return invalid("must list the nodes, or be an empty list to turn public traffic off")
 	}
-	g, err := s.Gateways.Change(ctx, req.ClusterID, req.Body.NodeIds)
+	_, err := s.Gateways.Change(ctx, req.ClusterID, req.Body.NodeIds)
 	if blocked, ok := errors.AsType[*setup.GatewayBlockedError](err); ok {
 		return conflict("Can't take public traffic yet", blocked.Error())
 	}
@@ -67,11 +80,19 @@ func (s *server) ChangeGateway(ctx context.Context, req ChangeGatewayRequestObje
 	case err != nil:
 		return nil, err
 	}
-	return ChangeGateway202JSONResponse(toAPIGateway(g)), nil
+	g, err := s.gateway(ctx, req.ClusterID)
+	if err != nil {
+		return nil, err
+	}
+	return ChangeGateway202JSONResponse(g), nil
 }
 
-func toAPIGateway(g setup.Gateway) Gateway {
-	out := Gateway{Installed: g.Installed, Outdated: g.Outdated, Nodes: make([]GatewayNode, len(g.Nodes))}
+func toAPIGateway(g setup.Gateway, base domains.Base) Gateway {
+	out := Gateway{Installed: g.Installed, Outdated: g.Outdated, Nodes: make([]GatewayNode, len(g.Nodes)), Domains: base.Domains, Authority: omitEmpty(base.Authority)}
+	if base.Domain != "" {
+		out.BaseDomain = &BaseDomain{Domain: base.Domain, Certificate: DomainCertificate(base.Certificate), Records: toAPIRecords(base.Records),
+			DNS: toAPIDNS(base.DNS), Generated: base.Generated}
+	}
 	for i, n := range g.Nodes {
 		out.Nodes[i] = GatewayNode{ID: n.ID, Addresses: addressStrings(n.Addresses)}
 	}

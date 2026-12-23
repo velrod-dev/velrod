@@ -13,6 +13,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
 
@@ -271,7 +272,8 @@ func (s *Store) failedDeleting(ctx context.Context, id uuid.UUID, problem string
 // cluster's upgrade back bring its namespace back there.
 func (s *Store) forget(ctx context.Context, id uuid.UUID) error {
 	_, err := s.pool.Exec(ctx, `WITH was AS (SELECT cluster_id, id, namespace FROM environments WHERE project_id = $1),
-			gone AS (DELETE FROM projects WHERE id = $1)
+			gone AS (DELETE FROM projects WHERE id = $1),
+			soon AS (`+domains.SoonFor+`(SELECT cluster_id FROM was))
 		INSERT INTO removed_workloads (cluster_id, environment_id, namespace) SELECT cluster_id, id, namespace FROM was`, id)
 	return err
 }

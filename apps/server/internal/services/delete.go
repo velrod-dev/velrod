@@ -11,6 +11,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
@@ -151,10 +152,11 @@ func (s *Store) failedDeleting(ctx context.Context, id uuid.UUID, problem string
 	}
 }
 
-// forget deletes the service from Velrod, with its settings, variables, releases and status, but for that it was, should
-// rolling the cluster's upgrade back bring it back there.
+// forget deletes the service from Velrod, with its settings, variables, releases, status and domains, which its cluster is
+// then brought in step with, but for that it was, should rolling the cluster's upgrade back bring it back there.
 func (s *Store) forget(ctx context.Context, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `WITH gone AS (DELETE FROM services WHERE id = $1 RETURNING id, project_id)
+	_, err := s.pool.Exec(ctx, `WITH gone AS (DELETE FROM services WHERE id = $1 RETURNING id, project_id),
+			soon AS (`+domains.SoonFor+`(SELECT e.cluster_id FROM gone JOIN environments e USING (project_id)))
 		INSERT INTO removed_workloads (cluster_id, environment_id, namespace, service_id)
 		SELECT e.cluster_id, e.id, e.namespace, gone.id FROM gone JOIN environments e USING (project_id)`, id)
 	return err

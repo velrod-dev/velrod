@@ -68,6 +68,10 @@ func (s *stageChanges) removeAddOns(ctx context.Context, list addOns) error {
 	if err != nil {
 		return err
 	}
+	// First its domains, whose objects are in projects' namespaces too, and may outlive what they're of
+	if err := s.change(ctx, kube.Prelude+gateway.RemoveDomainsScript, ""); err != nil {
+		return err
+	}
 	// What stays in Velrod's namespace, which it can't go without
 	var staying []string
 	for _, a := range slices.Backward(list) {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/database"
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
@@ -66,7 +67,8 @@ func newWorkerCmd() *cobra.Command {
 			river.AddWorker(workers, setup.NewKeepWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), planes))
 			namespaces := projects.NewNamespaces(planes)
 			river.AddWorker(workers, projects.NewDeleteWorker(projects.NewStore(pool, nil, clusters.NewStore(pool), namespaces)))
-			deployer := services.NewDeployer(serviceStore, clusters.NewStore(pool), namespaces, planes, images.Reader{})
+			keeper := domains.NewKeeper(pool, clusters.NewStore(pool), planes)
+			deployer := services.NewDeployer(serviceStore, clusters.NewStore(pool), namespaces, planes, images.Reader{}, keeper)
 			river.AddWorker(workers, services.NewDeployWorker(deployer))
 			river.AddWorker(workers, services.NewDeleteWorker(deployer))
 			river.AddWorker(workers, services.NewClearWorker(deployer))
@@ -75,7 +77,7 @@ func newWorkerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Ctrl+C or SIGTERM cancels the context, which stops River gracefully, the metrics collector and the watcher
+			// Ctrl+C or SIGTERM cancels the context, which stops River gracefully, the metrics collector, the watcher and the keeper
 			if err := client.Start(cmd.Context()); err != nil {
 				return err
 			}
@@ -89,10 +91,16 @@ func newWorkerCmd() *cobra.Command {
 				defer close(watched)
 				services.NewWatcher(pool, clusters.NewStore(pool), planes).Run(cmd.Context())
 			}()
+			kept := make(chan struct{})
+			go func() {
+				defer close(kept)
+				keeper.Run(cmd.Context())
+			}()
 			slog.Info("worker started")
 			<-client.Stopped()
 			<-collected
 			<-watched
+			<-kept
 			slog.Info("worker stopped")
 			return nil
 		},

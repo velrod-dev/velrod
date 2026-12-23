@@ -56,12 +56,12 @@ type handover struct {
 	port    int
 }
 
-// refused is a *RefusedError when a route visitors come by already couldn't be moved, which one that isn't there yet
-// can't lose any for.
+// refused is a *RefusedError when a route visitors come by already couldn't be moved. One that isn't there yet can't lose
+// any, nor one that leads there as it is.
 func (h handover) refused(list []wanted, have objects, refused map[key]string) error {
 	for _, w := range list {
 		route := key{httpRoutes, w.namespace, w.hostname}
-		if why := refused[route]; w.selector == h.service.ID && why != "" && have[route] != nil {
+		if why := refused[route]; w.selector == h.service.ID && why != "" && have[route] != nil && !holds(have[route].Object["spec"], render(w, h.service.Cluster)[route].Object["spec"]) {
 			return &RefusedError{Hostname: w.hostname, Reason: why}
 		}
 	}

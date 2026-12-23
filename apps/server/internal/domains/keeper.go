@@ -298,13 +298,13 @@ func (e *RefusedError) Error() string {
 // Lead has the service's domains lead to port from now on, the first of a release whose replicas answer there, or 0 with
 // none, over a connection to their cluster. A *RefusedError means the cluster still sends visitors where it did.
 func (k *Keeper) Lead(ctx context.Context, c dynamic.Interface, s Service, port int) error {
-	var moves bool
-	if err := k.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM domains d JOIN service_settings st USING (service_id, environment_id)
-		WHERE service_id = $1 AND environment_id = $2 AND st.main_port IS DISTINCT FROM NULLIF($3, 0))`, s.ID, s.Environment, port).Scan(&moves); err != nil {
+	var some bool
+	if err := k.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM domains WHERE service_id = $1 AND environment_id = $2)`, s.ID, s.Environment).Scan(&some); err != nil {
 		return err
 	}
 	err := errBusy
-	if moves {
+	// Whatever port is on record, as a try that failed can have moved some of them
+	if some {
 		// Recorded only once the cluster has it, so a try that fails is made again
 		_, err = k.pass(ctx, s.Cluster, c, &handover{s, port})
 	}

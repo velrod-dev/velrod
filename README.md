@@ -153,7 +153,7 @@ To build the image yourself, run `docker buildx build -t velrod .` in this repos
 
 <div align="center">
   <h3> Public traffic </h3>
-  <img src="./.github/images/public-traffic.png" alt="A cluster's Operations: public traffic comes in through cp-1, with its address to copy for your DNS, the stages that brought it in, each done, buttons to change its nodes or turn it off, and the run's log" width="100%"/>
+  <img src="./.github/images/public-traffic.png" alt="A cluster's Operations: public traffic comes in through worker-1 and worker-2, with their addresses to copy for your DNS, the stages that brought it in, each done, and buttons to change its nodes or turn it off" width="100%"/>
 </div>
 
 <div align="center">

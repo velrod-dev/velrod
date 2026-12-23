@@ -22,11 +22,11 @@ const active = (status: RunStatus | undefined) => status === 'queued' || status 
 const noop = () => {}
 
 /**
- * The checks, setup, upgrade, public traffic and rollback of a page, the cluster's or a node's own, each followed by its log, and the
- * log the page shows: the latest run's, until the person picks another, which a reload keeps for the runs there were
- * then. A rollback shows while it waits, runs or has failed, until its step runs again; one that's done removed its
- * step. The logs of an upgrade and of bringing public traffic in stream as a setup's does, since both take the nodes
- * through stages as setup does.
+ * The checks, setup, upgrade, public traffic and rollback of a page, the cluster's or a node's own, each followed by
+ * its log, and the log the page shows: the latest run's, until the person picks another, which a reload keeps for the
+ * runs there were then. A rollback shows while it waits, runs or has failed, until its step runs again; one that's
+ * done removed its step. The logs of an upgrade and of a change to how public traffic comes in stream as a setup's
+ * does, since both take the nodes through stages as setup does.
  */
 export function useRunViews<R extends Rollback>({
   checks,
@@ -46,7 +46,7 @@ export function useRunViews<R extends Rollback>({
   // What each run's end changes, for the page to ask again
   onEnd: { checks: () => void; setup: () => void; upgrade?: () => void; gateway?: () => void; rollback: (end: 'done' | 'failed', rollback: R) => void }
 }) {
-  const since = { checks: checks?.createdAt, setup: setup?.createdAt, upgrade: upgrade?.createdAt, gateway: gateway?.createdAt }[latestRollback?.step ?? 'checks']
+  const since = { checks: checks?.createdAt, setup: setup?.createdAt, upgrade: upgrade?.createdAt }[latestRollback?.step ?? 'checks']
   const rollback =
     latestRollback && latestRollback.status !== 'done' && (!since || Date.parse(latestRollback.createdAt) > Date.parse(since))
       ? latestRollback
@@ -89,7 +89,7 @@ export function useRunViews<R extends Rollback>({
     logs,
     settingUp: active(status('setup')),
     upgrading: active(status('upgrade')),
-    opening: active(status('gateway')),
+    changingGateway: active(status('gateway')),
     rollingBack: active(status('rollback')),
     latest,
     // The log shown, with what LogPanel needs of it but the page's names and file name

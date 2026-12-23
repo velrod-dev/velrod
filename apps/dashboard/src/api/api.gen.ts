@@ -598,6 +598,7 @@ export const ClusterActivityKind = {
   ActivitySetup: 'setup',
   ActivityUpgrade: 'upgrade',
   ActivityGateway: 'gateway',
+  ActivityGatewayOff: 'gateway-off',
   ActivityRollback: 'rollback',
 } as const;
 
@@ -615,7 +616,7 @@ export const SetupRunStatus = {
 } as const;
 
 /**
- * The step a rollback undoes: the checks, setup, the cluster's latest upgrade, which it restores from the backup taken right before it, or the gateway public traffic comes in by.
+ * The step a rollback undoes: the checks, setup, or the cluster's latest upgrade, which it restores from the backup taken right before it.
  */
 export type RollbackStep = typeof RollbackStep[keyof typeof RollbackStep];
 
@@ -624,11 +625,10 @@ export const RollbackStep = {
   RollbackStepChecks: 'checks',
   RollbackStepSetup: 'setup',
   RollbackStepUpgrade: 'upgrade',
-  RollbackStepGateway: 'gateway',
 } as const;
 
 /**
- * One of Velrod's runs on a cluster or one of its nodes: its checks, with any fixes, a setup, an upgrade, one that brings public traffic in, or a rollback.
+ * One of Velrod's runs on a cluster or one of its nodes: its checks, with any fixes, a setup, an upgrade, one that brings public traffic in or changes its nodes, one that takes it out, or a rollback.
  */
 export interface ClusterActivity {
   kind: ClusterActivityKind;
@@ -733,7 +733,7 @@ export const SetupStageStatus = {
 } as const;
 
 /**
- * A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, Velrod's read-only account given its access in the cluster, what an upgrade changes backed up, or a node upgraded with kubeadm.
+ * A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, Velrod's read-only account given its access in the cluster, what an upgrade changes backed up, a node upgraded with kubeadm, or something public traffic needs put in the cluster, or deleted from it.
  */
 export type SetupChangeKind = typeof SetupChangeKind[keyof typeof SetupChangeKind];
 
@@ -754,10 +754,12 @@ export const SetupChangeKind = {
   Observer: 'observer',
   Backup: 'backup',
   Upgrade: 'upgrade',
+  AddOn: 'add-on',
+  AddOnRemoved: 'add-on-removed',
 } as const;
 
 export interface SetupChange {
-  /** A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, Velrod's read-only account given its access in the cluster, what an upgrade changes backed up, or a node upgraded with kubeadm. */
+  /** A file created or replaced, a package installed, upgraded, removed or held at its version, a project's release installed from GitHub, a service turned on at boot, a directory made, the directories a runtime made for its data as it first started, the cluster's control plane created with kubeadm init, its Pod network installed, a worker joined to it with kubeadm join, a user given a copy of the admin kubeconfig, Velrod's read-only account given its access in the cluster, what an upgrade changes backed up, a node upgraded with kubeadm, or something public traffic needs put in the cluster, or deleted from it. */
   kind: SetupChangeKind;
   /** What the change did, in a sentence. */
   summary: string;
@@ -820,20 +822,18 @@ export interface GatewayNode {
  * How public traffic reaches a cluster.
  */
 export interface Gateway {
-  /** Whether someone asked for it, and not since for it to go, whether or not a run has got there. */
-  on: boolean;
-  /** Whether a run got through since, so it comes in. */
+  /** Whether what it needs is in the cluster, as a run left it. */
   installed: boolean;
-  /** Whether what's installed isn't what this Velrod would install, so starting it again updates it. */
+  /** Whether what's installed isn't what this Velrod would install, so another run updates it. */
   outdated: boolean;
-  /** The nodes it comes in through, the control plane first. */
+  /** The nodes it should come in through, the control plane first, whether or not a run has got there yet. None when it's off. */
   nodes: GatewayNode[];
-  /** The latest run, absent before the first and once public traffic is taken out. Each of its nodes goes through ports, and the control plane then through gateway-api, cert-manager, envoy-gateway and gateway. */
+  /** The latest run, absent before the first. Each of its nodes goes through ports, and the control plane then through gateway-api, cert-manager, envoy-gateway and gateway; or when it takes public traffic out, the control plane alone through gateway-removal. */
   run?: SetupRun;
 }
 
-export interface StartGatewayRequest {
-  /** The nodes public traffic comes in through, at least one. */
+export interface ChangeGatewayRequest {
+  /** The nodes public traffic comes in through, or none to take it out. */
   nodeIds: string[];
 }
 
@@ -9329,7 +9329,7 @@ export const getGetGatewayUrl = (clusterId: string,) => {
 }
 
 /**
- * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * The nodes public traffic comes into the cluster through, at their own addresses, whether what it needs is there, and the latest run that changed that.
  * @summary Get how public traffic reaches the cluster
  */
 export const getGateway = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getGatewayResponse> => {
@@ -9377,7 +9377,7 @@ export type GetGatewayQueryError = ErrorType<UnauthorizedResponse | NotFoundResp
 
 
 /**
- * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * The nodes public traffic comes into the cluster through, at their own addresses, whether what it needs is there, and the latest run that changed that.
  * @summary Get how public traffic reaches the cluster
  */
 export function useGetGateway<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -9391,7 +9391,7 @@ export function useGetGateway<TData = Awaited<ReturnType<typeof getGateway>>, TE
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * The nodes public traffic comes into the cluster through, at their own addresses, whether what it needs is there, and the latest run that changed that.
  * @summary Get how public traffic reaches the cluster
  */
 export function useGetGateway<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -9405,7 +9405,7 @@ export function useGetGateway<TData = Awaited<ReturnType<typeof getGateway>>, TE
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * The nodes public traffic comes into the cluster through, at their own addresses, whether what it needs is there, and the latest run that changed that.
  * @summary Get how public traffic reaches the cluster
  */
 export function useGetGateway<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -9413,7 +9413,7 @@ export function useGetGateway<TData = Awaited<ReturnType<typeof getGateway>>, TE
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * The nodes public traffic comes into the cluster through, at their own addresses, whether what it needs is there, and the latest run that changed that.
  * @summary Get how public traffic reaches the cluster
  */
 export function useGetGateway<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -9456,7 +9456,7 @@ export type GetGatewaySuspenseQueryError = ErrorType<UnauthorizedResponse | NotF
 
 
 /**
- * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * The nodes public traffic comes into the cluster through, at their own addresses, whether what it needs is there, and the latest run that changed that.
  * @summary Get how public traffic reaches the cluster
  */
 export function useGetGatewaySuspense<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -9464,7 +9464,7 @@ export function useGetGatewaySuspense<TData = Awaited<ReturnType<typeof getGatew
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * The nodes public traffic comes into the cluster through, at their own addresses, whether what it needs is there, and the latest run that changed that.
  * @summary Get how public traffic reaches the cluster
  */
 export function useGetGatewaySuspense<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -9472,7 +9472,7 @@ export function useGetGatewaySuspense<TData = Awaited<ReturnType<typeof getGatew
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * The nodes public traffic comes into the cluster through, at their own addresses, whether what it needs is there, and the latest run that changed that.
  * @summary Get how public traffic reaches the cluster
  */
 export function useGetGatewaySuspense<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -9480,7 +9480,7 @@ export function useGetGatewaySuspense<TData = Awaited<ReturnType<typeof getGatew
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * The nodes public traffic comes into the cluster through, at their own addresses, whether what it needs is there, and the latest run that changed that.
  * @summary Get how public traffic reaches the cluster
  */
 export function useGetGatewaySuspense<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -9501,46 +9501,46 @@ export function useGetGatewaySuspense<TData = Awaited<ReturnType<typeof getGatew
 
 
 
-export type startGatewayResponse202 = {
+export type changeGatewayResponse202 = {
   data: Gateway
   status: 202
 }
 
-export type startGatewayResponse400 = {
+export type changeGatewayResponse400 = {
   data: BadRequestResponse
   status: 400
 }
 
-export type startGatewayResponse401 = {
+export type changeGatewayResponse401 = {
   data: UnauthorizedResponse
   status: 401
 }
 
-export type startGatewayResponse403 = {
+export type changeGatewayResponse403 = {
   data: ForbiddenResponse
   status: 403
 }
 
-export type startGatewayResponse404 = {
+export type changeGatewayResponse404 = {
   data: NotFoundResponse
   status: 404
 }
 
-export type startGatewayResponse409 = {
+export type changeGatewayResponse409 = {
   data: ConflictResponse
   status: 409
 }
 
-export type startGatewayResponseSuccess = (startGatewayResponse202) & {
+export type changeGatewayResponseSuccess = (changeGatewayResponse202) & {
   headers: Headers;
 };
-export type startGatewayResponseError = (startGatewayResponse400 | startGatewayResponse401 | startGatewayResponse403 | startGatewayResponse404 | startGatewayResponse409) & {
+export type changeGatewayResponseError = (changeGatewayResponse400 | changeGatewayResponse401 | changeGatewayResponse403 | changeGatewayResponse404 | changeGatewayResponse409) & {
   headers: Headers;
 };
 
-export type startGatewayResponse = (startGatewayResponseSuccess | startGatewayResponseError)
+export type changeGatewayResponse = (changeGatewayResponseSuccess | changeGatewayResponseError)
 
-export const getStartGatewayUrl = (clusterId: string,) => {
+export const getChangeGatewayUrl = (clusterId: string,) => {
 
 
 
@@ -9549,18 +9549,18 @@ export const getStartGatewayUrl = (clusterId: string,) => {
 }
 
 /**
- * Queues a run that lets public traffic in through the nodes named, on ports 80 and 443 of their own addresses. It makes sure nothing else answers there, then puts the Gateway API, cert-manager and Envoy Gateway in the cluster, unless someone else put the first two there, with one Gateway of Velrod's own, which an Envoy on each of the nodes serves, and a Let's Encrypt account. Asked for again, it changes the nodes, new ones first, and updates what an older Velrod put there, while traffic goes on; after a run that failed, it tries again. It reads the cluster's plan first, and is refused with its problems. Follow it with streamSetupLogs.
- * @summary Bring public traffic into the cluster
+ * Queues a run that lets public traffic in through the nodes named, on ports 80 and 443 of their own addresses. It makes sure nothing else answers there, then puts the Gateway API, cert-manager and Envoy Gateway in the cluster, unless someone else put the first two there, with one Gateway of Velrod's own, which an Envoy on each of the nodes serves, and a Let's Encrypt account. Asked for again, it changes the nodes, new ones first, and updates what an older Velrod put there, while traffic goes on; after a run that failed, it tries again. It reads the cluster's plan first, and is refused with its problems. With no nodes, the run takes public traffic out again: it closes the ports and deletes what Velrod put in the cluster for it, but for what something else there uses by now. What someone else put there stays. Follow it with streamSetupLogs.
+ * @summary Change the nodes public traffic comes into the cluster through
  */
-export const startGateway = async (clusterId: string,
-    startGatewayRequest: StartGatewayRequest, options?: Parameters<typeof apiFetch>[1]): Promise<startGatewayResponse> => {
+export const changeGateway = async (clusterId: string,
+    changeGatewayRequest: ChangeGatewayRequest, options?: Parameters<typeof apiFetch>[1]): Promise<changeGatewayResponse> => {
 
-  return apiFetch<startGatewayResponse>(getStartGatewayUrl(clusterId),
+  return apiFetch<changeGatewayResponse>(getChangeGatewayUrl(clusterId),
   {
     ...options,
-    method: 'POST',
+    method: 'PUT',
     headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
-    body: JSON.stringify(startGatewayRequest)
+    body: JSON.stringify(changeGatewayRequest)
   }
 );}
 
@@ -9568,13 +9568,13 @@ export const startGateway = async (clusterId: string,
 
 
 
-export const getStartGatewayMutationKey = () => ['startGateway'] as const;
+export const getChangeGatewayMutationKey = () => ['changeGateway'] as const;
 
-export const getStartGatewayMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startGateway>>, TError,StartGatewayMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
-): UseMutationOptions<Awaited<ReturnType<typeof startGateway>>, TError,StartGatewayMutationVariables, TContext> => {
+export const getChangeGatewayMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof changeGateway>>, TError,ChangeGatewayMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof changeGateway>>, TError,ChangeGatewayMutationVariables, TContext> => {
 
-const mutationKey = getStartGatewayMutationKey();
+const mutationKey = getChangeGatewayMutationKey();
 const {mutation: mutationOptions, request: requestOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -9584,10 +9584,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startGateway>>, StartGatewayMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof changeGateway>>, ChangeGatewayMutationVariables> = (props) => {
           const {clusterId,data} = props ?? {};
 
-          return  startGateway(clusterId,data,requestOptions)
+          return  changeGateway(clusterId,data,requestOptions)
         }
 
 
@@ -9597,24 +9597,24 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
   return  { mutationFn, ...mutationOptions }}
 
-    export type StartGatewayMutationResult = NonNullable<Awaited<ReturnType<typeof startGateway>>>
-    export type StartGatewayMutationBody = StartGatewayRequest
-    export type StartGatewayMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
-    export type StartGatewayMutationVariables = {clusterId: string;data: StartGatewayRequest}
+    export type ChangeGatewayMutationResult = NonNullable<Awaited<ReturnType<typeof changeGateway>>>
+    export type ChangeGatewayMutationBody = ChangeGatewayRequest
+    export type ChangeGatewayMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type ChangeGatewayMutationVariables = {clusterId: string;data: ChangeGatewayRequest}
 
     /**
- * Queues a run that lets public traffic in through the nodes named, on ports 80 and 443 of their own addresses. It makes sure nothing else answers there, then puts the Gateway API, cert-manager and Envoy Gateway in the cluster, unless someone else put the first two there, with one Gateway of Velrod's own, which an Envoy on each of the nodes serves, and a Let's Encrypt account. Asked for again, it changes the nodes, new ones first, and updates what an older Velrod put there, while traffic goes on; after a run that failed, it tries again. It reads the cluster's plan first, and is refused with its problems. Follow it with streamSetupLogs.
- * @summary Bring public traffic into the cluster
+ * Queues a run that lets public traffic in through the nodes named, on ports 80 and 443 of their own addresses. It makes sure nothing else answers there, then puts the Gateway API, cert-manager and Envoy Gateway in the cluster, unless someone else put the first two there, with one Gateway of Velrod's own, which an Envoy on each of the nodes serves, and a Let's Encrypt account. Asked for again, it changes the nodes, new ones first, and updates what an older Velrod put there, while traffic goes on; after a run that failed, it tries again. It reads the cluster's plan first, and is refused with its problems. With no nodes, the run takes public traffic out again: it closes the ports and deletes what Velrod put in the cluster for it, but for what something else there uses by now. What someone else put there stays. Follow it with streamSetupLogs.
+ * @summary Change the nodes public traffic comes into the cluster through
  */
-export const useStartGateway = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startGateway>>, TError,StartGatewayMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+export const useChangeGateway = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof changeGateway>>, TError,ChangeGatewayMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
-        Awaited<ReturnType<typeof startGateway>>,
+        Awaited<ReturnType<typeof changeGateway>>,
         TError,
-        StartGatewayMutationVariables,
+        ChangeGatewayMutationVariables,
         TContext
       > => {
-      return useMutation(getStartGatewayMutationOptions(options), queryClient);
+      return useMutation(getChangeGatewayMutationOptions(options), queryClient);
     }
 
 export type getGatewayPlanResponse200 = {
@@ -9821,116 +9821,6 @@ export function useGetGatewayPlanSuspense<TData = Awaited<ReturnType<typeof getG
 
 
 
-
-export type startGatewayRollbackResponse202 = {
-  data: Rollback
-  status: 202
-}
-
-export type startGatewayRollbackResponse401 = {
-  data: UnauthorizedResponse
-  status: 401
-}
-
-export type startGatewayRollbackResponse403 = {
-  data: ForbiddenResponse
-  status: 403
-}
-
-export type startGatewayRollbackResponse404 = {
-  data: NotFoundResponse
-  status: 404
-}
-
-export type startGatewayRollbackResponse409 = {
-  data: ConflictResponse
-  status: 409
-}
-
-export type startGatewayRollbackResponseSuccess = (startGatewayRollbackResponse202) & {
-  headers: Headers;
-};
-export type startGatewayRollbackResponseError = (startGatewayRollbackResponse401 | startGatewayRollbackResponse403 | startGatewayRollbackResponse404 | startGatewayRollbackResponse409) & {
-  headers: Headers;
-};
-
-export type startGatewayRollbackResponse = (startGatewayRollbackResponseSuccess | startGatewayRollbackResponseError)
-
-export const getStartGatewayRollbackUrl = (clusterId: string,) => {
-
-
-
-
-  return `/api/v1/clusters/${clusterId}/gateway/rollback`
-}
-
-/**
- * Queues a rollback that closes ports 80 and 443 again and deletes what Velrod put in the cluster for public traffic, but for what something else there uses by now. What someone else put there stays. Follow it with streamRollbackLogs.
- * @summary Take public traffic out of the cluster
- */
-export const startGatewayRollback = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startGatewayRollbackResponse> => {
-
-  return apiFetch<startGatewayRollbackResponse>(getStartGatewayRollbackUrl(clusterId),
-  {
-    ...options,
-    method: 'POST'
-
-
-  }
-);}
-
-
-
-
-
-export const getStartGatewayRollbackMutationKey = () => ['startGatewayRollback'] as const;
-
-export const getStartGatewayRollbackMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startGatewayRollback>>, TError,StartGatewayRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
-): UseMutationOptions<Awaited<ReturnType<typeof startGatewayRollback>>, TError,StartGatewayRollbackMutationVariables, TContext> => {
-
-const mutationKey = getStartGatewayRollbackMutationKey();
-const {mutation: mutationOptions, request: requestOptions} = options ?
-      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
-      options
-      : {...options, mutation: {...options.mutation, mutationKey}}
-      : {mutation: { mutationKey, }, request: undefined};
-
-
-
-
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startGatewayRollback>>, StartGatewayRollbackMutationVariables> = (props) => {
-          const {clusterId} = props ?? {};
-
-          return  startGatewayRollback(clusterId,requestOptions)
-        }
-
-
-
-
-
-
-  return  { mutationFn, ...mutationOptions }}
-
-    export type StartGatewayRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startGatewayRollback>>>
-
-    export type StartGatewayRollbackMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
-    export type StartGatewayRollbackMutationVariables = {clusterId: string}
-
-    /**
- * Queues a rollback that closes ports 80 and 443 again and deletes what Velrod put in the cluster for public traffic, but for what something else there uses by now. What someone else put there stays. Follow it with streamRollbackLogs.
- * @summary Take public traffic out of the cluster
- */
-export const useStartGatewayRollback = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startGatewayRollback>>, TError,StartGatewayRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
- , queryClient?: QueryClient): UseMutationResult<
-        Awaited<ReturnType<typeof startGatewayRollback>>,
-        TError,
-        StartGatewayRollbackMutationVariables,
-        TContext
-      > => {
-      return useMutation(getStartGatewayRollbackMutationOptions(options), queryClient);
-    }
 
 export type getSSHKeyResponse200 = {
   data: SSHKey

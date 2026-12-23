@@ -27,11 +27,11 @@ const choices = (cluster: Cluster): Choice<How>[] =>
           value: 'roll-back',
           label: "Remove Velrod's workers, then delete",
           description:
-            'Velrod removes the workers it added and set up, undoing what it changed on them. The nodes the cluster came with stay as they are, and it keeps running on them.',
+            'Velrod turns public traffic off, if it comes in, then removes the workers it added and set up, undoing what it changed on them. The nodes the cluster came with stay as they are, and it keeps running on them.',
         },
         {
           ...forget,
-          description: 'The cluster keeps running on all its nodes, the workers Velrod added included, and Velrod deletes it from its records.',
+          description: 'The cluster keeps running on all its nodes, the workers Velrod added included, with what Velrod put in it. Velrod deletes it from its records.',
         },
       ]
     : [

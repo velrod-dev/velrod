@@ -1,4 +1,4 @@
-import type { LogLevel } from '@/api/api.gen'
+import type { LogLevel, Rollback } from '@/api/api.gen'
 import { isSearchValue, type SearchValue } from '@/lib/form-search'
 
 // One line of a log table
@@ -47,6 +47,10 @@ export function downloadText(fileName: string, text: string) {
 
 const logViews = ['checks', 'setup', 'upgrade', 'gateway', 'rollback'] as const
 export type LogView = (typeof logViews)[number]
+
+// What the run a view shows is called in its file's name; a rollback, by the step it undoes
+export const logName = (view: LogView, step: Rollback['step'] = 'setup') =>
+  ({ checks: 'node-checks', setup: 'setup', upgrade: 'upgrade', gateway: 'public-traffic', rollback: `${step}-rollback` })[view]
 
 // What a page with a log keeps in its URL: the log the person picked, what they filter it by, and whether its lines wrap
 export type LogSearch = { log?: LogView; filter?: SearchValue; wrap?: false }

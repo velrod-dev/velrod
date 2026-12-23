@@ -49,11 +49,12 @@ export function activityText(a: ClusterActivity, node?: string) {
       return busy ? `Upgrading to ${a.toRelease}` : failed ? `Upgrade to ${a.toRelease} failed` : `Upgraded from ${a.fromRelease} to ${a.toRelease}`
     case 'gateway':
       return busy ? 'Bringing public traffic in' : failed ? "Couldn't bring public traffic in" : 'Brought public traffic in'
+    case 'gateway-off':
+      return busy ? 'Turning public traffic off' : failed ? "Couldn't turn public traffic off" : 'Turned public traffic off'
     case 'rollback': {
       // A rollback that deletes is how a node is removed, or the cluster deleted; once done, it's gone with them
       if (a.thenDelete && node) return busy ? `Removing ${node}` : `Couldn't remove ${node}`
       if (a.thenDelete) return busy ? 'Deleting' : "Couldn't delete it"
-      if (a.step === 'gateway') return busy ? 'Turning public traffic off' : failed ? "Couldn't turn public traffic off" : 'Turned public traffic off'
       const what = a.step === 'upgrade' ? 'the upgrade' : `${node ? `${node}'s` : 'its'} ${a.step === 'checks' ? 'checks' : 'setup'}`
       return busy ? `Rolling back ${what}` : failed ? `Couldn't roll back ${what}` : `Rolled back ${what}`
     }

@@ -28,7 +28,7 @@ import { StatusRow } from '@/components/status-row'
 import { displayStatus, useRunLog, type RunStatus } from '@/hooks/use-run-log'
 import { useRunViews } from '@/hooks/use-run-views'
 import { plural } from '@/lib/clusters'
-import { validateLogSearch, type LogView } from '@/lib/logs'
+import { logName, validateLogSearch } from '@/lib/logs'
 import { busyStatuses, roleLabels } from '@/lib/nodes'
 import { isFinished, latestNodePrecheckQuery, tally } from '@/lib/prechecks'
 import { latestNodeRollbackQuery } from '@/lib/rollbacks'
@@ -309,13 +309,6 @@ function OwnChecks({
   // What the server asks of a setup and its rollback, so their buttons only show when they would start one
   const canSetUp = !!run && checksStatus === 'done' && tally(run.nodes.flatMap((n) => n.results)).failed === 0 && !settingUp && !rollingBack
   const canRollBackSetup = !!setup && isFinished(setupStatus) && (!run || isFinished(checksStatus)) && !rollingBack
-  const fileNames: Record<LogView, string> = {
-    checks: 'checks',
-    setup: 'setup',
-    upgrade: 'upgrade',
-    gateway: 'public-traffic',
-    rollback: `${rollback?.step ?? 'checks'}-rollback`,
-  }
 
   return (
     <>
@@ -373,7 +366,7 @@ function OwnChecks({
         <LogPanel
           {...following.panel}
           names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
-          fileName={`${cluster.name}-${node.name}-${fileNames[following.view]}-${following.id.slice(0, 8)}.log`}
+          fileName={`${cluster.name}-${node.name}-${logName(following.view, rollback?.step)}-${following.id.slice(0, 8)}.log`}
         />
       ) : null}
     </>

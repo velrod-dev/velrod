@@ -18,6 +18,7 @@
 - **Fixes you approve**: Velrod shows the exact commands for what it can fix, and runs only the ones you pick.
 - **Setup in recorded stages**: Runtime and Kubernetes packages, kubeadm init, the Pod network and kubeadm join, with every change recorded.
 - **Upgrades**: To the next release the version skew policy allows, one node at a time with drains or every worker at once, after a backup that rolls the whole upgrade back, with your services put back as they last ran.
+- **Public traffic**: Let visitors into a cluster on ports 80 and 443 through the nodes you pick, at the nodes' own addresses, with no load balancer or spare IP address. Velrod makes sure the ports are free, then puts Envoy Gateway and cert-manager in the cluster, or uses the cert-manager that's there, and keeps visitors getting through while it's updated, moved to other nodes or the cluster is upgraded. Turned off, what Velrod put there goes.
 - **Full rollback**: Undo setup and any upgrades since, or the checks and their fixes, until every node is as it was.
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
 - **Projects**: Each a namespace of its own on a cluster, with Pod Security, resource defaults, network isolation and an admission policy in place, its services and how many run on its card, and the ones you opened last on the Overview.
@@ -148,6 +149,11 @@ To build the image yourself, run `docker buildx build -t velrod .` in this repos
 <div align="center">
   <h3> Setup </h3>
   <img src="./.github/images/setup.png" alt="A finished setup: each node's stages and changes, above the setup log" width="100%"/>
+</div>
+
+<div align="center">
+  <h3> Public traffic </h3>
+  <img src="./.github/images/public-traffic.png" alt="A cluster's Operations: public traffic comes in through cp-1, with its address to copy for your DNS, the stages that brought it in, each done, buttons to change its nodes or turn it off, and the run's log" width="100%"/>
 </div>
 
 <div align="center">

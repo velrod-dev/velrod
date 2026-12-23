@@ -16,6 +16,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
@@ -68,6 +69,11 @@ type Connector interface {
 	Connect(ctx context.Context, cl clusters.Cluster, a kube.Account) (*kube.Conn, error)
 }
 
+// Domains sends visitors of a service's domains to a port of it, 0 for none, as *domains.Keeper does.
+type Domains interface {
+	Lead(ctx context.Context, cluster, service, environment uuid.UUID, port int, c dynamic.Interface) error
+}
+
 // ImageReader reads images from their registries, as images.Reader does.
 type ImageReader interface {
 	Read(ctx context.Context, ref string, login *images.Login, arch string) (images.Image, error)
@@ -80,6 +86,7 @@ type Deployer struct {
 	namespaces Namespaces
 	connect    Connector
 	images     ImageReader
+	domains    Domains
 	poll       time.Duration
 	// tryFor is tryTimeout, and backFor backTimeout, but in tests
 	tryFor, backFor time.Duration
@@ -87,8 +94,8 @@ type Deployer struct {
 }
 
 // NewDeployer returns a Deployer of the releases and services in store.
-func NewDeployer(store *Store, clusters ClusterGetter, namespaces Namespaces, connect Connector, images ImageReader) *Deployer {
-	return &Deployer{store: store, clusters: clusters, namespaces: namespaces, connect: connect, images: images, poll: 2 * time.Second, tryFor: tryTimeout, backFor: backTimeout, now: time.Now}
+func NewDeployer(store *Store, clusters ClusterGetter, namespaces Namespaces, connect Connector, images ImageReader, domains Domains) *Deployer {
+	return &Deployer{store: store, clusters: clusters, namespaces: namespaces, connect: connect, images: images, domains: domains, poll: 2 * time.Second, tryFor: tryTimeout, backFor: backTimeout, now: time.Now}
 }
 
 // DeployWorker deploys releases.
@@ -261,6 +268,9 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	}
 	t := targetOf(r.service)
 	t.userNamespaces = userNamespaces
+	t.lead = func(ctx context.Context, port int) error {
+		return d.domains.Lead(ctx, cl.ID, t.service, t.environment, port, conn.Dynamic)
+	}
 	if t.archs, err = runsOn(images.Image{Platforms: rel.Platforms}, archs); err != nil {
 		return fail(err)
 	}
@@ -371,6 +381,9 @@ func (d *Deployer) follow(ctx context.Context, c kubernetes.Interface, t target,
 	objs.services, objs.policies = reach(t, portsDuring(s.settings.Ports, was))
 	ro := &rollout{podWatch: podWatch{waiter: w, clients: c, namespace: t.namespace, memory: s.settings.Memory, log: log},
 		hostname: t.hostname, service: t.service.String(), number: s.number}
+	if t.lead != nil {
+		ro.lead = func(ctx context.Context) error { return t.lead(ctx, mainPort(s.settings.Ports)) }
+	}
 	var nodePorts map[int]int
 	applied := func(ctx context.Context) (_ bool, err error) {
 		if ro.before, err = restartsBefore(ctx, c, t); err != nil {
@@ -428,7 +441,11 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 			log(runlog.Info, "There's no earlier release to go back to, so this one stays as it is, for you to fix.")
 			return nil, false
 		}
-		if err := deleteAll(ctx, c, t); err != nil {
+		err := deleteAll(ctx, c, t)
+		if err == nil && t.lead != nil {
+			err = t.lead(ctx, 0)
+		}
+		if err != nil {
 			log(runlog.Warning, "Velrod couldn't delete what it applied, so it tries again until it has: %s", prose.Sentence(err))
 			return nil, false
 		}

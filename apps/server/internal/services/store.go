@@ -15,6 +15,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
@@ -181,8 +182,8 @@ type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// read reads the services the condition picks through q, with their live and latest releases, their status, and whether
-// their draft differs from what's live.
+// read reads the services the condition picks through q, with their live and latest releases, their status, their domains,
+// and whether their draft differs from what's live.
 func (s *Store) read(ctx context.Context, q querier, where string, args ...any) ([]Service, error) {
 	rows, _ := q.Query(ctx, serviceColumns+where, args...)
 	drafts, err := pgx.CollectRows(rows, scanService)
@@ -201,9 +202,13 @@ func (s *Store) read(ctx context.Context, q querier, where string, args ...any) 
 	if err != nil {
 		return nil, err
 	}
+	names, err := domains.Of(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
 	for i := range drafts {
 		d := &drafts[i]
-		d.Live, d.Latest, d.Status = live[d.ID], latest[d.ID], status[d.ID]
+		d.Live, d.Latest, d.Status, d.Domains = live[d.ID], latest[d.ID], status[d.ID], names[d.ID]
 	}
 	if err := s.markStaged(ctx, q, drafts); err != nil {
 		return nil, err

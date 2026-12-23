@@ -488,7 +488,7 @@ func TestDeploy(t *testing.T) {
 		return handled, obj, err
 	})
 	reader := &readable{}
-	d := NewDeployer(store, setUp{}, prepared{}, connected{c}, reader)
+	d := NewDeployer(store, setUp{}, prepared{}, connected{c}, reader, &leads{})
 	d.poll = time.Millisecond
 
 	settings := web("nginx:1.29")

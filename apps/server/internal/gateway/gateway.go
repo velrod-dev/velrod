@@ -23,6 +23,12 @@ const (
 	AddOnLabel = "velrod.dev/add-on"
 	// PublicIssuer is Let's Encrypt's, in cert-manager, for names the internet reaches
 	PublicIssuer = "velrod-public"
+	// PrivateIssuer is the cluster's own authority's, for names only one's own network reaches, whose certificate is in the
+	// Secret Authority
+	PrivateIssuer = "velrod-private"
+	Authority     = "velrod-authority"
+	// DomainLabel is the ID of the domain an object is there for, on every object that goes with it
+	DomainLabel = "velrod.dev/domain"
 )
 
 // Release is one of the projects Velrod installs, at the version this Velrod was tested with. Its charts are pinned by

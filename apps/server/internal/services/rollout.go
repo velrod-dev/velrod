@@ -172,6 +172,9 @@ type rollout struct {
 	// timedOut is the Deployment's timedOut as the release was applied: Kubernetes keeps saying it of the one before until
 	// this one gets somewhere
 	timedOut *appsv1.DeploymentCondition
+	// lead sends the visitors of the service's domains to the release, once, as soon as half its replicas are ready: those of
+	// the one before may listen elsewhere, and go as the last of these come. Nil once it has
+	lead func(ctx context.Context) error
 
 	// What the log said already of each replica, and of them all
 	said     map[string]string
@@ -224,6 +227,14 @@ func (r *rollout) check(ctx context.Context) (bool, error) {
 		want = *d.Spec.Replicas
 	}
 	st := d.Status
+	// As kubectl rollout status has it: every replica updated and available, and none of an older template left
+	done := st.UpdatedReplicas >= want && st.Replicas <= st.UpdatedReplicas && st.AvailableReplicas >= st.UpdatedReplicas
+	if r.lead != nil && (done || 2*ready >= int(want)) {
+		if err := r.lead(ctx); err != nil {
+			return false, fmt.Errorf("send its domains' visitors to v%d: %w", r.number, err)
+		}
+		r.lead = nil
+	}
 	// The Deployment counts every replica available, of the releases before too, so the release's own are counted here
 	if progress := fmt.Sprintf("%d of %d replicas of v%d ready.", min(ready, int(want)), want, r.number); want > 0 && progress != r.progress {
 		r.progress = progress
@@ -233,8 +244,7 @@ func (r *rollout) check(ctx context.Context) (bool, error) {
 	if far := int(st.UpdatedReplicas) + ready - int(st.Replicas-st.UpdatedReplicas); far > r.furthest {
 		r.furthest, r.moved = far, r.now()
 	}
-	// As kubectl rollout status has it: every replica updated and available, and none of an older template left
-	return st.UpdatedReplicas >= want && st.Replicas <= st.UpdatedReplicas && st.AvailableReplicas >= st.UpdatedReplicas, nil
+	return done, nil
 }
 
 // timedOut is the Deployment's condition that says its rollout ran out of time, nil while it hasn't.

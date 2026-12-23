@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/gateway"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
@@ -115,9 +117,17 @@ func (w *GatewayWorker) work(ctx context.Context, j runJob[GatewayArgs]) error {
 	return nil
 }
 
-// recordGateway records what a run left in the cluster: this Velrod's revision of it, or nil for nothing.
+// recordGateway records what a run left in the cluster: this Velrod's revision of it, which its domains go in next, or nil
+// for nothing.
 func (s *Store) recordGateway(ctx context.Context, clusterID uuid.UUID, revision *string) error {
-	_, err := s.pool.Exec(ctx, `WITH g AS (UPDATE gateways SET revision = $2, there = $2::text IS NOT NULL WHERE cluster_id = $1)
-		DELETE FROM gateway_nodes WHERE cluster_id = $1 AND $2::text IS NULL`, clusterID, revision)
-	return err
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `WITH g AS (UPDATE gateways SET revision = $2, there = $2::text IS NOT NULL WHERE cluster_id = $1)
+			DELETE FROM gateway_nodes WHERE cluster_id = $1 AND $2::text IS NULL`, clusterID, revision); err != nil {
+			return err
+		}
+		if revision == nil {
+			return domains.Lost(ctx, tx, clusterID)
+		}
+		return domains.Soon(ctx, tx, clusterID)
+	})
 }

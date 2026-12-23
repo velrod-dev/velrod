@@ -3,11 +3,10 @@ package databasetest
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -33,7 +32,7 @@ func New(t *testing.T) *pgxpool.Pool {
 	}
 	t.Cleanup(admin.Close)
 
-	name := fmt.Sprintf("velrod_test_%d", time.Now().UnixNano())
+	name := "velrod_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	ident := pgx.Identifier{name}.Sanitize()
 	if _, err := admin.Exec(t.Context(), "CREATE DATABASE "+ident); err != nil {
 		t.Fatal(err)

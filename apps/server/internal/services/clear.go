@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
@@ -90,6 +91,12 @@ func (d *Deployer) clear(ctx context.Context, id uuid.UUID) error {
 			if err := deleteAll(deleting, conn.Clients, t); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE service_settings SET main_port = NULL WHERE service_id = $1 AND environment_id = $2`, id, env.ID); err != nil {
+			return err
+		}
+		if err := domains.Soon(ctx, tx, env.ClusterID); err != nil {
+			return err
 		}
 		return setAstray(ctx, tx, id, env.ID, false)
 	})

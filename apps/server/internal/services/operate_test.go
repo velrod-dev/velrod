@@ -12,6 +12,7 @@ import (
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -31,6 +32,21 @@ type connected struct{ clients *fake.Clientset }
 
 func (c connected) Connect(context.Context, clusters.Cluster, kube.Account) (*kube.Conn, error) {
 	return &kube.Conn{Clients: c.clients}, nil
+}
+
+// leads records the ports a service's domains were led to, in order, and fails the first tries when told to.
+type leads struct {
+	ports []int
+	fails int
+}
+
+func (l *leads) Lead(_ context.Context, _, _, _ uuid.UUID, port int, _ dynamic.Interface) error {
+	if l.fails > 0 {
+		l.fails--
+		return errors.New("the cluster didn't answer")
+	}
+	l.ports = append(l.ports, port)
+	return nil
 }
 
 func TestOperate(t *testing.T) {
@@ -65,7 +81,7 @@ func TestOperate(t *testing.T) {
 		d.Spec.Replicas = &s.Spec.Replicas
 		return true, s, c.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), d, "shop-production")
 	})
-	d := NewDeployer(store, setUp{}, nil, connected{c}, nil)
+	d := NewDeployer(store, setUp{}, nil, connected{c}, nil, nil)
 	want := func(n int32) {
 		t.Helper()
 		got, _ := c.AppsV1().Deployments("shop-production").Get(ctx, "api", metav1.GetOptions{})

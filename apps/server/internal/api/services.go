@@ -428,7 +428,7 @@ func toAPIService(svc services.Service) Service {
 		ID: svc.ID, ProjectID: svc.ProjectID, Name: svc.Name, Hostname: svc.Hostname,
 		Position:  ServicePosition{X: svc.Position.X, Y: svc.Position.Y},
 		CreatedAt: svc.CreatedAt, CreatedBy: requestedBy(svc.CreatedBy), Deleting: svc.Deleting, Problem: omitEmpty(svc.Problem),
-		Settings: toAPISettings(svc.Settings), Login: svc.Login, Staged: svc.Staged, Stopped: svc.Stopped,
+		Settings: toAPISettings(svc.Settings), Login: svc.Login, Staged: svc.Staged, Stopped: svc.Stopped, Domains: toAPIDomains(svc.Domains),
 	}
 	if svc.Live != nil {
 		live := toAPIRelease(*svc.Live)

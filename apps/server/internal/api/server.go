@@ -172,6 +172,7 @@ type Stores struct {
 	Connector   Connector
 	Upgrades    UpgradeStore
 	Gateways    GatewayStore
+	Domains     DomainStore
 	FirstAdmin  FirstAdminStore
 	Sessions    SessionStore
 	Credentials Credentials

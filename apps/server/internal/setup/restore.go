@@ -20,6 +20,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/apt"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
@@ -150,7 +151,7 @@ func (w *RollbackWorker) restore(ctx context.Context, job *river.Job[RollbackArg
 
 // dropUpgrade removes the upgrade, rolled back, and makes the cluster's version the one from before it again. When its
 // backup was restored, it queues putting back too what changed since: how public traffic comes in, for whoever ctx acts
-// for, and the cluster's services.
+// for, and the cluster's domains and services.
 func (s *Store) dropUpgrade(ctx context.Context, up UpgradeRun, restored bool) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `WITH gone AS (DELETE FROM setup_runs WHERE id = $1 RETURNING cluster_id)
@@ -163,6 +164,9 @@ func (s *Store) dropUpgrade(ctx context.Context, up UpgradeRun, restored bool) e
 			return err
 		}
 		if err := putGatewayBack(ctx, tx, jobs, up.ClusterID, backedUp(up)); err != nil {
+			return err
+		}
+		if err := domains.Lost(ctx, tx, up.ClusterID); err != nil {
 			return err
 		}
 		_, err = jobs.InsertTx(ctx, tx, services.PutBackArgs{ClusterID: up.ClusterID, Since: backedUp(up)}, nil)

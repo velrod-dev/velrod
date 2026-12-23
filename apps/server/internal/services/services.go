@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
@@ -81,6 +82,8 @@ type Service struct {
 	Staged bool
 	// Status is what Velrod last read of its Deployment and Pods, nil until it has
 	Status *Status
+	// Domains are the names visitors reach it at, in the order they were added
+	Domains []domains.Domain
 }
 
 // New is a service as submitted, before it's checked and stored.

@@ -1,5 +1,5 @@
-import { queryOptions } from '@tanstack/react-query'
-import { getGateway, getGatewayPlan, type Gateway, type GatewayPlan } from '@/api/api.gen'
+import { keepPreviousData, queryOptions } from '@tanstack/react-query'
+import { getGateway, getGatewayPlan, type Cluster, type Gateway, type GatewayPlan } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { runPoll } from '@/lib/setups'
 
@@ -15,11 +15,13 @@ export const gatewayQuery = (clusterId: string) =>
   })
 
 // What bringing it in would do. The server reads it from every node over SSH, which takes a few seconds, so it's kept for
-// a few minutes rather than read again each time the page shows it
-export const gatewayPlanQuery = (clusterId: string) =>
+// a few minutes rather than read again each time the page shows it, unless the cluster's version or nodes changed since
+export const gatewayPlanQuery = (cluster: Cluster) =>
   queryOptions({
-    queryKey: ['gateway', clusterId, 'plan'] as const,
-    queryFn: async ({ signal }): Promise<GatewayPlan> => successData(await getGatewayPlan(clusterId, { signal })),
+    queryKey: ['gateway', cluster.id, 'plan', cluster.kubernetesVersion, cluster.nodes.map((n) => `${n.id} ${n.status}`)] as const,
+    queryFn: async ({ signal }): Promise<GatewayPlan> => successData(await getGatewayPlan(cluster.id, { signal })),
+    // So a dialog that's open on it stays
+    placeholderData: keepPreviousData,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
   })

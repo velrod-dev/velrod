@@ -94,7 +94,8 @@ export function NodeChecksStatus({
   rollbackStatus: RunStatus | undefined
   // Why the node isn't checked or fixed now, while a setup runs or stands
   locked: string | undefined
-  focus: boolean
+  // Moves focus to the row each time it changes, as useStarted counts
+  focus: number
   onStarted: () => void
 }) {
   const { checkNode, pending, error } = useCheckNode(node, onStarted)

@@ -30,6 +30,7 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { useAllowed } from '@/hooks/use-allowed'
 import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
 import { useRunViews } from '@/hooks/use-run-views'
+import { useStarted, type Started } from '@/hooks/use-started'
 import { clusterSummary, cniLabels, plural, runtimeLabels } from '@/lib/clusters'
 import { dayFormat, duration, finishedFormat, nameList } from '@/lib/format'
 import { gatewayQuery } from '@/lib/gateway'
@@ -68,8 +69,7 @@ function ClusterPage() {
   const { data: rollback } = useSuspenseQuery(latestRollbackQuery(clusterId))
   const { data: upgrade } = useSuspenseQuery(latestUpgradeQuery(clusterId))
   const { data: gateway } = useSuspenseQuery(gatewayQuery(clusterId))
-  // Which step's row takes focus, when the person starts a run of it and the button they used goes away
-  const [started, setStarted] = useState<Step>()
+  const started = useStarted<Step>()
   // Which step a rollback just removed, to say so: the checks' takes their row with it
   const [rolledBack, setRolledBack] = useState<Rollback['step']>()
 
@@ -85,7 +85,6 @@ function ClusterPage() {
           gateway={gateway}
           rollback={rollback}
           started={started}
-          onStarted={setStarted}
           onRolledBack={setRolledBack}
         />
       ) : run ? (
@@ -98,7 +97,6 @@ function ClusterPage() {
           gateway={gateway}
           rollback={rollback}
           started={started}
-          onStarted={setStarted}
           onRolledBack={setRolledBack}
         />
       ) : (
@@ -106,7 +104,7 @@ function ClusterPage() {
           <h2 id="checks-heading" className="px-4 pt-3 text-sm font-medium">
             Node checks
           </h2>
-          <NotChecked cluster={cluster} onStarted={() => setStarted('checks')} />
+          <NotChecked cluster={cluster} onStarted={() => started.start('checks')} />
         </section>
       )}
       {rolledBack ? (
@@ -263,6 +261,8 @@ function useGatewayEnd(cluster: Cluster) {
   const queryClient = useQueryClient()
   return () => {
     void queryClient.invalidateQueries({ queryKey: gatewayQuery(cluster.id).queryKey })
+    // Which warns while what an older Velrod put there is
+    void queryClient.invalidateQueries({ queryKey: upgradePlanQuery(cluster.id).queryKey })
     void queryClient.invalidateQueries({ queryKey: getGetClusterSuspenseQueryOptions(cluster.id).queryKey })
   }
 }
@@ -288,15 +288,13 @@ function ConnectedCluster({
   gateway,
   rollback: latestRollback,
   started,
-  onStarted,
   onRolledBack,
 }: {
   cluster: Cluster
   upgrade: UpgradeRun | null
   gateway: Gateway
   rollback: Rollback | null
-  started: Step | undefined
-  onStarted: (step: Step) => void
+  started: Started<Step>
   onRolledBack: (step: Rollback['step']) => void
 }) {
   const search = Route.useSearch()
@@ -339,8 +337,8 @@ function ConnectedCluster({
             rollback={rollback}
             rollbackStatus={status}
             idle={idle}
-            focus={started === 'upgrade'}
-            onStarted={() => onStarted('upgrade')}
+            focus={started.focus('upgrade')}
+            onStarted={() => started.start('upgrade')}
             {...row('upgrade', !step || step === 'upgrade')}
           />
           <GatewayStatus
@@ -348,8 +346,8 @@ function ConnectedCluster({
             gateway={gateway}
             logStatus={logs.gateway.status}
             idle={idle}
-            focus={started === 'gateway'}
-            onStarted={() => onStarted('gateway')}
+            focus={started.focus('gateway')}
+            onStarted={() => started.start('gateway')}
             {...row('gateway', !step || step === 'gateway')}
           />
         </>
@@ -421,7 +419,6 @@ function Runs({
   gateway,
   rollback: latestRollback,
   started,
-  onStarted,
   onRolledBack,
 }: {
   cluster: Cluster
@@ -430,8 +427,7 @@ function Runs({
   upgrade: UpgradeRun | null
   gateway: Gateway
   rollback: Rollback | null
-  started: Step | undefined
-  onStarted: (step: Step) => void
+  started: Started<Step>
   onRolledBack: (step: Rollback['step']) => void
 }) {
   const queryClient = useQueryClient()
@@ -498,8 +494,8 @@ function Runs({
         rollback={rollback?.step === 'checks' ? rollback : null}
         rollbackStatus={rollback?.step === 'checks' ? rollbackStatus : undefined}
         canRollBack={canRollBackChecks}
-        focus={started === 'checks'}
-        onStarted={() => onStarted('checks')}
+        focus={started.focus('checks')}
+        onStarted={() => started.start('checks')}
         {...row('checks')}
       />
       {setup || canSetUp ? (
@@ -512,8 +508,8 @@ function Runs({
           rollbackStatus={rollback?.step === 'setup' ? rollbackStatus : undefined}
           canSetUp={canSetUp}
           canRollBack={canRollBackSetup}
-          focus={started === 'setup'}
-          onStarted={() => onStarted('setup')}
+          focus={started.focus('setup')}
+          onStarted={() => started.start('setup')}
           {...row('setup', step === 'setup' || !setup)}
         />
       ) : null}
@@ -525,8 +521,8 @@ function Runs({
           rollback={rollback}
           rollbackStatus={rollbackStatus}
           idle={idle}
-          focus={started === 'upgrade'}
-          onStarted={() => onStarted('upgrade')}
+          focus={started.focus('upgrade')}
+          onStarted={() => started.start('upgrade')}
           {...row('upgrade')}
         />
       ) : null}
@@ -536,8 +532,8 @@ function Runs({
           gateway={gateway}
           logStatus={logs.gateway.status}
           idle={idle}
-          focus={started === 'gateway'}
-          onStarted={() => onStarted('gateway')}
+          focus={started.focus('gateway')}
+          onStarted={() => started.start('gateway')}
           {...row('gateway')}
         />
       ) : null}
@@ -580,7 +576,7 @@ function RunStatus({
   rollbackStatus: RunStatus | undefined
   // Nothing rests on the checks, nor runs, so they can be rolled back
   canRollBack: boolean
-  focus: boolean
+  focus: number
   onStarted: () => void
   open: boolean
   onOpenChange: (open: boolean) => void

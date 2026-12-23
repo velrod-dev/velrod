@@ -47,6 +47,8 @@ export function PickNodes({
   gateway,
   plan,
   failed,
+  reading,
+  onOpen,
   onStarted,
   onGone,
 }: {
@@ -55,6 +57,9 @@ export function PickNodes({
   plan: GatewayPlan
   // Whether the last run did
   failed: boolean
+  // Whether the plan is being read again, as onOpen asks for, since a node may have joined or recovered since
+  reading: boolean
+  onOpen: () => void
   onStarted: () => void
   // The dialog closed with its button gone, so focus needs somewhere to go
   onGone: () => void
@@ -84,7 +89,10 @@ export function PickNodes({
         }
         confirm={label}
         errorTitle="It didn't start."
-        onOpen={() => setTicked(suggested())}
+        onOpen={() => {
+          setTicked(suggested())
+          onOpen()
+        }}
         onConfirm={() => validForm(formRef.current) && change(picked.map((n) => n.id))}
         onDone={onDone}
         onClose={blocked ? onGone : undefined}
@@ -103,7 +111,10 @@ export function PickNodes({
           )}
           <div>
             <fieldset className="group/nodes flex flex-col gap-2">
-              <legend className="mb-2 font-medium">Nodes it comes in through</legend>
+              <legend className="mb-2 font-medium">
+                Nodes it comes in through
+                {reading ? <span className="font-normal text-muted-foreground"> Reading them again…</span> : null}
+              </legend>
               {plan.nodes.map((n) => (
                 <NodeChoice
                   key={n.id}

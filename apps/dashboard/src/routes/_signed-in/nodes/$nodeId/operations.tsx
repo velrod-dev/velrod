@@ -27,6 +27,7 @@ import { RequestedBy } from '@/components/requested-by'
 import { StatusRow } from '@/components/status-row'
 import { displayStatus, useRunLog, type RunStatus } from '@/hooks/use-run-log'
 import { useRunViews } from '@/hooks/use-run-views'
+import { useStarted } from '@/hooks/use-started'
 import { plural } from '@/lib/clusters'
 import { logName, validateLogSearch } from '@/lib/logs'
 import { busyStatuses, roleLabels } from '@/lib/nodes'
@@ -282,7 +283,7 @@ function OwnChecks({
   const queryClient = useQueryClient()
   const search = Route.useSearch()
   // Which run's row takes focus, when the person starts one from a button that then goes away
-  const [started, setStarted] = useState<'checks' | 'setup'>()
+  const started = useStarted<'checks' | 'setup'>()
   // Which step a rollback just removed, to say so
   const [rolledBack, setRolledBack] = useState<Rollback['step']>()
   const refresh = (...queryKeys: (readonly unknown[])[]) => {
@@ -329,11 +330,11 @@ function OwnChecks({
                 ? 'The checks ran before setup, which changed the node. Roll the setup back to check or fix it again.'
                 : undefined
           }
-          focus={started === 'checks'}
-          onStarted={() => setStarted('checks')}
+          focus={started.focus('checks')}
+          onStarted={() => started.start('checks')}
         />
       ) : (
-        <NotChecked node={node} cluster={cluster} onStarted={() => setStarted('checks')} />
+        <NotChecked node={node} cluster={cluster} onStarted={() => started.start('checks')} />
       )}
       {setup || canSetUp ? (
         <NodeSetupStatus
@@ -346,8 +347,8 @@ function OwnChecks({
           rollbackStatus={rollback?.step === 'setup' ? rollbackStatus : undefined}
           canSetUp={canSetUp}
           canRollBack={canRollBackSetup}
-          focus={started === 'setup'}
-          onStarted={() => setStarted('setup')}
+          focus={started.focus('setup')}
+          onStarted={() => started.start('setup')}
         />
       ) : null}
       {run && checksStatus ? <Announcement message={checksMessage(node, run, checksStatus)} /> : null}

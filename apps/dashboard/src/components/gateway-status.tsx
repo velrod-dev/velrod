@@ -46,7 +46,8 @@ export function GatewayStatus({
   logStatus: RunStatus | undefined
   // Nothing else of the cluster's waits or runs, so a run could start
   idle: boolean
-  focus: boolean
+  // Moves focus to the row each time it changes, as useStarted counts
+  focus: number
   onStarted: () => void
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -62,7 +63,7 @@ export function GatewayStatus({
   }, [focus])
   // Read only for those it could lead to something for; turning it off that failed is finished first
   const planned = idle && operate && (on || status !== 'failed')
-  const plan = useQuery({ ...gatewayPlanQuery(cluster.id), enabled: planned })
+  const plan = useQuery({ ...gatewayPlanQuery(cluster), enabled: planned })
 
   const trouble = planned ? planTrouble(plan) : undefined
   const { icon, title, text } = rowState(cluster, gateway, status, planned ? plan : undefined, trouble, operate)
@@ -86,6 +87,8 @@ export function GatewayStatus({
                 gateway={gateway}
                 plan={plan.data}
                 failed={status === 'failed'}
+                reading={plan.isFetching}
+                onOpen={() => void plan.refetch()}
                 onStarted={onStarted}
                 onGone={() => summaryRef.current?.focus()}
               />

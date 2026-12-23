@@ -37,9 +37,10 @@ func ClusterConnected(id string) string {
 
 // ClusterSetUp is SQL that's true once the cluster whose ID is the column given is set up: connected, as Velrod found
 // it set up, or with its own setup done and no rollback of its whole setup after. Workers added then join it on their own.
+// How public traffic comes in says nothing of it: turning that off works on a cluster that's rolled back part way too.
 func ClusterSetUp(id string) string {
 	return `(` + ClusterConnected(id) + `
-		OR EXISTS (SELECT 1 FROM setup_runs r WHERE r.cluster_id = ` + id + ` AND r.node_id IS NULL AND r.status = 'done'
+		OR EXISTS (SELECT 1 FROM setup_runs r WHERE r.cluster_id = ` + id + ` AND r.node_id IS NULL AND r.status = 'done' AND r.kind <> 'gateway'
 			AND NOT EXISTS (SELECT 1 FROM rollbacks b WHERE b.cluster_id = ` + id + ` AND b.node_id IS NULL AND b.step = 'setup'
 				AND b.created_at > r.created_at)))`
 }

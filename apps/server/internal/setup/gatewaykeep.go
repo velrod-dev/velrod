@@ -59,10 +59,11 @@ func NewKeepWorker(store *Store, clusters ClusterGetter, planes controlPlanes) *
 	return &KeepWorker{store: store, clusters: clusters, planes: planes}
 }
 
-// Work keeps each cluster's that a run got through, side by side, but for those something is changing now. One that can't
-// be reached is kept once it can.
+// Work keeps each cluster's that a run got through, side by side, but for those something is changing now, or that are
+// part way turned off. One that can't be reached is kept once it can.
 func (w *KeepWorker) Work(ctx context.Context, _ *river.Job[KeepArgs]) error {
 	rows, _ := w.store.pool.Query(ctx, `SELECT cluster_id FROM gateways g WHERE revision IS NOT NULL
+		AND EXISTS (SELECT 1 FROM gateway_nodes n WHERE n.cluster_id = g.cluster_id AND n.picked)
 		AND NOT EXISTS (SELECT 1 FROM setup_runs r WHERE r.cluster_id = g.cluster_id AND r.node_id IS NULL AND r.status IN ('queued', 'running'))
 		AND NOT EXISTS (SELECT 1 FROM rollbacks b WHERE b.cluster_id = g.cluster_id AND b.node_id IS NULL AND b.status IN ('queued', 'running'))`)
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
@@ -90,7 +91,8 @@ func (w *KeepWorker) keep(ctx context.Context, clusterID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	list, err := w.store.gatewayNodes(ctx, c.ID)
+	// Those it does come in through, as after a run that failed, others may be picked that don't work yet
+	list, err := w.store.gatewayNodes(ctx, c.ID, serving)
 	if err != nil {
 		return err
 	}
@@ -101,7 +103,6 @@ func (w *KeepWorker) keep(ctx context.Context, clusterID uuid.UUID) error {
 			want, addresses = append(want, a.String()), append(addresses, a)
 		}
 	}
-	// Turning it off failed part way, which leaves nothing to keep
 	if len(want) == 0 {
 		return nil
 	}

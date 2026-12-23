@@ -140,12 +140,15 @@ func (n *node) deleteNamespace(ctx context.Context) error {
 	return nil
 }
 
-// closeGateway takes public traffic out of a connected cluster that Velrod is about to leave, if it comes in, and drops
-// its records. It returns why it couldn't, and an error only when it couldn't read or record it.
+// removalTimeout bounds taking public traffic out before the nodes' own rollbacks: a delete's time for each add-on, and
+// the namespace's
+const removalTimeout = 15 * time.Minute
+
+// closeGateway takes public traffic out of a connected cluster that Velrod is about to leave, if any of it is there, and
+// drops its records. It returns why it couldn't, and an error only when it couldn't read or record it.
 func (w *RollbackWorker) closeGateway(ctx context.Context, c clusters.Cluster, signer ssh.Signer, known map[uuid.UUID]ssh.PublicKey, log runlog.Logger) (string, error) {
-	var in bool
-	if err := w.store.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM gateway_nodes WHERE cluster_id = $1)
-		OR EXISTS (SELECT 1 FROM gateways WHERE cluster_id = $1 AND revision IS NOT NULL)`, c.ID).Scan(&in); err != nil || !in {
+	var there bool
+	if err := w.store.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM gateways WHERE cluster_id = $1 AND there)`, c.ID).Scan(&there); err != nil || !there {
 		return "", err
 	}
 	list, err := w.store.addOns(ctx, c.ID)
@@ -155,10 +158,12 @@ func (w *RollbackWorker) closeGateway(ctx context.Context, c clusters.Cluster, s
 	cp := c.Nodes[0]
 	cpLog := func(level runlog.Level, message string) { log(cp.ID, level, message) }
 	cpLog(runlog.Info, fmt.Sprintf("Taking public traffic out of %s first, with what Velrod put there for it.", c.Name))
-	conn, err := connect(ctx, w.dial, targetOf(cp), signer, known[cp.ID], cpLog)
+	removal, cancel := context.WithTimeout(ctx, removalTimeout)
+	defer cancel()
+	conn, err := connect(removal, w.dial, targetOf(cp), signer, known[cp.ID], cpLog)
 	if err == nil {
 		defer conn.close()
-		err = (&stageChanges{node: conn}).removeAddOns(ctx, list)
+		err = (&stageChanges{node: conn}).removeAddOns(removal, list)
 	}
 	if err != nil {
 		cpLog(runlog.Error, prose.Sentence(err))

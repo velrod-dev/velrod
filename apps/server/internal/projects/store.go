@@ -268,12 +268,16 @@ func (s *Store) failedDeleting(ctx context.Context, id uuid.UUID, problem string
 	return err
 }
 
-// forget deletes the project from Velrod, with its environments and visits, but for that it was, should rolling the
-// cluster's upgrade back bring its namespace back there.
-func (s *Store) forget(ctx context.Context, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `WITH was AS (SELECT cluster_id, id, namespace FROM environments WHERE project_id = $1),
-			gone AS (DELETE FROM projects WHERE id = $1),
-			soon AS (`+domains.SoonFor+`(SELECT cluster_id FROM was))
-		INSERT INTO removed_workloads (cluster_id, environment_id, namespace) SELECT cluster_id, id, namespace FROM was`, id)
-	return err
+// forget deletes the project from Velrod, with its environments, visits and domains, which its cluster is then brought in
+// step with, but for that it was, should rolling the cluster's upgrade back bring its namespace back there.
+func (s *Store) forget(ctx context.Context, clusterID, id uuid.UUID) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := domains.Soon(ctx, tx, clusterID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `WITH was AS (SELECT cluster_id, id, namespace FROM environments WHERE project_id = $1),
+				gone AS (DELETE FROM projects WHERE id = $1)
+			INSERT INTO removed_workloads (cluster_id, environment_id, namespace) SELECT cluster_id, id, namespace FROM was`, id)
+		return err
+	})
 }

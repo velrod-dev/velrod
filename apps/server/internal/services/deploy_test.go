@@ -199,18 +199,18 @@ func TestPutCloses(t *testing.T) {
 				failed++
 				return true, nil, errors.New("connection reset by peer")
 			})
-			d := &Deployer{poll: time.Millisecond, now: time.Now}
+			d := &Deployer{domains: &leads{}, poll: time.Millisecond, now: time.Now}
 			going := func() error { return nil }
 			within := 5 * time.Second
 			if !tc.live {
 				within = 200 * time.Millisecond
 			}
-			if _, err := d.put(t.Context(), c, tg, release(1, was), nil, discard, going); err != nil {
+			if _, err := d.put(t.Context(), &kube.Conn{Clients: c}, tg, release(1, was), nil, discard, going); err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), within)
 			defer cancel()
-			nodePorts, err := d.put(ctx, c, tg, release(2, tc.ports), was, discard, going)
+			nodePorts, err := d.put(ctx, &kube.Conn{Clients: c}, tg, release(2, tc.ports), was, discard, going)
 			if (err == nil) != tc.live || failed == 0 || !tc.live && !strings.Contains(err.Error(), "connection reset") {
 				t.Errorf("put = %v, %v, after %d failures", nodePorts, err, failed)
 			}
@@ -257,12 +257,12 @@ func TestPutBackGoesOn(t *testing.T) {
 					d.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
 					return true, d, nil
 				})
-				d := &Deployer{poll: 2 * time.Second, backFor: backTimeout, now: time.Now}
+				d := &Deployer{domains: &leads{}, poll: 2 * time.Second, backFor: backTimeout, now: time.Now}
 				going := func() error { return nil }
 				var lines []string
 				log := func(_ runlog.Level, format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 				failed := release(2, false, Port{Number: 80}, Port{Number: 8080, OnNodes: true})
-				if _, err := d.put(t.Context(), c, tg, failed, nil, discard, going); err != nil {
+				if _, err := d.put(t.Context(), &kube.Conn{Clients: c}, tg, failed, nil, discard, going); err != nil {
 					t.Fatal(err)
 				}
 				tries := 0
@@ -270,7 +270,7 @@ func TestPutBackGoesOn(t *testing.T) {
 					tries++
 					return tries <= tc.fails, nil, fmt.Errorf("patch https://cluster: %w", &kube.LoginError{Reason: "Velrod couldn't log in to cp-1."})
 				})
-				_, err := d.put(t.Context(), c, tg, release(1, true, Port{Number: 80}), nil, log, going)
+				_, err := d.put(t.Context(), &kube.Conn{Clients: c}, tg, release(1, true, Port{Number: 80}), nil, log, going)
 				if _, stuck := errors.AsType[unapplied](err); stuck == tc.back || (err == nil) != tc.back {
 					t.Errorf("after %d tries: %v", tries, err)
 				}
@@ -322,8 +322,8 @@ func TestPutBackAfterTimeout(t *testing.T) {
 				}
 				return true, d, nil
 			})
-			d := &Deployer{poll: time.Millisecond, backFor: time.Second, now: time.Now}
-			if _, err := d.put(t.Context(), c, tg, s, nil, discard, func() error { return nil }); (err == nil) != tc.ok || reads != 4 {
+			d := &Deployer{domains: &leads{}, poll: time.Millisecond, backFor: time.Second, now: time.Now}
+			if _, err := d.put(t.Context(), &kube.Conn{Clients: c}, tg, s, nil, discard, func() error { return nil }); (err == nil) != tc.ok || reads != 4 {
 				t.Errorf("after %d reads: %v", reads, err)
 			}
 		})
@@ -350,14 +350,14 @@ func TestRequestsEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	tg := target{service: uuid.New(), namespace: "shop", hostname: "api"}
-	d := &Deployer{store: store, poll: time.Millisecond, backFor: backTimeout, now: time.Now}
+	d := &Deployer{store: store, domains: &leads{}, poll: time.Millisecond, backFor: backTimeout, now: time.Now}
 	live := deployed{release: Release{Number: 1, Image: "nginx:1", Settings: Settings{Image: "nginx:1", CPU: 100, Memory: 64, Replicas: 1}}, variables: map[string]string{"A": "1"}}
 	// It would go on for minutes, so the worker stops a moment in, which is no deadline
 	stopped, stop := context.WithCancel(ctx)
 	time.AfterFunc(50*time.Millisecond, stop)
-	d.goBack(stopped, c, tg, nil, &run{previous: &live}, errors.New("no answer"), discard)
-	d.goBack(ctx, c, tg, nil, &run{}, &cancelled{}, discard)
-	if _, err := d.put(ctx, c, tg, spec{number: 1, image: "nginx:1", settings: live.release.Settings}, nil, discard, func() error { return nil }); err == nil {
+	d.goBack(stopped, &kube.Conn{Clients: c}, tg, nil, &run{previous: &live}, errors.New("no answer"), discard)
+	d.goBack(ctx, &kube.Conn{Clients: c}, tg, nil, &run{}, &cancelled{}, discard)
+	if _, err := d.put(ctx, &kube.Conn{Clients: c}, tg, spec{number: 1, image: "nginx:1", settings: live.release.Settings}, nil, discard, func() error { return nil }); err == nil {
 		t.Error("applied to a cluster that never answers")
 	}
 	ending, cancel := context.WithTimeout(ctx, 20*time.Millisecond)

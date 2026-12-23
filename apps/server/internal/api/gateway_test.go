@@ -32,9 +32,9 @@ func (f *fakeGateways) Plan(context.Context, uuid.UUID) (setup.GatewayPlan, erro
 	return f.plan, f.err
 }
 
-func (f *fakeGateways) Change(_ context.Context, _ uuid.UUID, nodeIDs []uuid.UUID) (setup.Gateway, error) {
+func (f *fakeGateways) Change(_ context.Context, _ uuid.UUID, nodeIDs []uuid.UUID) error {
 	f.picked = nodeIDs
-	return f.gateway, f.err
+	return f.err
 }
 
 func TestGetGateway(t *testing.T) {

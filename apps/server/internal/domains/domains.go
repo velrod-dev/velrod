@@ -73,19 +73,6 @@ const (
 // Record is a DNS record.
 type Record struct{ Type, Name, Value string }
 
-// State is how a domain is in its cluster, as Velrod last read it.
-type State struct {
-	// Certified is whether it has a certificate, that lasts until ExpiresAt, and Issuing why it doesn't yet. Failed is
-	// whether getting one failed, which cert-manager tries again
-	Certified bool       `json:"certified"`
-	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
-	Issuing   string     `json:"issuing,omitempty"`
-	Failed    bool       `json:"failed,omitempty"`
-	// Routed is whether requests for it get to its service, and Refused why the cluster doesn't take what's to do that
-	Routed  bool   `json:"routed"`
-	Refused string `json:"refused,omitempty"`
-}
-
 // serving is what bears on a domain beyond itself.
 type serving struct {
 	cluster string
@@ -141,7 +128,7 @@ func (d *Domain) status(s serving, st *State) (Status, string) {
 	case st.Failed:
 		return StatusProblem, "It has no certificate: " + prose.EndSentence(st.Issuing) + " Velrod tries again."
 	case !st.Certified:
-		return StatusPending, prose.EndSentence("Getting its certificate. " + st.Issuing)
+		return StatusPending, strings.TrimSpace("Getting its certificate. " + st.Issuing)
 	case s.mainPort == 0 && d.Port == 0 || !s.live:
 		return StatusPending, "It leads to its service once a release of that is live."
 	case !st.Routed:
@@ -167,6 +154,9 @@ func (e entry) addresses() []netip.Addr {
 	}
 	return all
 }
+
+// private is whether the internet reaches none of its addresses, as far as Velrod knows.
+func (e entry) private() bool { return !slices.ContainsFunc(e.addresses(), isPublic) }
 
 // records are the DNS records that lead name to the cluster. For a public certificate, a node's are those the internet
 // reaches: its own, or else the one Velrod logs in to it at, as a cloud's server has a private address and the cloud sends

@@ -3995,7 +3995,7 @@ components:
     Gateway:
       type: object
       description: How public traffic reaches a cluster.
-      required: [installed, outdated, nodes, domains]
+      required: [installed, outdated, nodes, domains, suggestedCertificate]
       properties:
         installed:
           type: boolean
@@ -4019,6 +4019,11 @@ components:
         domains:
           type: integer
           description: How many domains the cluster's services have, which need public traffic.
+        suggestedCertificate:
+          $ref: '#/components/schemas/DomainCertificate'
+          description: >-
+            The certificate a new domain most likely wants: private when the internet reaches none of
+            the cluster's addresses, as far as Velrod knows, unless a router leads to it.
         baseDomain:
           $ref: '#/components/schemas/BaseDomain'
         authority:

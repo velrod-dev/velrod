@@ -21,6 +21,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
@@ -71,7 +72,7 @@ type Connector interface {
 
 // Domains sends visitors of a service's domains to a port of it, 0 for none, as *domains.Keeper does.
 type Domains interface {
-	Lead(ctx context.Context, cluster, service, environment uuid.UUID, port int, c dynamic.Interface) error
+	Lead(ctx context.Context, c dynamic.Interface, s domains.Service, port int) error
 }
 
 // ImageReader reads images from their registries, as images.Reader does.
@@ -268,9 +269,6 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	}
 	t := targetOf(r.service)
 	t.userNamespaces = userNamespaces
-	t.lead = func(ctx context.Context, port int) error {
-		return d.domains.Lead(ctx, cl.ID, t.service, t.environment, port, conn.Dynamic)
-	}
 	if t.archs, err = runsOn(images.Image{Platforms: rel.Platforms}, archs); err != nil {
 		return fail(err)
 	}
@@ -309,7 +307,7 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 		commandOver, err = d.preDeploy(ctx, conn.Clients, t, s, r.preDeploy, record, log, stop)
 	}
 	if err == nil {
-		o.nodePorts, err = d.put(ctx, conn.Clients, t, s, was, log, stop)
+		o.nodePorts, err = d.put(ctx, conn, t, s, was, log, stop)
 	}
 	if err != nil && rel.PutsBack {
 		// There's nothing else to go back to, so it waits until the cluster takes it
@@ -334,7 +332,7 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 			d.endCommands(ctx, conn.Clients, t, max(stopTimeout, began.Add(preDeployOver).Sub(d.now())), log)
 		}
 		if !stopping(ctx) {
-			o.nodePorts, o.settled = d.goBack(ctx, conn.Clients, t, archs, r, err, log)
+			o.nodePorts, o.settled = d.goBack(ctx, conn, t, archs, r, err, log)
 		}
 		return o
 	}
@@ -352,21 +350,21 @@ func (u unapplied) Unwrap() error { return u.error }
 // deletes what s doesn't have. The ports that were open stay so until then, for the replicas that answer at them, and s
 // isn't running until they're closed. Going back, they close whatever keeps s from running, as nothing else would. It
 // returns the ports on every node its ports opened on. It ends early with stop's error, asked between steps.
-func (d *Deployer) put(ctx context.Context, c kubernetes.Interface, t target, s spec, was []Port, log logf,
+func (d *Deployer) put(ctx context.Context, conn *kube.Conn, t target, s spec, was []Port, log logf,
 	stop func() error) (map[int]int, error) {
 	if err := stop(); err != nil {
 		return nil, err
 	}
 	objs, w := render(t, s), d.waiter(stop)
-	nodePorts, err := d.follow(ctx, c, t, s, objs, was, w, log)
+	nodePorts, err := d.follow(ctx, conn, t, s, objs, was, w, log)
 	if err != nil && !s.back {
 		return nodePorts, err
 	}
 	_, stuck := errors.AsType[unapplied](err)
 	doing := fmt.Sprintf("close or delete what v%d doesn't have", s.number)
 	if left := w.retry(ctx, closeTimeout, log, doing, func(ctx context.Context) (bool, error) {
-		_, _, err := applyReach(ctx, c, objs)
-		err = cmp.Or(err, prune(ctx, c, t, objs, !stuck))
+		_, _, err := applyReach(ctx, conn.Clients, objs)
+		err = cmp.Or(err, prune(ctx, conn.Clients, t, objs, !stuck))
 		return err == nil, err
 	}); left != nil {
 		return nodePorts, unapplied{cmp.Or(err, left)}
@@ -376,14 +374,16 @@ func (d *Deployer) put(ctx context.Context, c kubernetes.Interface, t target, s 
 
 // follow applies what runs s and reaches it, with the ports in was still open, and follows the rollout until its replicas
 // are the only ones. Going back, it goes on applying them for backFor, since the release that failed would otherwise go
-// on rolling out once the cluster is back. It returns an unapplied when it couldn't.
-func (d *Deployer) follow(ctx context.Context, c kubernetes.Interface, t target, s spec, objs objects, was []Port, w waiter, log logf) (map[int]int, error) {
+// on rolling out once the cluster is back. The service's domains lead to it on the way. It returns an unapplied when it
+// couldn't.
+func (d *Deployer) follow(ctx context.Context, conn *kube.Conn, t target, s spec, objs objects, was []Port, w waiter, log logf) (map[int]int, error) {
+	c := conn.Clients
 	objs.services, objs.policies = reach(t, portsDuring(s.settings.Ports, was))
 	ro := &rollout{podWatch: podWatch{waiter: w, clients: c, namespace: t.namespace, memory: s.settings.Memory, log: log},
-		hostname: t.hostname, service: t.service.String(), number: s.number}
-	if t.lead != nil {
-		ro.lead = func(ctx context.Context) error { return t.lead(ctx, mainPort(s.settings.Ports)) }
-	}
+		hostname: t.hostname, service: t.service.String(), number: s.number,
+		lead: func(ctx context.Context) error {
+			return d.domains.Lead(ctx, conn.Dynamic, t.led(), mainPort(s.settings.Ports))
+		}}
 	var nodePorts map[int]int
 	applied := func(ctx context.Context) (_ bool, err error) {
 		if ro.before, err = restartsBefore(ctx, c, t); err != nil {
@@ -424,7 +424,7 @@ func (d *Deployer) waiter(stop func() error) waiter {
 // for the deploy, and as the worker stops, the rest is for the next try. It returns the node ports the live release has
 // now, as one that was closed opens at another, and whether the cluster has that release again, however its replicas do, or
 // nothing, with none live.
-func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target, archs []string, r *run, err error, log logf) (nodePorts map[int]int, settled bool) {
+func (d *Deployer) goBack(ctx context.Context, conn *kube.Conn, t target, archs []string, r *run, err error, log logf) (nodePorts map[int]int, settled bool) {
 	deleted := func() error {
 		if c, ok := errors.AsType[*cancelled](d.store.cancelled(ctx, r.release.ID)); ok && c.deleting {
 			return c
@@ -441,9 +441,9 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 			log(runlog.Info, "There's no earlier release to go back to, so this one stays as it is, for you to fix.")
 			return nil, false
 		}
-		err := deleteAll(ctx, c, t)
-		if err == nil && t.lead != nil {
-			err = t.lead(ctx, 0)
+		err := deleteAll(ctx, conn.Clients, t)
+		if err == nil {
+			err = d.domains.Lead(ctx, conn.Dynamic, t.led(), 0)
 		}
 		if err != nil {
 			log(runlog.Warning, "Velrod couldn't delete what it applied, so it tries again until it has: %s", prose.Sentence(err))
@@ -457,7 +457,7 @@ func (d *Deployer) goBack(ctx context.Context, c kubernetes.Interface, t target,
 	// Its image ran on them before, whatever they are now
 	t.archs, _ = runsOn(images.Image{Platforms: r.previous.release.Platforms}, archs)
 	log(runlog.Info, "Going back to v%d.", s.number)
-	if nodePorts, err = d.put(ctx, c, t, s, nil, log, deleted); err != nil {
+	if nodePorts, err = d.put(ctx, conn, t, s, nil, log, deleted); err != nil {
 		if stopping(ctx) {
 			return nodePorts, false
 		}

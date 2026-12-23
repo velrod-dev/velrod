@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"sync"
 
 	"github.com/riverqueue/river"
 	"github.com/spf13/cobra"
@@ -81,26 +83,17 @@ func newWorkerCmd() *cobra.Command {
 			if err := client.Start(cmd.Context()); err != nil {
 				return err
 			}
-			collected := make(chan struct{})
-			go func() {
-				defer close(collected)
-				metrics.NewCollector(pool, clusters.NewStore(pool), keys).Run(cmd.Context())
-			}()
-			watched := make(chan struct{})
-			go func() {
-				defer close(watched)
-				services.NewWatcher(pool, clusters.NewStore(pool), planes).Run(cmd.Context())
-			}()
-			kept := make(chan struct{})
-			go func() {
-				defer close(kept)
-				keeper.Run(cmd.Context())
-			}()
+			var running sync.WaitGroup
+			for _, run := range []func(context.Context){
+				metrics.NewCollector(pool, clusters.NewStore(pool), keys).Run,
+				services.NewWatcher(pool, clusters.NewStore(pool), planes).Run,
+				keeper.Run,
+			} {
+				running.Go(func() { run(cmd.Context()) })
+			}
 			slog.Info("worker started")
 			<-client.Stopped()
-			<-collected
-			<-watched
-			<-kept
+			running.Wait()
 			slog.Info("worker stopped")
 			return nil
 		},

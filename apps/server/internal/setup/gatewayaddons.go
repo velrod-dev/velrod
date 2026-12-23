@@ -61,6 +61,12 @@ func (s *Store) recordAddOns(ctx context.Context, clusterID uuid.UUID, list addO
 	return err
 }
 
+// recordAuthority records the certificate of the cluster's own authority, in PEM.
+func (s *Store) recordAuthority(ctx context.Context, clusterID uuid.UUID, certificate string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE gateways SET authority = $2 WHERE cluster_id = $1`, clusterID, certificate)
+	return err
+}
+
 // removeAddOns takes public traffic out of the cluster: it deletes what Velrod put there for it, the last first, but for
 // what something else there uses by now, and what someone else has put there since under the same names.
 func (s *stageChanges) removeAddOns(ctx context.Context, list addOns) error {

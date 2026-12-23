@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,8 +82,9 @@ func newLab(t *testing.T) *lab {
 	l.exec(`INSERT INTO gateway_nodes (cluster_id, node_id, addresses, serving) VALUES ($1, $2, '{203.0.113.7}', true)`, cl.ID, cl.Nodes[0].ID)
 	l.project, l.env = l.addProject("shop")
 
-	l.c = fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{certificates: "CertificateList",
-		listenerSets: "ListenerSetList", httpRoutes: "HTTPRouteList", policies: "NetworkPolicyList", challenges: "ChallengeList", secrets: "SecretList"})
+	l.c = fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{certificates.GroupVersionResource: "CertificateList",
+		listenerSets.GroupVersionResource: "ListenerSetList", httpRoutes.GroupVersionResource: "HTTPRouteList", policies.GroupVersionResource: "NetworkPolicyList",
+		challenges: "ChallengeList", secrets: "SecretList"})
 	// The fake has no server-side apply of its own: this one keeps the status, as the API server does
 	l.c.PrependReactor("patch", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		p := a.(k8stesting.PatchAction)
@@ -150,14 +152,14 @@ func (l *lab) get(id uuid.UUID) Domain {
 	return d
 }
 
-// keep has the Keeper visit the cluster once, and returns how soon it's due again.
+// keep has the Keeper visit the cluster once, and returns how soon it's due again, 0 for not before a change.
 func (l *lab) keep() time.Duration {
 	l.t.Helper()
 	if err := l.keeper.keep(l.ctx, &visit{cluster: l.cluster}, l.due()); err != nil && l.away == nil {
 		l.t.Fatal(err)
 	}
 	var in time.Duration
-	if err := l.pool.QueryRow(l.t.Context(), `SELECT domains_due_at - now() FROM gateways`).Scan(&in); err != nil {
+	if err := l.pool.QueryRow(l.t.Context(), `SELECT coalesce(domains_due_at - now(), '0') FROM gateways`).Scan(&in); err != nil {
 		l.t.Fatal(err)
 	}
 	return in
@@ -180,7 +182,7 @@ func (l *lab) have() []string {
 	}
 	var out []string
 	for id := range found {
-		out = append(out, kinds[id.kind]+" "+id.namespace+"/"+id.name)
+		out = append(out, id.kind.name+" "+id.namespace+"/"+id.name)
 	}
 	slices.Sort(out)
 	return out
@@ -192,9 +194,9 @@ func allOf(name, namespace string) []string {
 }
 
 // says sets an object's status, as its controller does.
-func (l *lab) says(kind schema.GroupVersionResource, namespace, name, status string) {
+func (l *lab) says(k kind, namespace, name, status string) {
 	l.t.Helper()
-	o, err := l.c.Tracker().Get(kind, namespace, name)
+	o, err := l.c.Tracker().Get(k.GroupVersionResource, namespace, name)
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -204,7 +206,7 @@ func (l *lab) says(kind schema.GroupVersionResource, namespace, name, status str
 	}
 	u := o.(*unstructured.Unstructured).DeepCopy()
 	u.Object["status"] = s
-	if err := l.c.Tracker().Update(kind, u, namespace); err != nil {
+	if err := l.c.Tracker().Update(k.GroupVersionResource, u, namespace); err != nil {
 		l.t.Fatal(err)
 	}
 }
@@ -274,7 +276,7 @@ func TestADomainComesAndGoes(t *testing.T) {
 		}
 	}
 	// What someone deletes comes back
-	if err := l.c.Tracker().Delete(httpRoutes, "shop-production", "shop.example.com"); err != nil {
+	if err := l.c.Tracker().Delete(httpRoutes.GroupVersionResource, "shop-production", "shop.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	if l.keep(); !slices.Equal(l.have(), allOf("shop.example.com", "shop-production")) {
@@ -328,9 +330,9 @@ func TestDomainsGoWithTheirServices(t *testing.T) {
 	if l.keep(); !slices.Equal(l.have(), slices.Sorted(slices.Values(allOf("shop.test", "blog-production")))) {
 		t.Errorf("moved: %v", l.have())
 	}
-	set, _ := l.c.Tracker().Get(listenerSets, gateway.Namespace, "shop.test")
-	if got := field(set.(*unstructured.Unstructured).Object, "spec", "listeners", "allowedRoutes", "namespaces", "selector", "matchLabels", "kubernetes.io/metadata.name"); got != "blog-production" {
-		t.Errorf("its listener takes routes from %v", got)
+	set, _ := l.c.Tracker().Get(listenerSets.GroupVersionResource, gateway.Namespace, "shop.test")
+	if spec, _ := json.Marshal(set); !strings.Contains(string(spec), `"matchLabels":{"kubernetes.io/metadata.name":"blog-production"}`) {
+		t.Errorf("its listener takes routes from others: %s", spec)
 	}
 }
 
@@ -412,13 +414,25 @@ func TestReadsWhyNot(t *testing.T) {
 }
 
 // port is what the domain's route leads to, 0 without one.
-func (l *lab) port(name string) int64 {
-	o, err := l.c.Tracker().Get(httpRoutes, "shop-production", name)
+func (l *lab) port(name string) int {
+	l.t.Helper()
+	o, err := l.c.Tracker().Get(httpRoutes.GroupVersionResource, "shop-production", name)
 	if err != nil {
 		return 0
 	}
-	p, _ := field(o.(*unstructured.Unstructured).Object, "spec", "rules", "backendRefs", "port").(int64)
-	return p
+	var route struct {
+		Spec struct {
+			Rules []struct {
+				BackendRefs []struct {
+					Port int `json:"port"`
+				} `json:"backendRefs"`
+			} `json:"rules"`
+		} `json:"spec"`
+	}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(o.(*unstructured.Unstructured).Object, &route); err != nil {
+		l.t.Fatal(err)
+	}
+	return route.Spec.Rules[0].BackendRefs[0].Port
 }
 
 func TestLead(t *testing.T) {
@@ -430,9 +444,10 @@ func TestLead(t *testing.T) {
 	if l.port("shop.test") != 0 || l.port("admin.test") != 0 {
 		t.Errorf("before a release is live: %v", l.have())
 	}
+	svc := Service{Cluster: l.cluster, Environment: l.env, ID: web}
 	lead := func(port int) {
 		t.Helper()
-		if err := l.keeper.Lead(l.ctx, l.cluster, web, l.env, port, l.c); err != nil {
+		if err := l.keeper.Lead(l.ctx, l.c, svc, port); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -448,7 +463,7 @@ func TestLead(t *testing.T) {
 	}
 	// A cluster that doesn't take it has it tried again
 	l.refuse["HTTPRoute/shop.test"] = k8serrors.NewServiceUnavailable("starting")
-	if err := l.keeper.Lead(l.ctx, l.cluster, web, l.env, 8081, l.c); err == nil {
+	if err := l.keeper.Lead(l.ctx, l.c, svc, 8081); err == nil {
 		t.Error("no error from a server that's starting")
 	}
 	l.refuse = map[string]error{}
@@ -457,6 +472,14 @@ func TestLead(t *testing.T) {
 	}
 	if lead(0); l.port("shop.test") != 0 || l.port("admin.test") != 0 {
 		t.Errorf("with nothing live: %v", l.have())
+	}
+	// What's deleted without a connection of its own is left to the next look
+	lead(3000)
+	if err := LeadNowhere(l.ctx, l.pool, svc); err != nil {
+		t.Fatal(err)
+	}
+	if l.keep(); l.port("shop.test") != 0 {
+		t.Errorf("once nothing of it runs: %v", l.have())
 	}
 	// With no public traffic it's only recorded, for once there is
 	l.exec(`UPDATE gateways SET revision = NULL`)
@@ -487,16 +510,19 @@ func TestKeepWaits(t *testing.T) {
 	if got := l.get(d.ID); got.Status != StatusProblem && got.Status != StatusNoDNS || got.Status == StatusProblem && !strings.Contains(got.Message, "couldn't log in to cp-1") {
 		t.Errorf("out of reach: %s, %s", got.Status, got.Message)
 	}
-	// One with no names left isn't tried again as soon
+	// What's removed there meanwhile is tried until it's gone, and then nothing's left to come back for
 	if err := l.store.Remove(l.ctx, d.ID); err != nil {
 		t.Fatal(err)
 	}
-	if in := l.keep(); in < sometimeAgain-time.Second {
-		t.Errorf("out of reach with no names, due again in %s", in)
+	if in := l.keep(); in < afterFailure-time.Second || in > afterFailure {
+		t.Errorf("out of reach with a name to take out, due again in %s", in)
+	}
+	l.away = nil
+	if in := l.keep(); in != 0 {
+		t.Errorf("with no names, due again in %s", in)
 	}
 	d = l.add(web, New{Hostname: "shop.test", Certificate: Private})
 	// While the cluster changes, nothing's done, and nothing's wrong
-	l.away = nil
 	l.exec(`INSERT INTO setup_runs (cluster_id, kind, status) VALUES ($1, 'upgrade', 'running')`, l.cluster)
 	// Its API server is down for some of that
 	connects := l.connects
@@ -551,9 +577,12 @@ func TestBaseDomain(t *testing.T) {
 		t.Errorf("a second: %s", second.Hostname)
 	}
 	l.add(api, New{})
-	b, err := l.store.Base(l.ctx, l.cluster)
-	if err != nil || b.Domain != "apps.example.com" || b.Domains != 4 || b.Generated != 3 || len(b.Records) != 1 || b.Records[0].Name != "*.apps.example.com" || b.DNS != nil {
-		t.Errorf("base: %+v, %v", b, err)
+	in, err := l.store.InCluster(l.ctx, l.cluster)
+	if err != nil || in.Count != 4 || in.Suggested != Public || in.Base == nil {
+		t.Fatalf("%+v, %v", in, err)
+	}
+	if b := in.Base; b.Domain != "apps.example.com" || b.Generated != 3 || len(b.Records) != 1 || b.Records[0].Name != "*.apps.example.com" || b.DNS != nil {
+		t.Errorf("base: %+v", b)
 	}
 	asked := ""
 	l.keeper.dns.lookup = func(_ context.Context, name string) ([]netip.Addr, error) {
@@ -563,8 +592,8 @@ func TestBaseDomain(t *testing.T) {
 		return addrs("203.0.113.7"), nil
 	}
 	l.keep()
-	if b, _ = l.store.Base(l.ctx, l.cluster); b.DNS == nil || b.DNS.Leads != Here || !strings.HasSuffix(asked, ".apps.example.com") {
-		t.Errorf("its DNS, asked for %s: %+v", asked, b.DNS)
+	if in, _ = l.store.InCluster(l.ctx, l.cluster); in.Base.DNS == nil || in.Base.DNS.Leads != Here || !strings.HasSuffix(asked, ".apps.example.com") {
+		t.Errorf("its DNS, asked for %s: %+v", asked, in.Base.DNS)
 	}
 
 	// Moving it moves the names under it, unless one's taken there
@@ -578,7 +607,12 @@ func TestBaseDomain(t *testing.T) {
 	if l.keep(); slices.ContainsFunc(l.have(), func(o string) bool { return strings.Contains(o, "example.com") }) {
 		t.Errorf("moved: %v", l.have())
 	}
-	set("", "")
+	if err := l.store.RemoveBase(l.ctx, l.cluster); err != nil {
+		t.Fatal(err)
+	}
+	if in, _ = l.store.InCluster(l.ctx, l.cluster); in.Base != nil || in.Count != 1 {
+		t.Errorf("without a base domain: %+v", in)
+	}
 	if _, err := l.store.Get(l.ctx, d.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("without a base domain: %v", err)
 	}
@@ -586,15 +620,20 @@ func TestBaseDomain(t *testing.T) {
 		t.Errorf("one's own went too: %+v", got)
 	}
 
-	for _, domain := range []string{"https://apps.example.com", "*.apps.example.com", "apps", strings.Repeat(strings.Repeat("a", 60)+".", 4) + "test"} {
+	for _, domain := range []string{"", "https://apps.example.com", "*.apps.example.com", "apps", strings.Repeat(strings.Repeat("a", 60)+".", 4) + "test"} {
 		if _, ok := errors.AsType[*validation.Error](l.store.SetBase(l.ctx, l.cluster, domain, Public)); !ok {
 			t.Errorf("took %s", domain)
 		}
 	}
-	if err := l.store.SetBase(l.ctx, uuid.New(), "apps.test", Public); !errors.Is(err, ErrClusterNotFound) {
-		t.Errorf("an unknown cluster: %v", err)
+	for _, err := range []error{l.store.SetBase(l.ctx, uuid.New(), "apps.test", Public), l.store.RemoveBase(l.ctx, uuid.New())} {
+		if !errors.Is(err, ErrClusterNotFound) {
+			t.Errorf("an unknown cluster: %v", err)
+		}
 	}
 	l.exec(`UPDATE gateways SET revision = NULL`)
+	if err := l.store.RemoveBase(l.ctx, l.cluster); !errors.Is(err, ErrNoPublicTraffic) {
+		t.Errorf("removed without public traffic: %v", err)
+	}
 	if err := l.store.SetBase(l.ctx, l.cluster, "apps.test", Public); !errors.Is(err, ErrNoPublicTraffic) {
 		t.Errorf("without public traffic: %v", err)
 	}
@@ -620,8 +659,12 @@ func TestARenameMeanwhileStartsAfresh(t *testing.T) {
 	if l.keep(); l.get(d.ID).Status != StatusReady {
 		t.Fatalf("before: %+v", l.get(d.ID))
 	}
+	// Someone deleted its redirect, so it's applied again, and renamed as it is
+	if err := l.c.Tracker().Delete(httpRoutes.GroupVersionResource, gateway.Namespace, "web-shop.apps.test"); err != nil {
+		t.Fatal(err)
+	}
 	renamed := false
-	l.c.PrependReactor("list", "certificates", func(k8stesting.Action) (bool, runtime.Object, error) {
+	l.c.PrependReactor("patch", "httproutes", func(k8stesting.Action) (bool, runtime.Object, error) {
 		if !renamed {
 			renamed = true
 			if err := l.store.SetBase(l.ctx, l.cluster, "new.test", Private); err != nil {
@@ -649,21 +692,22 @@ func TestLooksUpAgainOnceTheClusterMoves(t *testing.T) {
 	}
 	d := l.add(l.service(l.project, l.env, "web", true), New{Hostname: "shop.test", Certificate: Private})
 	l.dns["shop.test"] = "203.0.113.7"
-	looked := 0
+	// Names are looked up side by side
+	var looked atomic.Int32
 	lookup := l.keeper.dns.lookup
 	l.keeper.dns.lookup = func(ctx context.Context, name string) ([]netip.Addr, error) {
-		looked++
+		looked.Add(1)
 		return lookup(ctx, name)
 	}
 	l.keep()
 	l.works("shop.test", "shop-production")
-	if l.keep(); l.get(d.ID).Status != StatusReady || looked != 2 {
-		t.Fatalf("before, looked up %d times: %+v", looked, l.get(d.ID))
+	if l.keep(); l.get(d.ID).Status != StatusReady || looked.Load() != 2 {
+		t.Fatalf("before, looked up %d times: %+v", looked.Load(), l.get(d.ID))
 	}
 	l.exec(`UPDATE gateway_nodes SET addresses = '{203.0.113.8}'`)
 	l.exec(`UPDATE nodes SET address = '203.0.113.8'`)
-	if l.keep(); l.get(d.ID).Status != StatusProblem || looked != 4 {
-		t.Errorf("elsewhere, looked up %d times: %+v", looked, l.get(d.ID))
+	if l.keep(); l.get(d.ID).Status != StatusProblem || looked.Load() != 4 {
+		t.Errorf("elsewhere, looked up %d times: %+v", looked.Load(), l.get(d.ID))
 	}
 }
 

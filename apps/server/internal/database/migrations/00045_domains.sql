@@ -36,8 +36,9 @@ ALTER TABLE gateways
     ADD COLUMN base_dns jsonb,
     -- The certificate of the cluster's own authority, in PEM, NULL until a run has read it
     ADD COLUMN authority text,
-    -- When the worker next brings the cluster in step with its domains: at once, after a change
-    ADD COLUMN domains_due_at timestamptz NOT NULL DEFAULT now(),
+    -- When the worker next brings the cluster in step with its domains: at once after a change, and NULL for not before one,
+    -- as while it has none
+    ADD COLUMN domains_due_at timestamptz,
     -- Why its latest try couldn't, NULL when it could
     ADD COLUMN domains_problem text;
 

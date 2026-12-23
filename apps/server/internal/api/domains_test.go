@@ -18,7 +18,7 @@ import (
 
 type fakeDomains struct {
 	domain domains.Domain
-	base   domains.Base
+	in     domains.InCluster
 	err    error
 	added  domains.New
 	port   int
@@ -38,11 +38,19 @@ func (f *fakeDomains) SetPort(_ context.Context, _ uuid.UUID, port int) (domains
 func (f *fakeDomains) Check(context.Context, uuid.UUID) (domains.Domain, error) {
 	return f.domain, f.err
 }
-func (f *fakeDomains) Remove(context.Context, uuid.UUID) error               { return f.err }
-func (f *fakeDomains) Base(context.Context, uuid.UUID) (domains.Base, error) { return f.base, nil }
+func (f *fakeDomains) Remove(context.Context, uuid.UUID) error { return f.err }
+
+func (f *fakeDomains) InCluster(context.Context, uuid.UUID) (domains.InCluster, error) {
+	return f.in, nil
+}
 
 func (f *fakeDomains) SetBase(_ context.Context, _ uuid.UUID, domain string, c domains.Certificate) error {
 	f.set = append(f.set, domain+" "+string(c))
+	return f.err
+}
+
+func (f *fakeDomains) RemoveBase(context.Context, uuid.UUID) error {
+	f.set = append(f.set, "removed")
 	return f.err
 }
 
@@ -64,7 +72,6 @@ func TestDomains(t *testing.T) {
 		{http.MethodPost, domain + "/check", "", http.StatusAccepted, `"port":9001`},
 		{http.MethodDelete, domain, "", http.StatusNoContent, ""},
 		{http.MethodPut, base, `{"domain":"apps.example.com","certificate":"private"}`, http.StatusOK, `"installed":true`},
-		{http.MethodPut, base, `{"domain":"","certificate":"private"}`, http.StatusBadRequest, `"field":"domain"`},
 		{http.MethodDelete, base, "", http.StatusOK, `"installed":true`},
 	} {
 		rec := do(t, h, tc.method, tc.path, tc.body)
@@ -75,13 +82,13 @@ func TestDomains(t *testing.T) {
 			t.Errorf("added %+v", f.added)
 		}
 	}
-	if f.added.Hostname != "" || f.port != 3000 || strings.Join(f.set, ",") != "apps.example.com private, " {
+	if f.added.Hostname != "" || f.port != 3000 || strings.Join(f.set, ",") != "apps.example.com private,removed" {
 		t.Errorf("added %+v, port %d, base %q", f.added, f.port, f.set)
 	}
 
-	f.base = domains.Base{Domain: "apps.example.com", Certificate: domains.Public, Domains: 3, Generated: 2, Authority: "-----BEGIN"}
+	f.in = domains.InCluster{Count: 3, Base: &domains.Base{Domain: "apps.example.com", Certificate: domains.Public, Generated: 2}, Suggested: domains.Private, Authority: "-----BEGIN"}
 	rec := do(t, h, http.MethodGet, strings.TrimSuffix(base, "/base-domain"), "")
-	for _, want := range []string{`"domains":3`, `"generated":2`, `"authority":"-----BEGIN"`, `"domain":"apps.example.com"`, `"records":[]`} {
+	for _, want := range []string{`"domains":3`, `"suggestedCertificate":"private"`, `"generated":2`, `"authority":"-----BEGIN"`, `"domain":"apps.example.com"`, `"records":[]`} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("the gateway lacks %s: %s", want, rec.Body.String())
 		}

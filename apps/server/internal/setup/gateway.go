@@ -294,59 +294,56 @@ func (n *node) readGatewayNode(ctx context.Context, c clusters.Cluster) (gateway
 // those of the nodes named. It returns ErrNodeNotFound for a node that isn't the cluster's; ErrNoGateway when there's
 // nothing to take out; ErrClusterNotFound for an unknown cluster; and scope's busy errors while anything of the
 // cluster's waits or runs.
-func (g *Gateways) Change(ctx context.Context, clusterID uuid.UUID, nodeIDs []uuid.UUID) (Gateway, error) {
+func (g *Gateways) Change(ctx context.Context, clusterID uuid.UUID, nodeIDs []uuid.UUID) error {
 	if len(nodeIDs) > 0 {
 		// Before the lock, which a plan's minute of reading would hold up every other start for
 		if err := g.check(ctx, clusterID, nodeIDs); err != nil {
-			return Gateway{}, err
+			return err
 		}
 	}
 	tx, err := g.store.pool.Begin(ctx)
 	if err != nil {
-		return Gateway{}, err
+		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	_, busy, err := scope.LockCluster(ctx, tx, clusterID)
 	if err != nil {
-		return Gateway{}, err
+		return err
 	}
 	if err := busy.Err(); err != nil {
-		return Gateway{}, err
+		return err
 	}
 	if len(nodeIDs) > 0 {
 		if _, err := tx.Exec(ctx, `INSERT INTO gateways (cluster_id) VALUES ($1) ON CONFLICT DO NOTHING`, clusterID); err != nil {
-			return Gateway{}, err
+			return err
 		}
 	}
 	var there bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM gateways WHERE cluster_id = $1)`, clusterID).Scan(&there); err != nil {
-		return Gateway{}, err
+		return err
 	}
 	if !there {
-		return Gateway{}, ErrNoGateway
+		return ErrNoGateway
 	}
 	if _, err := tx.Exec(ctx, `UPDATE gateway_nodes SET picked = false WHERE cluster_id = $1`, clusterID); err != nil {
-		return Gateway{}, err
+		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO gateway_nodes (cluster_id, node_id) SELECT DISTINCT $1::uuid, unnest($2::uuid[])
 		ON CONFLICT (node_id) DO UPDATE SET picked = true, leaving = false`, clusterID, nodeIDs)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "gateway_nodes_node_id_fkey" {
-		return Gateway{}, ErrNodeNotFound
+		return ErrNodeNotFound
 	}
 	if err != nil {
-		return Gateway{}, err
+		return err
 	}
 	// One that serves stays recorded until the run has let public traffic in elsewhere
 	if _, err := tx.Exec(ctx, `DELETE FROM gateway_nodes WHERE cluster_id = $1 AND NOT picked AND NOT serving`, clusterID); err != nil {
-		return Gateway{}, err
+		return err
 	}
 	if err := queueGateway(ctx, tx, g.store.jobs, clusterID); err != nil {
-		return Gateway{}, err
+		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return Gateway{}, err
-	}
-	return g.Get(ctx, clusterID)
+	return tx.Commit(ctx)
 }
 
 // check reads the cluster's plan, and returns what in it keeps public traffic from coming in through the nodes, as

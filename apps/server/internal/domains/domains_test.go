@@ -131,6 +131,10 @@ func TestStatus(t *testing.T) {
 			t.Errorf("%s: %s, %q", name, tc.domain.Status, tc.domain.Message)
 		}
 	}
+	asked := Domain{DNS: here}
+	if asked.explain(on, &State{}); asked.Message != "Getting its certificate." {
+		t.Errorf("before anything's said of its certificate: %q", asked.Message)
+	}
 	d := Domain{Hostname: "web-shop.apps.example.com", Generated: true}
 	if d.explain(on, nil); len(d.Records) != 1 || d.Records[0].Name != "*.apps.example.com" {
 		t.Errorf("a generated name's records: %+v", d.Records)
@@ -201,7 +205,7 @@ func TestWhyNoCertificate(t *testing.T) {
 	for in, want := range map[string]string{
 		`Waiting for HTTP-01 challenge propagation: failed to perform self check GET request 'http://a.test/x': Get "http://a.test/x": dial tcp: lookup a.test on 10.96.0.10:53: no such host`: "doesn't find its DNS record yet",
 		`Waiting for HTTP-01 challenge propagation: failed to perform self check GET request 'http://a.test/x': dial tcp 192.168.122.94:80: connect: no route to host`:                         "don't get to the cluster yet",
-		`Waiting for HTTP-01 challenge propagation: wrong status code '404', expected '200'`:                                                                                                   "Something other than the cluster",
+		`Waiting for HTTP-01 challenge propagation: wrong status code '404', expected '200'`:                                                                                                   "don't get the answer to Let's Encrypt's check yet",
 		"": "Let's Encrypt checks",
 	} {
 		if got := challengeWaits(in); !strings.Contains(got, want) {

@@ -101,12 +101,11 @@ func (c *checker) find(ctx context.Context, name, cluster string, e entry) *DNS 
 			wrong = append(wrong, a.String())
 		}
 	}
-	private := !slices.ContainsFunc(ours, isPublic)
 	switch {
 	case len(wrong) == 0 && (len(silent) == 0 || through):
 		// Velrod's own server may have no IPv6 to reach a proxy's other addresses by
 		return d
-	case len(wrong) == 0 && private && len(silent) == len(d.Addresses):
+	case len(wrong) == 0 && e.private() && len(silent) == len(d.Addresses):
 		// A router's own address often can't be reached from the network behind it, where Velrod's server may be too
 		d.Leads = Unsure
 		d.Message = fmt.Sprintf("Nothing answers Velrod at %s, where its DNS leads. That's fine if a router there sends ports 80 and 443 on to the cluster.", prose.JoinAnd(silent))

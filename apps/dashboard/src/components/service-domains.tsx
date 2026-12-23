@@ -135,7 +135,10 @@ function DomainRow({
   const removeRef = useRef<ConfirmDialogHandle>(null)
   const state = domainState(d)
   const trouble = dnsTrouble(d)
-  const port = d.port ?? service.settings.ports[0]?.number
+  const { ports } = service.settings
+  const port = d.port ?? ports[0]?.number
+  // Another to pick, as when it leads to one its service had before
+  const canMove = ports.some((p) => p.number !== port)
   return (
     <li className="flex flex-col gap-2 border-b px-3 py-3 text-sm last:border-b-0">
       <div className="flex items-start gap-2">
@@ -158,7 +161,7 @@ function DomainRow({
           <RowMenu
             name={d.hostname}
             items={[
-              ...(service.settings.ports.length > 1 ? [{ label: 'Change port…', dialogRef: portRef }] : []),
+              ...(canMove ? [{ label: 'Change port…', dialogRef: portRef }] : []),
               { label: 'Remove…', dialogRef: removeRef, destructive: true },
             ]}
           />
@@ -173,7 +176,7 @@ function DomainRow({
       {trouble?.leads === 'unsure' ? <p className="text-pretty wrap-anywhere text-muted-foreground">{trouble.message}</p> : null}
       {trouble && trouble.leads !== 'unsure' ? <NeededRecords domain={d} /> : null}
       {trouble && canChange ? <CheckDns domain={d} onChecked={onChanged} /> : null}
-      <ChangePort ref={portRef} domain={d} service={service} onChanged={() => onChanged(`Changed where ${d.hostname} leads.`)} />
+      {canMove ? <ChangePort ref={portRef} domain={d} service={service} onChanged={() => onChanged(`Changed where ${d.hostname} leads.`)} /> : null}
       <RemoveDomain ref={removeRef} domain={d} service={service} onRemoved={onRemoved} />
     </li>
   )

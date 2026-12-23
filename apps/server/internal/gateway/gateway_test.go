@@ -1,0 +1,230 @@
+package gateway
+
+import (
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"golang.org/x/mod/semver"
+	"sigs.k8s.io/yaml"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+)
+
+// What a fresh cluster of Velrod's prints: Kubernetes with kube-proxy, and nothing of public traffic's
+const fresh = `=== version
+{"major":"1","minor":"37","gitVersion":"v1.37.3"}
+=== nodes
+cp-1	True		NoSchedule
+worker-1	True		
+worker-2	False	true	NoSchedule NoExecute
+=== namespace
+=== proxy-mode
+=== gateway-api
+=== listener-sets
+=== envoy-gateway
+=== cert-manager
+=== cert-manager-controller
+
+=== cert-manager-config
+=== load-balancers
+=== host-ports
+`
+
+// with is fresh with the sections given in place of its own.
+func with(sections map[string]string) string {
+	out := fresh
+	for name, body := range sections {
+		head := "=== " + name + "\n"
+		i := strings.Index(out, head) + len(head)
+		rest := out[i:]
+		if j := strings.Index(rest, "=== "); j >= 0 {
+			rest = rest[j:]
+		} else {
+			rest = ""
+		}
+		out = out[:i] + body + "\n" + rest
+	}
+	return out
+}
+
+func parse(t *testing.T, out string) Reading {
+	t.Helper()
+	r, err := Parse(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestAFreshClusterTakesIt(t *testing.T) {
+	r := parse(t, fresh)
+	if p := r.Problems(); len(p) > 0 {
+		t.Errorf("problems: %q", p)
+	}
+	if u := r.Uses(); len(u) > 0 {
+		t.Errorf("uses: %q", u)
+	}
+	want := map[string]Node{"cp-1": {Ready: true}, "worker-1": {Ready: true, TakesWorkloads: true}, "worker-2": {}}
+	for name, n := range want {
+		if r.Nodes[name] != n {
+			t.Errorf("%s = %+v, want %+v", name, r.Nodes[name], n)
+		}
+	}
+	if n := r.ControllerNodes(); n != 2 {
+		t.Errorf("ControllerNodes = %d", n)
+	}
+}
+
+func TestParseSaysWhatItCouldNotRead(t *testing.T) {
+	for _, out := range []string{"", with(map[string]string{"version": "The connection was refused"}), with(map[string]string{"nodes": ""})} {
+		if _, err := Parse(out); err == nil {
+			t.Errorf("no error for %q", out)
+		}
+	}
+}
+
+func TestProblems(t *testing.T) {
+	const theirCertManager = "certificates.cert-manager.io\t"
+	for name, tt := range map[string]struct {
+		sections map[string]string
+		problem  string
+		uses     int
+	}{
+		"an old Kubernetes":                    {map[string]string{"version": `{"gitVersion":"v1.33.9"}`}, "runs Kubernetes 1.33.9", 0},
+		"Velrod's namespace on its way out":    {map[string]string{"namespace": "Terminating"}, "still being deleted", 0},
+		"Velrod's namespace in use":            {map[string]string{"namespace": "Active"}, "", 0},
+		"IPVS":                                 {map[string]string{"proxy-mode": "ipvs"}, "IPVS mode", 0},
+		"nftables":                             {map[string]string{"proxy-mode": "nftables"}, "", 0},
+		"someone else's Envoy Gateway":         {map[string]string{"envoy-gateway": "envoyproxies.gateway.envoyproxy.io\t"}, "Envoy Gateway already", 0},
+		"Velrod's own":                         {map[string]string{"envoy-gateway": "envoyproxies.gateway.envoyproxy.io\tgateway", "gateway-api": "v1.6.1\tgateway", "listener-sets": "v1", "cert-manager": theirCertManager + "gateway"}, "", 0},
+		"someone else's Gateway API":           {map[string]string{"gateway-api": "v1.5.1\t", "listener-sets": "v1"}, "", 1},
+		"an old Gateway API":                   {map[string]string{"gateway-api": "v1.2.0\t", "listener-sets": ""}, "Gateway API 1.2.0", 1},
+		"a Gateway API that says no version":   {map[string]string{"gateway-api": "\t", "listener-sets": "v1alpha1"}, "", 0},
+		"someone else's cert-manager, ready":   {map[string]string{"cert-manager": theirCertManager, "cert-manager-controller": "cert-manager\tcert-manager\tv1.19.2", "cert-manager-config": "--v=2\n--enable-gateway-api"}, "", 1},
+		"its config, ready":                    {map[string]string{"cert-manager": theirCertManager, "cert-manager-controller": "cert-manager\tcert-manager\tv1.22.0", "cert-manager-config": "--config=/c\napiVersion: x\ngatewayAPI:\n  enableListenerSet: true\n  enabled: true\nkind: y"}, "", 1},
+		"its config, off":                      {map[string]string{"cert-manager": theirCertManager, "cert-manager-controller": "cert-manager\tcert-manager\tv1.22.0", "cert-manager-config": "apiVersion: x\ngatewayAPI:\n  enabled: false\nother:\n  enabled: true"}, "without its Gateway API support", 1},
+		"someone else's cert-manager, not yet": {map[string]string{"cert-manager": theirCertManager, "cert-manager-controller": "cert-manager\tcert-manager\tv1.19.2", "cert-manager-config": "--v=2"}, "without its Gateway API support", 1},
+		"an old cert-manager":                  {map[string]string{"cert-manager": theirCertManager, "cert-manager-controller": "cert-manager\tcert-manager\tv1.12.0"}, "needs 1.15.0 or later", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := parse(t, with(tt.sections))
+			problems := r.Problems()
+			switch {
+			case tt.problem == "" && len(problems) > 0:
+				t.Errorf("problems: %q", problems)
+			case tt.problem != "" && (len(problems) != 1 || !strings.Contains(problems[0], tt.problem)):
+				t.Errorf("problems: %q, want one with %q", problems, tt.problem)
+			}
+			if tt.uses > 0 && len(r.Uses()) != tt.uses {
+				t.Errorf("uses: %q", r.Uses())
+			}
+		})
+	}
+}
+
+const quiet = "=== listening\n=== addresses\n"
+
+func TestParseNode(t *testing.T) {
+	r, err := ParseNode(`=== listening
+LISTEN 0      511          0.0.0.0:80        0.0.0.0:*    users:(("nginx",pid=812,fd=6),("nginx",pid=811,fd=6))
+LISTEN 0      511             [::]:80           [::]:*    users:(("nginx",pid=812,fd=7))
+LISTEN 0      128        127.0.0.1:443       0.0.0.0:*    users:(("sshuttle",pid=9,fd=3))
+=== addresses
+[{"ifname":"eth0","addr_info":[{"local":"192.168.122.47"}]},{"ifname":"eth1","addr_info":[{"local":"10.0.0.4"},{"local":"203.0.113.7"}]},
+ {"ifname":"docker0","addr_info":[{"local":"172.17.0.1"}]},{"ifname":"cni0","addr_info":[{"local":"10.244.1.1"}]},{"ifname":"odd0","addr_info":[{"local":"10.244.9.9"}]},{}]
+`, netip.MustParsePrefix("10.244.0.0/16"), netip.MustParsePrefix("10.96.0.0/12"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []netip.Addr{netip.MustParseAddr("192.168.122.47"), netip.MustParseAddr("10.0.0.4"), netip.MustParseAddr("203.0.113.7")}
+	if !slices.Equal(r.Addresses, want) {
+		t.Errorf("addresses = %v", r.Addresses)
+	}
+	if !slices.Equal(r.listening, []string{"nginx on port 80"}) {
+		t.Errorf("listening = %q", r.listening)
+	}
+	if _, err := ParseNode(quiet); err == nil {
+		t.Error("no error for a node that didn't say its addresses")
+	}
+}
+
+func TestNodeProblem(t *testing.T) {
+	at := NodeReading{Addresses: []netip.Addr{netip.MustParseAddr("192.168.122.47")}}
+	r := parse(t, with(map[string]string{
+		"load-balancers": "shop/edge\t192.168.122.47\t443 8443\nshop/far\t192.168.122.99\t443\nshop/db\t192.168.122.47\t5432\nvelrod-system/velrod-gateway\t192.168.122.47\t80 443",
+		"host-ports":     "kube-system/proxy-abc\tworker-1\t80\nvelrod-system/x\tworker-1\t80",
+	}))
+	for name, tt := range map[string]struct {
+		r    Reading
+		node string
+		n    NodeReading
+		want string
+	}{
+		"free":               {parse(t, fresh), "worker-1", at, ""},
+		"not in the cluster": {parse(t, fresh), "worker-9", at, "The API server has no Node for it, so it's out of the cluster."},
+		"not ready":          {parse(t, fresh), "worker-2", at, "Its Node isn't Ready."},
+		"without addresses":  {parse(t, fresh), "worker-1", NodeReading{}, "It has no IPv4 address a visitor could reach."},
+		"taken": {r, "worker-1", NodeReading{Addresses: at.Addresses, listening: []string{"nginx on port 80"}},
+			"Public traffic needs its ports 80 and 443, and it has nginx on port 80, the Pod kube-system/proxy-abc on port 80 and the Service shop/edge on port 443 already."},
+		"another node's": {r, "cp-1", NodeReading{Addresses: []netip.Addr{netip.MustParseAddr("192.168.122.254")}}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := tt.r.NodeProblem(tt.node, tt.n); got != tt.want {
+				t.Errorf("NodeProblem = %q\nwant %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A new Kubernetes here, or an older Envoy Gateway or cert-manager, needs the two to keep up with each other.
+func TestSupportsEveryKubernetesVelrodInstalls(t *testing.T) {
+	for _, v := range clusters.KubernetesVersions {
+		if semver.Compare("v"+v, "v"+OldestKubernetes) < 0 || semver.Compare("v"+v, "v"+NewestKubernetes) > 0 {
+			t.Errorf("Velrod installs Kubernetes %s, and public traffic supports %s to %s", v, OldestKubernetes, NewestKubernetes)
+		}
+	}
+}
+
+func TestValuesAreYAML(t *testing.T) {
+	var eg struct {
+		Deployment struct {
+			Replicas int
+			Pod      struct {
+				Tolerations               []any
+				TopologySpreadConstraints []any
+			}
+		}
+		Certgen struct{ Job struct{ Tolerations []any } }
+	}
+	for nodes, want := range map[int]int{0: 1, 1: 1, 2: 2, 9: 2} {
+		if err := yaml.UnmarshalStrict([]byte("{}"), &eg); err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.Unmarshal([]byte(EnvoyGatewayValues(nodes)), &eg); err != nil {
+			t.Fatal(err)
+		}
+		if eg.Deployment.Replicas != want || len(eg.Deployment.Pod.Tolerations) != 3 || len(eg.Certgen.Job.Tolerations) != 3 || len(eg.Deployment.Pod.TopologySpreadConstraints) != 1 {
+			t.Errorf("for %d nodes: %+v", nodes, eg.Deployment)
+		}
+	}
+	var cm struct {
+		Tolerations []any
+		Webhook     struct{ Tolerations []any }
+		Config      struct{ GatewayAPI struct{ Enabled bool } }
+	}
+	if err := yaml.Unmarshal([]byte(CertManagerValues), &cm); err != nil {
+		t.Fatal(err)
+	}
+	if len(cm.Tolerations) != 3 || len(cm.Webhook.Tolerations) != 3 || !cm.Config.GatewayAPI.Enabled {
+		t.Errorf("cert-manager's values: %+v", cm)
+	}
+}
+
+func TestStatus(t *testing.T) {
+	if got, want := Status([]netip.Addr{netip.MustParseAddr("192.168.122.47"), netip.MustParseAddr("203.0.113.7")}),
+		`{"status":{"loadBalancer":{"ingress":[{"ip":"192.168.122.47","ipMode":"VIP"},{"ip":"203.0.113.7","ipMode":"VIP"}]}}}`; got != want {
+		t.Errorf("Status = %s", got)
+	}
+}

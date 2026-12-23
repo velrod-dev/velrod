@@ -84,6 +84,9 @@ func (s *Store) delete(ctx context.Context, rollBack bool, lock func(pgx.Tx) (sc
 	if err := busy.Err(); err != nil {
 		return nil, err
 	}
+	if err := sc.Leaving(ctx, tx); err != nil {
+		return nil, err
+	}
 	var checked, setUp, connected bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM precheck_runs WHERE `+scope.Sees+`), `+scope.SetUp+`, `+scope.Connected, sc.Args()...).
 		Scan(&checked, &setUp, &connected); err != nil {

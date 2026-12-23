@@ -117,6 +117,14 @@ type UpgradeStore interface {
 	StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error)
 }
 
+// GatewayStore plans how public traffic reaches clusters, queues what brings it in and takes it out, and reads it.
+type GatewayStore interface {
+	Get(ctx context.Context, clusterID uuid.UUID) (setup.Gateway, error)
+	Plan(ctx context.Context, clusterID uuid.UUID) (setup.GatewayPlan, error)
+	Start(ctx context.Context, clusterID uuid.UUID, nodeIDs []uuid.UUID) (setup.Gateway, error)
+	StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error)
+}
+
 // FirstAdminStore creates the first account, an admin, for whoever has the setup code from the API's log.
 type FirstAdminStore interface {
 	Needed(ctx context.Context) (bool, error)
@@ -164,6 +172,7 @@ type Stores struct {
 	Deletions   DeletionStore
 	Connector   Connector
 	Upgrades    UpgradeStore
+	Gateways    GatewayStore
 	FirstAdmin  FirstAdminStore
 	Sessions    SessionStore
 	Credentials Credentials
@@ -535,6 +544,10 @@ func clusterBusy(err error) (title, detail string) {
 	switch {
 	case errors.Is(err, scope.ErrUpgrading):
 		return "Upgrading", "The cluster is being upgraded. Try again once that's over."
+	case errors.Is(err, scope.ErrOpening):
+		return "Bringing public traffic in", "Public traffic is being brought into the cluster. Try again once that's over."
+	case errors.Is(err, scope.ErrOnlyWayIn):
+		return "The only way in", "Public traffic comes into the cluster through this node alone. Pick another node for it first, or turn it off, under Public traffic in the cluster's Operations."
 	case errors.Is(err, scope.ErrRollingBack):
 		return "Rolling back", "The cluster is being rolled back. Try again once that's over."
 	case errors.Is(err, scope.ErrDeploying):

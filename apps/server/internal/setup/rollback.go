@@ -61,6 +61,9 @@ func (s *Store) startRollback(ctx context.Context, lock func(pgx.Tx) (scope.Scop
 	if err := busy.Err(); err != nil {
 		return rollback.Rollback{}, err
 	}
+	if err := sc.Leaving(ctx, tx); err != nil {
+		return rollback.Rollback{}, err
+	}
 	var setUp bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE `+scope.Own+`)`, sc.Args()...).Scan(&setUp); err != nil {
 		return rollback.Rollback{}, err
@@ -165,6 +168,16 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 	case failure != "":
 	case r.Step == rollback.StepUpgrade:
 		// Restoring the nodes removed the upgrade already
+	case r.Step == rollback.StepGateway:
+		if _, err := tx.Exec(ctx, `UPDATE gateways SET wanted = false, changed_at = now(), revision = NULL WHERE cluster_id = $1`, sc.Cluster); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM gateway_nodes WHERE cluster_id = $1`, sc.Cluster); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE cluster_id = $1 AND kind = 'gateway'`, sc.Cluster); err != nil {
+			return err
+		}
 	default:
 		// A cluster's setup goes with every upgrade since, so its version is the one it was set up at again
 		if _, err := tx.Exec(ctx, `UPDATE clusters SET kubernetes_version = substring(first.from_release from '^[0-9]+\.[0-9]+')
@@ -180,12 +193,25 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 		if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE `+scope.Own, sc.Args()...); err != nil {
 			return err
 		}
+		// The cluster went with its setup, and its gateway with it
+		if _, err := tx.Exec(ctx, `DELETE FROM gateways WHERE cluster_id = $1 AND $2::uuid IS NULL`, sc.Args()...); err != nil {
+			return err
+		}
 	}
 	if err := rollback.Finish(ctx, tx, job.Args.RollbackID, failure); err != nil {
 		return err
 	}
 	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
 		return err
+	}
+	if failure == "" && r.Step == rollback.StepUpgrade {
+		jobs, err := river.ClientFromContextSafely[pgx.Tx](ctx)
+		if err != nil {
+			return err
+		}
+		if err := putGatewayBack(actor.With(ctx, r.RequestedBy), tx, jobs, sc.Cluster); err != nil {
+			return err
+		}
 	}
 	if failure == "" && r.ThenDelete {
 		// The next rollback goes on with what this one's requester asked for
@@ -302,6 +328,9 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 	if r.Step == rollback.StepUpgrade {
 		return w.restore(ctx, job, r, c, signer, known, log)
 	}
+	if r.Step == rollback.StepGateway {
+		return w.closeGateway(ctx, job, r, c, signer, known[c.Nodes[0].ID], log)
+	}
 	undo, err := w.store.toUndo(ctx, c.ID)
 	if err != nil {
 		return w.retryOrFail(ctx, job, err)
@@ -327,6 +356,18 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 		log(uuid.Nil, runlog.Info, "Setup changed nothing on the nodes, so there's nothing to undo.")
 	} else {
 		log(uuid.Nil, runlog.Info, fmt.Sprintf("Rolling setup back on %s.", prose.JoinAnd(names)))
+	}
+	if c.Connected {
+		// The cluster stays up without Velrod, so what Velrod put in it for public traffic goes first
+		if failure, err := w.closeConnected(ctx, c, signer, known[c.Nodes[0].ID], log); err != nil {
+			return w.retryOrFail(ctx, job, err)
+		} else if failure != "" {
+			log(uuid.Nil, runlog.Error, failure)
+			if err := w.store.finishRollback(ctx, job, r, failure); err != nil {
+				return w.retryOrFail(ctx, job, err)
+			}
+			return nil
+		}
 	}
 	rollBack := func(n nodes.Node) (bool, error) { return w.rollBackNode(ctx, n, signer, known[n.ID], undo[n.ID], log) }
 	if c.Connected {
@@ -582,7 +623,7 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 			cmd += " && if [ -d " + remote.Quote(dir) + " ]; then rmdir --ignore-fail-on-non-empty " + remote.Quote(dir) + "; fi"
 		}
 		return u.change(ctx, cmd, "")
-	case ChangeUpgrade, ChangeObserver:
+	case ChangeUpgrade, ChangeObserver, ChangeAddOn:
 		return nil
 	case ChangeControlPlane, ChangeJoin:
 		return u.resetNode(ctx, c)
@@ -960,6 +1001,8 @@ func (c Change) Undone() string {
 		return fmt.Sprintf("Removed the upgrade's backup, %s.", c.Path)
 	case ChangeUpgrade:
 		return fmt.Sprintf("Left what %s changed to kubeadm reset, which undoing the node's setup runs.", c.Name)
+	case ChangeAddOn:
+		return fmt.Sprintf("Left %s to kubeadm reset, which deletes it with the rest of the cluster's data.", c.Name)
 	case ChangeObserver:
 		return fmt.Sprintf("Left %s to kubeadm reset, which deletes it with the rest of the cluster's data.", c.Name)
 	case ChangeKubeconfig:

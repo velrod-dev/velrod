@@ -118,6 +118,7 @@ func newAPICmd() *cobra.Command {
 				Deletions:   deletion.NewStore(pool, jobClient),
 				Connector:   connect.NewConnector(keys),
 				Upgrades:    setup.NewUpgrades(setups, clusterStore, keys),
+				Gateways:    setup.NewGateways(setups, clusterStore, keys),
 				FirstAdmin:  firstAdmin,
 				Sessions:    accounts,
 				Credentials: users.NewSignIn(accounts),

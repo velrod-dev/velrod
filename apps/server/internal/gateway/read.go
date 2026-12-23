@@ -1,0 +1,312 @@
+package gateway
+
+import (
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strings"
+
+	"golang.org/x/mod/semver"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+)
+
+var (
+	// ReadScript prints what Parse reads, on a control plane, after kube.Prelude
+	//go:embed read.sh
+	ReadScript string
+	// NodeScript prints what ParseNode reads, on a node
+	//go:embed node.sh
+	NodeScript string
+)
+
+// Reading is what a cluster has that bears on public traffic.
+type Reading struct {
+	// Kubernetes is the release its API server runs, like 1.37.3
+	Kubernetes string
+	// Nodes are its Nodes by name
+	Nodes map[string]Node
+	// ProxyMode is the mode kube-proxy's config names, empty for its default or without kube-proxy
+	ProxyMode string
+	// GatewayAPI, EnvoyGateway and CertManager are what's there of each
+	GatewayAPI, EnvoyGateway, CertManager Part
+	// leaving is whether Velrod's namespace is still being deleted
+	leaving bool
+	// listenerSets is whether its Gateway API serves ListenerSets
+	listenerSets bool
+	// certificatesOverGateway is whether its cert-manager has its Gateway API support on
+	certificatesOverGateway bool
+	loadBalancers           []listener
+	hostPorts               []listener
+}
+
+// Node is a Node as the API server has it.
+type Node struct {
+	Ready bool
+	// TakesWorkloads is whether the scheduler puts Pods there that tolerate nothing
+	TakesWorkloads bool
+}
+
+// Part is one of the projects public traffic needs, as a cluster has it.
+type Part struct {
+	There bool
+	// Ours is whether Velrod put it there
+	Ours bool
+	// Version is empty when the cluster doesn't say
+	Version string
+}
+
+// Theirs is whether someone else put it there, which Velrod leaves as it is.
+func (p Part) Theirs() bool { return p.There && !p.Ours }
+
+// listener is a Service or a Pod that answers at port 80 or 443 of a node: a Service's at its addresses, a Pod's on its
+// node.
+type listener struct {
+	name      string
+	node      string
+	addresses []string
+	ports     []string
+}
+
+// Parse reads what ReadScript printed.
+func Parse(out string) (Reading, error) {
+	s := remote.Sections(out)
+	r := Reading{Nodes: map[string]Node{}, ProxyMode: strings.TrimSpace(s["proxy-mode"]), leaving: strings.TrimSpace(s["namespace"]) == "Terminating"}
+	var version struct {
+		GitVersion string `json:"gitVersion"`
+	}
+	if err := json.Unmarshal([]byte(s["version"]), &version); err != nil || !semver.IsValid(version.GitVersion) {
+		return Reading{}, errors.New("the API server didn't say which Kubernetes it runs")
+	}
+	r.Kubernetes = strings.TrimPrefix(version.GitVersion, "v")
+	for _, f := range rows(s["nodes"], 4) {
+		r.Nodes[f[0]] = Node{Ready: f[1] == "True", TakesWorkloads: f[2] != "true" && !strings.Contains(f[3], "NoSchedule") && !strings.Contains(f[3], "NoExecute")}
+	}
+	if len(r.Nodes) == 0 {
+		return Reading{}, errors.New("the API server listed no Nodes")
+	}
+	// Each is there when its type is, and Velrod's when it carries Velrod's label
+	part := func(section string) (string, Part) {
+		for _, f := range rows(s[section], 2) {
+			return f[0], Part{There: true, Ours: f[1] == "gateway"}
+		}
+		return "", Part{}
+	}
+	bundle, api := part("gateway-api")
+	api.Version = strings.TrimPrefix(bundle, "v")
+	r.GatewayAPI = api
+	_, r.EnvoyGateway = part("envoy-gateway")
+	_, r.CertManager = part("cert-manager")
+	r.listenerSets = slices.Contains(strings.Fields(s["listener-sets"]), "v1")
+	for _, f := range rows(s["cert-manager-controller"], 3) {
+		r.CertManager.Version = strings.TrimPrefix(f[2], "v")
+	}
+	r.certificatesOverGateway = gatewayAPIOn.MatchString(s["cert-manager-config"])
+	for _, f := range rows(s["load-balancers"], 3) {
+		r.loadBalancers = append(r.loadBalancers, listener{name: f[0], addresses: strings.Fields(f[1]), ports: publicPorts(f[2])})
+	}
+	for _, f := range rows(s["host-ports"], 3) {
+		r.hostPorts = append(r.hostPorts, listener{name: f[0], node: f[1], ports: publicPorts(f[2])})
+	}
+	return r, nil
+}
+
+// gatewayAPIOn is cert-manager's Gateway API support turned on, by its flag or in its config, as it's been written since
+// 1.15 (cert-manager.io/docs/usage/gateway, checked 2026-12-23).
+var gatewayAPIOn = regexp.MustCompile(`(?m)^--enable-gateway-api(=true)?$|^\s*enableGatewayAPI:\s*true\s*$|^\s*gatewayAPI:\s*(\{[^}]*enabled:\s*true|\n(\s+\w+:.*\n)*\s+enabled:\s*true\s*$)`)
+
+// rows are the lines of a section that aren't blank, each split at its tabs into n fields.
+func rows(section string, n int) [][]string {
+	var out [][]string
+	for line := range strings.SplitSeq(section, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		f := strings.SplitN(line, "\t", n)
+		for len(f) < n {
+			f = append(f, "")
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// publicPorts are those of ports public traffic comes in at.
+func publicPorts(ports string) []string {
+	return slices.DeleteFunc(strings.Fields(ports), func(p string) bool { return p != "80" && p != "443" })
+}
+
+// Problems say what in the cluster keeps Velrod from bringing public traffic in, each a sentence or two, with what to do.
+func (r Reading) Problems() []string {
+	var problems []string
+	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	if semver.Compare(semver.MajorMinor("v"+r.Kubernetes), "v"+OldestKubernetes) < 0 {
+		add("The cluster runs Kubernetes %s, and %s needs %s or later. Upgrade the cluster first.", r.Kubernetes, EnvoyGateway.Name, OldestKubernetes)
+	}
+	if r.leaving {
+		add("The namespace %s is still being deleted, since public traffic was last turned off. That waits for its Pods, which on a node that's out of reach stay until it's back.", Namespace)
+	}
+	// In this mode kube-proxy puts a load balancer's addresses on every node, so each would take the others' for its own
+	if r.ProxyMode == "ipvs" {
+		add("kube-proxy runs in IPVS mode, where nodes can't serve public traffic at their own addresses. Kubernetes has deprecated that mode: " +
+			"set mode to nftables or iptables in the ConfigMap kube-proxy in kube-system, then restart kube-proxy.")
+	}
+	if r.EnvoyGateway.Theirs() {
+		add("The cluster has Envoy Gateway already, put there by someone else, and two of it can't share a cluster. Velrod needs to install its own.")
+	}
+	if p := r.GatewayAPI; p.Theirs() && (!r.listenerSets || p.Version != "" && semver.Compare("v"+p.Version, "v"+OldestGatewayAPI) < 0) {
+		add("The cluster has the Gateway API%s, put there by someone else, and Velrod needs %s or later, whose standard channel has ListenerSets. Update it first.",
+			said(p.Version), OldestGatewayAPI)
+	}
+	switch p := r.CertManager; {
+	case !p.Theirs():
+	case p.Version != "" && semver.Compare("v"+p.Version, "v"+OldestCertManager) < 0:
+		add("The cluster has cert-manager %s, put there by someone else, and Velrod needs %s or later. Update it first.", p.Version, OldestCertManager)
+	case !r.certificatesOverGateway:
+		add("The cluster has cert-manager%s, put there by someone else, without its Gateway API support, which Let's Encrypt's checks come through. "+
+			"Turn it on with config.gatewayAPI.enabled=true in its chart's values, or --enable-gateway-api on its controller, then restart cert-manager.", said(p.Version))
+	}
+	return problems
+}
+
+// said is a version after a name, or nothing when it's unknown.
+func said(version string) string {
+	if version == "" {
+		return ""
+	}
+	return " " + version
+}
+
+// Uses says what of someone else's Velrod would use as it is.
+func (r Reading) Uses() []string {
+	var uses []string
+	if r.GatewayAPI.Theirs() {
+		uses = append(uses, fmt.Sprintf("The cluster has the Gateway API%s already, so Velrod uses it and leaves it as it is.", said(r.GatewayAPI.Version)))
+	}
+	if r.CertManager.Theirs() {
+		uses = append(uses, fmt.Sprintf("The cluster has cert-manager%s already, so Velrod gets certificates through it and leaves it as it is.", said(r.CertManager.Version)))
+	}
+	return uses
+}
+
+// ControllerNodes is how many of the nodes can run Envoy Gateway's controller.
+func (r Reading) ControllerNodes() int {
+	n := 0
+	for _, node := range r.Nodes {
+		if node.Ready {
+			n++
+		}
+	}
+	return n
+}
+
+// NodeReading is what a node has that bears on public traffic coming in through it.
+type NodeReading struct {
+	// Addresses are its own IPv4 addresses that visitors could reach it at
+	Addresses []netip.Addr
+	// listening are the programs on the node that listen at ports 80 or 443, each as nginx on port 80
+	listening []string
+}
+
+// Links the cluster or a container runtime makes, whose addresses no visitor comes in at
+var insideLinks = []string{"cni", "flannel", "cilium", "lxc", "veth", "docker", "br-", "virbr", "kube-ipvs", "cali", "tunl", "vxlan", "nodelocaldns", "podman"}
+
+var listeningProgram = regexp.MustCompile(`\(\("([^"]+)"`)
+
+// ParseNode reads what NodeScript printed, leaving out addresses in the networks inside, the cluster's own.
+func ParseNode(out string, inside ...netip.Prefix) (NodeReading, error) {
+	s := remote.Sections(out)
+	var r NodeReading
+	for line := range strings.SplitSeq(s["listening"], "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 {
+			continue
+		}
+		host, port, ok := cutLast(f[3], ":")
+		// What only the node itself reaches stays where it is
+		if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); !ok || err == nil && ip.IsLoopback() {
+			continue
+		}
+		program := "something"
+		if m := listeningProgram.FindStringSubmatch(line); m != nil {
+			program = m[1]
+		}
+		if at := program + " on port " + port; !slices.Contains(r.listening, at) {
+			r.listening = append(r.listening, at)
+		}
+	}
+	var links []struct {
+		Name  string `json:"ifname"`
+		Addrs []struct {
+			Local netip.Addr `json:"local"`
+		} `json:"addr_info"`
+	}
+	if err := json.Unmarshal([]byte(s["addresses"]), &links); err != nil {
+		return NodeReading{}, fmt.Errorf("couldn't read the node's addresses: %w", err)
+	}
+	for _, l := range links {
+		if slices.ContainsFunc(insideLinks, func(prefix string) bool { return strings.HasPrefix(l.Name, prefix) }) {
+			continue
+		}
+		for _, a := range l.Addrs {
+			if a.Local.IsValid() && !slices.ContainsFunc(inside, func(p netip.Prefix) bool { return p.Contains(a.Local) }) {
+				r.Addresses = append(r.Addresses, a.Local)
+			}
+		}
+	}
+	return r, nil
+}
+
+func cutLast(s, sep string) (before, after string, found bool) {
+	if i := strings.LastIndex(s, sep); i >= 0 {
+		return s[:i], s[i+len(sep):], true
+	}
+	return s, "", false
+}
+
+// Problem says what on the node itself keeps public traffic from coming in through it, or nothing.
+func (n NodeReading) Problem() string { return n.problem(nil) }
+
+// problem is Problem's, with what of the cluster's answers at the node's ports too.
+func (n NodeReading) problem(cluster []string) string {
+	if len(n.Addresses) == 0 {
+		return "It has no IPv4 address a visitor could reach."
+	}
+	if taken := slices.Concat(n.listening, cluster); len(taken) > 0 {
+		return fmt.Sprintf("Public traffic needs its ports 80 and 443, and it has %s already.", prose.JoinAnd(taken))
+	}
+	return ""
+}
+
+// NodeProblem says what keeps public traffic from coming in through the node name, or nothing.
+func (r Reading) NodeProblem(name string, n NodeReading) string {
+	node, there := r.Nodes[name]
+	switch {
+	case !there:
+		return "The API server has no Node for it, so it's out of the cluster."
+	case !node.Ready:
+		return "Its Node isn't Ready."
+	}
+	var taken []string
+	for _, l := range r.hostPorts {
+		if l.node == name && !strings.HasPrefix(l.name, Namespace+"/") {
+			taken = append(taken, "the Pod "+l.name+" on "+portList(l.ports))
+		}
+	}
+	for _, l := range r.loadBalancers {
+		at := func(a netip.Addr) bool { return slices.Contains(l.addresses, a.String()) }
+		if len(l.ports) > 0 && l.name != Namespace+"/"+Workload && slices.ContainsFunc(n.Addresses, at) {
+			taken = append(taken, "the Service "+l.name+" on "+portList(l.ports))
+		}
+	}
+	return n.problem(taken)
+}
+
+func portList(ports []string) string {
+	return prose.Agree(len(ports), "port ", "ports ") + prose.JoinAnd(ports)
+}

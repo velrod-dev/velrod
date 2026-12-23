@@ -40,20 +40,23 @@ const Connected = `EXISTS (SELECT 1 FROM nodes WHERE cluster_id = $1 AND ($2::uu
 var (
 	ErrClusterNotFound = errors.New("the cluster doesn't exist")
 	ErrNodeNotFound    = errors.New("the node doesn't exist")
-	// ErrChecking, ErrSettingUp, ErrUpgrading and ErrRollingBack mean a run of that kind waits or runs, which another
+	// ErrChecking, ErrSettingUp, ErrUpgrading, ErrOpening and ErrRollingBack mean a run of that kind waits or runs, which another
 	// can't start beside
 	ErrChecking    = errors.New("the nodes are being checked")
 	ErrSettingUp   = errors.New("the nodes are being set up")
 	ErrUpgrading   = errors.New("the cluster is being upgraded")
+	ErrOpening     = errors.New("public traffic is being brought into the cluster")
 	ErrRollingBack = errors.New("the nodes are being rolled back")
 	// ErrDeploying means a service on the cluster is being deployed, which an upgrade or its rollback can't start beside
 	ErrDeploying = errors.New("a service on the cluster is being deployed")
+	// ErrOnlyWayIn means public traffic comes into the cluster through the node alone, which can't leave while it does
+	ErrOnlyWayIn = errors.New("public traffic comes into the cluster through the node alone")
 	// ErrConnected means what the scope covers is Connected: Velrod neither checks it nor sets it up
 	ErrConnected = errors.New("someone else set it up, and Velrod connected it")
 )
 
 // Busy is what of a scope's waits or runs, of the runs Sees takes in.
-type Busy struct{ Checking, SettingUp, Upgrading, RollingBack bool }
+type Busy struct{ Checking, SettingUp, Upgrading, Opening, RollingBack bool }
 
 // Err is what stands in the way of starting another run, or nil when nothing does.
 func (b Busy) Err() error {
@@ -64,6 +67,8 @@ func (b Busy) Err() error {
 		return ErrSettingUp
 	case b.Upgrading:
 		return ErrUpgrading
+	case b.Opening:
+		return ErrOpening
 	case b.RollingBack:
 		return ErrRollingBack
 	}
@@ -109,8 +114,8 @@ func Lock(ctx context.Context, tx pgx.Tx, s Scope) (Busy, error) {
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM clusters WHERE id = $1)
 			AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM nodes WHERE id = $2 AND cluster_id = $1)), `+
 		active("precheck_runs", "")+`, `+active("setup_runs", ` AND kind = 'setup'`)+`, `+
-		active("setup_runs", ` AND kind = 'upgrade'`)+`, `+active("rollbacks", ""), s.Args()...).
-		Scan(&exists, &b.Checking, &b.SettingUp, &b.Upgrading, &b.RollingBack)
+		active("setup_runs", ` AND kind = 'upgrade'`)+`, `+active("setup_runs", ` AND kind = 'gateway'`)+`, `+active("rollbacks", ""), s.Args()...).
+		Scan(&exists, &b.Checking, &b.SettingUp, &b.Upgrading, &b.Opening, &b.RollingBack)
 	switch {
 	case err != nil:
 		return Busy{}, err
@@ -128,7 +133,7 @@ type Querier interface {
 }
 
 // Hold returns ErrUpgrading or ErrRollingBack while the whole cluster is being upgraded or rolled back, for what changes
-// the services on it, which either would undo or stop part way. In a transaction, it holds both off until that ends.
+// the services on it, which either would undo or stop part way. Taking public traffic out leaves them as they are. In a transaction, it holds both off until that ends.
 func Hold(ctx context.Context, q Querier, clusterID uuid.UUID) error {
 	// In a statement of its own, so the next sees what committed while the lock waited
 	var locked int
@@ -140,7 +145,7 @@ func Hold(ctx context.Context, q Querier, clusterID uuid.UUID) error {
 	var b Busy
 	if err := q.QueryRow(ctx, `SELECT
 			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = $1 AND kind = 'upgrade' AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = $1 AND node_id IS NULL AND status IN ('queued', 'running'))`, clusterID).
+			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = $1 AND node_id IS NULL AND step <> 'gateway' AND status IN ('queued', 'running'))`, clusterID).
 		Scan(&b.Upgrading, &b.RollingBack); err != nil {
 		return err
 	}
@@ -157,6 +162,23 @@ func Deploying(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID) error {
 	}
 	if deploying {
 		return ErrDeploying
+	}
+	return nil
+}
+
+// Leaving returns ErrOnlyWayIn when the scope is a node that public traffic comes into its cluster through alone, for
+// what takes it out of the cluster. A node being taken out already, or left part way, is no way in.
+func (s Scope) Leaving(ctx context.Context, tx pgx.Tx) error {
+	var alone bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM gateway_nodes WHERE cluster_id = $1 AND node_id = $2)
+		AND NOT EXISTS (SELECT 1 FROM gateway_nodes g WHERE g.cluster_id = $1 AND g.node_id <> $2
+			AND NOT EXISTS (SELECT 1 FROM rollbacks b WHERE b.node_id = g.node_id AND b.step = 'setup'
+				AND NOT EXISTS (SELECT 1 FROM setup_runs r WHERE r.node_id = g.node_id AND r.status = 'done' AND r.created_at > b.created_at)))`,
+		s.Args()...).Scan(&alone); err != nil {
+		return err
+	}
+	if alone {
+		return ErrOnlyWayIn
 	}
 	return nil
 }

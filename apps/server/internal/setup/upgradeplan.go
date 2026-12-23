@@ -129,6 +129,10 @@ func (u *Upgrades) Plan(ctx context.Context, clusterID uuid.UUID) (UpgradePlan, 
 	if p.Problems = recordProblems(c); len(p.Problems) > 0 {
 		return p, nil
 	}
+	way, err := (&Gateways{store: u.store}).Get(ctx, c.ID)
+	if err != nil {
+		return UpgradePlan{}, err
+	}
 	signer, err := u.keys.Signer(ctx)
 	if err != nil {
 		return UpgradePlan{}, fmt.Errorf("read Velrod's SSH key: %w", err)
@@ -139,7 +143,12 @@ func (u *Upgrades) Plan(ctx context.Context, clusterID uuid.UUID) (UpgradePlan, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, planTimeout)
 	defer cancel()
-	return p, u.read(ctx, c, signer, known, &p)
+	err = u.read(ctx, c, signer, known, &p)
+	if p.Target != "" && way.Outdated {
+		p.Warnings = append(p.Warnings, UpgradeWarning{Message: "Public traffic comes in through an Envoy Gateway and cert-manager from an older Velrod. " +
+			"Update them first, under Public traffic, so they support the release you upgrade to."})
+	}
+	return p, err
 }
 
 // recordProblems says what in Velrod's own records keeps the cluster from an upgrade: it isn't set up, or nodes that

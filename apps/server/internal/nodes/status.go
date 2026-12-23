@@ -101,13 +101,14 @@ func (p progress) runStatus() Status {
 }
 
 // progressJoins adds each node's progress to a query of nodes as n. Only the latest rollback, setup and check that
-// cover the node count, the whole cluster's or its own, each the newest by creation.
+// cover the node count, the whole cluster's or its own, each the newest by creation. How public traffic comes in says
+// nothing of a node's own progress.
 const progressJoins = `
 	LEFT JOIN LATERAL (SELECT status, step, created_at, node_id IS NOT NULL AS own FROM rollbacks
-		WHERE cluster_id = n.cluster_id AND (node_id IS NULL OR node_id = n.id) ORDER BY created_at DESC, id DESC LIMIT 1) rb ON true
+		WHERE cluster_id = n.cluster_id AND (node_id IS NULL OR node_id = n.id) AND step <> 'gateway' ORDER BY created_at DESC, id DESC LIMIT 1) rb ON true
 	LEFT JOIN LATERAL (SELECT r.status, r.created_at, r.kind, count(st.stage) AS stages,
 			count(*) FILTER (WHERE st.status = 'done') AS done, count(*) FILTER (WHERE st.status = 'failed') AS failed
-		FROM (SELECT id, status, created_at, kind FROM setup_runs WHERE cluster_id = n.cluster_id AND (node_id IS NULL OR node_id = n.id)
+		FROM (SELECT id, status, created_at, kind FROM setup_runs WHERE cluster_id = n.cluster_id AND (node_id IS NULL OR node_id = n.id) AND kind <> 'gateway'
 			ORDER BY created_at DESC, id DESC LIMIT 1) r
 		LEFT JOIN setup_stages st ON st.run_id = r.id AND st.node_id = n.id GROUP BY r.status, r.created_at, r.kind) su ON true
 	LEFT JOIN LATERAL (SELECT r.status, r.created_at, count(res.position) AS results,

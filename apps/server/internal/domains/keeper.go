@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"slices"
@@ -37,8 +38,10 @@ const (
 	// A name whose DNS isn't right is looked up every dnsSoon while it's followed, then as often as its cluster is due. One
 	// that is, every dnsRight
 	dnsSoon, dnsRight = 10 * time.Second, time.Hour
-	// lookupsAtOnce is how many names a pass looks up side by side
-	lookupsAtOnce = 10
+	// lookupsAtOnce is how many names a pass looks up side by side, and lookupsTimeout how long it may take over them all,
+	// past what one needs: names it didn't get to wait for the next, rather than hold up what the pass is to change
+	lookupsAtOnce  = 10
+	lookupsTimeout = lookupTimeout + probeTimeout + time.Second
 )
 
 // ClusterGetter reads a cluster with its nodes, as *clusters.Store does.
@@ -59,11 +62,13 @@ type Keeper struct {
 	connect  Connector
 	dns      *checker
 	now      func() time.Time
+	// lookupsFor is lookupsTimeout, but in tests
+	lookupsFor time.Duration
 }
 
 // NewKeeper returns a Keeper of the domains in pool, on clusters it connects to as connect does.
 func NewKeeper(pool *pgxpool.Pool, clusters ClusterGetter, connect Connector) *Keeper {
-	return &Keeper{pool: pool, clusters: clusters, connect: connect, dns: newChecker(), now: time.Now}
+	return &Keeper{pool: pool, clusters: clusters, connect: connect, dns: newChecker(), now: time.Now, lookupsFor: lookupsTimeout}
 }
 
 // Run keeps them until ctx ends. Workers can do so side by side, as passes over a cluster take turns.
@@ -179,11 +184,11 @@ func (k *Keeper) once(ctx context.Context, v *visit) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	now := k.now()
+	now, waiting := k.now(), !p.waiting.IsZero()
 	switch {
-	case p.changed, !p.waiting.IsZero() && (now.Sub(p.waiting) < followFor || now.Sub(v.since) < settleFor):
+	case waiting && now.Sub(p.waiting) < followFor, (p.changed || waiting) && now.Sub(v.since) < settleFor:
 		return soonAgain, nil
-	case slices.ContainsFunc(names, func(n name) bool { return n.followed(now) && n.DNS.Leads != Here }):
+	case slices.ContainsFunc(names, func(n name) bool { return n.followed(now) && (n.DNS == nil || n.DNS.Leads != Here) }):
 		return dnsSoon, nil
 	case len(names) == 0:
 		return 0, nil
@@ -230,6 +235,8 @@ func (k *Keeper) lookUp(ctx context.Context, cluster uuid.UUID, names []name) er
 		return err
 	}
 	at := entries[cluster]
+	within, cancel := context.WithTimeout(ctx, k.lookupsFor)
+	defer cancel()
 	var g jobs.Group
 	slots := make(chan struct{}, lookupsAtOnce)
 	for i := range names {
@@ -248,7 +255,15 @@ func (k *Keeper) lookUp(ctx context.Context, cluster uuid.UUID, names []name) er
 				asked = "velrod-" + uuid.NewString()[:8] + "." + n.Hostname
 				record, of = `UPDATE gateways SET base_dns = $3 WHERE cluster_id = $1 AND base_domain = $2`, &cluster
 			}
-			n.DNS = k.dns.check(ctx, asked, cluster.String(), at)
+			if within.Err() != nil {
+				return
+			}
+			found := k.dns.check(within, asked, cluster.String(), at)
+			if within.Err() != nil {
+				// Cut off, which says nothing of the name
+				return
+			}
+			n.DNS = found
 			if _, err := k.pool.Exec(ctx, record, of, n.Hostname, n.DNS); err != nil && ctx.Err() == nil {
 				slog.Warn("couldn't record where a domain's DNS leads", "err", err)
 			}
@@ -273,8 +288,15 @@ func (k *Keeper) dueLookup(n name, cluster []netip.Addr) bool {
 // Service is one whose domains are led, where it runs.
 type Service struct{ Cluster, Environment, ID uuid.UUID }
 
+// RefusedError is why a cluster doesn't take a change of where a domain's visitors go.
+type RefusedError struct{ Hostname, Reason string }
+
+func (e *RefusedError) Error() string {
+	return fmt.Sprintf("Visitors of %s can't be sent to the release. %s", e.Hostname, e.Reason)
+}
+
 // Lead has the service's domains lead to port from now on, the first of a release whose replicas answer there, or 0 with
-// none, over a connection to their cluster.
+// none, over a connection to their cluster. A *RefusedError means the cluster still sends visitors where it did.
 func (k *Keeper) Lead(ctx context.Context, c dynamic.Interface, s Service, port int) error {
 	var moves bool
 	if err := k.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM domains d JOIN service_settings st USING (service_id, environment_id)
@@ -284,7 +306,7 @@ func (k *Keeper) Lead(ctx context.Context, c dynamic.Interface, s Service, port 
 	err := errBusy
 	if moves {
 		// Recorded only once the cluster has it, so a try that fails is made again
-		_, err = k.pass(ctx, s.Cluster, c, func(q querier) error { return lead(ctx, q, s, port) })
+		_, err = k.pass(ctx, s.Cluster, c, &handover{s, port})
 	}
 	if errors.Is(err, errBusy) {
 		err = lead(ctx, k.pool, s, port)

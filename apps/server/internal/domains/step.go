@@ -50,9 +50,27 @@ type progress struct {
 	waiting time.Time
 }
 
+// handover is a service's visitors going to another port of it.
+type handover struct {
+	service Service
+	port    int
+}
+
+// refused is a *RefusedError when a route visitors come by already couldn't be moved, which one that isn't there yet
+// can't lose any for.
+func (h handover) refused(list []wanted, have objects, refused map[key]string) error {
+	for _, w := range list {
+		route := key{httpRoutes, w.namespace, w.hostname}
+		if why := refused[route]; w.selector == h.service.ID && why != "" && have[route] != nil {
+			return &RefusedError{Hostname: w.hostname, Reason: why}
+		}
+	}
+	return nil
+}
+
 // pass brings the cluster in step with its domains once, and reads how each is there. Passes over a cluster take turns, each
-// going by what's asked for as its own begins, once first has recorded what's to change with it, if given.
-func (k *Keeper) pass(ctx context.Context, cluster uuid.UUID, c dynamic.Interface, first func(querier) error) (p progress, err error) {
+// going by what's asked for as its own begins, and the handover it makes, if any, which counts only once the cluster has it.
+func (k *Keeper) pass(ctx context.Context, cluster uuid.UUID, c dynamic.Interface, to *handover) (p progress, err error) {
 	ctx, cancel := context.WithTimeout(ctx, passTimeout)
 	defer cancel()
 	err = pgx.BeginFunc(ctx, k.pool, func(tx pgx.Tx) error {
@@ -62,8 +80,8 @@ func (k *Keeper) pass(ctx context.Context, cluster uuid.UUID, c dynamic.Interfac
 		if err := takes(ctx, tx, cluster); err != nil {
 			return err
 		}
-		if first != nil {
-			if err := first(tx); err != nil {
+		if to != nil {
+			if err := lead(ctx, tx, to.service, to.port); err != nil {
 				return err
 			}
 		}
@@ -75,9 +93,14 @@ func (k *Keeper) pass(ctx context.Context, cluster uuid.UUID, c dynamic.Interfac
 		if err != nil {
 			return err
 		}
-		var refused map[string]string
+		var refused map[key]string
 		if refused, p.changed, err = step(ctx, c, cluster, list, have); err != nil {
 			return err
+		}
+		if to != nil {
+			if err := to.refused(list, have, refused); err != nil {
+				return err
+			}
 		}
 		states, err := statesOf(ctx, c, list, have, refused)
 		if err != nil {
@@ -117,20 +140,28 @@ func wantedIn(ctx context.Context, tx pgx.Tx, cluster uuid.UUID, have objects) (
 }
 
 // step applies what of the domains' objects the cluster doesn't have as they should be, and deletes those of domains that
-// are gone. What it refuses of one domain, returned by hostname, keeps no other from being brought in step.
-func step(ctx context.Context, c dynamic.Interface, cluster uuid.UUID, list []wanted, have objects) (refused map[string]string, changed bool, err error) {
-	want, refused := objects{}, map[string]string{}
+// are gone. What the cluster refuses of a domain, and what builds on that, is returned with why, and keeps no other from
+// being brought in step.
+func step(ctx context.Context, c dynamic.Interface, cluster uuid.UUID, list []wanted, have objects) (refused map[key]string, changed bool, err error) {
+	want, refused := objects{}, map[key]string{}
+	// By hostname
+	why := map[string]string{}
 	for _, w := range list {
 		maps.Copy(want, render(w, cluster))
 	}
 	for _, id := range slices.SortedFunc(maps.Keys(want), byOrder) {
 		o := want[id]
-		if had := have[id]; had != nil && had.GetAnnotations()[hashAnnotation] == o.GetAnnotations()[hashAnnotation] || refused[id.name] != "" {
+		if current(o, have[id]) {
+			continue
+		}
+		if why[id.name] != "" {
+			refused[id] = why[id.name]
 			continue
 		}
 		_, err := c.Resource(id.kind.GroupVersionResource).Namespace(id.namespace).Apply(ctx, id.name, o, metav1.ApplyOptions{FieldManager: "velrod", Force: true})
 		if status, ok := errors.AsType[*k8serrors.StatusError](err); ok && !passing(status) {
-			refused[id.name] = fmt.Sprintf("Kubernetes refused its %s: %s", id.kind.name, prose.EndSentence(status.ErrStatus.Message))
+			why[id.name] = fmt.Sprintf("Kubernetes refused its %s: %s", id.kind.name, prose.EndSentence(status.ErrStatus.Message))
+			refused[id] = why[id.name]
 			continue
 		}
 		if err != nil {
@@ -138,16 +169,18 @@ func step(ctx context.Context, c dynamic.Interface, cluster uuid.UUID, list []wa
 		}
 		changed = true
 	}
-	gone := slices.SortedFunc(maps.Keys(have), byOrder)
-	for _, id := range slices.DeleteFunc(gone, func(id key) bool { return want[id] != nil }) {
-		if err := deleted(c.Resource(id.kind.GroupVersionResource).Namespace(id.namespace).Delete(ctx, id.name, metav1.DeleteOptions{})); err != nil {
-			return nil, false, err
-		}
-		// cert-manager leaves a certificate's key
-		if id.kind == certificates {
-			if err := deleted(c.Resource(secrets).Namespace(id.namespace).Delete(ctx, id.name, metav1.DeleteOptions{})); err != nil {
+	gone := slices.DeleteFunc(slices.SortedFunc(maps.Keys(have), byOrder), func(id key) bool { return want[id] != nil })
+	for i, id := range gone {
+		// cert-manager leaves a certificate's key. It goes once the certificate has, and before the last of the domain's
+		// objects, for which a try that fails is made again
+		last := i+1 == len(gone) || gone[i+1].name != id.name
+		if last && want[key{certificates, gateway.Namespace, id.name}] == nil {
+			if err := deleted(c.Resource(secrets).Namespace(gateway.Namespace).Delete(ctx, id.name, metav1.DeleteOptions{})); err != nil {
 				return nil, false, err
 			}
+		}
+		if err := deleted(c.Resource(id.kind.GroupVersionResource).Namespace(id.namespace).Delete(ctx, id.name, metav1.DeleteOptions{})); err != nil {
+			return nil, false, err
 		}
 		changed = true
 	}

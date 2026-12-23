@@ -382,7 +382,12 @@ func (d *Deployer) follow(ctx context.Context, conn *kube.Conn, t target, s spec
 	ro := &rollout{podWatch: podWatch{waiter: w, clients: c, namespace: t.namespace, memory: s.settings.Memory, log: log},
 		hostname: t.hostname, service: t.service.String(), number: s.number,
 		lead: func(ctx context.Context) error {
-			return d.domains.Lead(ctx, conn.Dynamic, t.led(), mainPort(s.settings.Ports))
+			err := d.domains.Lead(ctx, conn.Dynamic, t.led(), mainPort(s.settings.Ports))
+			if refused, ok := errors.AsType[*domains.RefusedError](err); ok {
+				// Waiting changes nothing, and visitors come to the ports of replicas that are going meanwhile
+				return &failure{refused.Error()}
+			}
+			return err
 		}}
 	var nodePorts map[int]int
 	applied := func(ctx context.Context) (_ bool, err error) {

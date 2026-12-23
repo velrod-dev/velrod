@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -20,12 +21,18 @@ import (
 type leads struct {
 	ports []int
 	fails int
+	// refuses is a port its cluster doesn't take, and refused how often it was asked to
+	refuses, refused int
 }
 
 func (l *leads) Lead(_ context.Context, _ dynamic.Interface, _ domains.Service, port int) error {
 	if l.fails > 0 {
 		l.fails--
 		return errors.New("the cluster didn't answer")
+	}
+	if port != 0 && port == l.refuses {
+		l.refused++
+		return &domains.RefusedError{Hostname: "shop.test", Reason: "Kubernetes refused its HTTPRoute: a policy says no."}
 	}
 	l.ports = append(l.ports, port)
 	return nil
@@ -117,6 +124,15 @@ func TestDomainsFollowTheMainPort(t *testing.T) {
 	l.release(t, deploy(3000), ReleaseFailed)
 	if len(l.leads.ports) == 0 || l.leads.ports[len(l.leads.ports)-1] != 8080 {
 		t.Errorf("after one failed: %v", l.leads.ports)
+	}
+
+	// Nor does one its cluster won't send them to stay, which says why
+	l.stuck, l.leads.ports, l.leads.refuses = nil, nil, 4000
+	if rel := l.release(t, deploy(4000), ReleaseFailed); !strings.Contains(rel.Reason, "Visitors of shop.test can't be sent to the release. Kubernetes refused its HTTPRoute") {
+		t.Errorf("reason %q", rel.Reason)
+	}
+	if !slices.Equal(l.leads.ports, []int{8080}) || l.leads.refused != 1 {
+		t.Errorf("after one its cluster refused %d times: %v", l.leads.refused, l.leads.ports)
 	}
 
 	first := newLab(t, on(80))

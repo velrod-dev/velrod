@@ -83,16 +83,20 @@ func (have objects) read(w wanted, k kind, namespace string, said any) error {
 	return runtime.DefaultUnstructuredConverter.FromUnstructured(o.Object, said)
 }
 
-// statesOf reads how each domain is from its objects, as the cluster had them, and what of them it refused, by hostname.
-func statesOf(ctx context.Context, c dynamic.Interface, list []wanted, have objects, refused map[string]string) ([]State, error) {
+// statesOf reads how each domain is from its objects, as the cluster had them, and why it refused any.
+func statesOf(ctx context.Context, c dynamic.Interface, list []wanted, have objects, refused map[key]string) ([]State, error) {
+	why := map[string]string{}
+	for id := range refused {
+		why[id.name] = refused[id]
+	}
 	states := make([]State, len(list))
 	for i, w := range list {
 		st, err := stateOf(w, have)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", w.hostname, err)
 		}
-		if why := refused[w.hostname]; why != "" {
-			st.Refused = why
+		if why[w.hostname] != "" {
+			st.Refused = why[w.hostname]
 		}
 		states[i] = st
 	}

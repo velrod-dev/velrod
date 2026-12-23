@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func TestCanonical(t *testing.T) {
@@ -28,22 +30,25 @@ func TestCanonical(t *testing.T) {
 	}
 }
 
-func TestLabelFor(t *testing.T) {
+func TestLabelsFor(t *testing.T) {
 	id := uuid.MustParse("01a2a41d-7094-7089-9da8-c5f97f119f98")
 	long := strings.Repeat("a", 40)
 	for _, tc := range []struct {
 		hostname, namespace string
-		taken               bool
-		want                string
+		want                []string
 	}{
-		{"web", "shop-production", false, "web-shop"},
-		{"web", "their-own", false, "web-their-own"},
-		{"web", "shop-production", true, "web-shop-7f119f98"},
-		{long, long + "-production", false, long + "-" + strings.Repeat("a", 13) + "-7f119f98"},
+		{"web", "shop-production", []string{"web-shop", "web-shop-7f119f98"}},
+		{"web", "their-own", []string{"web-their-own", "web-their-own-7f119f98"}},
+		{long, long + "-production", []string{long + "-" + strings.Repeat("a", 13) + "-7f119f98"}},
 	} {
-		got := labelFor(tc.hostname, tc.namespace, "production", id, tc.taken)
-		if got != tc.want || len(got) > maxLabel {
-			t.Errorf("labelFor(%s, %s, %v) = %q, want %q", tc.hostname, tc.namespace, tc.taken, got, tc.want)
+		got := labelsFor(tc.hostname, tc.namespace, "production", id)
+		if len(got) != len(tc.want)+3 || !slices.Equal(got[:len(tc.want)], tc.want) || len(slices.Compact(slices.Sorted(slices.Values(got)))) != len(got) {
+			t.Errorf("labelsFor(%s, %s) = %q, want %q and others", tc.hostname, tc.namespace, got, tc.want)
+		}
+		for _, l := range got {
+			if name, ok := canonical(l + ".example.com"); !ok || name != l+".example.com" {
+				t.Errorf("%q isn't a label", l)
+			}
 		}
 	}
 }
@@ -214,9 +219,87 @@ func TestWhyNoCertificate(t *testing.T) {
 	}
 }
 
-func TestNameservers(t *testing.T) {
-	// The zone's servers know nothing of a name that's another's, so whoever asked goes on to those that do
-	if found, sure := askServer(t.Context(), "127.0.0.1", "shop.example.com"); sure || slices.Contains(found, netip.Addr{}) {
+// dnsServer answers each question as answer fills the message in, and returns its address.
+func dnsServer(t *testing.T, answer func(q dnsmessage.Question, m *dnsmessage.Message)) string {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	go func() {
+		in := make([]byte, 1500)
+		for {
+			n, from, err := conn.ReadFrom(in)
+			if err != nil {
+				return
+			}
+			var asked dnsmessage.Message
+			if asked.Unpack(in[:n]) != nil {
+				continue
+			}
+			m := dnsmessage.Message{Header: dnsmessage.Header{ID: asked.ID, Response: true, Authoritative: true}, Questions: asked.Questions}
+			answer(asked.Questions[0], &m)
+			if out, err := m.Pack(); err == nil {
+				_, _ = conn.WriteTo(out, from)
+			}
+		}
+	}()
+	return conn.LocalAddr().String()
+}
+
+// What one of a zone's servers says counts only when it's all there is to know of a name
+func TestAskServer(t *testing.T) {
+	name := func(s string) dnsmessage.Name { return dnsmessage.MustNewName(s) }
+	record := func(q dnsmessage.Question, b dnsmessage.ResourceBody) dnsmessage.Resource {
+		return dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60}, Body: b}
+	}
+	for what, tc := range map[string]struct {
+		answer func(q dnsmessage.Question, m *dnsmessage.Message)
+		found  []string
+		sure   bool
+	}{
+		"its addresses": {func(q dnsmessage.Question, m *dnsmessage.Message) {
+			if q.Type == dnsmessage.TypeA {
+				m.Answers = append(m.Answers, record(q, &dnsmessage.AResource{A: [4]byte{203, 0, 113, 7}}))
+			} else {
+				m.Answers = append(m.Answers, record(q, &dnsmessage.AAAAResource{AAAA: netip.MustParseAddr("2001:db8::7").As16()}))
+			}
+		}, []string{"203.0.113.7", "2001:db8::7"}, true},
+		"no such name": {func(_ dnsmessage.Question, m *dnsmessage.Message) { m.RCode = dnsmessage.RCodeNameError }, nil, true},
+		"no address":   {func(dnsmessage.Question, *dnsmessage.Message) {}, nil, true},
+		"a zone below, with servers of its own": {func(_ dnsmessage.Question, m *dnsmessage.Message) {
+			m.Authoritative = false
+			m.Authorities = append(m.Authorities, dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: name("sub.example.com."), Class: dnsmessage.ClassINET}, Body: &dnsmessage.NSResource{NS: name("ns.sub.example.com.")}})
+			m.Additionals = append(m.Additionals, dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: name("ns.sub.example.com."), Class: dnsmessage.ClassINET}, Body: &dnsmessage.AResource{A: [4]byte{192, 0, 2, 53}}})
+		}, nil, false},
+		"another's name": {func(q dnsmessage.Question, m *dnsmessage.Message) {
+			m.Answers = append(m.Answers, record(q, &dnsmessage.CNAMEResource{CNAME: name("shop.hosting.example.")}))
+		}, nil, false},
+		"trouble": {func(_ dnsmessage.Question, m *dnsmessage.Message) { m.RCode = dnsmessage.RCodeServerFailure }, nil, false},
+	} {
+		found, sure := askServer(t.Context(), dnsServer(t, tc.answer), "shop.sub.example.com")
+		if sure != tc.sure || !slices.Equal(found, addrs(tc.found...)) {
+			t.Errorf("%s: %v, sure %v", what, found, sure)
+		}
+	}
+	if found, sure := askServer(t.Context(), "127.0.0.1:1", "shop.example.com"); sure || len(found) > 0 {
 		t.Errorf("a server that isn't there was sure: %v", found)
 	}
+}
+
+// Addresses that don't answer each take a while, and all of them no longer than one
+func TestAsksAddressesSideBySide(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		found := addrs("198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4", "198.51.100.5")
+		c := &checker{now: time.Now, lookup: func(context.Context, string) ([]netip.Addr, error) { return slices.Clone(found), nil },
+			probe: func(context.Context, string, netip.Addr) (string, error) {
+				time.Sleep(probeTimeout)
+				return "", errors.New("no answer")
+			}}
+		began := time.Now()
+		if d := c.check(t.Context(), "shop.example.com", "ours", node("a", "203.0.113.7")); d.Leads != Elsewhere || time.Since(began) > probeTimeout {
+			t.Errorf("%s after %s", d.Leads, time.Since(began))
+		}
+	})
 }

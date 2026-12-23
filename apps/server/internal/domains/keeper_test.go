@@ -370,6 +370,144 @@ func TestOneRefusedHoldsNoOtherUp(t *testing.T) {
 	}
 }
 
+// Visitors who come by a route the cluster won't move keep the port it leads to on record, and whoever moves them hears of it.
+func TestLeadRefused(t *testing.T) {
+	l := newLab(t)
+	web := l.service(l.project, l.env, "web", true)
+	l.add(web, New{Hostname: "shop.test", Certificate: Private})
+	l.keep()
+	svc := Service{Cluster: l.cluster, Environment: l.env, ID: web}
+	l.refuse["HTTPRoute/shop.test"] = k8serrors.NewForbidden(schema.GroupResource{Resource: "httproutes"}, "shop.test", errors.New("a policy says no"))
+	err := l.keeper.Lead(l.ctx, l.c, svc, 8080)
+	if refused, ok := errors.AsType[*RefusedError](err); !ok || refused.Hostname != "shop.test" || !strings.Contains(refused.Reason, "a policy says no") {
+		t.Errorf("a route that isn't moved: %v", err)
+	}
+	var port int
+	if err := l.pool.QueryRow(l.ctx, `SELECT main_port FROM service_settings`).Scan(&port); err != nil || port != 3000 || l.port("shop.test") != 3000 {
+		t.Errorf("recorded %d, leads to %d, %v", port, l.port("shop.test"), err)
+	}
+	// Going back to where it leads takes nothing of the cluster
+	if err := l.keeper.Lead(l.ctx, l.c, svc, 3000); err != nil {
+		t.Errorf("back: %v", err)
+	}
+	// One that isn't there yet has no visitors to lose
+	l.refuse = map[string]error{}
+	if err := l.keeper.Lead(l.ctx, l.c, svc, 0); err != nil {
+		t.Fatal(err)
+	}
+	l.refuse["HTTPRoute/shop.test"] = k8serrors.NewForbidden(schema.GroupResource{Resource: "httproutes"}, "shop.test", errors.New("a policy says no"))
+	if err := l.keeper.Lead(l.ctx, l.c, svc, 8080); err != nil {
+		t.Errorf("without a route: %v", err)
+	}
+}
+
+// What someone changes of a domain's objects is put back, and what else the API server fills in is left.
+func TestPutsBackWhatsChanged(t *testing.T) {
+	l := newLab(t)
+	l.add(l.service(l.project, l.env, "web", true), New{Hostname: "shop.test", Certificate: Private})
+	l.keep()
+	change := func(do func(rule object)) {
+		t.Helper()
+		o, err := l.c.Tracker().Get(httpRoutes.GroupVersionResource, "shop-production", "shop.test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := o.(*unstructured.Unstructured).DeepCopy()
+		do(u.Object["spec"].(object)["rules"].([]any)[0].(object))
+		if err := l.c.Tracker().Update(httpRoutes.GroupVersionResource, u, "shop-production"); err != nil {
+			t.Fatal(err)
+		}
+		l.c.ClearActions()
+		l.keep()
+	}
+	applied := func() bool {
+		return slices.ContainsFunc(l.c.Actions(), func(a k8stesting.Action) bool { return a.GetVerb() == "patch" })
+	}
+	change(func(rule object) { rule["backendRefs"].([]any)[0].(object)["port"] = int64(1234) })
+	if l.port("shop.test") != 3000 || !applied() {
+		t.Errorf("leads to %d", l.port("shop.test"))
+	}
+	change(func(rule object) { rule["matches"] = []any{object{"path": object{"type": "PathPrefix", "value": "/"}}} })
+	if applied() {
+		t.Error("applied again for a default")
+	}
+	change(func(rule object) {
+		rule["backendRefs"] = append(rule["backendRefs"].([]any), object{"name": "other", "port": int64(80)})
+	})
+	if !applied() {
+		t.Error("left a second backend")
+	}
+}
+
+// A removed domain's key is deleted however many tries that takes, and never while its name still has a certificate.
+func TestKeysAreDeletedInTheEnd(t *testing.T) {
+	l := newLab(t)
+	web := l.service(l.project, l.env, "web", true)
+	d := l.add(web, New{Hostname: "shop.test", Certificate: Private})
+	l.keep()
+	key := &unstructured.Unstructured{Object: object{"apiVersion": "v1", "kind": "Secret", "metadata": object{"name": "shop.test", "namespace": gateway.Namespace}}}
+	if err := l.c.Tracker().Create(secrets, key, gateway.Namespace); err != nil {
+		t.Fatal(err)
+	}
+	there := func() bool {
+		_, err := l.c.Tracker().Get(secrets, gateway.Namespace, "shop.test")
+		return err == nil
+	}
+	// With nothing live its route goes, and its certificate stays
+	if err := l.keeper.Lead(l.ctx, l.c, Service{Cluster: l.cluster, Environment: l.env, ID: web}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !there() {
+		t.Fatal("deleted the key of a certificate that stays")
+	}
+	fails := 2
+	l.c.PrependReactor("delete", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		// cert-manager would make another for a certificate that's there
+		if _, err := l.c.Tracker().Get(certificates.GroupVersionResource, gateway.Namespace, "shop.test"); err == nil {
+			t.Error("deleted before its certificate")
+		}
+		fails--
+		return fails >= 0, nil, k8serrors.NewServiceUnavailable("starting")
+	})
+	if err := l.store.Remove(l.ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := l.keeper.keep(l.ctx, &visit{cluster: l.cluster}, l.due()); err == nil || !there() {
+			t.Errorf("no error from a key that couldn't be deleted, there %v", there())
+		}
+	}
+	if l.keep(); there() || len(l.have()) != 0 {
+		t.Errorf("its key is there: %v, with %v", there(), l.have())
+	}
+}
+
+// Names that take long to look up hold up nothing else, and are looked up again rather than said to be anything.
+func TestSlowLookupsEnd(t *testing.T) {
+	l := newLab(t)
+	web := l.service(l.project, l.env, "web", true)
+	slow, quick := l.add(web, New{Hostname: "slow.test", Certificate: Private}), l.add(web, New{Hostname: "quick.test", Certificate: Private})
+	lookup := l.keeper.dns.lookup
+	l.keeper.lookupsFor = 200 * time.Millisecond
+	l.keeper.dns.lookup = func(ctx context.Context, name string) ([]netip.Addr, error) {
+		if name == "slow.test" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return lookup(ctx, name)
+	}
+	l.dns["quick.test"] = "203.0.113.7"
+	if in := l.keep(); in > soonAgain || len(l.have()) != 10 {
+		t.Errorf("due again in %s, with %v", in, l.have())
+	}
+	if got := l.get(slow.ID); got.DNS != nil {
+		t.Errorf("said of the slow one: %+v", got.DNS)
+	}
+	if got := l.get(quick.ID); got.DNS == nil || got.DNS.Leads != Here {
+		t.Errorf("said of the quick one: %+v", got.DNS)
+	}
+}
+
 func TestReadsWhyNot(t *testing.T) {
 	l := newLab(t)
 	web := l.service(l.project, l.env, "web", true)
@@ -572,16 +710,21 @@ func TestBaseDomain(t *testing.T) {
 	if d.Hostname != "web-shop.apps.example.com" || !d.Generated || d.Certificate != Public || d.Port != 9001 {
 		t.Errorf("generated: %+v", d)
 	}
-	// A second one of the same service is another name
-	if second := l.add(web, New{}); !strings.HasPrefix(second.Hostname, "web-shop-") {
-		t.Errorf("a second: %s", second.Hostname)
+	// More of the same service are other names
+	names := map[string]bool{d.Hostname: true}
+	for range 3 {
+		more := l.add(web, New{})
+		if !strings.HasPrefix(more.Hostname, "web-shop-") || names[more.Hostname] {
+			t.Errorf("another one: %s, after %v", more.Hostname, names)
+		}
+		names[more.Hostname] = true
 	}
 	l.add(api, New{})
 	in, err := l.store.InCluster(l.ctx, l.cluster)
-	if err != nil || in.Count != 4 || in.Suggested != Public || in.Base == nil {
+	if err != nil || in.Count != 6 || in.Suggested != Public || in.Base == nil {
 		t.Fatalf("%+v, %v", in, err)
 	}
-	if b := in.Base; b.Domain != "apps.example.com" || b.Generated != 3 || len(b.Records) != 1 || b.Records[0].Name != "*.apps.example.com" || b.DNS != nil {
+	if b := in.Base; b.Domain != "apps.example.com" || b.Generated != 5 || len(b.Records) != 1 || b.Records[0].Name != "*.apps.example.com" || b.DNS != nil {
 		t.Errorf("base: %+v", b)
 	}
 	asked := ""

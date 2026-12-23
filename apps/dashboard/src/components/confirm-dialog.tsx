@@ -35,6 +35,7 @@ export function ConfirmDialog<T>({
   onOpen,
   onConfirm,
   onDone,
+  onClose,
 }: {
   ref?: Ref<ConfirmDialogHandle>
   // The button's content, which names what it starts
@@ -53,6 +54,8 @@ export function ConfirmDialog<T>({
   onConfirm: () => Promise<T> | undefined
   // Once it's closed after what it started is done, as for moving focus to what's changed
   onDone?: (result: T) => void
+  // However it closes, as for moving focus when the button that opened it is gone
+  onClose?: () => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
@@ -99,18 +102,26 @@ export function ConfirmDialog<T>({
       <dialog
         ref={dialogRef}
         aria-labelledby={titleId}
+        onClose={onClose}
         // Clicking outside closes it too, where browsers support closedby; Esc does everywhere
         {...({ closedby: 'any' } as object)}
         className={modalClass}
       >
-        {/* With no body, the footer's border alone divides it */}
-        <header className={cn('flex shrink-0 flex-col gap-1 px-5 py-4', children && 'border-b')}>
-          <h1 id={titleId} className="text-base font-medium">
-            {title}
-          </h1>
-          <p className="text-muted-foreground">{intro}</p>
-        </header>
-        {children ? <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-5 py-4">{children}</div> : null}
+        {/* On a screen too short for more, as when zoomed in, the header scrolls with the body rather than leave it a slit */}
+        <div className="flex min-h-0 flex-1 flex-col [@media(max-height:28rem)]:overflow-y-auto [@media(max-height:28rem)]:overscroll-contain">
+          {/* With no body, the footer's border alone divides it */}
+          <header className={cn('flex shrink-0 flex-col gap-1 px-5 py-4', children && 'border-b')}>
+            <h1 id={titleId} className="text-base font-medium">
+              {title}
+            </h1>
+            <p className="text-muted-foreground">{intro}</p>
+          </header>
+          {children ? (
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-5 py-4 [@media(max-height:28rem)]:flex-none [@media(max-height:28rem)]:overflow-visible">
+              {children}
+            </div>
+          ) : null}
+        </div>
         <footer className="flex shrink-0 flex-col gap-3 border-t px-5 py-3">
           <FormErrors title={errorTitle} errors={error ? [error] : []} />
           {/* Not disabled while it's under way, which would drop focus: Cancel waits, and a second confirm does nothing */}

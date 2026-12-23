@@ -112,9 +112,9 @@ func (d *Domain) status(s serving, st *State) (Status, string) {
 	case !s.on:
 		return StatusOff, fmt.Sprintf("%s takes no public traffic, so nobody reaches it.", s.cluster)
 	case d.DNS != nil && d.DNS.Leads == Nowhere && d.Certificate == Public && (st == nil || !st.Certified):
-		return StatusNoDNS, "It has no DNS record yet. Velrod gets its certificate once it does."
+		return StatusNoDNS, "It has no DNS record yet. Velrod gets its certificate once it has one."
 	case d.DNS != nil && d.DNS.Leads == Nowhere:
-		return StatusNoDNS, "Velrod finds no DNS record for it, and visitors reach it only once theirs does."
+		return StatusNoDNS, "Velrod finds no DNS record for it. Visitors reach it only while their own DNS has one."
 	case d.DNS != nil && d.DNS.Leads == Elsewhere:
 		return StatusProblem, d.DNS.Message
 	case s.live && len(s.ports) == 0:
@@ -130,11 +130,11 @@ func (d *Domain) status(s serving, st *State) (Status, string) {
 	case !st.Certified:
 		return StatusPending, strings.TrimSpace("Getting its certificate. " + st.Issuing)
 	case s.mainPort == 0 && d.Port == 0 || !s.live:
-		return StatusPending, "It leads to its service once a release of that is live."
+		return StatusPending, "It works once a release of its service is live."
 	case !st.Routed:
 		return StatusPending, "Velrod is sending its visitors to the service."
 	}
-	return StatusReady, "Visitors reach the service at it."
+	return StatusReady, "Visitors reach the service there."
 }
 
 // entry is where a cluster's public traffic comes in, by node: its own addresses, and the one Velrod logs in to it at.

@@ -45,11 +45,10 @@ if [ -n "$controller" ]; then
   k -n "$namespace" get pods -l app.kubernetes.io/component=controller,app.kubernetes.io/name=cert-manager \
     -o 'jsonpath={range .items[*]}{.status.startTime}{"\n"}{end}' | sort | sed -n 1p
 fi
-# What may answer at ports 80 or 443 of a node: the Services, each with the addresses of its load balancer and those it
-# was given, its ports there, and its ports on every node; then such Pods, with their node
+# What may answer at ports 80 or 443 of a node, over TCP as public traffic comes: the Services, each with the addresses of
+# its load balancer and those it was given, its ports there, and its ports on every node; then such Pods, with their node
 echo '=== services'
-k get services -A -o 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\t"}{.status.loadBalancer.ingress[*].ip} {.spec.externalIPs[*]}{"\t"}{.spec.ports[*].port}{"\t"}{.spec.ports[*].nodePort}{"\n"}{end}'
+k get services -A -o 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\t"}{.status.loadBalancer.ingress[*].ip} {.spec.externalIPs[*]}{"\t"}{.spec.ports[?(@.protocol=="TCP")].port}{"\t"}{.spec.ports[?(@.protocol=="TCP")].nodePort}{"\n"}{end}'
 echo '=== host-ports'
 k get pods -A --field-selector=status.phase=Running \
-  -o 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\t"}{.spec.nodeName}{"\t"}{.spec.containers[*].ports[*].hostPort}{"\n"}{end}' |
-  awk -F '\t' '$3 ~ /(^| )(80|443)( |$)/'
+  -o 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\t"}{.spec.nodeName}{"\t"}{.spec.containers[*].ports[?(@.protocol=="TCP")].hostPort}{"\n"}{end}'

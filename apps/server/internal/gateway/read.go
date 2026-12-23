@@ -352,7 +352,7 @@ func (r Reading) NodeProblem(name string, n NodeReading) string {
 	}
 	var taken []string
 	for _, p := range r.hostPorts {
-		if p.node == name && !strings.HasPrefix(p.name, Namespace+"/") {
+		if len(p.ports) > 0 && p.node == name && !strings.HasPrefix(p.name, Namespace+"/") {
 			taken = append(taken, "the Pod "+p.name+" on "+portList(p.ports))
 		}
 	}

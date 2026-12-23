@@ -93,6 +93,12 @@ var sweeps = []sweep{
 		error: "Velrod couldn't finish the upgrade",
 	},
 	{
+		what:  "gateways",
+		kinds: []string{setup.GatewayArgs{}.Kind()},
+		query: setupRuns("gateway"),
+		error: "Velrod couldn't finish bringing public traffic in",
+	},
+	{
 		what:  "rollbacks",
 		kinds: []string{setup.RollbackArgs{}.Kind(), precheck.RollbackArgs{}.Kind()},
 		query: `WITH failed AS (

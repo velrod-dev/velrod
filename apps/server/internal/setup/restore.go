@@ -155,6 +155,9 @@ func (s *Store) dropUpgrade(ctx context.Context, up UpgradeRun, restored bool) e
 			UPDATE clusters c SET kubernetes_version = $2 FROM gone WHERE c.id = gone.cluster_id`, up.ID, minorOf(up.From)); err != nil || !restored {
 			return err
 		}
+		if err := loseGateway(ctx, tx, up.ClusterID, backedUp(up)); err != nil {
+			return err
+		}
 		// The client working this job queues the next: the worker's store has none, as it's made before the client
 		jobs, err := river.ClientFromContextSafely[pgx.Tx](ctx)
 		if err != nil {

@@ -1,0 +1,145 @@
+# How public traffic reaches projects' services, in Velrod's own namespace: one Gateway, which Envoy serves from each
+# node labelled velrod.dev/gateway, and the issuers of its certificates. Every object is Velrod's alone, and goes when
+# public traffic is turned off.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: velrod
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef: {group: gateway.envoyproxy.io, kind: EnvoyProxy, name: velrod, namespace: velrod-system}
+---
+# One Envoy on each of the nodes, which a new one joins before the old one goes. Its Service has the nodes' own
+# addresses, which Velrod writes in its status, as its class says: no other load balancer takes it, and traffic stays on
+# the node it came in at, which keeps the visitor's address.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: velrod
+  namespace: velrod-system
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDaemonSet:
+        name: velrod-gateway
+        strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+        pod:
+          nodeSelector: {velrod.dev/gateway: "true"}
+          priorityClassName: system-cluster-critical
+          # Any of the nodes may be the control plane
+          tolerations: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
+        container:
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 1Gi}
+      envoyService:
+        name: velrod-gateway
+        type: LoadBalancer
+        loadBalancerClass: velrod.dev/node-addresses
+        allocateLoadBalancerNodePorts: false
+        externalTrafficPolicy: Local
+---
+# Its own listener serves plain HTTP, for redirects and Let's Encrypt's checks. Each project's domains come with
+# ListenerSets, from this namespace too, so no project's namespace holds a certificate's key.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: velrod
+  namespace: velrod-system
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+spec:
+  gatewayClassName: velrod
+  allowedListeners: {namespaces: {from: Same}}
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      allowedRoutes: {namespaces: {from: Same}}
+---
+# Requests reach services as visitors sent them: paths keep their escaped and doubled slashes, and a quiet WebSocket
+# stays open for an hour, not five minutes
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: velrod
+  namespace: velrod-system
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: velrod}]
+  path: {escapedSlashesAction: KeepUnchanged, disableMergeSlashes: true}
+  tcpKeepalive: {probes: 3, idleTime: 60s, interval: 10s}
+  timeout: {http: {streamIdleTimeout: 1h}}
+---
+# A service answers in its own time, with as many connections as it takes. A replica that can't be connected to is tried
+# no more for a while, and the request goes to another, so a node that dies costs few requests until Kubernetes notices.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: velrod
+  namespace: velrod-system
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: velrod}]
+  timeout: {tcp: {connectTimeout: 1s}, http: {requestTimeout: 0s}}
+  tcpKeepalive: {probes: 3, idleTime: 60s, interval: 10s}
+  retry: {numRetries: 2, retryOn: {triggers: [connect-failure]}}
+  healthCheck:
+    passive: {splitExternalLocalOriginErrors: true, consecutiveLocalOriginFailures: 2, interval: 2s, baseEjectionTime: 30s, maxEjectionPercent: 50}
+  circuitBreaker: {maxConnections: 65536, maxPendingRequests: 65536, maxParallelRequests: 65536}
+---
+# Certificates for names the internet reaches, which Let's Encrypt checks over HTTP
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: velrod-public
+  namespace: velrod-system
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef: {name: velrod-public-account}
+    solvers:
+      - http01:
+          gatewayHTTPRoute:
+            parentRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: velrod, namespace: velrod-system, sectionName: http}]
+            podTemplate:
+              spec:
+                # Where the control plane is the only node, its checks run there too
+                tolerations: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
+---
+# Certificates for names only your network reaches, from an authority of the cluster's own
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: velrod-self-signed
+  namespace: velrod-system
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: velrod-authority
+  namespace: velrod-system
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+spec:
+  isCA: true
+  commonName: Velrod cluster authority
+  secretName: velrod-authority
+  duration: 87600h
+  renewBefore: 8760h
+  privateKey: {algorithm: ECDSA, size: 256}
+  issuerRef: {name: velrod-self-signed, kind: Issuer, group: cert-manager.io}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: velrod-private
+  namespace: velrod-system
+  labels: {app.kubernetes.io/managed-by: velrod, velrod.dev/add-on: gateway}
+spec:
+  ca: {secretName: velrod-authority}

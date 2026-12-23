@@ -40,6 +40,10 @@ tags:
     description: >-
       Upgrading a cluster's Kubernetes with kubeadm, one release at a time, as the version skew
       policy recommends.
+  - name: gateway
+    description: >-
+      How public traffic reaches a cluster: through the nodes someone picks, at their own addresses,
+      where Envoy serves it with certificates from cert-manager.
   - name: users
     description: >-
       The people who sign in to Velrod, each with one role over everything it manages, and the
@@ -1314,6 +1318,118 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/clusters/{clusterId}/gateway:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: getGateway
+      tags: [gateway]
+      summary: Get how public traffic reaches the cluster
+      description: >-
+        Whether public traffic comes into the cluster, the nodes it comes in through, at their own
+        addresses, and the latest run that brought it in or changed that.
+      responses:
+        '200':
+          description: How it comes in, or that it doesn't.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Gateway'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: startGateway
+      security:
+        - session: [operate]
+      tags: [gateway]
+      summary: Bring public traffic into the cluster
+      description: >-
+        Queues a run that lets public traffic in through the nodes named, on ports 80 and 443 of
+        their own addresses. It makes sure nothing else answers there, then puts the Gateway API,
+        cert-manager and Envoy Gateway in the cluster, unless someone else put the first two there,
+        with one Gateway of Velrod's own, which an Envoy on each of the nodes serves, and a Let's
+        Encrypt account. Asked for again, it changes the nodes, new ones first, and updates what an
+        older Velrod put there, while traffic goes on; after a run that failed, it tries again. It
+        reads the cluster's plan first, and is refused with its problems. Follow it with
+        streamSetupLogs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartGatewayRequest'
+      responses:
+        '202':
+          description: The run is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Gateway'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/clusters/{clusterId}/gateway-plan:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: getGatewayPlan
+      tags: [gateway]
+      summary: Plan bringing public traffic into the cluster
+      description: >-
+        Reads the cluster over SSH, from its control plane and each node, changing nothing, and says
+        which nodes public traffic could come in through, at which addresses, what Velrod would put
+        in the cluster for it, and what stands in the way. Reading takes a minute at most.
+      responses:
+        '200':
+          description: The plan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayPlan'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/clusters/{clusterId}/gateway/rollback:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    post:
+      operationId: startGatewayRollback
+      security:
+        - session: [operate]
+      tags: [gateway]
+      summary: Take public traffic out of the cluster
+      description: >-
+        Queues a rollback that closes ports 80 and 443 again and deletes what Velrod put in the
+        cluster for public traffic, but for what something else there uses by now. What someone else
+        put there stays. Follow it with streamRollbackLogs.
+      responses:
+        '202':
+          description: The rollback is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rollback'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/ssh-key:
     get:
@@ -3589,13 +3705,13 @@ components:
       type: object
       description: >-
         One of Velrod's runs on a cluster or one of its nodes: its checks, with any fixes, a setup,
-        an upgrade or a rollback.
+        an upgrade, one that brings public traffic in, or a rollback.
       required: [kind, status, thenDelete, checksFailed, createdAt]
       properties:
         kind:
           type: string
-          enum: [checks, setup, upgrade, rollback]
-          x-enum-varnames: [ActivityChecks, ActivitySetup, ActivityUpgrade, ActivityRollback]
+          enum: [checks, setup, upgrade, gateway, rollback]
+          x-enum-varnames: [ActivityChecks, ActivitySetup, ActivityUpgrade, ActivityGateway, ActivityRollback]
         status:
           $ref: '#/components/schemas/SetupRunStatus'
         nodeId:
@@ -3719,6 +3835,118 @@ components:
               description: >-
                 Whether the backup taken right before the upgrade is still on the nodes, which
                 rolling it back restores. A later upgrade, rolled back since, replaced it.
+
+    Gateway:
+      type: object
+      description: How public traffic reaches a cluster.
+      required: [on, installed, outdated, nodes]
+      properties:
+        on:
+          type: boolean
+          description: Whether someone asked for it, and not since for it to go, whether or not a run has got there.
+        installed:
+          type: boolean
+          description: Whether a run got through since, so it comes in.
+        outdated:
+          type: boolean
+          description: Whether what's installed isn't what this Velrod would install, so starting it again updates it.
+        nodes:
+          type: array
+          description: The nodes it comes in through, the control plane first.
+          items:
+            $ref: '#/components/schemas/GatewayNode'
+        run:
+          $ref: '#/components/schemas/SetupRun'
+          description: >-
+            The latest run, absent before the first and once public traffic is taken out. Each of its
+            nodes goes through ports, and the control plane then through gateway-api, cert-manager,
+            envoy-gateway and gateway.
+
+    GatewayNode:
+      type: object
+      required: [id, addresses]
+      properties:
+        id:
+          type: string
+          format: uuid
+        addresses:
+          type: array
+          description: The node's own addresses it comes in at, none until a run has read them.
+          items:
+            type: string
+          examples: [[203.0.113.7]]
+
+    StartGatewayRequest:
+      type: object
+      additionalProperties: false
+      required: [nodeIds]
+      properties:
+        nodeIds:
+          type: array
+          description: The nodes public traffic comes in through, at least one.
+          items:
+            type: string
+            format: uuid
+
+    GatewayPlan:
+      type: object
+      description: What bringing public traffic into a cluster would do, and what stands in its way.
+      required: [nodes, installs, problems, notes]
+      properties:
+        nodes:
+          type: array
+          description: The cluster's nodes, the control plane first.
+          items:
+            $ref: '#/components/schemas/GatewayPlanNode'
+        installs:
+          type: array
+          description: What Velrod would put in the cluster, without what someone else has already.
+          items:
+            $ref: '#/components/schemas/GatewayRelease'
+        problems:
+          type: array
+          description: What keeps Velrod from it, each a sentence or two saying what to do. Empty when it can start.
+          items:
+            type: string
+        notes:
+          type: array
+          description: What someone else put in the cluster that Velrod would use as it is.
+          items:
+            type: string
+
+    GatewayPlanNode:
+      type: object
+      required: [id, name, role, addresses, suggested]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        role:
+          $ref: '#/components/schemas/NodeRole'
+        addresses:
+          type: array
+          description: The node's own addresses, where public traffic would come in.
+          items:
+            type: string
+        problem:
+          type: string
+          description: Why public traffic can't come in through it, absent when it can.
+        suggested:
+          type: boolean
+          description: Whether Velrod would pick it, as it comes in there now, or else as it takes workloads.
+
+    GatewayRelease:
+      type: object
+      required: [name, version]
+      properties:
+        name:
+          type: string
+          examples: [Envoy Gateway]
+        version:
+          type: string
+          examples: [1.10.1]
 
     UpgradePlan:
       type: object
@@ -4154,10 +4382,10 @@ components:
     RollbackStep:
       type: string
       description: >-
-        The step a rollback undoes: the checks, setup, or the cluster's latest upgrade, which it
-        restores from the backup taken right before it.
-      enum: [checks, setup, upgrade]
-      x-enum-varnames: [RollbackStepChecks, RollbackStepSetup, RollbackStepUpgrade]
+        The step a rollback undoes: the checks, setup, the cluster's latest upgrade, which it
+        restores from the backup taken right before it, or the gateway public traffic comes in by.
+      enum: [checks, setup, upgrade, gateway]
+      x-enum-varnames: [RollbackStepChecks, RollbackStepSetup, RollbackStepUpgrade, RollbackStepGateway]
 
     Rollback:
       type: object

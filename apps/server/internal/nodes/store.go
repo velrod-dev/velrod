@@ -101,7 +101,7 @@ func (s *Store) AddWorker(ctx context.Context, n New) (Node, error) {
 	var hasSetup, setUp, upgrading, rollingBack bool
 	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND node_id IS NULL), `+ClusterSetUp("c.id")+`,
 			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = c.id AND kind = 'upgrade' AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND node_id IS NULL AND status IN ('queued', 'running'))
+			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = c.id AND node_id IS NULL AND step <> 'gateway' AND status IN ('queued', 'running'))
 		FROM clusters c WHERE c.id = $1`, n.ClusterID).Scan(&hasSetup, &setUp, &upgrading, &rollingBack)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

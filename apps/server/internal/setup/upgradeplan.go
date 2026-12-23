@@ -19,7 +19,6 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
-	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
 
 // UpgradeMode is how an upgrade takes the workers, once the control plane is upgraded.
@@ -175,28 +174,8 @@ func recordProblems(c clusters.Cluster) []string {
 // read logs in to every node at once, reads the cluster from its control plane and each node's own state from it,
 // and fills in the plan. It returns an error only for a bug in a read.
 func (u *Upgrades) read(ctx context.Context, c clusters.Cluster, signer ssh.Signer, known map[uuid.UUID]ssh.PublicKey, p *UpgradePlan) error {
-	conns := make([]*node, len(c.Nodes))
-	loginProblems := make([]string, len(c.Nodes))
-	var logins jobs.Group
-	for i, n := range c.Nodes {
-		logins.Go(func() {
-			conn, err := connect(ctx, u.dial, targetOf(n), signer, known[n.ID],
-				func(runlog.Level, string) {})
-			if err != nil {
-				loginProblems[i] = n.Name + ": " + prose.Sentence(err)
-				return
-			}
-			conns[i] = conn
-		})
-	}
-	bug := logins.Wait()
-	defer func() {
-		for _, conn := range conns {
-			if conn != nil {
-				conn.close()
-			}
-		}
-	}()
+	conns, loginProblems, bug := connectAll(ctx, u.dial, c, signer, known)
+	defer closeAll(conns)
 	if bug != nil {
 		return bug
 	}

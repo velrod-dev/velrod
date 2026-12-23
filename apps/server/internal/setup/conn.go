@@ -7,10 +7,14 @@ import (
 	"io"
 	"strings"
 
+	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -66,6 +70,33 @@ func connect(ctx context.Context, dial dialFunc, t remote.Target, signer ssh.Sig
 }
 
 func (n *node) close() { n.s.Close() }
+
+// connectAll logs in to every node of the cluster at once, logging nothing. For a node it couldn't log in to, it returns
+// no login, and says why, starting with the node's name. Its error is only for a bug.
+func connectAll(ctx context.Context, dial dialFunc, c clusters.Cluster, signer ssh.Signer, known map[uuid.UUID]ssh.PublicKey) (conns []*node, problems []string, bug error) {
+	conns, problems = make([]*node, len(c.Nodes)), make([]string, len(c.Nodes))
+	var logins jobs.Group
+	for i, n := range c.Nodes {
+		logins.Go(func() {
+			conn, err := connect(ctx, dial, targetOf(n), signer, known[n.ID], func(runlog.Level, string) {})
+			if err != nil {
+				problems[i] = n.Name + ": " + prose.Sentence(err)
+				return
+			}
+			conns[i] = conn
+		})
+	}
+	return conns, problems, logins.Wait()
+}
+
+// closeAll ends the logins there are.
+func closeAll(conns []*node) {
+	for _, conn := range conns {
+		if conn != nil {
+			conn.close()
+		}
+	}
+}
 
 // asRoot wraps cmd to run as root under bash.
 func (n *node) asRoot(cmd string) string {

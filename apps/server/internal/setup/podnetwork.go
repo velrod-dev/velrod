@@ -24,10 +24,9 @@ const (
 	flannelNetwork       = `"Network": "10.244.0.0/16"`
 	flannelSubnetManager = "        - --kube-subnet-mgr"
 
-	// Cilium's latest release names its chart's version, and Helm's releases come from get.helm.sh with SHA-256 sums (docs.cilium.io/en/stable/installation/k8s-install-helm, helm.sh/docs/intro/install, checked 2026-12-06)
+	// Cilium's latest release names its chart's version (docs.cilium.io/en/stable/installation/k8s-install-helm, checked 2026-12-06)
 	ciliumRepo  = "cilium/cilium"
 	ciliumChart = "https://helm.cilium.io"
-	helmRepo    = "helm/helm"
 )
 
 // networkTimeout is how long the node and CoreDNS have to turn ready once the Pod network is applied, which takes
@@ -103,19 +102,10 @@ func (s *stageChanges) applyPodNetwork(ctx context.Context, n nodes.Node, change
 	return nil
 }
 
-// installCilium renders the chart of Cilium's latest release with Helm's, downloaded for it and removed after, and
-// applies what it renders, as Flannel's manifest is. Its values take the Pod network from the cluster and keep private
+// installCilium renders the chart of Cilium's latest release with Helm, and applies what it renders, as Flannel's manifest is. Its values take the Pod network from the cluster and keep private
 // keys out of the manifest, which is recorded.
 func (s *stageChanges) installCilium(ctx context.Context, c clusters.Cluster, n nodes.Node) error {
 	version, err := s.latestRelease(ctx, ciliumRepo)
-	if err != nil {
-		return err
-	}
-	helmVersion, err := s.latestRelease(ctx, helmRepo)
-	if err != nil {
-		return err
-	}
-	arch, err := s.arch(ctx)
 	if err != nil {
 		return err
 	}
@@ -124,43 +114,24 @@ func (s *stageChanges) installCilium(ctx context.Context, c clusters.Cluster, n 
 		return err
 	}
 
-	// Helm goes in a directory named for the run, removed however the stage ends, with its cache and config in it
-	dir := "/var/tmp/" + strings.TrimPrefix(s.suffix, ".")
-	if err := s.change(ctx, "install -d -m 0700 "+remote.Quote(dir), ""); err != nil {
-		return err
-	}
-	defer func() { _ = s.change(context.WithoutCancel(ctx), "rm -rf "+remote.Quote(dir), "") }()
-	s.log(runlog.Info, fmt.Sprintf("Downloading Helm %s, its latest release, to render Cilium's chart.", helmVersion))
-	name := fmt.Sprintf("helm-v%s-linux-%s.tar.gz", helmVersion, arch)
-	archive, err := s.download(ctx, dir, "https://get.helm.sh/"+name)
+	h, done, err := s.helm(ctx)
+	defer done()
 	if err != nil {
 		return err
 	}
-	if _, err := s.download(ctx, dir, "https://get.helm.sh/"+name+".sha256sum"); err != nil {
-		return err
-	}
-	if err := s.change(ctx, "cd "+remote.Quote(dir)+" && sha256sum -c --strict "+remote.Quote(name+".sha256sum"), ""); err != nil {
-		return err
-	}
-	if err := s.change(ctx, "tar -xzf "+remote.Quote(archive)+" -C "+remote.Quote(dir)+" linux-"+arch+"/helm", ""); err != nil {
-		return err
-	}
-
 	values := ciliumValues(c)
 	s.log(runlog.Info, fmt.Sprintf("Installing Cilium %s, its latest release, from its chart, with %s.", version, prose.JoinAnd(values)))
 	var sets []string
 	for _, v := range values {
 		sets = append(sets, "--set "+remote.Quote(v))
 	}
-	helm := fmt.Sprintf("HELM_CACHE_HOME=%[1]s/cache HELM_CONFIG_HOME=%[1]s/config HELM_DATA_HOME=%[1]s/data %[1]s/linux-%[2]s/helm", dir, arch)
-	manifest, ok, err := s.read(ctx, fmt.Sprintf("%s template cilium cilium --repo %s --version %s --namespace kube-system --kube-version %s %s 2>%s",
-		helm, ciliumChart, version, kubernetes, strings.Join(sets, " "), remote.Quote(dir+"/helm.log")))
+	manifest, ok, err := s.read(ctx, h.command(fmt.Sprintf("template cilium cilium --repo %s --version %s --namespace kube-system --kube-version %s %s",
+		ciliumChart, version, kubernetes, strings.Join(sets, " "))))
 	if err != nil {
 		return err
 	}
 	if !ok || !strings.Contains(manifest, "kind: DaemonSet") {
-		why, _, _ := s.read(ctx, "tail -n 1 "+remote.Quote(dir+"/helm.log"))
-		return fmt.Errorf("Helm couldn't render Cilium %s's chart: %s", version, strings.TrimSpace(why))
+		return fmt.Errorf("Helm couldn't render Cilium %s's chart: %s", version, h.why(ctx))
 	}
 	if strings.Contains(manifest, "PRIVATE KEY") {
 		return fmt.Errorf("Cilium %s's chart put a private key in its manifest, which Velrod would record", version)

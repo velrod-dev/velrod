@@ -354,7 +354,7 @@ func (l *gatewayLab) change(t *testing.T, at ...int) Gateway {
 	for _, i := range at {
 		ids = append(ids, l.cluster.Nodes[i].ID)
 	}
-	if _, err := l.gateways.Change(t.Context(), l.cluster.ID, ids); err != nil {
+	if err := l.gateways.Change(t.Context(), l.cluster.ID, ids); err != nil {
 		t.Fatal(err)
 	}
 	if kind := l.next(); kind != river.EventKindJobCompleted {
@@ -534,18 +534,18 @@ func TestGatewayRefusals(t *testing.T) {
 	l := newGatewayLab(t)
 	ctx := t.Context()
 	w1 := l.cluster.Nodes[1].ID
-	if _, err := l.gateways.Change(ctx, l.cluster.ID, nil); !errors.Is(err, ErrNoGateway) {
+	if err := l.gateways.Change(ctx, l.cluster.ID, nil); !errors.Is(err, ErrNoGateway) {
 		t.Errorf("turning off what never came in: %v", err)
 	}
-	if _, err := l.gateways.Change(ctx, l.cluster.ID, []uuid.UUID{uuid.New()}); !errors.Is(err, ErrNodeNotFound) {
+	if err := l.gateways.Change(ctx, l.cluster.ID, []uuid.UUID{uuid.New()}); !errors.Is(err, ErrNodeNotFound) {
 		t.Errorf("another cluster's node: %v", err)
 	}
-	if _, err := l.gateways.Change(ctx, uuid.New(), []uuid.UUID{w1}); !errors.Is(err, ErrClusterNotFound) {
+	if err := l.gateways.Change(ctx, uuid.New(), []uuid.UUID{w1}); !errors.Is(err, ErrClusterNotFound) {
 		t.Errorf("no such cluster: %v", err)
 	}
 	blocked := func(want string) {
 		t.Helper()
-		_, err := l.gateways.Change(ctx, l.cluster.ID, []uuid.UUID{w1})
+		err := l.gateways.Change(ctx, l.cluster.ID, []uuid.UUID{w1})
 		if b, ok := errors.AsType[*GatewayBlockedError](err); !ok || !strings.Contains(b.Error(), want) {
 			t.Errorf("err = %v, want one with %q", err, want)
 		}
@@ -561,7 +561,7 @@ func TestGatewayRefusals(t *testing.T) {
 	if _, err := l.pool.Exec(ctx, `INSERT INTO setup_runs (cluster_id, kind) VALUES ($1, 'gateway')`, l.cluster.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.gateways.Change(ctx, l.cluster.ID, []uuid.UUID{w1}); !errors.Is(err, scope.ErrChangingGateway) {
+	if err := l.gateways.Change(ctx, l.cluster.ID, []uuid.UUID{w1}); !errors.Is(err, scope.ErrChangingGateway) {
 		t.Errorf("beside another: %v", err)
 	}
 	if len(l.fake.changed) > 0 {
@@ -571,7 +571,7 @@ func TestGatewayRefusals(t *testing.T) {
 
 func TestGatewayLeavesTheClusterAloneUntilItsNodesCanTakeIt(t *testing.T) {
 	l := newGatewayLab(t)
-	if _, err := l.gateways.Change(t.Context(), l.cluster.ID, []uuid.UUID{l.cluster.Nodes[1].ID, l.cluster.Nodes[2].ID}); err != nil {
+	if err := l.gateways.Change(t.Context(), l.cluster.ID, []uuid.UUID{l.cluster.Nodes[1].ID, l.cluster.Nodes[2].ID}); err != nil {
 		t.Fatal(err)
 	}
 	l.fake.mu.Lock()
@@ -953,7 +953,7 @@ func TestGatewayStaysWhereItAnswersUntilTheNewNodesDo(t *testing.T) {
 func TestGatewayLeavesSomeoneElsesNamespaceAlone(t *testing.T) {
 	l := newGatewayLab(t)
 	l.fake.sections["namespace"] = "Active\t"
-	_, err := l.gateways.Change(t.Context(), l.cluster.ID, []uuid.UUID{l.cluster.Nodes[1].ID})
+	err := l.gateways.Change(t.Context(), l.cluster.ID, []uuid.UUID{l.cluster.Nodes[1].ID})
 	if blocked, ok := errors.AsType[*GatewayBlockedError](err); !ok || !slices.Equal(blocked.Problems, []string{gateway.NamespaceTaken}) {
 		t.Errorf("Change: %v", err)
 	}

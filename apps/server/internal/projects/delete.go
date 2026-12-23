@@ -85,7 +85,7 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 		}
 	}
 	// A cluster rolled back, or about to be deleted with its nodes rolled back, has no namespace left to delete
-	return w.store.forget(ctx, id)
+	return w.store.forget(ctx, p.Environment.ClusterID, id)
 }
 
 // failed records why deleting the project's namespace failed: what the cluster said, or that Velrod itself failed.

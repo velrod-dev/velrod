@@ -121,7 +121,7 @@ type UpgradeStore interface {
 type GatewayStore interface {
 	Get(ctx context.Context, clusterID uuid.UUID) (setup.Gateway, error)
 	Plan(ctx context.Context, clusterID uuid.UUID) (setup.GatewayPlan, error)
-	Change(ctx context.Context, clusterID uuid.UUID, nodeIDs []uuid.UUID) (setup.Gateway, error)
+	Change(ctx context.Context, clusterID uuid.UUID, nodeIDs []uuid.UUID) error
 }
 
 // FirstAdminStore creates the first account, an admin, for whoever has the setup code from the API's log.

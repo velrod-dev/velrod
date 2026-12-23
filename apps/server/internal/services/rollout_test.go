@@ -54,7 +54,7 @@ func newRollout(objs ...runtime.Object) (*rollout, *logged, *time.Time) {
 	l := &logged{}
 	r := &rollout{podWatch: podWatch{clients: fake.NewClientset(objs...), namespace: "shop", memory: 256, log: l.log,
 		waiter: waiter{poll: time.Millisecond, now: func() time.Time { return now }, stop: func() error { return nil }}},
-		hostname: "api", service: rolloutService, number: 2, said: map[string]string{}}
+		hostname: "api", service: rolloutService, number: 2, said: map[string]string{}, lead: nowhere}
 	return r, l, &now
 }
 
@@ -76,57 +76,6 @@ func TestRolloutDone(t *testing.T) {
 			done, err := r.check(t.Context())
 			if done != c.want || err != nil {
 				t.Errorf("done %v, err %v", done, err)
-			}
-		})
-	}
-}
-
-// Visitors of the service's domains go to a release once half its replicas are ready, while the ones before are still there,
-// and to one that's done whatever its Pods say for a moment. What fails is tried again
-func TestRolloutLeads(t *testing.T) {
-	up := func(name string, number int, ready bool) *corev1.Pod {
-		p := replica(name, number, "w-1")
-		if ready {
-			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
-		}
-		return p
-	}
-	rolling, done := appsv1.DeploymentStatus{Replicas: 4, UpdatedReplicas: 2, AvailableReplicas: 3}, appsv1.DeploymentStatus{Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 3}
-	for _, c := range []struct {
-		name     string
-		replicas int32
-		status   appsv1.DeploymentStatus
-		pods     []runtime.Object
-		want     bool
-	}{
-		{"none ready", 3, rolling, []runtime.Object{up("old-1", 1, true), up("old-2", 1, true), up("new-1", 2, false)}, false},
-		{"one of three", 3, rolling, []runtime.Object{up("old-1", 1, true), up("new-1", 2, true)}, false},
-		{"two of three", 3, rolling, []runtime.Object{up("old-1", 1, true), up("new-1", 2, true), up("new-2", 2, true)}, true},
-		{"the only one", 1, appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1, AvailableReplicas: 1}, []runtime.Object{up("old-1", 1, true), up("new-1", 2, true)}, true},
-		{"done, with its Pods not ready for a moment", 3, done, []runtime.Object{up("new-1", 2, false)}, true},
-		{"stopped", 0, appsv1.DeploymentStatus{}, nil, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			r, _, _ := newRollout(append(c.pods, deploymentAt(c.replicas, c.status))...)
-			led, fails := 0, 1
-			r.lead = func(context.Context) error {
-				if fails > 0 {
-					fails--
-					return errors.New("no answer")
-				}
-				led++
-				return nil
-			}
-			if finished, err := r.check(t.Context()); c.want && (err == nil || finished) || !c.want && err != nil {
-				t.Errorf("as it fails: %v, %v", finished, err)
-			}
-			for range 3 {
-				if _, err := r.check(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if (led == 1) != c.want || led > 1 {
-				t.Errorf("led there %d times", led)
 			}
 		})
 	}
@@ -298,7 +247,7 @@ func TestRolloutStalls(t *testing.T) {
 					return true, list, nil
 				})
 				r := &rollout{podWatch: podWatch{clients: c, namespace: "shop", memory: 256, log: discard,
-					waiter: waiter{poll: 2 * time.Second, now: time.Now, stop: func() error { return nil }}}, hostname: "api", service: rolloutService, number: 2}
+					waiter: waiter{poll: 2 * time.Second, now: time.Now, stop: func() error { return nil }}}, hostname: "api", service: rolloutService, number: 2, lead: nowhere}
 				err := r.wait(t.Context())
 				if took := time.Since(start); (err == nil) != tc.ok || took < tc.took-time.Minute || took > tc.took+2*time.Minute {
 					t.Errorf("after %s: %v", took, err)

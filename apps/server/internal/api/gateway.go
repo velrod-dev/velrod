@@ -31,8 +31,8 @@ func (s *server) gateway(ctx context.Context, clusterID uuid.UUID) (Gateway, err
 	if err != nil {
 		return Gateway{}, err
 	}
-	base, err := s.Domains.Base(ctx, clusterID)
-	return toAPIGateway(g, base), err
+	in, err := s.Domains.InCluster(ctx, clusterID)
+	return toAPIGateway(g, in), err
 }
 
 // GetGatewayPlan reads what bringing public traffic into the cluster would do, from its nodes.
@@ -62,7 +62,7 @@ func (s *server) ChangeGateway(ctx context.Context, req ChangeGatewayRequestObje
 	if req.Body == nil || req.Body.NodeIds == nil {
 		return invalid("must list the nodes, or be an empty list to turn public traffic off")
 	}
-	_, err := s.Gateways.Change(ctx, req.ClusterID, req.Body.NodeIds)
+	err := s.Gateways.Change(ctx, req.ClusterID, req.Body.NodeIds)
 	if blocked, ok := errors.AsType[*setup.GatewayBlockedError](err); ok {
 		return conflict("Can't take public traffic yet", blocked.Error())
 	}
@@ -87,11 +87,11 @@ func (s *server) ChangeGateway(ctx context.Context, req ChangeGatewayRequestObje
 	return ChangeGateway202JSONResponse(g), nil
 }
 
-func toAPIGateway(g setup.Gateway, base domains.Base) Gateway {
-	out := Gateway{Installed: g.Installed, Outdated: g.Outdated, Nodes: make([]GatewayNode, len(g.Nodes)), Domains: base.Domains, Authority: omitEmpty(base.Authority)}
-	if base.Domain != "" {
-		out.BaseDomain = &BaseDomain{Domain: base.Domain, Certificate: DomainCertificate(base.Certificate), Records: toAPIRecords(base.Records),
-			DNS: toAPIDNS(base.DNS), Generated: base.Generated}
+func toAPIGateway(g setup.Gateway, in domains.InCluster) Gateway {
+	out := Gateway{Installed: g.Installed, Outdated: g.Outdated, Nodes: make([]GatewayNode, len(g.Nodes)),
+		Domains: in.Count, SuggestedCertificate: DomainCertificate(in.Suggested), Authority: omitEmpty(in.Authority)}
+	if b := in.Base; b != nil {
+		out.BaseDomain = &BaseDomain{Domain: b.Domain, Certificate: DomainCertificate(b.Certificate), Records: toAPIRecords(b.Records), DNS: toAPIDNS(b.DNS), Generated: b.Generated}
 	}
 	for i, n := range g.Nodes {
 		out.Nodes[i] = GatewayNode{ID: n.ID, Addresses: addressStrings(n.Addresses)}

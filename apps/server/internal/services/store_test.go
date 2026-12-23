@@ -694,7 +694,7 @@ func TestDelete(t *testing.T) {
 	if _, err := store.Delete(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
 		t.Errorf("no such service: %v", err)
 	}
-	if err := store.forget(ctx, svc.ID); err != nil {
+	if err := store.forget(ctx, svc.Environment.ClusterID, svc.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Get(ctx, svc.ID); !errors.Is(err, ErrNotFound) {

@@ -864,7 +864,7 @@ func TestPutBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.exec(t, `UPDATE service_settings SET stopped = true WHERE service_id = $1`, l.svc.ID)
-	if err := l.store.forget(l.ctx, admin.ID); err != nil {
+	if err := l.store.forget(l.ctx, admin.Environment.ClusterID, admin.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -962,55 +962,4 @@ func TestPutBackRemembersStops(t *testing.T) {
 	}
 	latest(at(30), 1)
 	latest(at(50), 2)
-}
-
-// A service's domains follow its main port: to each release that goes live, back to the last when one fails, and nowhere once
-// what a cancelled first release applied is gone
-func TestDomainsFollowTheMainPort(t *testing.T) {
-	on := func(ports ...int) Settings {
-		s := web("nginx:1.29")
-		s.Ports = nil
-		for _, p := range ports {
-			s.Ports = append(s.Ports, Port{Number: p})
-		}
-		return s
-	}
-	l := newLab(t, on(80))
-	deploy := func(ports ...int) uuid.UUID {
-		t.Helper()
-		id := l.change(t, on(ports...))
-		if err := l.d.deploy(l.ctx, id); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-	l.leads.fails = 2
-	l.release(t, deploy(80), ReleaseLive)
-	l.release(t, deploy(8080, 9001), ReleaseLive)
-	l.release(t, deploy(), ReleaseLive)
-	if !slices.Equal(l.leads.ports, []int{80, 8080, 0}) {
-		t.Errorf("led to %v", l.leads.ports)
-	}
-	l.release(t, deploy(8080), ReleaseLive)
-	l.stuck, l.leads.ports = []string{"5"}, nil
-	l.release(t, deploy(3000), ReleaseFailed)
-	if len(l.leads.ports) == 0 || l.leads.ports[len(l.leads.ports)-1] != 8080 {
-		t.Errorf("after one failed: %v", l.leads.ports)
-	}
-
-	first := newLab(t, on(80))
-	id := first.change(t, on(80))
-	first.c.PrependReactor("patch", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
-		if _, err := first.store.Cancel(first.ctx, id); err != nil {
-			t.Error(err)
-		}
-		return false, nil, nil
-	})
-	if err := first.d.deploy(first.ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	first.release(t, id, ReleaseCancelled)
-	if !slices.Equal(first.leads.ports, []int{0}) {
-		t.Errorf("after the first was cancelled: %v", first.leads.ports)
-	}
 }

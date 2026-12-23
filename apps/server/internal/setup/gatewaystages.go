@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/gateway"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
@@ -379,7 +378,7 @@ func (g *gatewayRun) readAuthority(ctx context.Context, s *stageChanges, r stage
 	if block, _ := pem.Decode([]byte(out)); !ok || block == nil || block.Type != "CERTIFICATE" {
 		return errors.New("couldn't read the certificate of the cluster's own authority")
 	}
-	return domains.RecordAuthority(ctx, g.store.pool, r.cluster.ID, out)
+	return g.store.recordAuthority(ctx, r.cluster.ID, out)
 }
 
 // addressesOf are the nodes' addresses, in their order.

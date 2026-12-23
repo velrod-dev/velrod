@@ -16,8 +16,9 @@ type DomainStore interface {
 	SetPort(ctx context.Context, id uuid.UUID, port int) (domains.Domain, error)
 	Check(ctx context.Context, id uuid.UUID) (domains.Domain, error)
 	Remove(ctx context.Context, id uuid.UUID) error
-	Base(ctx context.Context, clusterID uuid.UUID) (domains.Base, error)
+	InCluster(ctx context.Context, clusterID uuid.UUID) (domains.InCluster, error)
 	SetBase(ctx context.Context, clusterID uuid.UUID, domain string, c domains.Certificate) error
+	RemoveBase(ctx context.Context, clusterID uuid.UUID) error
 }
 
 // AddDomain gives the service a domain.
@@ -91,12 +92,6 @@ func (s *server) RemoveDomain(ctx context.Context, req RemoveDomainRequestObject
 
 // SetBaseDomain has the cluster's generated names go under a domain.
 func (s *server) SetBaseDomain(ctx context.Context, req SetBaseDomainRequestObject) (SetBaseDomainResponseObject, error) {
-	// Only removeBaseDomain takes it away
-	if req.Body.Domain == "" {
-		p := problem(http.StatusBadRequest, "Invalid base domain", "Some fields are invalid.")
-		p.Errors = &[]FieldError{{Field: "domain", Message: "must be a domain, such as apps.example.com"}}
-		return SetBaseDomain400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
-	}
 	err := s.Domains.SetBase(ctx, req.ClusterID, req.Body.Domain, domains.Certificate(req.Body.Certificate))
 	if p, ok := invalidProblem("Invalid base domain", err); ok {
 		return SetBaseDomain400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
@@ -119,7 +114,7 @@ func (s *server) SetBaseDomain(ctx context.Context, req SetBaseDomainRequestObje
 
 // RemoveBaseDomain takes the cluster's base domain away, and the names under it.
 func (s *server) RemoveBaseDomain(ctx context.Context, req RemoveBaseDomainRequestObject) (RemoveBaseDomainResponseObject, error) {
-	err := s.Domains.SetBase(ctx, req.ClusterID, "", "")
+	err := s.Domains.RemoveBase(ctx, req.ClusterID)
 	if p, ok := domainConflict(err); ok {
 		return RemoveBaseDomain409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(p)}, nil
 	}

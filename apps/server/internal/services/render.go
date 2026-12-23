@@ -1,7 +1,6 @@
 package services
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -27,6 +26,7 @@ import (
 	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 	policyv1ac "k8s.io/client-go/applyconfigurations/policy/v1"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 )
 
@@ -40,19 +40,22 @@ const (
 
 // target is where a release runs, and what its cluster can do.
 type target struct {
-	project, environment, service uuid.UUID
-	namespace, hostname           string
+	cluster, project, environment, service uuid.UUID
+	namespace, hostname                    string
 	// userNamespaces is whether every node can run Pods in user namespaces of their own
 	userNamespaces bool
 	// archs are the architectures the Pods may run on, when the image isn't built for every node's; nil means any
 	archs []string
-	// lead sends visitors of the service's domains to its port, 0 for none; nil where nothing would
-	lead func(ctx context.Context, port int) error
+}
+
+// led is the service as its domains know it.
+func (t target) led() domains.Service {
+	return domains.Service{Cluster: t.cluster, Environment: t.environment, ID: t.service}
 }
 
 // targetOf is where the service runs, before anything's read of its cluster.
 func targetOf(svc Service) target {
-	return target{project: svc.ProjectID, environment: svc.Environment.ID, service: svc.ID, namespace: svc.Environment.Namespace,
+	return target{cluster: svc.Environment.ClusterID, project: svc.ProjectID, environment: svc.Environment.ID, service: svc.ID, namespace: svc.Environment.Namespace,
 		hostname: svc.Hostname}
 }
 

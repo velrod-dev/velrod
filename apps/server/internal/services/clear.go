@@ -92,10 +92,7 @@ func (d *Deployer) clear(ctx context.Context, id uuid.UUID) error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE service_settings SET main_port = NULL WHERE service_id = $1 AND environment_id = $2`, id, env.ID); err != nil {
-			return err
-		}
-		if err := domains.Soon(ctx, tx, env.ClusterID); err != nil {
+		if err := domains.LeadNowhere(ctx, tx, t.led()); err != nil {
 			return err
 		}
 		return setAstray(ctx, tx, id, env.ID, false)

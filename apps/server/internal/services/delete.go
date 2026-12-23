@@ -103,7 +103,7 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 			return err
 		}
 	}
-	return d.store.forget(ctx, id)
+	return d.store.forget(ctx, svc.Environment.ClusterID, id)
 }
 
 // holding is the cluster, for a job that deletes services' objects there, and whether it holds any: one that's gone or was
@@ -154,10 +154,14 @@ func (s *Store) failedDeleting(ctx context.Context, id uuid.UUID, problem string
 
 // forget deletes the service from Velrod, with its settings, variables, releases, status and domains, which its cluster is
 // then brought in step with, but for that it was, should rolling the cluster's upgrade back bring it back there.
-func (s *Store) forget(ctx context.Context, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `WITH gone AS (DELETE FROM services WHERE id = $1 RETURNING id, project_id),
-			soon AS (`+domains.SoonFor+`(SELECT e.cluster_id FROM gone JOIN environments e USING (project_id)))
-		INSERT INTO removed_workloads (cluster_id, environment_id, namespace, service_id)
-		SELECT e.cluster_id, e.id, e.namespace, gone.id FROM gone JOIN environments e USING (project_id)`, id)
-	return err
+func (s *Store) forget(ctx context.Context, clusterID, id uuid.UUID) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := domains.Soon(ctx, tx, clusterID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `WITH gone AS (DELETE FROM services WHERE id = $1 RETURNING id, project_id)
+			INSERT INTO removed_workloads (cluster_id, environment_id, namespace, service_id)
+			SELECT e.cluster_id, e.id, e.namespace, gone.id FROM gone JOIN environments e USING (project_id)`, id)
+		return err
+	})
 }

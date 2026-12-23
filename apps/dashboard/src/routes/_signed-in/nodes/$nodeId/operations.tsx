@@ -313,6 +313,7 @@ function OwnChecks({
     checks: 'checks',
     setup: 'setup',
     upgrade: 'upgrade',
+    gateway: 'public-traffic',
     rollback: `${rollback?.step ?? 'checks'}-rollback`,
   }
 

@@ -7,6 +7,7 @@ import {
   getGetClusterSuspenseQueryOptions,
   useStartPrecheck,
   type Cluster,
+  type Gateway,
   type PrecheckRun,
   type Rollback,
   type SetupRun,
@@ -15,6 +16,7 @@ import {
 import { ApiError, successData } from '@/api/fetch'
 import { Announcement } from '@/components/announcement'
 import { FormErrors } from '@/components/form-field'
+import { GatewayStatus } from '@/components/gateway-status'
 import { LogPanel } from '@/components/log-panel'
 import { NodeLinks } from '@/components/node-links'
 import { Operate } from '@/components/operate'
@@ -30,6 +32,7 @@ import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
 import { useRunViews } from '@/hooks/use-run-views'
 import { clusterSummary, cniLabels, plural, runtimeLabels } from '@/lib/clusters'
 import { dayFormat, duration, finishedFormat, nameList } from '@/lib/format'
+import { gatewayQuery } from '@/lib/gateway'
 import { validateLogSearch } from '@/lib/logs'
 import { isFinished, issuesByNode, latestPrecheckQuery, tally, type Tally } from '@/lib/prechecks'
 import { clusterScope } from '@/lib/run-scope'
@@ -49,12 +52,13 @@ export const Route = createFileRoute('/_signed-in/clusters/$clusterId/operations
       queryClient.query(latestSetupQuery(clusterId)),
       queryClient.query(latestRollbackQuery(clusterId)),
       queryClient.query(latestUpgradeQuery(clusterId)),
+      queryClient.query(gatewayQuery(clusterId)),
     ]),
   component: ClusterPage,
 })
 
 // Which run's status takes focus, when the person starts one and the button they used goes away
-type Started = 'checks' | 'setup' | 'upgrade'
+type Started = 'checks' | 'setup' | 'upgrade' | 'gateway'
 
 function ClusterPage() {
   const { clusterId } = Route.useParams()
@@ -63,6 +67,7 @@ function ClusterPage() {
   const { data: setup } = useSuspenseQuery(latestSetupQuery(clusterId))
   const { data: rollback } = useSuspenseQuery(latestRollbackQuery(clusterId))
   const { data: upgrade } = useSuspenseQuery(latestUpgradeQuery(clusterId))
+  const { data: gateway } = useSuspenseQuery(gatewayQuery(clusterId))
   const [started, setStarted] = useState<Started>()
   // Which step a rollback just removed, to say so: the checks' takes their row with it
   const [rolledBack, setRolledBack] = useState<Rollback['step']>()
@@ -76,6 +81,7 @@ function ClusterPage() {
           key={cluster.id}
           cluster={cluster}
           upgrade={upgrade}
+          gateway={gateway}
           rollback={rollback}
           started={started}
           onStarted={setStarted}
@@ -88,6 +94,7 @@ function ClusterPage() {
           run={run}
           setup={setup}
           upgrade={upgrade}
+          gateway={gateway}
           rollback={rollback}
           started={started}
           onStarted={setStarted}
@@ -207,6 +214,20 @@ const rolledBackMessages: Record<Step, string> = {
   checks: 'Rollback finished: the node checks are removed, as if they never ran.',
   setup: 'Rollback finished: every node is as it was before setup, and the setup is removed.',
   upgrade: 'Rollback finished: every node is as it was right before the upgrade, which is removed.',
+  gateway: 'Public traffic is off: no visitors reach the cluster on ports 80 and 443.',
+}
+
+/**
+ * Which rows are open: the latest step's, and those a page says start open, until the person folds or opens them, which
+ * lasts until the step changes.
+ */
+function useRows(step: Step | undefined) {
+  const [toggled, setToggled] = useState<{ step: Step | undefined } & Partial<Record<Step, boolean>>>({ step })
+  const mine = toggled.step === step ? toggled : undefined
+  return (row: Step, startsOpen = step === row) => ({
+    open: mine?.[row] ?? startsOpen,
+    onOpenChange: (open: boolean) => setToggled((t) => ({ ...(t.step === step ? t : undefined), step, [row]: open })),
+  })
 }
 
 // Whether nothing of the cluster's waits or runs, its nodes' own runs included, so an upgrade or its rollback can start
@@ -222,6 +243,7 @@ function useRollbackEnd(cluster: Cluster, onRolledBack: (step: Rollback['step'])
     void queryClient.invalidateQueries({ queryKey: latestRollbackQuery(cluster.id).queryKey })
     void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey })
     void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: gatewayQuery(cluster.id).queryKey })
     onUpgradeEnd()
   }
   return (end: 'done' | 'failed', rollback: Rollback) => {
@@ -237,6 +259,15 @@ function useRollbackEnd(cluster: Cluster, onRolledBack: (step: Rollback['step'])
 }
 
 const noop = () => {}
+
+// What a run's end changes of how public traffic comes in: whether it does, and what's free on the nodes for it
+function useGatewayEnd(cluster: Cluster) {
+  const queryClient = useQueryClient()
+  return () => {
+    void queryClient.invalidateQueries({ queryKey: gatewayQuery(cluster.id).queryKey })
+    void queryClient.invalidateQueries({ queryKey: getGetClusterSuspenseQueryOptions(cluster.id).queryKey })
+  }
+}
 
 // What an upgrade's end changes: the cluster's version and its nodes' statuses, and what comes next
 function useUpgradeEnd(cluster: Cluster) {
@@ -256,6 +287,7 @@ function useUpgradeEnd(cluster: Cluster) {
 function ConnectedCluster({
   cluster,
   upgrade,
+  gateway,
   rollback: latestRollback,
   started,
   onStarted,
@@ -263,6 +295,7 @@ function ConnectedCluster({
 }: {
   cluster: Cluster
   upgrade: UpgradeRun | null
+  gateway: Gateway
   rollback: Rollback | null
   started: Started | undefined
   onStarted: (started: Started) => void
@@ -271,19 +304,24 @@ function ConnectedCluster({
   const search = Route.useSearch()
   const onRollbackEnd = useRollbackEnd(cluster, onRolledBack)
   const onUpgradeEnd = useUpgradeEnd(cluster)
-  const { rollback, logs, upgrading, rollingBack, following } = useRunViews({
+  const onGatewayEnd = useGatewayEnd(cluster)
+  const { rollback, logs, upgrading, opening, rollingBack, latest, following } = useRunViews({
     checks: null,
     setup: null,
     upgrade,
+    gateway: gateway.run,
     rollback: latestRollback,
     search,
-    onEnd: { checks: noop, setup: noop, upgrade: onUpgradeEnd, rollback: onRollbackEnd },
+    onEnd: { checks: noop, setup: noop, upgrade: onUpgradeEnd, gateway: onGatewayEnd, rollback: onRollbackEnd },
   })
   const [open, setOpen] = useState(true)
-  const [upgradeOpen, setUpgradeOpen] = useState(true)
+  // Before the first run, both say what they could do
+  const step = latest === 'rollback' ? rollback?.step : latest
+  const row = useRows(step)
   const status = rollback ? displayStatus(rollback.status, logs.rollback.status) : undefined
   // Removing the workers Velrod set up is a rollback of their setup, on the way to deleting the cluster
   const removing = rollback?.step === 'setup' && status ? removalState(cluster, rollback, status) : null
+  const idle = !upgrading && !opening && !rollingBack && nodesIdle(cluster)
 
   return (
     <>
@@ -295,25 +333,37 @@ function ConnectedCluster({
         <ConnectedNotice cluster={cluster} />
       )}
       {removing || cluster.deleting ? null : (
-        <UpgradeStatus
-          cluster={cluster}
-          run={upgrade}
-          logStatus={logs.upgrade.status}
-          rollback={rollback}
-          rollbackStatus={status}
-          idle={!upgrading && !rollingBack && nodesIdle(cluster)}
-          focus={started === 'upgrade'}
-          onStarted={() => onStarted('upgrade')}
-          open={upgradeOpen}
-          onOpenChange={setUpgradeOpen}
-        />
+        <>
+          <UpgradeStatus
+            cluster={cluster}
+            run={upgrade}
+            logStatus={logs.upgrade.status}
+            rollback={rollback}
+            rollbackStatus={status}
+            idle={idle}
+            focus={started === 'upgrade'}
+            onStarted={() => onStarted('upgrade')}
+            {...row('upgrade', !step || step === 'upgrade')}
+          />
+          <GatewayStatus
+            cluster={cluster}
+            gateway={gateway}
+            logStatus={logs.gateway.status}
+            rollback={rollback}
+            rollbackStatus={status}
+            idle={idle}
+            focus={started === 'gateway'}
+            onStarted={() => onStarted('gateway')}
+            {...row('gateway', !step || step === 'gateway')}
+          />
+        </>
       )}
       {rollback && status ? <Announcement message={rollbackMessage(cluster, rollback, status)} /> : null}
       {following ? (
         <LogPanel
           {...following.panel}
           names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
-          fileName={`${cluster.name}-${following.view === 'rollback' ? `${rollback?.step === 'upgrade' ? 'upgrade-rollback' : 'removing-workers'}` : following.view}-${following.id.slice(0, 8)}.log`}
+          fileName={`${cluster.name}-${following.view === 'rollback' ? `${{ upgrade: 'upgrade-rollback', gateway: 'public-traffic-off' }[rollback?.step as string] ?? 'removing-workers'}` : following.view}-${following.id.slice(0, 8)}.log`}
         />
       ) : null}
     </>
@@ -372,6 +422,7 @@ function Runs({
   run,
   setup,
   upgrade,
+  gateway,
   rollback: latestRollback,
   started,
   onStarted,
@@ -381,6 +432,7 @@ function Runs({
   run: PrecheckRun
   setup: SetupRun | null
   upgrade: UpgradeRun | null
+  gateway: Gateway
   rollback: Rollback | null
   started: Started | undefined
   onStarted: (started: Started) => void
@@ -390,16 +442,19 @@ function Runs({
   const search = Route.useSearch()
   const onRollbackEnd = useRollbackEnd(cluster, onRolledBack)
   const onUpgradeEnd = useUpgradeEnd(cluster)
-  const { rollback, logs, settingUp, upgrading, rollingBack, latest, following } = useRunViews({
+  const onGatewayEnd = useGatewayEnd(cluster)
+  const { rollback, logs, settingUp, upgrading, opening, rollingBack, latest, following } = useRunViews({
     checks: run,
     setup,
     upgrade,
+    gateway: gateway.run,
     rollback: latestRollback,
     search,
     onEnd: {
       checks: () => void queryClient.invalidateQueries({ queryKey: latestPrecheckQuery(cluster.id).queryKey }),
       setup: () => void queryClient.invalidateQueries({ queryKey: latestSetupQuery(cluster.id).queryKey }),
       upgrade: onUpgradeEnd,
+      gateway: onGatewayEnd,
       rollback: onRollbackEnd,
     },
   })
@@ -411,19 +466,14 @@ function Runs({
   // What the server asks of a setup and a rollback, so their buttons only show when they would start one
   const canSetUp =
     status === 'done' && totals.failed === 0 && cluster.nodes.every((n) => checked.has(n.id)) && !settingUp && !rollingBack
-  const canRollBackSetup = !!setup && isFinished(setupStatus) && isFinished(status) && !rollingBack && !upgrading
+  const canRollBackSetup = !!setup && isFinished(setupStatus) && isFinished(status) && !rollingBack && !upgrading && !opening
   // The checks once nothing rests on them: a setup is rolled back first
   const canRollBackChecks = !setup && isFinished(status) && !rollingBack
 
   // The latest step's row starts open and the other folded, until the step changes; a rollback shows in its step's row
   const step: Step = latest === 'rollback' ? (rollback?.step ?? 'checks') : (latest ?? 'checks')
-  const [toggled, setToggled] = useState<{ step: Step } & Partial<Record<Step, boolean>>>({ step })
-  const mine = toggled.step === step ? toggled : undefined
-  const checksOpen = mine?.checks ?? step === 'checks'
-  const setupOpen = mine?.setup ?? (step === 'setup' || !setup)
-  const upgradeOpen = mine?.upgrade ?? step === 'upgrade'
-  const toggle = (row: Step) => (open: boolean) =>
-    setToggled((t) => ({ ...(t.step === step ? t : undefined), step, [row]: open }))
+  const row = useRows(step)
+  const idle = !settingUp && !upgrading && !opening && !rollingBack && nodesIdle(cluster)
 
   return (
     <>
@@ -438,6 +488,8 @@ function Runs({
             ? "The nodes aren't checked or fixed while they're being set up."
             : upgrading
               ? "The nodes aren't checked or fixed while the cluster is upgraded."
+              : opening
+              ? "The nodes aren't checked or fixed while public traffic is brought in."
               : rollingBack
               ? "The nodes aren't checked or fixed while the cluster is rolled back."
               : setup
@@ -449,8 +501,7 @@ function Runs({
         canRollBack={canRollBackChecks}
         focus={started === 'checks'}
         onStarted={() => onStarted('checks')}
-        open={checksOpen}
-        onOpenChange={toggle('checks')}
+        {...row('checks')}
       />
       {setup || canSetUp ? (
         <SetupStatus
@@ -464,8 +515,7 @@ function Runs({
           canRollBack={canRollBackSetup}
           focus={started === 'setup'}
           onStarted={() => onStarted('setup')}
-          open={setupOpen}
-          onOpenChange={toggle('setup')}
+          {...row('setup', step === 'setup' || !setup)}
         />
       ) : null}
       {setup && (cluster.setUp || upgrade || rollback?.step === 'upgrade') ? (
@@ -475,11 +525,23 @@ function Runs({
           logStatus={logs.upgrade.status}
           rollback={rollback}
           rollbackStatus={rollbackStatus}
-          idle={!settingUp && !upgrading && !rollingBack && nodesIdle(cluster)}
+          idle={idle}
           focus={started === 'upgrade'}
           onStarted={() => onStarted('upgrade')}
-          open={upgradeOpen}
-          onOpenChange={toggle('upgrade')}
+          {...row('upgrade')}
+        />
+      ) : null}
+      {cluster.setUp || gateway.on ? (
+        <GatewayStatus
+          cluster={cluster}
+          gateway={gateway}
+          logStatus={logs.gateway.status}
+          rollback={rollback}
+          rollbackStatus={rollbackStatus}
+          idle={idle}
+          focus={started === 'gateway'}
+          onStarted={() => onStarted('gateway')}
+          {...row('gateway')}
         />
       ) : null}
       <Announcement message={checksMessage(cluster, run, status, totals)} />
@@ -489,7 +551,7 @@ function Runs({
         <LogPanel
           {...following.panel}
           names={new Map(cluster.nodes.map((n) => [n.id, n.name]))}
-          fileName={`${cluster.name}-${{ setup: 'setup', upgrade: 'upgrade', rollback: `${rollback?.step ?? 'setup'}-rollback`, checks: 'node-checks' }[following.view]}-${following.id.slice(0, 8)}.log`}
+          fileName={`${cluster.name}-${{ setup: 'setup', upgrade: 'upgrade', gateway: 'public-traffic', rollback: `${rollback?.step ?? 'setup'}-rollback`, checks: 'node-checks' }[following.view]}-${following.id.slice(0, 8)}.log`}
         />
       ) : null}
     </>
@@ -655,6 +717,11 @@ function rollbackMessage(cluster: Cluster, rollback: Rollback, status: RunStatus
     if (status === 'running') return 'Rolling the upgrade back, from the backup taken right before it.'
     if (status === 'failed') return `Rollback failed. ${rollback.error ?? ''}`
     return rolledBackMessages.upgrade
+  }
+  if (rollback.step === 'gateway') {
+    if (status === 'running') return 'Turning public traffic off.'
+    if (status === 'failed') return `Public traffic isn't all turned off. ${rollback.error ?? ''}`
+    return rolledBackMessages.gateway
   }
   if (status === 'running' && cluster.connected) return `Removing the workers Velrod set up, to delete ${cluster.name}.`
   if (status === 'running') {

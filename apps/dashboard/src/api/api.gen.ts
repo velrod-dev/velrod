@@ -597,6 +597,7 @@ export const ClusterActivityKind = {
   ActivityChecks: 'checks',
   ActivitySetup: 'setup',
   ActivityUpgrade: 'upgrade',
+  ActivityGateway: 'gateway',
   ActivityRollback: 'rollback',
 } as const;
 
@@ -614,7 +615,7 @@ export const SetupRunStatus = {
 } as const;
 
 /**
- * The step a rollback undoes: the checks, setup, or the cluster's latest upgrade, which it restores from the backup taken right before it.
+ * The step a rollback undoes: the checks, setup, the cluster's latest upgrade, which it restores from the backup taken right before it, or the gateway public traffic comes in by.
  */
 export type RollbackStep = typeof RollbackStep[keyof typeof RollbackStep];
 
@@ -623,10 +624,11 @@ export const RollbackStep = {
   RollbackStepChecks: 'checks',
   RollbackStepSetup: 'setup',
   RollbackStepUpgrade: 'upgrade',
+  RollbackStepGateway: 'gateway',
 } as const;
 
 /**
- * One of Velrod's runs on a cluster or one of its nodes: its checks, with any fixes, a setup, an upgrade or a rollback.
+ * One of Velrod's runs on a cluster or one of its nodes: its checks, with any fixes, a setup, an upgrade, one that brings public traffic in, or a rollback.
  */
 export interface ClusterActivity {
   kind: ClusterActivityKind;
@@ -807,6 +809,64 @@ export type UpgradeRun = SetupRun & {
   /** Whether the backup taken right before the upgrade is still on the nodes, which rolling it back restores. A later upgrade, rolled back since, replaced it. */
   backupKept: boolean;
 };
+
+export interface GatewayNode {
+  id: string;
+  /** The node's own addresses it comes in at, none until a run has read them. */
+  addresses: string[];
+}
+
+/**
+ * How public traffic reaches a cluster.
+ */
+export interface Gateway {
+  /** Whether someone asked for it, and not since for it to go, whether or not a run has got there. */
+  on: boolean;
+  /** Whether a run got through since, so it comes in. */
+  installed: boolean;
+  /** Whether what's installed isn't what this Velrod would install, so starting it again updates it. */
+  outdated: boolean;
+  /** The nodes it comes in through, the control plane first. */
+  nodes: GatewayNode[];
+  /** The latest run, absent before the first and once public traffic is taken out. Each of its nodes goes through ports, and the control plane then through gateway-api, cert-manager, envoy-gateway and gateway. */
+  run?: SetupRun;
+}
+
+export interface StartGatewayRequest {
+  /** The nodes public traffic comes in through, at least one. */
+  nodeIds: string[];
+}
+
+export interface GatewayPlanNode {
+  id: string;
+  name: string;
+  role: NodeRole;
+  /** The node's own addresses, where public traffic would come in. */
+  addresses: string[];
+  /** Why public traffic can't come in through it, absent when it can. */
+  problem?: string;
+  /** Whether Velrod would pick it, as it comes in there now, or else as it takes workloads. */
+  suggested: boolean;
+}
+
+export interface GatewayRelease {
+  name: string;
+  version: string;
+}
+
+/**
+ * What bringing public traffic into a cluster would do, and what stands in its way.
+ */
+export interface GatewayPlan {
+  /** The cluster's nodes, the control plane first. */
+  nodes: GatewayPlanNode[];
+  /** What Velrod would put in the cluster, without what someone else has already. */
+  installs: GatewayRelease[];
+  /** What keeps Velrod from it, each a sentence or two saying what to do. Empty when it can start. */
+  problems: string[];
+  /** What someone else put in the cluster that Velrod would use as it is. */
+  notes: string[];
+}
 
 export interface UpgradePlanNode {
   id: string;
@@ -9235,6 +9295,642 @@ export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof ge
 
 
 
+
+export type getGatewayResponse200 = {
+  data: Gateway
+  status: 200
+}
+
+export type getGatewayResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getGatewayResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getGatewayResponseSuccess = (getGatewayResponse200) & {
+  headers: Headers;
+};
+export type getGatewayResponseError = (getGatewayResponse401 | getGatewayResponse404) & {
+  headers: Headers;
+};
+
+export type getGatewayResponse = (getGatewayResponseSuccess | getGatewayResponseError)
+
+export const getGetGatewayUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/gateway`
+}
+
+/**
+ * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * @summary Get how public traffic reaches the cluster
+ */
+export const getGateway = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getGatewayResponse> => {
+
+  return apiFetch<getGatewayResponse>(getGetGatewayUrl(clusterId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetGatewayQueryKey = (clusterId: string,) => {
+    return [
+    `/api/v1/clusters/${clusterId}/gateway`
+    ] as const;
+    }
+
+
+export const getGetGatewayQueryOptions = <TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGateway>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetGatewayQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getGateway>>> = ({ signal }) => getGateway(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getGateway>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetGatewayQueryResult = NonNullable<Awaited<ReturnType<typeof getGateway>>>
+export type GetGatewayQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * @summary Get how public traffic reaches the cluster
+ */
+export function useGetGateway<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGateway>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getGateway>>,
+          TError,
+          Awaited<ReturnType<typeof getGateway>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * @summary Get how public traffic reaches the cluster
+ */
+export function useGetGateway<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGateway>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getGateway>>,
+          TError,
+          Awaited<ReturnType<typeof getGateway>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * @summary Get how public traffic reaches the cluster
+ */
+export function useGetGateway<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGateway>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * @summary Get how public traffic reaches the cluster
+ */
+export function useGetGateway<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGateway>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetGatewayQueryOptions(clusterId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetGatewaySuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getGateway>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetGatewayQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getGateway>>> = ({ signal }) => getGateway(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getGateway>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetGatewaySuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getGateway>>>
+export type GetGatewaySuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * @summary Get how public traffic reaches the cluster
+ */
+export function useGetGatewaySuspense<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getGateway>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * @summary Get how public traffic reaches the cluster
+ */
+export function useGetGatewaySuspense<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getGateway>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * @summary Get how public traffic reaches the cluster
+ */
+export function useGetGatewaySuspense<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getGateway>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Whether public traffic comes into the cluster, the nodes it comes in through, at their own addresses, and the latest run that brought it in or changed that.
+ * @summary Get how public traffic reaches the cluster
+ */
+export function useGetGatewaySuspense<TData = Awaited<ReturnType<typeof getGateway>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getGateway>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetGatewaySuspenseQueryOptions(clusterId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type startGatewayResponse202 = {
+  data: Gateway
+  status: 202
+}
+
+export type startGatewayResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type startGatewayResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type startGatewayResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type startGatewayResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startGatewayResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startGatewayResponseSuccess = (startGatewayResponse202) & {
+  headers: Headers;
+};
+export type startGatewayResponseError = (startGatewayResponse400 | startGatewayResponse401 | startGatewayResponse403 | startGatewayResponse404 | startGatewayResponse409) & {
+  headers: Headers;
+};
+
+export type startGatewayResponse = (startGatewayResponseSuccess | startGatewayResponseError)
+
+export const getStartGatewayUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/gateway`
+}
+
+/**
+ * Queues a run that lets public traffic in through the nodes named, on ports 80 and 443 of their own addresses. It makes sure nothing else answers there, then puts the Gateway API, cert-manager and Envoy Gateway in the cluster, unless someone else put the first two there, with one Gateway of Velrod's own, which an Envoy on each of the nodes serves, and a Let's Encrypt account. Asked for again, it changes the nodes, new ones first, and updates what an older Velrod put there, while traffic goes on; after a run that failed, it tries again. It reads the cluster's plan first, and is refused with its problems. Follow it with streamSetupLogs.
+ * @summary Bring public traffic into the cluster
+ */
+export const startGateway = async (clusterId: string,
+    startGatewayRequest: StartGatewayRequest, options?: Parameters<typeof apiFetch>[1]): Promise<startGatewayResponse> => {
+
+  return apiFetch<startGatewayResponse>(getStartGatewayUrl(clusterId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(startGatewayRequest)
+  }
+);}
+
+
+
+
+
+export const getStartGatewayMutationKey = () => ['startGateway'] as const;
+
+export const getStartGatewayMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startGateway>>, TError,StartGatewayMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startGateway>>, TError,StartGatewayMutationVariables, TContext> => {
+
+const mutationKey = getStartGatewayMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startGateway>>, StartGatewayMutationVariables> = (props) => {
+          const {clusterId,data} = props ?? {};
+
+          return  startGateway(clusterId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartGatewayMutationResult = NonNullable<Awaited<ReturnType<typeof startGateway>>>
+    export type StartGatewayMutationBody = StartGatewayRequest
+    export type StartGatewayMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type StartGatewayMutationVariables = {clusterId: string;data: StartGatewayRequest}
+
+    /**
+ * Queues a run that lets public traffic in through the nodes named, on ports 80 and 443 of their own addresses. It makes sure nothing else answers there, then puts the Gateway API, cert-manager and Envoy Gateway in the cluster, unless someone else put the first two there, with one Gateway of Velrod's own, which an Envoy on each of the nodes serves, and a Let's Encrypt account. Asked for again, it changes the nodes, new ones first, and updates what an older Velrod put there, while traffic goes on; after a run that failed, it tries again. It reads the cluster's plan first, and is refused with its problems. Follow it with streamSetupLogs.
+ * @summary Bring public traffic into the cluster
+ */
+export const useStartGateway = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startGateway>>, TError,StartGatewayMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startGateway>>,
+        TError,
+        StartGatewayMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartGatewayMutationOptions(options), queryClient);
+    }
+
+export type getGatewayPlanResponse200 = {
+  data: GatewayPlan
+  status: 200
+}
+
+export type getGatewayPlanResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getGatewayPlanResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getGatewayPlanResponseSuccess = (getGatewayPlanResponse200) & {
+  headers: Headers;
+};
+export type getGatewayPlanResponseError = (getGatewayPlanResponse401 | getGatewayPlanResponse404) & {
+  headers: Headers;
+};
+
+export type getGatewayPlanResponse = (getGatewayPlanResponseSuccess | getGatewayPlanResponseError)
+
+export const getGetGatewayPlanUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/gateway-plan`
+}
+
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says which nodes public traffic could come in through, at which addresses, what Velrod would put in the cluster for it, and what stands in the way. Reading takes a minute at most.
+ * @summary Plan bringing public traffic into the cluster
+ */
+export const getGatewayPlan = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getGatewayPlanResponse> => {
+
+  return apiFetch<getGatewayPlanResponse>(getGetGatewayPlanUrl(clusterId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetGatewayPlanQueryKey = (clusterId: string,) => {
+    return [
+    `/api/v1/clusters/${clusterId}/gateway-plan`
+    ] as const;
+    }
+
+
+export const getGetGatewayPlanQueryOptions = <TData = Awaited<ReturnType<typeof getGatewayPlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGatewayPlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetGatewayPlanQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getGatewayPlan>>> = ({ signal }) => getGatewayPlan(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getGatewayPlan>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetGatewayPlanQueryResult = NonNullable<Awaited<ReturnType<typeof getGatewayPlan>>>
+export type GetGatewayPlanQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says which nodes public traffic could come in through, at which addresses, what Velrod would put in the cluster for it, and what stands in the way. Reading takes a minute at most.
+ * @summary Plan bringing public traffic into the cluster
+ */
+export function useGetGatewayPlan<TData = Awaited<ReturnType<typeof getGatewayPlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGatewayPlan>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getGatewayPlan>>,
+          TError,
+          Awaited<ReturnType<typeof getGatewayPlan>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says which nodes public traffic could come in through, at which addresses, what Velrod would put in the cluster for it, and what stands in the way. Reading takes a minute at most.
+ * @summary Plan bringing public traffic into the cluster
+ */
+export function useGetGatewayPlan<TData = Awaited<ReturnType<typeof getGatewayPlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGatewayPlan>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getGatewayPlan>>,
+          TError,
+          Awaited<ReturnType<typeof getGatewayPlan>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says which nodes public traffic could come in through, at which addresses, what Velrod would put in the cluster for it, and what stands in the way. Reading takes a minute at most.
+ * @summary Plan bringing public traffic into the cluster
+ */
+export function useGetGatewayPlan<TData = Awaited<ReturnType<typeof getGatewayPlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGatewayPlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says which nodes public traffic could come in through, at which addresses, what Velrod would put in the cluster for it, and what stands in the way. Reading takes a minute at most.
+ * @summary Plan bringing public traffic into the cluster
+ */
+export function useGetGatewayPlan<TData = Awaited<ReturnType<typeof getGatewayPlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGatewayPlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetGatewayPlanQueryOptions(clusterId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetGatewayPlanSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getGatewayPlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getGatewayPlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetGatewayPlanQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getGatewayPlan>>> = ({ signal }) => getGatewayPlan(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getGatewayPlan>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetGatewayPlanSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getGatewayPlan>>>
+export type GetGatewayPlanSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says which nodes public traffic could come in through, at which addresses, what Velrod would put in the cluster for it, and what stands in the way. Reading takes a minute at most.
+ * @summary Plan bringing public traffic into the cluster
+ */
+export function useGetGatewayPlanSuspense<TData = Awaited<ReturnType<typeof getGatewayPlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getGatewayPlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says which nodes public traffic could come in through, at which addresses, what Velrod would put in the cluster for it, and what stands in the way. Reading takes a minute at most.
+ * @summary Plan bringing public traffic into the cluster
+ */
+export function useGetGatewayPlanSuspense<TData = Awaited<ReturnType<typeof getGatewayPlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getGatewayPlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says which nodes public traffic could come in through, at which addresses, what Velrod would put in the cluster for it, and what stands in the way. Reading takes a minute at most.
+ * @summary Plan bringing public traffic into the cluster
+ */
+export function useGetGatewayPlanSuspense<TData = Awaited<ReturnType<typeof getGatewayPlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getGatewayPlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the cluster over SSH, from its control plane and each node, changing nothing, and says which nodes public traffic could come in through, at which addresses, what Velrod would put in the cluster for it, and what stands in the way. Reading takes a minute at most.
+ * @summary Plan bringing public traffic into the cluster
+ */
+export function useGetGatewayPlanSuspense<TData = Awaited<ReturnType<typeof getGatewayPlan>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getGatewayPlan>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetGatewayPlanSuspenseQueryOptions(clusterId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type startGatewayRollbackResponse202 = {
+  data: Rollback
+  status: 202
+}
+
+export type startGatewayRollbackResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type startGatewayRollbackResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type startGatewayRollbackResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type startGatewayRollbackResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type startGatewayRollbackResponseSuccess = (startGatewayRollbackResponse202) & {
+  headers: Headers;
+};
+export type startGatewayRollbackResponseError = (startGatewayRollbackResponse401 | startGatewayRollbackResponse403 | startGatewayRollbackResponse404 | startGatewayRollbackResponse409) & {
+  headers: Headers;
+};
+
+export type startGatewayRollbackResponse = (startGatewayRollbackResponseSuccess | startGatewayRollbackResponseError)
+
+export const getStartGatewayRollbackUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/gateway/rollback`
+}
+
+/**
+ * Queues a rollback that closes ports 80 and 443 again and deletes what Velrod put in the cluster for public traffic, but for what something else there uses by now. What someone else put there stays. Follow it with streamRollbackLogs.
+ * @summary Take public traffic out of the cluster
+ */
+export const startGatewayRollback = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<startGatewayRollbackResponse> => {
+
+  return apiFetch<startGatewayRollbackResponse>(getStartGatewayRollbackUrl(clusterId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getStartGatewayRollbackMutationKey = () => ['startGatewayRollback'] as const;
+
+export const getStartGatewayRollbackMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startGatewayRollback>>, TError,StartGatewayRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startGatewayRollback>>, TError,StartGatewayRollbackMutationVariables, TContext> => {
+
+const mutationKey = getStartGatewayRollbackMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startGatewayRollback>>, StartGatewayRollbackMutationVariables> = (props) => {
+          const {clusterId} = props ?? {};
+
+          return  startGatewayRollback(clusterId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartGatewayRollbackMutationResult = NonNullable<Awaited<ReturnType<typeof startGatewayRollback>>>
+
+    export type StartGatewayRollbackMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type StartGatewayRollbackMutationVariables = {clusterId: string}
+
+    /**
+ * Queues a rollback that closes ports 80 and 443 again and deletes what Velrod put in the cluster for public traffic, but for what something else there uses by now. What someone else put there stays. Follow it with streamRollbackLogs.
+ * @summary Take public traffic out of the cluster
+ */
+export const useStartGatewayRollback = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startGatewayRollback>>, TError,StartGatewayRollbackMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof startGatewayRollback>>,
+        TError,
+        StartGatewayRollbackMutationVariables,
+        TContext
+      > => {
+      return useMutation(getStartGatewayRollbackMutationOptions(options), queryClient);
+    }
 
 export type getSSHKeyResponse200 = {
   data: SSHKey

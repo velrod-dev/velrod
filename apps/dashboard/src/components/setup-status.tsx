@@ -251,17 +251,22 @@ export function StageTable({
   nodes,
   undoing,
   linkNodes = false,
+  first,
+  caption = "Each node's setup stages",
 }: {
   run: SetupRun
   nodes: Cluster['nodes']
   undoing: boolean
   linkNodes?: boolean
+  // The stage every node goes through before any goes on, whichever nodes have it
+  first?: string
+  caption?: string
 }) {
-  const stages = stageColumns(run)
+  const stages = stageColumns(run).sort((a, b) => Number(b.stage === first) - Number(a.stage === first))
   return (
     <div className="@container">
       <table className="w-full max-w-4xl table-fixed border-separate border-spacing-0 text-sm @max-xl:block">
-        <caption className="sr-only">Each node's setup stages</caption>
+        <caption className="sr-only">{caption}</caption>
         <thead className="@max-xl:hidden">
           <tr>
             <th scope="col" className="w-40 border-b pe-4 pb-1.5 text-start font-medium text-muted-foreground">

@@ -101,6 +101,7 @@ function SetBase({ cluster, gateway, onDone }: { cluster: Cluster; gateway: Gate
       confirm={base ? 'Change base domain' : 'Set base domain'}
       pendingLabel="Saving…"
       errorTitle="It wasn't saved."
+      formId={`${id}-form`}
       onOpen={form.reset}
       onConfirm={() =>
         form.submit((values) =>
@@ -115,7 +116,7 @@ function SetBase({ cluster, gateway, onDone }: { cluster: Cluster; gateway: Gate
         onDone(g, `Generated domains go under ${g.baseDomain?.domain} now.`)
       }}
     >
-      <form ref={form.formRef} aria-label={title} onSubmit={(e) => e.preventDefault()} className="flex flex-col gap-5">
+      <form id={`${id}-form`} ref={form.formRef} aria-label={title} onSubmit={(e) => e.preventDefault()} className="flex flex-col gap-5">
         <TextField
           id={`${id}-domain`}
           name="domain"
@@ -147,7 +148,7 @@ function RemoveBase({ cluster, gateway, onDone }: { cluster: Cluster; gateway: G
   const { domain, generated } = gateway.baseDomain!
   return (
     <ConfirmDialog
-      label="Remove"
+      label="Remove base domain"
       title={`Remove ${domain}?`}
       intro={
         generated > 0

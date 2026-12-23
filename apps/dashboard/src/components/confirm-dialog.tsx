@@ -19,7 +19,7 @@ const footerButton = 'h-auto min-h-8 max-w-full py-1.5 whitespace-normal aria-di
  * outside where browsers support closedby, cancel too. onConfirm starts the work and returns its promise: the dialog
  * shows it's under way, then closes once it's done and hands onDone the result, or says why it failed and stays open.
  * Returning nothing, as when its form isn't filled in, leaves it as it is. Without a label there's no button, and ref
- * opens it.
+ * opens it. One that's a form to fill in names it: it opens on the form's first field instead, and Enter in one confirms.
  */
 export function ConfirmDialog<T>({
   ref,
@@ -32,6 +32,7 @@ export function ConfirmDialog<T>({
   pendingLabel = 'Starting…',
   destructive = false,
   errorTitle,
+  formId,
   onOpen,
   onConfirm,
   onDone,
@@ -49,6 +50,8 @@ export function ConfirmDialog<T>({
   pendingLabel?: string
   destructive?: boolean
   errorTitle: string
+  // The form among children that confirming submits
+  formId?: string
   // As it opens, to start its contents afresh
   onOpen?: () => void
   onConfirm: () => Promise<T> | undefined
@@ -67,8 +70,10 @@ export function ConfirmDialog<T>({
     setError(undefined)
     onOpen?.()
     dialogRef.current?.showModal()
-    // React's autoFocus doesn't write the attribute showModal() looks for; Cancel is the safe choice
-    cancelRef.current?.focus()
+    // React's autoFocus doesn't write the attribute showModal() looks for. A group of radios is entered at the one chosen
+    const field = formId && document.getElementById(formId)?.querySelector<HTMLElement>('input:checked, input:not([type=radio]), select')
+    const first = field || cancelRef.current
+    first?.focus()
   }
   useImperativeHandle(ref, () => ({ open }))
 
@@ -117,7 +122,10 @@ export function ConfirmDialog<T>({
             <p className="text-muted-foreground">{intro}</p>
           </header>
           {children ? (
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-5 py-4 [@media(max-height:28rem)]:flex-none [@media(max-height:28rem)]:overflow-visible">
+            <div
+              onSubmit={formId ? start : undefined}
+              className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-5 py-4 [@media(max-height:28rem)]:flex-none [@media(max-height:28rem)]:overflow-visible"
+            >
               {children}
             </div>
           ) : null}
@@ -130,9 +138,10 @@ export function ConfirmDialog<T>({
               Cancel
             </Button>
             <Button
-              type="button"
+              type={formId ? 'submit' : 'button'}
+              form={formId}
               variant={destructive ? 'destructive' : 'default'}
-              onClick={start}
+              onClick={formId ? undefined : start}
               aria-disabled={pending}
               className={footerButton}
             >

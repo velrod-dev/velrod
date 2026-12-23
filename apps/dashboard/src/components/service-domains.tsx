@@ -15,7 +15,7 @@ import { StateBadge } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
 import { useAllowed } from '@/hooks/use-allowed'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
-import { dnsTrouble, domainState, domainUrl, issuerNames } from '@/lib/domains'
+import { dnsTrouble, domainState, domainUrl, issuerNames, lookingUp } from '@/lib/domains'
 import { dayFormat } from '@/lib/format'
 import { gatewayQuery, isPrivateAddress } from '@/lib/gateway'
 import { textLink } from '@/lib/styles'
@@ -29,9 +29,7 @@ export function ServiceDomains({ project, service }: { project: Project; service
   const [notice, setNotice] = useState('')
   const headingRef = useRef<HTMLHeadingElement>(null)
   const { domains } = service
-  // What changed since the panel opened, for a screen reader, not how each was then
-  const now = domains.map((d) => `${d.hostname}: ${domainState(d).label}.`).join(' ')
-  const [first] = useState(now)
+  const changes = useChanges(domains)
 
   const changed = (message: string) => {
     setNotice(message)
@@ -50,7 +48,7 @@ export function ServiceDomains({ project, service }: { project: Project; service
         ) : null}
       </div>
       <Notice message={notice} />
-      <Announcement message={now === first ? '' : now} />
+      <Announcement message={changes} />
       {domains.length > 0 ? (
         <ul className="flex flex-col rounded-lg border">
           {domains.map((d) => (
@@ -77,12 +75,23 @@ export function ServiceDomains({ project, service }: { project: Project; service
   )
 }
 
+// The domains that are another way than they last were, for a screen reader, which reads a message whole
+function useChanges(domains: Domain[]) {
+  const [last, setLast] = useState({ domains, message: '' })
+  if (last.domains !== domains) {
+    const was = new Map(last.domains.map((d) => [d.id, d.status]))
+    const changed = domains.filter((d) => was.has(d.id) && was.get(d.id) !== d.status)
+    setLast({ domains, message: changed.map((d) => `${d.hostname}: ${domainState(d).label}.`).join(' ') || last.message })
+  }
+  return last.message
+}
+
 const takesTraffic = (gateway: Gateway) => gateway.installed && gateway.nodes.length > 0
 
 // What to do for visitors to reach the service, while there's something
 function Hint({ project, service, gateway, failed }: { project: Project; service: Service; gateway?: Gateway; failed: boolean }) {
   const { clusterId, clusterName } = project.environment
-  const some = service.domains.length > 0
+  const count = service.domains.length
   let text: ReactNode
   if (!gateway) {
     if (!failed) return null
@@ -90,14 +99,15 @@ function Hint({ project, service, gateway, failed }: { project: Project; service
   } else if (!takesTraffic(gateway)) {
     text = (
       <>
-        {some ? 'They work again once' : 'Visitors can reach it at a domain once'} {clusterName} takes public traffic, which its{' '}
+        {count === 0 ? 'Visitors can reach it at a domain' : count === 1 ? 'It works again' : 'They work again'} once {clusterName} takes public traffic.
+        That's turned on in{' '}
         <Link to="/clusters/$clusterId/operations" params={{ clusterId }} className={textLink(true)}>
-          operations
-        </Link>{' '}
-        turn on.
+          {clusterName}'s operations
+        </Link>
+        .
       </>
     )
-  } else if (some) {
+  } else if (count > 0) {
     return null
   } else if (service.settings.ports.length > 0) {
     text = 'None: only the project reaches it. Add a domain for visitors to reach it over HTTPS.'
@@ -188,14 +198,16 @@ function NeededRecords({ domain: d }: { domain: Domain }) {
 
 function CheckDns({ domain: d, onChecked }: { domain: Domain; onChecked: (message: string) => void }) {
   const check = useCheckDomain()
+  // Until Velrod has looked, which its row wouldn't show otherwise when nothing's changed
+  const busy = check.isPending || lookingUp(d.dns)
   return (
     <Button
       size="sm"
       variant="outline"
       className="self-start aria-disabled:opacity-50"
-      aria-disabled={check.isPending}
+      aria-disabled={busy}
       onClick={() => {
-        if (check.isPending) return
+        if (busy) return
         check.mutate(
           { domainId: d.id },
           {
@@ -205,7 +217,7 @@ function CheckDns({ domain: d, onChecked }: { domain: Domain; onChecked: (messag
         )
       }}
     >
-      Check DNS now
+      {busy ? 'Checking DNS…' : 'Check DNS now'}
       {/* Several can need it, each with a button of its own */}
       <span className="sr-only">for {d.hostname}</span>
     </Button>

@@ -52,10 +52,11 @@ export function AddDomain({ service, gateway, onAdded }: { service: Service; gat
       <ConfirmDialog
         label="Add domain"
         title={`Add a domain to ${service.name}`}
-        intro="Visitors reach the service at it over HTTPS, with no deploy."
+        intro="Visitors reach the service there over HTTPS, without a deploy."
         confirm="Add domain"
         pendingLabel="Adding…"
         errorTitle="It wasn't added."
+        formId={`${id}-form`}
         onOpen={() => {
           form.reset()
           setHow(base ? 'generated' : 'own')
@@ -73,7 +74,7 @@ export function AddDomain({ service, gateway, onAdded }: { service: Service; gat
         }
         onDone={(res) => onAdded(successData(res))}
       >
-        <form ref={form.formRef} aria-label={`Add a domain to ${service.name}`} onSubmit={(e) => e.preventDefault()} className="flex flex-col gap-5">
+        <form id={`${id}-form`} ref={form.formRef} aria-label={`Add a domain to ${service.name}`} onSubmit={(e) => e.preventDefault()} className="flex flex-col gap-5">
           {base ? (
             <ChoiceGroup<How>
               id={`${id}-how`}
@@ -139,11 +140,12 @@ export function ChangePort({
       confirm="Change port"
       pendingLabel="Changing…"
       errorTitle="It didn't change."
+      formId={`${id}-form`}
       onOpen={form.reset}
       onConfirm={() => form.submit((values) => update.mutateAsync({ domainId: domain.id, data: { port: portOf(values) } }))}
       onDone={onChanged}
     >
-      <form ref={form.formRef} aria-label={`Change where ${domain.hostname} leads`} onSubmit={(e) => e.preventDefault()}>
+      <form id={`${id}-form`} ref={form.formRef} aria-label={`Change where ${domain.hostname} leads`} onSubmit={(e) => e.preventDefault()}>
         <PortField id={id} service={service} defaultValue={domain.port} />
         <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
       </form>
@@ -168,7 +170,7 @@ export function RemoveDomain({
     <ConfirmDialog
       ref={ref}
       title={`Remove ${domain.hostname}?`}
-      intro={`Visitors stop reaching ${service.name} at it at once, and its certificate is deleted. The service keeps running.`}
+      intro={`Visitors stop reaching ${service.name} there at once, and its certificate is deleted. The service keeps running.`}
       confirm="Remove domain"
       pendingLabel="Removing…"
       destructive

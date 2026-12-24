@@ -1,0 +1,37 @@
+{
+  "name": "@velrod/e2e",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "lint": "oxlint"
+  },
+  "nx": {
+    "targets": {
+      "e2e": {
+        "command": "playwright test",
+        "options": {
+          "cwd": "{projectRoot}"
+        },
+        "dependsOn": [
+          {
+            "projects": [
+              "@velrod/server"
+            ],
+            "target": "build"
+          }
+        ],
+        "metadata": {
+          "description": "Drive the dashboard in a browser, against a Velrod and a Kubernetes cluster of its own in Docker"
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "1.66.0",
+    "@types/node": "^26.6.6",
+    "oxlint": "^1.94.0",
+    "typescript": "~7.0.2"
+  }
+}

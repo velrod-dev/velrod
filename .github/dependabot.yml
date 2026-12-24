@@ -19,6 +19,17 @@ updates:
     cooldown:
       default-days: 7
 
+  # What the browser tests run Velrod on
+  - package-ecosystem: docker
+    directory: /apps/e2e/lab
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      # Each is made for one release of kind, which start.ts names, so the two change together, by hand
+      - dependency-name: kindest/node
+
   - package-ecosystem: gomod
     directory: /apps/server
     schedule:

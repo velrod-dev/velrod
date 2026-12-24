@@ -93,6 +93,48 @@ jobs:
       - name: Build
         run: pnpm exec vite build
 
+  browser:
+    name: Browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: apps/e2e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # As the server and dashboard jobs do, from the caches they share with this one
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0 # zizmor: ignore[cache-poisoning]
+        with:
+          go-version-file: apps/server/go.mod
+          cache-dependency-path: apps/server/go.sum
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0 # zizmor: ignore[cache-poisoning]
+        with:
+          cache: true
+          require-lockfile: true
+      - name: Typecheck
+        run: pnpm exec tsc --noEmit
+      - name: Lint
+        run: pnpm run lint
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+      # Builds Velrod with its dashboard, then drives it in the browser, on a Kubernetes cluster the tests make in Docker
+      - name: Test
+        run: pnpm exec nx e2e @velrod/e2e --outputStyle=stream
+      # What each test did, with a trace of any that failed, and what Velrod logged
+      - name: Keep the report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-tests
+          path: |
+            apps/e2e/report/
+            apps/e2e/logs/
+          retention-days: 7
+
   image:
     name: Image
     runs-on: ubuntu-24.04
@@ -154,7 +196,7 @@ jobs:
     name: Publish
     # What's on main, as edge, and each version tag, once every check has passed
     if: github.event_name == 'push'
-    needs: [server, dashboard, image, workflows]
+    needs: [server, dashboard, browser, image, workflows]
     # One at a time with the image cleanup, which shares the group, each waiting its turn rather than cancelled
     concurrency:
       group: ghcr-images

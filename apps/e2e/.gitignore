@@ -1,0 +1,5 @@
+# What a run leaves: its report, traces, sign-ins and logs
+report/
+results/
+logs/
+.auth/

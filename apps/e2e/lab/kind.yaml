@@ -1,0 +1,8 @@
+# Without kind's own Pod network, which Velrod doesn't manage: start.ts puts Cilium in
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+nodes:
+  - role: control-plane
+  - role: worker

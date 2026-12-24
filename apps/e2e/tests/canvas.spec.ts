@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
-import { card, confirm, expect, panel, test } from './velrod.ts'
+import { card, clusterTime, confirm, expect, panel, test } from './velrod.ts'
 
 // Where a card is on the page, rounded, as the canvas may be zoomed
 async function place(of: Locator) {
@@ -68,7 +68,7 @@ test('opens a service beside the canvas, and its actions from its card', async (
   await expect(page.getByRole('menuitem', { name: 'Releases' })).toBeVisible()
   await page.getByRole('menuitem', { name: 'Delete Web…' }).click()
   await confirm(page, 'Delete Web?', 'Delete Web')
-  await expect(card(page, 'Web')).toBeHidden({ timeout: 60_000 })
+  await expect(card(page, 'Web')).toBeHidden(clusterTime)
   await expect(page.getByRole('heading', { name: 'No services yet' })).toBeVisible()
 
   await page.getByRole('region', { name: `${project.name}'s canvas` }).click({ button: 'right', position: { x: 40, y: 40 } })

@@ -1,9 +1,12 @@
 import path from 'node:path'
 
-const auth = path.resolve(import.meta.dirname, '../.auth')
+/** The first admin, whom setup.ts creates, and where it keeps their sign-in for the other tests to start with. */
+export const admin = {
+  name: 'Ada Admin',
+  email: 'ada@example.com',
+  password: 'quietly orbiting tangerine',
+  storageState: path.resolve(import.meta.dirname, '../.auth/admin.json'),
+}
 
-// Where each role's sign-in is kept, for the tests that start signed in
-export const signedIn = { admin: path.join(auth, 'admin.json') }
-
-// The first admin, whom tests/setup.ts creates
-export const admin = { name: 'Ada Admin', email: 'ada@example.com', password: 'quietly orbiting tangerine' }
+/** Whoever isn't signed in. */
+export const noOne = { storageState: { cookies: [], origins: [] } }

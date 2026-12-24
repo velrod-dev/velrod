@@ -2,6 +2,7 @@
 
 # What the browser tests run Velrod on: its Postgres, and Kubernetes nodes it logs in to over SSH as it does to servers
 
+# As it is, and named here for Dependabot to find
 FROM postgres:18-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328 AS postgres
 
 # Cilium, fetched once rather than by each node of each run. Flannel would need br_netfilter loaded on the host
@@ -9,7 +10,7 @@ FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada1
 ARG TARGETARCH
 RUN apk add --no-cache crane helm
 # Images by tag, as a digest names every platform's build and only one is fetched
-RUN helm template cilium oci://quay.io/cilium/charts/cilium --version 1.20.6 --namespace kube-system --kube-version 1.37.0 \
+RUN helm template cilium oci://quay.io/cilium/charts/cilium --version 1.20.6 --namespace kube-system \
       --set ipam.mode=kubernetes --set hubble.enabled=false --set envoy.enabled=false --set operator.replicas=1 \
       --set image.useDigest=false --set operator.image.useDigest=false > /cilium.yaml \
     && crane pull --platform "linux/$TARGETARCH" $(grep -oE 'quay\.io/cilium/[^" ]+' /cilium.yaml | sort -u) /cilium.tar

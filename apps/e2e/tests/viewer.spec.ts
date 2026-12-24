@@ -1,8 +1,9 @@
+import { admin, noOne } from './people.ts'
 import { card, expect, panel, test, unique } from './velrod.ts'
 
 test('an admin invites a viewer, who sees everything and changes nothing', async ({ page, project, api, browser }) => {
   const service = await api.addIdleService(project, 'Web')
-  const email = `${unique('vera').replace(' ', '-')}@example.com`
+  const email = `${unique('vera')}@example.com`
 
   await page.goto('/users')
   await page.getByRole('link', { name: 'Invite someone' }).click()
@@ -11,11 +12,11 @@ test('an admin invites a viewer, who sees everything and changes nothing', async
   await page.getByRole('button', { name: 'Make invitation link' }).click()
   const link = await page.getByRole('figure', { name: 'Invitation link' }).getByRole('code').innerText()
 
-  // In a browser of their own, signed in as no one
-  const context = await browser.newContext({ storageState: { cookies: [], origins: [] } })
+  // In a browser of their own
+  const context = await browser.newContext(noOne)
   const vera = await context.newPage()
   await vera.goto(link)
-  await expect(vera.getByText('Ada Admin invited you as a viewer.')).toBeVisible()
+  await expect(vera.getByText(`${admin.name} invited you as a viewer.`)).toBeVisible()
   await vera.getByRole('textbox', { name: 'Name' }).fill('Vera Viewer')
   await vera.getByLabel('Password', { exact: true }).fill('patiently watching harbours')
   await vera.getByRole('button', { name: 'Join Velrod' }).click()

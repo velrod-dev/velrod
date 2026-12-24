@@ -1,7 +1,7 @@
-import { admin } from './people.ts'
+import { admin, noOne } from './people.ts'
 import { expect, test } from './velrod.ts'
 
-test.use({ storageState: { cookies: [], origins: [] } })
+test.use(noOne)
 
 test('signs in, back to the page asked for, and out again', async ({ page }) => {
   await page.goto('/nodes')

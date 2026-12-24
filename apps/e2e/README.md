@@ -15,16 +15,16 @@ That builds Velrod, starts everything, runs the tests and takes it all down agai
 
 [`tests/setup.ts`](./tests/setup.ts) runs first: it creates the admin and connects the cluster, both through the dashboard. Every other test starts signed in as that admin and makes a project of its own, so tests run in any order, side by side. [`tests/velrod.ts`](./tests/velrod.ts) has what they share. Each test also fails on any error in the browser's console, which includes anything the dashboard's Content-Security-Policy refuses.
 
-To try a test again without starting everything each time, keep the lab running in another terminal, in this directory:
+To try a test again without starting everything each time, build Velrod with `pnpm nx build @velrod/server`, then keep the lab running in another terminal, in this directory:
 
 ```sh
-VELROD_ADDR=127.0.0.1:8743 node lab/start.ts
+node lab/start.ts
 ```
 
-Once it's up, it prints two variables. Export them, run `pnpm exec playwright test --project=setup` once, then any test as often as you like:
+Once it says where Velrod is, run `pnpm exec playwright test --project=setup` once, then any test as often as you like:
 
 ```sh
-pnpm exec playwright test --no-deps --project=dashboard canvas
+pnpm exec playwright test --no-deps canvas
 ```
 
-Ctrl+C takes the lab down.
+Ctrl+C takes the lab down. A full run needs a new one, so stop it first.

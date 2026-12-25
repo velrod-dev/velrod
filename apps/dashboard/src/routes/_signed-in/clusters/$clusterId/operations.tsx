@@ -7,6 +7,7 @@ import {
   getGetClusterSuspenseQueryOptions,
   useStartPrecheck,
   type Cluster,
+  type ClusterCertificates,
   type Gateway,
   type PrecheckRun,
   type Rollback,
@@ -17,6 +18,7 @@ import { ApiError, successData } from '@/api/fetch'
 import { Announcement } from '@/components/announcement'
 import { FormErrors } from '@/components/form-field'
 import { GatewayStatus } from '@/components/gateway-status'
+import { KubernetesCertificates } from '@/components/kubernetes-certificates'
 import { LogPanel } from '@/components/log-panel'
 import { NodeLinks } from '@/components/node-links'
 import { Operate } from '@/components/operate'
@@ -31,6 +33,7 @@ import { useAllowed } from '@/hooks/use-allowed'
 import { displayStatus, type RunStatus } from '@/hooks/use-run-log'
 import { useRunViews } from '@/hooks/use-run-views'
 import { useStarted, type Started } from '@/hooks/use-started'
+import { certificatesQuery } from '@/lib/cluster-certificates'
 import { clusterSummary, cniLabels, plural, runtimeLabels } from '@/lib/clusters'
 import { dayFormat, duration, finishedFormat, nameList } from '@/lib/format'
 import { gatewayQuery } from '@/lib/gateway'
@@ -53,6 +56,7 @@ export const Route = createFileRoute('/_signed-in/clusters/$clusterId/operations
       queryClient.query(latestSetupQuery(clusterId)),
       queryClient.query(latestRollbackQuery(clusterId)),
       queryClient.query(latestUpgradeQuery(clusterId)),
+      queryClient.query(certificatesQuery(clusterId)),
       queryClient.query(gatewayQuery(clusterId)),
     ]),
   component: ClusterPage,
@@ -62,7 +66,7 @@ export const Route = createFileRoute('/_signed-in/clusters/$clusterId/operations
 type Step = Exclude<LogView, 'rollback'>
 
 // The latest of the runs a cluster that's set up can have, whoever set it up
-type Latest = { upgrade: UpgradeRun | null; gateway: Gateway; rollback: Rollback | null }
+type Latest = { upgrade: UpgradeRun | null; certificates: ClusterCertificates; gateway: Gateway; rollback: Rollback | null }
 
 function ClusterPage() {
   const { clusterId } = Route.useParams()
@@ -71,8 +75,9 @@ function ClusterPage() {
   const { data: setup } = useSuspenseQuery(latestSetupQuery(clusterId))
   const { data: rollback } = useSuspenseQuery(latestRollbackQuery(clusterId))
   const { data: upgrade } = useSuspenseQuery(latestUpgradeQuery(clusterId))
+  const { data: certificates } = useSuspenseQuery(certificatesQuery(clusterId))
   const { data: gateway } = useSuspenseQuery(gatewayQuery(clusterId))
-  const latest = { upgrade, gateway, rollback }
+  const latest = { upgrade, certificates, gateway, rollback }
   const started = useStarted<Step>()
   // Which step a rollback just removed, to say so: the checks' takes their row with it
   const [rolledBack, setRolledBack] = useState<Rollback['step']>()
@@ -231,14 +236,16 @@ function useClusterRuns(
   }
   const checks = latestPrecheckQuery(id).queryKey
   const setup = latestSetupQuery(id).queryKey
+  const certificates = certificatesQuery(id).queryKey
   const gateway = gatewayQuery(id).queryKey
   // An upgrade changes the cluster's version and its nodes' statuses, and what comes next
   const upgrade = [latestUpgradeQuery(id).queryKey, upgradePlanQuery(id).queryKey, getGetClusterSuspenseQueryOptions(id).queryKey]
-  const afterRollback = () => refresh(latestRollbackQuery(id).queryKey, checks, setup, gateway, ...upgrade)
+  const afterRollback = () => refresh(latestRollbackQuery(id).queryKey, checks, setup, certificates, gateway, ...upgrade)
 
   const views = useRunViews({
     ...own,
     upgrade: latest.upgrade,
+    certificates: latest.certificates.run,
     gateway: latest.gateway.run,
     rollback: latest.rollback,
     search,
@@ -246,6 +253,7 @@ function useClusterRuns(
       checks: () => refresh(checks),
       setup: () => refresh(setup),
       upgrade: () => refresh(...upgrade),
+      certificates: () => refresh(certificates),
       // The upgrade's plan warns while what an older Velrod put there is
       gateway: () => refresh(gateway, upgradePlanQuery(id).queryKey, getGetClusterSuspenseQueryOptions(id).queryKey),
       rollback: (end, rollback) => {
@@ -275,7 +283,7 @@ function useClusterRuns(
  */
 function SetUpRows({
   cluster,
-  latest: { upgrade, gateway },
+  latest: { upgrade, certificates, gateway },
   runs: { rollback, rollbackStatus, logs, idle },
   started,
   step,
@@ -288,7 +296,7 @@ function SetUpRows({
   step: Step | undefined
   row: ReturnType<typeof useRows>
 }) {
-  const common = (of: Step, startsOpen: boolean) => ({
+  const common = (of: Step, startsOpen = step === of) => ({
     cluster,
     logStatus: logs[of].status,
     idle,
@@ -301,6 +309,7 @@ function SetUpRows({
       {cluster.setUp || upgrade || rollback?.step === 'upgrade' ? (
         <UpgradeStatus {...common('upgrade', !step || step === 'upgrade')} run={upgrade} rollback={rollback} rollbackStatus={rollbackStatus} />
       ) : null}
+      {cluster.setUp ? <KubernetesCertificates {...common('certificates')} certificates={certificates} /> : null}
       {cluster.setUp || gateway.nodes.length > 0 ? (
         <GatewayStatus {...common('gateway', !step || step === 'gateway')} gateway={gateway} />
       ) : null}
@@ -407,6 +416,7 @@ const busyWords: Record<LogView, string | undefined> = {
   checks: undefined,
   setup: "they're being set up",
   upgrade: 'the cluster is upgraded',
+  certificates: "the cluster's certificates are renewed",
   gateway: 'how public traffic comes in is changed',
   rollback: 'the cluster is rolled back',
 }

@@ -12,26 +12,34 @@ import { displayStatus, useRunLog, type RunStatus } from '@/hooks/use-run-log'
 import { useSearchWriter } from '@/hooks/use-search-writer'
 import type { LogSearch, LogView } from '@/lib/logs'
 
-const labels: Record<LogView, string> = { checks: 'Node checks log', setup: 'Setup log', upgrade: 'Upgrade log', gateway: 'Public traffic log', rollback: 'Rollback log' }
+const labels: Record<LogView, string> = {
+  checks: 'Node checks log',
+  setup: 'Setup log',
+  upgrade: 'Upgrade log',
+  certificates: 'Certificate renewal log',
+  gateway: 'Public traffic log',
+  rollback: 'Rollback log',
+}
 
 // Newest step first, as the log's views list them
-const order: LogView[] = ['rollback', 'gateway', 'upgrade', 'setup', 'checks']
+const order: LogView[] = ['rollback', 'gateway', 'certificates', 'upgrade', 'setup', 'checks']
 
 const active = (status: RunStatus | undefined) => status === 'queued' || status === 'running'
 
 const noop = () => {}
 
 /**
- * The checks, setup, upgrade, public traffic and rollback of a page, the cluster's or a node's own, each followed by its
- * log; which of them waits or runs now; and the log the page shows: the latest run's, until the person picks another,
- * which a reload keeps for the runs there were then. A rollback shows while it waits, runs or has failed, until its step
- * runs again; one that's done removed its step. The logs of an upgrade and of a change to how public traffic comes in
- * stream as a setup's does, since both take the nodes through stages as setup does.
+ * The checks, setup, upgrade, certificate renewal, public traffic and rollback of a page, the cluster's or a node's own,
+ * each followed by its log; which of them waits or runs now; and the log the page shows: the latest run's, until the
+ * person picks another, which a reload keeps for the runs there were then. A rollback shows while it waits, runs or has
+ * failed, until its step runs again; one that's done removed its step. The logs of an upgrade, of a renewal and of a
+ * change to how public traffic comes in stream as a setup's does, since each takes the nodes through stages as setup does.
  */
 export function useRunViews<R extends Rollback>({
   checks,
   setup,
   upgrade = null,
+  certificates = null,
   gateway = null,
   rollback: latestRollback,
   search,
@@ -40,11 +48,19 @@ export function useRunViews<R extends Rollback>({
   checks: PrecheckRun | null
   setup: SetupRun | null
   upgrade?: UpgradeRun | null
+  certificates?: SetupRun | null
   gateway?: SetupRun | null
   rollback: R | null
   search: LogSearch
   // What each run's end changes, for the page to ask again
-  onEnd: { checks: () => void; setup: () => void; upgrade?: () => void; gateway?: () => void; rollback: (end: 'done' | 'failed', rollback: R) => void }
+  onEnd: {
+    checks: () => void
+    setup: () => void
+    upgrade?: () => void
+    certificates?: () => void
+    gateway?: () => void
+    rollback: (end: 'done' | 'failed', rollback: R) => void
+  }
 }) {
   const since = { checks: checks?.createdAt, setup: setup?.createdAt, upgrade: upgrade?.createdAt }[latestRollback?.step ?? 'checks']
   const rollback =
@@ -55,10 +71,11 @@ export function useRunViews<R extends Rollback>({
     checks: useRunLog(checks ? getStreamPrecheckLogsUrl(checks.id) : null, onEnd.checks),
     setup: useRunLog(setup ? getStreamSetupLogsUrl(setup.id) : null, onEnd.setup),
     upgrade: useRunLog(upgrade ? getStreamSetupLogsUrl(upgrade.id) : null, onEnd.upgrade ?? noop),
+    certificates: useRunLog(certificates ? getStreamSetupLogsUrl(certificates.id) : null, onEnd.certificates ?? noop),
     gateway: useRunLog(gateway ? getStreamSetupLogsUrl(gateway.id) : null, onEnd.gateway ?? noop),
     rollback: useRunLog(rollback ? getStreamRollbackLogsUrl(rollback.id) : null, (end) => rollback && onEnd.rollback(end, rollback)),
   }
-  const runs = { checks, setup, upgrade, gateway, rollback }
+  const runs = { checks, setup, upgrade, certificates, gateway, rollback }
   const status = (view: LogView) => {
     const run = runs[view]
     return run ? displayStatus(run.status, logs[view].status) : undefined

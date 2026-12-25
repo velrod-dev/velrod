@@ -1,5 +1,5 @@
 import type { ClusterSummary, Node, NodeFilesystem, NodeHealth, NodeStatus, NodeSummary } from '@/api/api.gen'
-import { formatShare, notReady } from '@/lib/format'
+import { dayFormat, daysAway, formatShare, isPast, notReady } from '@/lib/format'
 
 // The attention a state asks for: none, a look, action, a wait while Velrod works, or none yet as nothing's known
 export type Tone = 'ok' | 'warning' | 'bad' | 'busy' | 'idle'
@@ -108,6 +108,27 @@ export function clusterState(c: ClusterSummary, nodes: Lifecycle[]): State {
   return ofReading('ok', 'Ready')
 }
 
+const day = 86_400_000
+
+/**
+ * How a control plane's certificates are, going by when the first expires: fine until a month before, then worth
+ * renewing, and pressing in its last week, since nothing reaches the API server once it's past.
+ */
+export function expiryTone(expiresAt: string): Tone {
+  const left = Date.parse(expiresAt) - Date.now()
+  return left > 30 * day ? 'ok' : left > 7 * day ? 'warning' : 'bad'
+}
+
+// What a cluster's certificates ask of a person, or nothing while they're fine
+function certificatesState({ setUp, deleting, certificatesExpireAt: at }: ClusterSummary): State | undefined {
+  const tone = setUp && !deleting && at ? expiryTone(at) : 'ok'
+  if (!at || tone === 'ok') return undefined
+  const on = dayFormat.format(new Date(at))
+  return isPast(at)
+    ? ofRun(tone, 'Certificates expired', `Since ${on}, nothing reaches its API server. Renew them on its Operations page.`)
+    : ofRun(tone, `Certificates expire ${daysAway(at)}`, `Nothing reaches its API server after ${on} unless they're renewed, on its Operations page.`)
+}
+
 // A cluster as the Overview has it: its summary, its nodes, and its state
 export type ClusterView = { summary: ClusterSummary; nodes: NodeSummary[]; state: State }
 
@@ -118,7 +139,6 @@ export function clusterViews(clusters: ClusterSummary[], nodes: NodeSummary[]): 
   })
 }
 
-// Something that needs a person: a cluster's or node's state that is bad or a warning
 // What needs attention: a cluster, one of its nodes, or a service of a project on it
 export type Concern = {
   state: State
@@ -135,7 +155,8 @@ const asks = (s: State) => s.tone === 'bad' || s.tone === 'warning'
 
 // What needs attention, worst first. A cluster says what's its own: whether Velrod can read it, its control plane,
 // workloads, setup and upgrades. Its nodes, once it's set up, say why they aren't ready, so the cluster says so only
-// when they don't account for all of its not-ready Nodes, as of one Velrod doesn't know.
+// when they don't account for all of its not-ready Nodes, as of one Velrod doesn't know. Its certificates ask for
+// themselves, beside whatever else is wrong, which once they've expired is that Velrod can't read it.
 export function concerns(views: ClusterView[]): Concern[] {
   const list: Concern[] = []
   for (const { summary, nodes, state } of views) {
@@ -150,6 +171,8 @@ export function concerns(views: ClusterView[]): Concern[] {
           ).length
         : 0
     const notReady = summary.nodes - (summary.nodesReady ?? 0)
+    const certificates = certificatesState(summary)
+    if (certificates) list.push({ state: certificates, cluster: summary })
     if (asks(state) && !(state.about === 'nodes' && ownNotReady >= notReady)) list.push({ state, cluster: summary })
     list.push(...own)
   }

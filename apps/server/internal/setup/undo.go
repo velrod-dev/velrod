@@ -180,7 +180,7 @@ func (u *undoer) undo(ctx context.Context, batch []recorded) error {
 			cmd += " && if [ -d " + remote.Quote(dir) + " ]; then rmdir --ignore-fail-on-non-empty " + remote.Quote(dir) + "; fi"
 		}
 		return u.change(ctx, cmd, "")
-	case ChangeUpgrade, ChangeObserver, ChangeAddOn, ChangeAddOnRemoved:
+	case ChangeUpgrade, ChangeCertificates, ChangeRestart, ChangeObserver, ChangeAddOn, ChangeAddOnRemoved:
 		return nil
 	case ChangeControlPlane, ChangeJoin:
 		return u.resetNode(ctx, c)
@@ -563,6 +563,10 @@ func (c Change) Undone() string {
 		return fmt.Sprintf("Removed the upgrade's backup, %s.", c.Path)
 	case ChangeUpgrade:
 		return fmt.Sprintf("Left what %s changed to kubeadm reset, which undoing the node's setup runs.", c.Name)
+	case ChangeCertificates:
+		return "Left the renewed certificates to kubeadm reset, which deletes them."
+	case ChangeRestart:
+		return "A restart leaves nothing to undo."
 	case ChangeAddOnRemoved:
 		return fmt.Sprintf("%s was deleted from the cluster already.", c.Name)
 	case ChangeObserver, ChangeAddOn:

@@ -142,8 +142,9 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 		if _, err := tx.Exec(ctx, `DELETE FROM setup_runs WHERE `+scope.Own, sc.Args()...); err != nil {
 			return err
 		}
-		// The cluster went with its setup, and its gateway with it, or the node has left, and is no way in any more
-		if _, err := tx.Exec(ctx, `WITH g AS (DELETE FROM gateways WHERE cluster_id = $1 AND $2::uuid IS NULL)
+		// The cluster went with its setup, and its gateway and certificates with it, or the node has left, and is no way in any more
+		if _, err := tx.Exec(ctx, `WITH g AS (DELETE FROM gateways WHERE cluster_id = $1 AND $2::uuid IS NULL),
+			c AS (DELETE FROM cluster_certificates WHERE cluster_id = $1 AND $2::uuid IS NULL)
 			DELETE FROM gateway_nodes WHERE node_id = $2`, sc.Args()...); err != nil {
 			return err
 		}

@@ -52,7 +52,8 @@ const (
 
 var stageTitles = map[string]string{StagePackages: "Packages", StageControlPlane: "Control plane", StagePodNetwork: "Pod network", StageJoin: "Join",
 	StagePorts: "Ports", StageGatewayAPI: "Gateway API", StageCertManager: "cert-manager", StageEnvoyGateway: "Envoy Gateway", StageGateway: "Gateway", StageGatewayRemoval: "Removal",
-	StageBackup: "Backup", StageUpgradeControlPlane: "Control plane", StageUpgradeNode: "Node config", StageKubelet: "Kubelet"}
+	StageBackup: "Backup", StageUpgradeControlPlane: "Control plane", StageUpgradeNode: "Node config", StageKubelet: "Kubelet",
+	StageRenewal: "Renewal", StageRestart: "Restart"}
 
 // stages is every stage a node goes through, in order, by its role: the control plane creates the cluster and installs
 // its Pod network, and the workers join it once it has.
@@ -169,6 +170,11 @@ const (
 	// ChangeUpgrade upgraded the node with kubeadm, Name's command, from Kubernetes Previous to Value; resetting the node
 	// with kubeadm, as undoing its control plane or its join does, takes what it changed with it
 	ChangeUpgrade ChangeKind = "upgrade"
+	// ChangeCertificates renewed the control plane's certificates, the first of which expires on Value; resetting the node
+	// deletes them
+	ChangeCertificates ChangeKind = "certificates"
+	// ChangeRestart restarted Files, the control plane's components, so they use certificates renewed before
+	ChangeRestart ChangeKind = "restart"
 )
 
 // Summary says what the change did, in a sentence.
@@ -220,6 +226,10 @@ func (c Change) Summary() string {
 		return fmt.Sprintf("Backed up what the upgrade changes on the node to %s.", c.Path)
 	case ChangeUpgrade:
 		return fmt.Sprintf("Upgraded the node with %s, from Kubernetes %s to %s.", c.Name, c.Previous, c.Value)
+	case ChangeCertificates:
+		return fmt.Sprintf("Renewed the control plane's certificates, which now last until %s.", c.Value)
+	case ChangeRestart:
+		return fmt.Sprintf("Restarted %s with the new certificates.", prose.JoinAnd(c.Files))
 	case ChangeAddOn:
 		if c.Previous != "" {
 			return fmt.Sprintf("Updated %s in the cluster to %s, from %s.", c.Name, c.Value, c.Previous)

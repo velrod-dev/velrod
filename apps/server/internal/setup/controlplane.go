@@ -340,10 +340,14 @@ func crictl(socket string) string {
 	return "crictl --config /dev/null --runtime-endpoint " + socket + " --timeout 60s"
 }
 
-// runningContainers lists the IDs of the containers of the control plane's components that run, one a line. Only its own
-// count, as an app may run an etcd as well.
+// runningContainers lists the IDs of the containers of the control plane's components that run, one a line, and
+// allContainers those that stopped too. Only its own count, as an app may run an etcd as well.
 func runningContainers(socket string, components []string) string {
 	return crictl(socket) + " ps -q" + ofControlPlane(components)
+}
+
+func allContainers(socket string, components []string) string {
+	return crictl(socket) + " ps -a -q" + ofControlPlane(components)
 }
 
 func ofControlPlane(components []string) string {
@@ -352,12 +356,17 @@ func ofControlPlane(components []string) string {
 
 // images lists the IDs of the images the runtime at socket holds.
 func (n *node) images(ctx context.Context, socket string) ([]string, error) {
-	out, ok, err := n.read(ctx, crictl(socket)+" images -q")
+	return n.ids(ctx, "the images", crictl(socket)+" images -q")
+}
+
+// ids are those the crictl command cmd lists, of what it names.
+func (n *node) ids(ctx context.Context, what, cmd string) ([]string, error) {
+	out, ok, err := n.read(ctx, cmd)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return nil, fmt.Errorf("crictl couldn't list the images at %s", socket)
+		return nil, fmt.Errorf("crictl couldn't list %s: %s", what, cmd)
 	}
 	return strings.Fields(out), nil
 }
@@ -366,7 +375,7 @@ func (n *node) images(ctx context.Context, socket string) ([]string, error) {
 // reports them.
 func (s *stageChanges) waitForControlPlane(ctx context.Context, name string) error {
 	s.log(runlog.Info, "Waiting for the control plane's components to be ready.")
-	if err := waitFor(ctx, readyTimeout, func() (string, error) { return s.notReady(ctx, name) }); err != nil {
+	if err := waitFor(ctx, readyTimeout, func() (string, error) { return s.notReady(ctx, name, controlPlaneComponents, nil) }); err != nil {
 		return fmt.Errorf("the control plane wasn't ready in time after kubeadm init: %w; crictl ps -a on the node lists its containers", err)
 	}
 	s.log(runlog.Info, "The control plane is ready: etcd, the API server, the controller manager and the scheduler.")
@@ -394,7 +403,8 @@ func waitFor(ctx context.Context, timeout time.Duration, check func() (string, e
 }
 
 // notReady says which of the control plane's components aren't running ready on the node yet, or nothing once they all are.
-func (s *stageChanges) notReady(ctx context.Context, name string) (string, error) {
+// One in a container of before's, by its ID, doesn't count: the API server says it's ready for a while after it's gone.
+func (s *stageChanges) notReady(ctx context.Context, name string, components, before []string) (string, error) {
 	out, ok, err := s.read(ctx, kubectl+" get --raw "+remote.Quote("/api/v1/namespaces/kube-system/pods?labelSelector=tier%3Dcontrol-plane"))
 	if err != nil {
 		return "", err
@@ -415,6 +425,10 @@ func (s *stageChanges) notReady(ctx context.Context, name string) (string, error
 					Type   string `json:"type"`
 					Status string `json:"status"`
 				} `json:"conditions"`
+				ContainerStatuses []struct {
+					// As containerd://<ID>
+					ContainerID string `json:"containerID"`
+				} `json:"containerStatuses"`
 			} `json:"status"`
 		} `json:"items"`
 	}
@@ -423,6 +437,14 @@ func (s *stageChanges) notReady(ctx context.Context, name string) (string, error
 	}
 	ready := map[string]bool{}
 	for _, p := range pods.Items {
+		old := false
+		for _, c := range p.Status.ContainerStatuses {
+			_, id, _ := strings.Cut(c.ContainerID, "://")
+			old = old || slices.Contains(before, id)
+		}
+		if old {
+			continue
+		}
 		for _, c := range p.Status.Conditions {
 			if p.Spec.NodeName == name && c.Type == "Ready" && c.Status == "True" {
 				ready[p.Metadata.Labels["component"]] = true
@@ -430,7 +452,7 @@ func (s *stageChanges) notReady(ctx context.Context, name string) (string, error
 		}
 	}
 	var waiting []string
-	for _, component := range controlPlaneComponents {
+	for _, component := range components {
 		if !ready[component] {
 			waiting = append(waiting, component)
 		}

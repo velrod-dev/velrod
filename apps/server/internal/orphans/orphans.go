@@ -49,7 +49,7 @@ func (w *Worker) Work(ctx context.Context, _ *river.Job[Args]) error {
 	return errors.Join(Sweep(ctx, w.pool), w.services.SettleAll(ctx))
 }
 
-// setupRuns fails the setup runs of the kind no job can still work, as a sweep's query does: a setup, or an upgrade.
+// setupRuns fails the setup runs of the kind no job can still work, as a sweep's query does.
 func setupRuns(kind string) string {
 	return `WITH failed AS (
 			UPDATE setup_runs r SET status = 'failed', error = $2, finished_at = now()
@@ -97,6 +97,12 @@ var sweeps = []sweep{
 		kinds: []string{setup.GatewayArgs{}.Kind()},
 		query: setupRuns("gateway"),
 		error: "Velrod couldn't finish changing how public traffic comes in",
+	},
+	{
+		what:  "certificate renewals",
+		kinds: []string{setup.RenewalArgs{}.Kind()},
+		query: setupRuns("certificates"),
+		error: "Velrod couldn't finish renewing the certificates",
 	},
 	{
 		what:  "rollbacks",

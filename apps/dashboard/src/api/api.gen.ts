@@ -432,6 +432,8 @@ export interface ClusterSummary {
   workloadsReady?: number;
   /** How many warnings Kubernetes recorded in the last hour, 50 at most. */
   warnings?: number;
+  /** When the first of its control plane's certificates expires, or of the authorities that sign them; absent until Velrod has read them. */
+  certificatesExpireAt?: string;
   /** Its nodes' cores together; absent while Velrod hasn't read every node's Node. */
   cpuCapacity?: number;
   /** Its nodes' memory together, in bytes, likewise. */
@@ -599,6 +601,7 @@ export const ClusterActivityKind = {
   ActivityUpgrade: 'upgrade',
   ActivityGateway: 'gateway',
   ActivityGatewayOff: 'gateway-off',
+  ActivityCertificates: 'certificates',
   ActivityRollback: 'rollback',
 } as const;
 
@@ -628,7 +631,7 @@ export const RollbackStep = {
 } as const;
 
 /**
- * One of Velrod's runs on a cluster or one of its nodes: its checks, with any fixes, a setup, an upgrade, one that brings public traffic in or changes its nodes, one that takes it out, or a rollback.
+ * One of Velrod's runs on a cluster or one of its nodes: its checks, with any fixes, a setup, an upgrade, one that brings public traffic in or changes its nodes, one that takes it out, one that renews the cluster's certificates, or a rollback.
  */
 export interface ClusterActivity {
   kind: ClusterActivityKind;
@@ -811,6 +814,30 @@ export type UpgradeRun = SetupRun & {
   /** Whether the backup taken right before the upgrade is still on the nodes, which rolling it back restores. A later upgrade, rolled back since, replaced it. */
   backupKept: boolean;
 };
+
+export interface ClusterCertificate {
+  /** Its name in kubeadm, or the kubeconfig file it's in. */
+  name: string;
+  expiresAt: string;
+  /** Whether the key that signs it is kept elsewhere than on the control plane, so kubeadm can't renew it. */
+  external: boolean;
+}
+
+/**
+ * The certificates of a cluster's control plane, as Velrod last read them.
+ */
+export interface ClusterCertificates {
+  /** When Velrod last read them; absent until it has. */
+  readAt?: string;
+  /** Why Velrod's latest try to read them failed; absent when it didn't. */
+  problem?: string;
+  /** The certificates kubeadm made, in the order it lists them, none until Velrod has read them. */
+  certificates: ClusterCertificate[];
+  /** The authorities that sign them, which last ten years and which kubeadm doesn't renew. */
+  authorities: ClusterCertificate[];
+  /** The latest run that renewed them, absent before the first. The control plane alone goes through its stages, renewal then restart. */
+  run?: SetupRun;
+}
 
 export interface GatewayNode {
   id: string;
@@ -9423,6 +9450,321 @@ export function useGetLatestUpgradeSuspense<TData = Awaited<ReturnType<typeof ge
 
 
 
+
+export type getCertificatesResponse200 = {
+  data: ClusterCertificates
+  status: 200
+}
+
+export type getCertificatesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getCertificatesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getCertificatesResponseSuccess = (getCertificatesResponse200) & {
+  headers: Headers;
+};
+export type getCertificatesResponseError = (getCertificatesResponse401 | getCertificatesResponse404) & {
+  headers: Headers;
+};
+
+export type getCertificatesResponse = (getCertificatesResponseSuccess | getCertificatesResponseError)
+
+export const getGetCertificatesUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/certificates`
+}
+
+/**
+ * The certificates of the cluster's control plane, as Velrod last read them, and the latest run that renewed them. Velrod reads them every hour, and once a setup, an upgrade, a renewal or a rollback is over.
+ * @summary Get when the cluster's certificates expire
+ */
+export const getCertificates = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getCertificatesResponse> => {
+
+  return apiFetch<getCertificatesResponse>(getGetCertificatesUrl(clusterId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetCertificatesQueryKey = (clusterId: string,) => {
+    return [
+    `/api/v1/clusters/${clusterId}/certificates`
+    ] as const;
+    }
+
+
+export const getGetCertificatesQueryOptions = <TData = Awaited<ReturnType<typeof getCertificates>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCertificates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetCertificatesQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getCertificates>>> = ({ signal }) => getCertificates(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: clusterId !== null && clusterId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getCertificates>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetCertificatesQueryResult = NonNullable<Awaited<ReturnType<typeof getCertificates>>>
+export type GetCertificatesQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The certificates of the cluster's control plane, as Velrod last read them, and the latest run that renewed them. Velrod reads them every hour, and once a setup, an upgrade, a renewal or a rollback is over.
+ * @summary Get when the cluster's certificates expire
+ */
+export function useGetCertificates<TData = Awaited<ReturnType<typeof getCertificates>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCertificates>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCertificates>>,
+          TError,
+          Awaited<ReturnType<typeof getCertificates>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The certificates of the cluster's control plane, as Velrod last read them, and the latest run that renewed them. Velrod reads them every hour, and once a setup, an upgrade, a renewal or a rollback is over.
+ * @summary Get when the cluster's certificates expire
+ */
+export function useGetCertificates<TData = Awaited<ReturnType<typeof getCertificates>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCertificates>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCertificates>>,
+          TError,
+          Awaited<ReturnType<typeof getCertificates>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The certificates of the cluster's control plane, as Velrod last read them, and the latest run that renewed them. Velrod reads them every hour, and once a setup, an upgrade, a renewal or a rollback is over.
+ * @summary Get when the cluster's certificates expire
+ */
+export function useGetCertificates<TData = Awaited<ReturnType<typeof getCertificates>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCertificates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The certificates of the cluster's control plane, as Velrod last read them, and the latest run that renewed them. Velrod reads them every hour, and once a setup, an upgrade, a renewal or a rollback is over.
+ * @summary Get when the cluster's certificates expire
+ */
+export function useGetCertificates<TData = Awaited<ReturnType<typeof getCertificates>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCertificates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetCertificatesQueryOptions(clusterId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetCertificatesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getCertificates>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCertificates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetCertificatesQueryKey(clusterId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getCertificates>>> = ({ signal }) => getCertificates(clusterId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCertificates>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetCertificatesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getCertificates>>>
+export type GetCertificatesSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The certificates of the cluster's control plane, as Velrod last read them, and the latest run that renewed them. Velrod reads them every hour, and once a setup, an upgrade, a renewal or a rollback is over.
+ * @summary Get when the cluster's certificates expire
+ */
+export function useGetCertificatesSuspense<TData = Awaited<ReturnType<typeof getCertificates>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCertificates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The certificates of the cluster's control plane, as Velrod last read them, and the latest run that renewed them. Velrod reads them every hour, and once a setup, an upgrade, a renewal or a rollback is over.
+ * @summary Get when the cluster's certificates expire
+ */
+export function useGetCertificatesSuspense<TData = Awaited<ReturnType<typeof getCertificates>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCertificates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The certificates of the cluster's control plane, as Velrod last read them, and the latest run that renewed them. Velrod reads them every hour, and once a setup, an upgrade, a renewal or a rollback is over.
+ * @summary Get when the cluster's certificates expire
+ */
+export function useGetCertificatesSuspense<TData = Awaited<ReturnType<typeof getCertificates>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCertificates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The certificates of the cluster's control plane, as Velrod last read them, and the latest run that renewed them. Velrod reads them every hour, and once a setup, an upgrade, a renewal or a rollback is over.
+ * @summary Get when the cluster's certificates expire
+ */
+export function useGetCertificatesSuspense<TData = Awaited<ReturnType<typeof getCertificates>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ clusterId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getCertificates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetCertificatesSuspenseQueryOptions(clusterId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type renewCertificatesResponse202 = {
+  data: ClusterCertificates
+  status: 202
+}
+
+export type renewCertificatesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type renewCertificatesResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type renewCertificatesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type renewCertificatesResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type renewCertificatesResponseSuccess = (renewCertificatesResponse202) & {
+  headers: Headers;
+};
+export type renewCertificatesResponseError = (renewCertificatesResponse401 | renewCertificatesResponse403 | renewCertificatesResponse404 | renewCertificatesResponse409) & {
+  headers: Headers;
+};
+
+export type renewCertificatesResponse = (renewCertificatesResponseSuccess | renewCertificatesResponseError)
+
+export const getRenewCertificatesUrl = (clusterId: string,) => {
+
+
+
+
+  return `/api/v1/clusters/${clusterId}/certificates/renewals`
+}
+
+/**
+ * Queues a run that renews every certificate kubeadm manages on the control plane, however long they have left, then restarts its components, which read them as they start. The API server stops answering for some seconds; the workloads keep running, and deploys wait. It works on a cluster whose certificates have expired too. Refused while a run of the cluster's or a deploy on it is under way. Follow it with streamSetupLogs.
+ * @summary Renew the cluster's certificates
+ */
+export const renewCertificates = async (clusterId: string, options?: Parameters<typeof apiFetch>[1]): Promise<renewCertificatesResponse> => {
+
+  return apiFetch<renewCertificatesResponse>(getRenewCertificatesUrl(clusterId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getRenewCertificatesMutationKey = () => ['renewCertificates'] as const;
+
+export const getRenewCertificatesMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof renewCertificates>>, TError,RenewCertificatesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof renewCertificates>>, TError,RenewCertificatesMutationVariables, TContext> => {
+
+const mutationKey = getRenewCertificatesMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof renewCertificates>>, RenewCertificatesMutationVariables> = (props) => {
+          const {clusterId} = props ?? {};
+
+          return  renewCertificates(clusterId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RenewCertificatesMutationResult = NonNullable<Awaited<ReturnType<typeof renewCertificates>>>
+
+    export type RenewCertificatesMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type RenewCertificatesMutationVariables = {clusterId: string}
+
+    /**
+ * Queues a run that renews every certificate kubeadm manages on the control plane, however long they have left, then restarts its components, which read them as they start. The API server stops answering for some seconds; the workloads keep running, and deploys wait. It works on a cluster whose certificates have expired too. Refused while a run of the cluster's or a deploy on it is under way. Follow it with streamSetupLogs.
+ * @summary Renew the cluster's certificates
+ */
+export const useRenewCertificates = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof renewCertificates>>, TError,RenewCertificatesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof renewCertificates>>,
+        TError,
+        RenewCertificatesMutationVariables,
+        TContext
+      > => {
+      return useMutation(getRenewCertificatesMutationOptions(options), queryClient);
+    }
 
 export type getGatewayResponse200 = {
   data: Gateway

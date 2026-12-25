@@ -34,8 +34,8 @@ var (
 	ErrRunNotFound = errors.New("the run doesn't exist")
 	// ErrNodeNotFound means the node doesn't exist.
 	ErrNodeNotFound = scope.ErrNodeNotFound
-	// ErrClusterNotSetUp means the node's cluster isn't set up, so the cluster's own setup covers the node.
-	ErrClusterNotSetUp = errors.New("the node's cluster isn't set up")
+	// ErrClusterNotSetUp means the cluster isn't set up, so its own setup covers its nodes, and it has no certificates.
+	ErrClusterNotSetUp = errors.New("the cluster isn't set up")
 	// ErrNodeSetUp means the node is set up already, on its own or with its cluster, or by someone else, as it was in its
 	// cluster when Velrod connected it.
 	ErrNodeSetUp = errors.New("the node is set up already")

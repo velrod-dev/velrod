@@ -1,0 +1,14 @@
+{
+    "kind": "CertificateExpirationInfo",
+    "apiVersion": "output.kubeadm.k8s.io/v1alpha3",
+    "certificates": [
+        {"name": "admin.conf", "expirationDate": "2027-12-07T17:46:56Z", "residualTime": 30002043, "externallyManaged": false, "caName": "ca", "missing": false},
+        {"name": "apiserver", "expirationDate": "2027-12-07T17:46:57Z", "residualTime": 30002043, "externallyManaged": false, "caName": "ca", "missing": false},
+        {"name": "etcd-server", "expirationDate": "2027-11-30T09:00:00Z", "residualTime": 30002043, "externallyManaged": true, "caName": "etcd-ca", "missing": false},
+        {"name": "super-admin.conf", "expirationDate": null, "residualTime": 0, "externallyManaged": false, "missing": true}
+    ],
+    "certificateAuthorities": [
+        {"name": "ca", "expirationDate": "2036-12-04T17:46:56Z", "residualTime": 313826043, "externallyManaged": false, "missing": false},
+        {"name": "etcd-ca", "expirationDate": "2036-12-04T17:46:56Z", "residualTime": 313826043, "externallyManaged": true, "missing": false}
+    ]
+}

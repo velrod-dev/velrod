@@ -63,6 +63,8 @@ func newWorkerCmd() *cobra.Command {
 			river.AddWorker(workers, setup.NewRollbackWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, setup.NewUpgradeWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, setup.NewGatewayWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
+			river.AddWorker(workers, setup.NewRenewalWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
+			river.AddWorker(workers, setup.NewCertificatesReadWorker(setup.NewStore(pool, nil), clusters.NewStore(pool), keys))
 			river.AddWorker(workers, orphans.NewWorker(pool, serviceStore))
 			river.AddWorker(workers, metrics.NewMaintenanceWorker(pool))
 			planes := kube.NewControlPlanes(pool, keys)
@@ -75,7 +77,7 @@ func newWorkerCmd() *cobra.Command {
 			river.AddWorker(workers, services.NewDeleteWorker(deployer))
 			river.AddWorker(workers, services.NewClearWorker(deployer))
 			river.AddWorker(workers, services.NewPutBackWorker(deployer))
-			client, err := jobs.NewClient(pool, workers, orphans.Periodic(), metrics.Periodic(), setup.KeepPeriodic())
+			client, err := jobs.NewClient(pool, workers, orphans.Periodic(), metrics.Periodic(), setup.KeepPeriodic(), setup.CertificatesPeriodic())
 			if err != nil {
 				return err
 			}

@@ -117,6 +117,13 @@ type UpgradeStore interface {
 	StartRollback(ctx context.Context, clusterID uuid.UUID) (rollback.Rollback, error)
 }
 
+// CertificateStore reads when clusters' certificates expire, and queues what renews them.
+type CertificateStore interface {
+	Get(ctx context.Context, clusterID uuid.UUID) (setup.ClusterCertificates, error)
+	FirstExpiry(ctx context.Context, clusterIDs []uuid.UUID) (map[uuid.UUID]time.Time, error)
+	Renew(ctx context.Context, clusterID uuid.UUID) error
+}
+
 // GatewayStore plans how public traffic reaches clusters, queues what changes it, and reads it.
 type GatewayStore interface {
 	Get(ctx context.Context, clusterID uuid.UUID) (setup.Gateway, error)
@@ -161,28 +168,29 @@ type Credentials interface {
 
 // Stores are what the API reads and writes.
 type Stores struct {
-	DB          Pinger
-	Clusters    ClusterStore
-	Nodes       NodeStore
-	SSHKeys     SSHKeyStore
-	Prechecks   PrecheckStore
-	Setups      SetupStore
-	Rollbacks   RollbackStore
-	Deletions   DeletionStore
-	Connector   Connector
-	Upgrades    UpgradeStore
-	Gateways    GatewayStore
-	Domains     DomainStore
-	FirstAdmin  FirstAdminStore
-	Sessions    SessionStore
-	Credentials Credentials
-	Users       UserStore
-	Metrics     MetricsStore
-	Projects    ProjectStore
-	Services    ServiceStore
-	Images      ImageReader
-	AppLogs     AppLogTailer
-	Operator    ServiceOperator
+	DB           Pinger
+	Clusters     ClusterStore
+	Nodes        NodeStore
+	SSHKeys      SSHKeyStore
+	Prechecks    PrecheckStore
+	Setups       SetupStore
+	Rollbacks    RollbackStore
+	Deletions    DeletionStore
+	Connector    Connector
+	Upgrades     UpgradeStore
+	Certificates CertificateStore
+	Gateways     GatewayStore
+	Domains      DomainStore
+	FirstAdmin   FirstAdminStore
+	Sessions     SessionStore
+	Credentials  Credentials
+	Users        UserStore
+	Metrics      MetricsStore
+	Projects     ProjectStore
+	Services     ServiceStore
+	Images       ImageReader
+	AppLogs      AppLogTailer
+	Operator     ServiceOperator
 }
 
 // server implements the operations of the OpenAPI contract.
@@ -552,6 +560,8 @@ func clusterBusy(err error) (title, detail string) {
 		return "Changing public traffic", "How public traffic comes into the cluster is being changed. Try again once that's over."
 	case errors.Is(err, setup.ErrOnlyWayIn):
 		return "The only way in", "Public traffic comes into the cluster through this node alone. Pick another node for it first, or turn it off, under Public traffic in the cluster's Operations."
+	case errors.Is(err, scope.ErrRenewing):
+		return "Renewing certificates", "The cluster's certificates are being renewed. Try again once that's over, in a minute or so."
 	case errors.Is(err, scope.ErrRollingBack):
 		return "Rolling back", "The cluster is being rolled back. Try again once that's over."
 	case errors.Is(err, scope.ErrDeploying):

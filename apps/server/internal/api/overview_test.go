@@ -35,7 +35,8 @@ func TestGetOverview(t *testing.T) {
 	m := &fakeMetrics{states: map[uuid.UUID]metrics.ClusterState{labID: state}, series: metrics.Series{From: started},
 		nodesHealth: map[uuid.UUID]metrics.Health{cp.ID: health, worker.ID: health},
 		totals:      []metrics.UsagePoint{{At: t0, CPUCores: new(0.375), Memory: new(int64(1536 << 20))}}}
-	h := handler(Stores{Clusters: &fakeClusters{list: []clusters.Cluster{lab, staging}}, Metrics: m})
+	h := handler(Stores{Clusters: &fakeClusters{list: []clusters.Cluster{lab, staging}}, Metrics: m,
+		Certificates: &fakeCertificates{first: map[uuid.UUID]time.Time{labID: read.AddDate(0, 1, 0)}}})
 
 	rec := do(t, h, http.MethodGet, "/api/v1/overview", "")
 	var got Overview
@@ -47,7 +48,7 @@ func TestGetOverview(t *testing.T) {
 	}
 	l := got.Clusters[0]
 	if l.Name != "lab" || !l.Collected || l.Problem != nil || l.Nodes != 3 || *l.NodesReady != 2 || !*l.ControlPlaneReady || *l.Workloads != 1 || *l.WorkloadsReady != 0 ||
-		*l.Warnings != 1 || *l.CPUCapacity != 4 || *l.MemoryCapacity != 4<<30 || !l.ReadAt.Equal(read) {
+		*l.Warnings != 1 || *l.CPUCapacity != 4 || *l.MemoryCapacity != 4<<30 || !l.ReadAt.Equal(read) || !l.CertificatesExpireAt.Equal(read.AddDate(0, 1, 0)) {
 		t.Errorf("lab %+v", l)
 	}
 	// Its nodes' usage together, as the store totals the nodes Velrod reads
@@ -56,7 +57,7 @@ func TestGetOverview(t *testing.T) {
 		t.Errorf("lab's points %+v, totalled over %v", l.Points, m.totalsOf)
 	}
 	// A cluster Velrod never read has its nodes and nothing more
-	if s := got.Clusters[1]; s.Name != "staging" || s.Collected || s.SetUp || s.Nodes != 1 || s.ReadAt != nil || s.CPUCapacity != nil || len(s.Points) != 0 ||
+	if s := got.Clusters[1]; s.Name != "staging" || s.Collected || s.SetUp || s.Nodes != 1 || s.ReadAt != nil || s.CPUCapacity != nil || s.CertificatesExpireAt != nil || len(s.Points) != 0 ||
 		!s.From.Equal(got.From) {
 		t.Errorf("staging %+v", s)
 	}

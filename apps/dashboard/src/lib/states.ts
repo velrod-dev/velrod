@@ -125,8 +125,8 @@ function certificatesState({ setUp, deleting, certificatesExpireAt: at }: Cluste
   if (!at || tone === 'ok') return undefined
   const on = dayFormat.format(new Date(at))
   return isPast(at)
-    ? ofRun(tone, 'Certificates expired', `Since ${on}, nothing reaches its API server. Renew them on its Operations page.`)
-    : ofRun(tone, `Certificates expire ${daysAway(at)}`, `Nothing reaches its API server after ${on} unless they're renewed, on its Operations page.`)
+    ? ofRun(tone, 'Certificates expired', `Since ${on}, nothing has reached its API server. Its Operations page says how to renew them.`)
+    : ofRun(tone, `Certificates expire ${daysAway(at)}`, `Nothing reaches its API server after ${on} unless they're renewed. Its Operations page says how.`)
 }
 
 // A cluster as the Overview has it: its summary, its nodes, and its state

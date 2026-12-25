@@ -9,8 +9,8 @@ const headerBand =
   'bg-[linear-gradient(var(--table-header),var(--table-header))] bg-size-[100%_2.5rem] bg-no-repeat @max-xl:bg-none'
 
 // A scrollable table with a sticky header. Below 36rem of its own width, rows become cards and each cell shows its
-// column name, so every DataTableCell needs a label.
-export function DataTable({ caption, children }: { caption: string; children: ReactNode }) {
+// column name, so every DataTableCell needs a label. One that's always short takes max-h-none, to show whole.
+export function DataTable({ caption, className, children }: { caption: string; className?: string; children: ReactNode }) {
   const captionId = useId()
 
   // The query container wraps the region, so the region's own background can follow the layout
@@ -22,7 +22,7 @@ export function DataTable({ caption, children }: { caption: string; children: Re
         role="region"
         aria-labelledby={captionId}
         // Positioned, so visually hidden text inside scrolls with the table rather than widening the page
-        className={`relative max-h-[min(32rem,80vh)] overflow-auto rounded-lg border ${focusRing} ${headerBand}`}
+        className={cn('relative max-h-[min(32rem,80vh)] overflow-auto rounded-lg border', focusRing, headerBand, className)}
       >
         <table className="w-full text-sm @max-xl:block">
           <caption id={captionId} className="sr-only">

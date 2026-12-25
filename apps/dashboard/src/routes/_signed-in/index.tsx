@@ -115,7 +115,7 @@ function Status({ views, concerns }: { views: ClusterView[]; concerns: Concern[]
         {concerns.length > 0 ? (
           <ul className="flex flex-col gap-1.5 text-sm">
             {concerns.map((c) => (
-              <ConcernItem key={c.service?.id ?? c.node?.id ?? c.cluster.id} concern={c} />
+              <ConcernItem key={`${c.service?.id ?? c.node?.id ?? c.cluster.id}/${c.state.label}`} concern={c} />
             ))}
           </ul>
         ) : null}

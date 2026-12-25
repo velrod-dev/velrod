@@ -32,7 +32,9 @@ export default defineConfig({
     { name: 'setup', testMatch: 'setup.ts' },
     // Ahead of the others, as it takes the longest
     { name: 'domains', testMatch: 'domains.spec.ts', ...asAdmin },
-    { name: 'dashboard', testIgnore: 'domains.spec.ts', ...asAdmin },
+    { name: 'dashboard', testIgnore: ['domains.spec.ts', 'certificates.spec.ts'], ...asAdmin },
+    // Once the others are done, as it restarts the API server they deploy to
+    { name: 'certificates', testMatch: 'certificates.spec.ts', ...asAdmin, dependencies: ['domains', 'dashboard'] },
   ],
   webServer: {
     name: 'lab',

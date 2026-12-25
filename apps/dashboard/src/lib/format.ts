@@ -66,3 +66,12 @@ export function ago(time: string, now = Date.now()) {
   if (seconds > -86400) return relative.format(Math.round(seconds / 3600), 'hour')
   return relative.format(Math.round(seconds / 86400), 'day')
 }
+
+// Whether a time has passed
+export const isPast = (time: string) => Date.parse(time) <= Date.now()
+
+// The start of the day a time is on, by the reader's own calendar
+export const startOfDay = (time: string | number) => new Date(time).setHours(0, 0, 0, 0)
+
+// How far off a day is, as "in 12 days", "tomorrow" or "yesterday"
+export const daysAway = (time: string) => relative.format(Math.round((startOfDay(time) - startOfDay(Date.now())) / 86_400_000), 'day')

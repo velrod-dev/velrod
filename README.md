@@ -18,6 +18,7 @@
 - **Fixes you approve**: Velrod shows the exact commands for what it can fix, and runs only the ones you pick.
 - **Setup in recorded stages**: Runtime and Kubernetes packages, kubeadm init, the Pod network and kubeadm join, with every change recorded.
 - **Upgrades**: To the next release the version skew policy allows, one node at a time with drains or every worker at once, after a backup that rolls the whole upgrade back, with your services put back as they last ran.
+- **Certificate renewal**: See when a cluster's control plane certificates expire, get told on the Overview from a month before, and renew them with one click, even once they've expired. Its API server is away for some seconds, and the workloads keep running.
 - **Public traffic**: Let visitors into a cluster on ports 80 and 443 through the nodes you pick, at the nodes' own addresses, with no load balancer or spare IP address. Velrod makes sure the ports are free, then puts Envoy Gateway and cert-manager in the cluster, or uses the cert-manager that's there, and keeps visitors getting through while it's updated, moved to other nodes or the cluster is upgraded. Turned off, what Velrod put there goes.
 - **Domains with automatic HTTPS**: Give a service your own domain, or one Velrod generates, with no deploy: Velrod shows the DNS record to add, gets and renews the certificate, and redirects HTTP to HTTPS.
 - **Full rollback**: Undo setup and any upgrades since, or the checks and their fixes, until every node is as it was.

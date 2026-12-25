@@ -31,7 +31,7 @@ import { useStarted } from '@/hooks/use-started'
 import { plural } from '@/lib/clusters'
 import { logName, validateLogSearch } from '@/lib/logs'
 import { busyStatuses, roleLabels } from '@/lib/nodes'
-import { isFinished, latestNodePrecheckQuery, tally } from '@/lib/prechecks'
+import { latestNodePrecheckQuery, tally } from '@/lib/prechecks'
 import { latestNodeRollbackQuery } from '@/lib/rollbacks'
 import { latestNodeSetupQuery, latestSetupQuery } from '@/lib/setups'
 import { noError } from '@/lib/states'
@@ -289,7 +289,7 @@ function OwnChecks({
   const refresh = (...queryKeys: (readonly unknown[])[]) => {
     for (const queryKey of [...queryKeys, getGetNodeQueryKey(node.id)]) void queryClient.invalidateQueries({ queryKey })
   }
-  const { rollback, logs, settingUp, rollingBack, following } = useRunViews({
+  const { rollback, logs, busy, following } = useRunViews({
     checks: run,
     setup,
     rollback: latestRollback,
@@ -308,8 +308,8 @@ function OwnChecks({
   const setupStatus = setup ? displayStatus(setup.status, logs.setup.status) : undefined
   const rollbackStatus = rollback ? displayStatus(rollback.status, logs.rollback.status) : undefined
   // What the server asks of a setup and its rollback, so their buttons only show when they would start one
-  const canSetUp = !!run && checksStatus === 'done' && tally(run.nodes.flatMap((n) => n.results)).failed === 0 && !settingUp && !rollingBack
-  const canRollBackSetup = !!setup && isFinished(setupStatus) && (!run || isFinished(checksStatus)) && !rollingBack
+  const canSetUp = !!run && checksStatus === 'done' && tally(run.nodes.flatMap((n) => n.results)).failed === 0 && !busy
+  const canRollBackSetup = !!setup && !busy
 
   return (
     <>
@@ -322,9 +322,9 @@ function OwnChecks({
           rollback={rollback?.step === 'checks' ? rollback : null}
           rollbackStatus={rollback?.step === 'checks' ? rollbackStatus : undefined}
           locked={
-            settingUp
+            busy === 'setup'
               ? "The node isn't checked or fixed while it's being set up."
-              : rollingBack && rollback?.step === 'setup'
+              : busy === 'rollback' && rollback?.step === 'setup'
                 ? "The node isn't checked or fixed while its setup is rolled back."
                 : setup
                 ? 'The checks ran before setup, which changed the node. Roll the setup back to check or fix it again.'

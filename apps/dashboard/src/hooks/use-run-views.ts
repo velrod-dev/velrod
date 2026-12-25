@@ -22,11 +22,11 @@ const active = (status: RunStatus | undefined) => status === 'queued' || status 
 const noop = () => {}
 
 /**
- * The checks, setup, upgrade, public traffic and rollback of a page, the cluster's or a node's own, each followed by
- * its log, and the log the page shows: the latest run's, until the person picks another, which a reload keeps for the
- * runs there were then. A rollback shows while it waits, runs or has failed, until its step runs again; one that's
- * done removed its step. The logs of an upgrade and of a change to how public traffic comes in stream as a setup's
- * does, since both take the nodes through stages as setup does.
+ * The checks, setup, upgrade, public traffic and rollback of a page, the cluster's or a node's own, each followed by its
+ * log; which of them waits or runs now; and the log the page shows: the latest run's, until the person picks another,
+ * which a reload keeps for the runs there were then. A rollback shows while it waits, runs or has failed, until its step
+ * runs again; one that's done removed its step. The logs of an upgrade and of a change to how public traffic comes in
+ * stream as a setup's does, since both take the nodes through stages as setup does.
  */
 export function useRunViews<R extends Rollback>({
   checks,
@@ -69,15 +69,15 @@ export function useRunViews<R extends Rollback>({
     return run ? [{ view, run }] : []
   })
   const views = present.map((p) => p.view)
-  const latest = present.reduce<(typeof present)[number] | undefined>(
+  const newest = present.reduce<(typeof present)[number] | undefined>(
     (a, b) => (!a || Date.parse(b.run.createdAt) > Date.parse(a.run.createdAt) ? b : a),
     undefined,
   )?.view
-  const key = `${checks?.id ?? ''}/${setup?.id ?? ''}/${upgrade?.id ?? ''}/${gateway?.id ?? ''}/${rollback?.id ?? ''}`
+  const key = order.map((view) => runs[view]?.id ?? '').join('/')
   const write = useSearchWriter()
   const [picked, setPicked] = useState(() => (search.log ? { view: search.log, runs: key } : undefined))
   const pick = picked?.runs === key && views.includes(picked.view) ? picked.view : undefined
-  const view = pick ?? latest
+  const view = pick ?? newest
   // The URL forgets a pick that has lapsed, as the page does
   useEffect(() => {
     if (search.log && !pick) write((prev) => ({ ...prev, log: undefined }))
@@ -87,11 +87,9 @@ export function useRunViews<R extends Rollback>({
   return {
     rollback,
     logs,
-    settingUp: active(status('setup')),
-    upgrading: active(status('upgrade')),
-    changingGateway: active(status('gateway')),
-    rollingBack: active(status('rollback')),
-    latest,
+    // The one waiting or running, which the server lets no other start beside
+    busy: order.find((view) => active(status(view))),
+    newest,
     // The log shown, with what LogPanel needs of it but the page's names and file name
     following: shown
       ? {

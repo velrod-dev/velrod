@@ -212,33 +212,35 @@ func (m *fakeNode) release(name, version string) {
 func (m *fakeNode) Close() error { return nil }
 
 var (
-	grepRe     = regexp.MustCompile(`^grep -rqs (\S+) /etc/apt/sources.list /etc/apt/sources.list.d$`)
-	grepFiles  = regexp.MustCompile(`^grep -rlsE ('[^']*') --include='\*\.list' --include='\*\.sources' /etc/apt/sources.list /etc/apt/sources.list.d$`)
-	curlRe     = regexp.MustCompile(`^` + regexp.QuoteMeta(curl) + ` '([^']*)'$`)
-	latestRe   = regexp.MustCompile(`^` + regexp.QuoteMeta(curl) + ` -I -o /dev/null -w '%\{url_effective\}' '([^']*)'$`)
-	downloadRe = regexp.MustCompile(`^` + regexp.QuoteMeta(curl) + ` -o '([^']*)' '([^']*)'$`)
-	catRe      = regexp.MustCompile(`^cat ('[^']*')$`)
-	cpRe       = regexp.MustCompile(`^cp -p ('[^']*') ('[^']*')$`)
-	writeRe    = regexp.MustCompile(`^cat > ('[^']*') && chmod 0644 '[^']*'$`)
-	sumRe      = regexp.MustCompile(`^cd '([^']*)' && sha256sum -c --strict '([^']*)'$`)
-	runcSumRe  = regexp.MustCompile(`^cd '([^']*)' && grep ' (runc\.\w+)\$' runc.sha256sum \| sha256sum -c --strict -$`)
-	listRe     = regexp.MustCompile(`^tar -tzf '([^']*)'$`)
-	extractRe  = regexp.MustCompile(`^tar Cxzvf /usr/local '([^']*)'$`)
-	installRe  = regexp.MustCompile(`^install -m 755 '([^']*)' (\S+)$`)
-	existingRe = regexp.MustCompile(`^for f in (.*); do if \[ -e "\$f" \]; then echo "\$f"; fi; done$`)
-	restoreRe  = regexp.MustCompile(`^for f in (.*); do if \[ -e "\$f(\S+)" \]; then mv -f .*; else rm -f "\$f"; fi; done$`)
-	mvRe       = regexp.MustCompile(`^mv -f ('[^']*') ('[^']*')$`)
-	simulateRe = regexp.MustCompile(`^apt-get -s -q purge (.+)$`)
-	findRe     = regexp.MustCompile(`^find ('[^']*') -mindepth 1 -maxdepth 1 -print -quit$`)
-	helmRe     = regexp.MustCompile(`^HELM_CACHE_HOME=\S+ HELM_CONFIG_HOME=\S+ HELM_DATA_HOME=\S+ (\S+)/linux-amd64/helm template cilium cilium --repo https://helm.cilium.io --version (\S+) --namespace kube-system --kube-version (\S+) (.*) 2>'[^']*'$`)
-	ruleRe     = regexp.MustCompile(`^ip (-[46]) rule (add|del) priority (\d+) (.+)$`)
-	keptRe     = regexp.MustCompile(`^start=(\d+); for p in (.+?); do dpkg-query -L`)
-	markRe     = regexp.MustCompile(`^for f in (.+); do if \[ -d "\$\{f%/\*\}" \]; then touch "\$f"; fi; done$`)
-	crictlRe   = regexp.MustCompile(`^crictl --config /dev/null --runtime-endpoint (\S+) --timeout 60s (.+)$`)
-	resetRe    = regexp.MustCompile(`^kubeadm reset --force --cri-socket (\S+) --cleanup-tmp-dir$`)
-	accountRe  = regexp.MustCompile(`^getent passwd '([^']*)' \| cut -d: -f6 && id -gn '[^']*'$`)
-	cmpRe      = regexp.MustCompile(`^cmp -s ` + regexp.QuoteMeta(adminConf) + ` ('[^']*')$`)
-	giveRe     = regexp.MustCompile(`^(?:install -d -m 0700 -o '(\w+)' -g '(\w+)' ('[^']*') && )?install -m 0600 -o '(\w+)' -g '(\w+)' ` +
+	grepRe          = regexp.MustCompile(`^grep -rqs (\S+) /etc/apt/sources.list /etc/apt/sources.list.d$`)
+	grepFiles       = regexp.MustCompile(`^grep -rlsE ('[^']*') --include='\*\.list' --include='\*\.sources' /etc/apt/sources.list /etc/apt/sources.list.d$`)
+	curlRe          = regexp.MustCompile(`^` + regexp.QuoteMeta(curl) + ` '([^']*)'$`)
+	latestRe        = regexp.MustCompile(`^` + regexp.QuoteMeta(curl) + ` -I -o /dev/null -w '%\{url_effective\}' '([^']*)'$`)
+	downloadRe      = regexp.MustCompile(`^` + regexp.QuoteMeta(curl) + ` -o '([^']*)' '([^']*)'$`)
+	catRe           = regexp.MustCompile(`^cat ('[^']*')$`)
+	cpRe            = regexp.MustCompile(`^cp -p ('[^']*') ('[^']*')$`)
+	writeRe         = regexp.MustCompile(`^cat > ('[^']*') && chmod 0644 '[^']*'$`)
+	sumRe           = regexp.MustCompile(`^cd '([^']*)' && sha256sum -c --strict '([^']*)'$`)
+	runcSumRe       = regexp.MustCompile(`^cd '([^']*)' && grep ' (runc\.\w+)\$' runc.sha256sum \| sha256sum -c --strict -$`)
+	listRe          = regexp.MustCompile(`^tar -tzf '([^']*)'$`)
+	extractRe       = regexp.MustCompile(`^tar Cxzvf /usr/local '([^']*)'$`)
+	installRe       = regexp.MustCompile(`^install -m 755 '([^']*)' (\S+)$`)
+	existingRe      = regexp.MustCompile(`^for f in (.*); do if \[ -e "\$f" \]; then echo "\$f"; fi; done$`)
+	restoreRe       = regexp.MustCompile(`^for f in (.*); do if \[ -e "\$f(\S+)" \]; then mv -f .*; else rm -f "\$f"; fi; done$`)
+	mvRe            = regexp.MustCompile(`^mv -f ('[^']*') ('[^']*')$`)
+	simulateRe      = regexp.MustCompile(`^apt-get -s -q purge (.+)$`)
+	findRe          = regexp.MustCompile(`^find ('[^']*') -mindepth 1 -maxdepth 1 -print -quit$`)
+	helmRe          = regexp.MustCompile(`^HELM_CACHE_HOME=\S+ HELM_CONFIG_HOME=\S+ HELM_DATA_HOME=\S+ (\S+)/linux-amd64/helm template cilium cilium --repo https://helm.cilium.io --version (\S+) --namespace kube-system --kube-version (\S+) (.*) 2>'[^']*'$`)
+	ruleRe          = regexp.MustCompile(`^ip (-[46]) rule (add|del) priority (\d+) (.+)$`)
+	keptRe          = regexp.MustCompile(`^start=(\d+); for p in (.+?); do dpkg-query -L`)
+	markRe          = regexp.MustCompile(`^for f in (.+); do if \[ -d "\$\{f%/\*\}" \]; then touch "\$f"; fi; done$`)
+	crictlRe        = regexp.MustCompile(`^crictl --config /dev/null --runtime-endpoint (\S+) --timeout 60s (.+)$`)
+	resetRe         = regexp.MustCompile(`^kubeadm reset --force --cri-socket (\S+) --cleanup-tmp-dir$`)
+	accountRe       = regexp.MustCompile(`^getent passwd '([^']*)' \| cut -d: -f6 && id -gn '[^']*'$`)
+	cmpRe           = regexp.MustCompile(`^cmp -s ` + regexp.QuoteMeta(adminConf) + ` ('[^']*')$`)
+	sameRe          = regexp.MustCompile(`^\[ -f ('[^']*') \] && cmp -s <\(grep -vE '[^']*' ` + regexp.QuoteMeta(adminConf) + `\) <\(grep -vE '[^']*' ('[^']*')\)$`)
+	certificateData = regexp.MustCompile(`(?m)^ *client-(certificate|key)-data:.*\n`)
+	giveRe          = regexp.MustCompile(`^(?:install -d -m 0700 -o '(\w+)' -g '(\w+)' ('[^']*') && )?install -m 0600 -o '(\w+)' -g '(\w+)' ` +
 		regexp.QuoteMeta(adminConf) + ` ('[^']*')$`)
 	cacheRe = regexp.MustCompile(`^rm -rf '([^']*)/cache' && if \[ -d '[^']*' \]; then rmdir --ignore-fail-on-non-empty '[^']*'; fi$`)
 )
@@ -458,6 +460,10 @@ func (m *fakeNode) read(c string) remote.Output {
 	case cmpRe.MatchString(c):
 		copied, exists := m.files[unquote(cmpRe.FindStringSubmatch(c)[1])]
 		return when(exists && copied == m.files[adminConf])
+	case sameRe.MatchString(c):
+		copied, exists := m.files[unquote(sameRe.FindStringSubmatch(c)[2])]
+		rest := func(content string) string { return certificateData.ReplaceAllString(content, "") }
+		return when(exists && rest(copied) == rest(m.files[adminConf]))
 	case strings.HasPrefix(c, "test -e "):
 		_, exists := m.files[unquote(strings.TrimPrefix(c, "test -e "))]
 		return when(exists)

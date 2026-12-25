@@ -93,9 +93,13 @@ func (w *RenewalWorker) runStage(ctx context.Context, r stageRun, stage string) 
 }
 
 // renew renews every certificate kubeadm manages on the control plane, and with admin.conf, the copy of it setup gave the
-// SSH user, unless it's been changed since. kubeadm renews one after another and stops at the first it can't, so the ones
-// from before come back when it does.
+// SSH user, unless it's been changed since. Once they're renewed, only a restart has them used, so it goes on to that
+// whatever else fails.
 func (w *RenewalWorker) renew(ctx context.Context, s *stageChanges, r stageRun) error {
+	at, err := w.store.now(ctx)
+	if err != nil {
+		return err
+	}
 	// Before anything changes, since kubeadm can't renew one it can't read
 	read, err := s.readCertificates(ctx)
 	if err != nil {
@@ -113,29 +117,36 @@ func (w *RenewalWorker) renew(ctx context.Context, s *stageChanges, r stageRun) 
 	if err := s.renewAll(ctx, r.runID); err != nil {
 		return err
 	}
-	at, err := w.store.now(ctx)
-	if err != nil {
-		return err
-	}
-	if read, err = s.readCertificates(ctx); err != nil {
-		return err
-	}
-	renewed, external := read.byRenewal()
-	s.changes = append(s.changes, Change{Kind: ChangeCertificates, Value: firstExpiry(renewed)})
-	if len(external) > 0 {
-		s.log(runlog.Warning, externalNote(external))
-	}
-	if err := w.store.recordCertificates(ctx, r.cluster.ID, at, read, ""); err != nil {
-		return err
-	}
+	// Even as the worker stops
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
 	if copied {
-		return s.giveKubeconfig(ctx, r.node.SSHUser)
+		s.warn(fmt.Sprintf("give %s the renewed kubeconfig", r.node.SSHUser), s.giveKubeconfig(ctx, r.node.SSHUser))
 	}
+	renewed := Change{Kind: ChangeCertificates}
+	if read, err = s.readCertificates(ctx); err == nil {
+		renewable, external := read.byRenewal()
+		renewed.Value = firstExpiry(renewable)
+		if len(external) > 0 {
+			s.log(runlog.Warning, externalNote(external))
+		}
+		err = w.store.recordCertificates(ctx, r.cluster.ID, at, read, "")
+	}
+	s.changes = append(s.changes, renewed)
+	s.warn("record when they expire now, so it reads them again once this is over", err)
 	return nil
 }
 
-// renewAll runs kubeadm certs renew all, keeping what it changes in memory until it's done, and puts that back when it
-// fails. A try after one that stopped part way puts it back first.
+// warn logs that Velrod couldn't do what, when err says why, where the stage goes on without it.
+func (s *stageChanges) warn(what string, err error) {
+	if err != nil {
+		s.log(runlog.Warning, fmt.Sprintf("Velrod couldn't %s: %s", what, prose.Sentence(err)))
+	}
+}
+
+// renewAll runs kubeadm certs renew all, which renews one after another and stops at the first it can't. It keeps what
+// that changes in memory until it's done, and puts it back when it fails. A try after one that stopped part way puts it
+// back first.
 func (s *stageChanges) renewAll(ctx context.Context, runID uuid.UUID) error {
 	kept := remote.Quote("/run/velrod/certificates-" + runID.String()[:8] + ".tar")
 	putBack := "tar -C / -xf " + kept
@@ -154,7 +165,8 @@ func (s *stageChanges) renewAll(ctx context.Context, runID uuid.UUID) error {
 		}
 		s.log(runlog.Info, "Put the certificates from before back.")
 	}
-	return firstErr(err, s.change(ctx, "rm -f "+kept, ""))
+	s.warn("delete the certificates from before, which it kept in "+kept, s.change(ctx, "rm -f "+kept, ""))
+	return err
 }
 
 // stopGrace is how long the control plane's containers get to stop, in seconds. The API server takes all it's given, as it
@@ -162,8 +174,7 @@ func (s *stageChanges) renewAll(ctx context.Context, runID uuid.UUID) error {
 const stopGrace = "5"
 
 // restartControlPlane restarts the control plane's components, which read their certificates as they start, and waits for
-// each to be ready in a container of its own. Removing their Pods from the runtime has the kubelet make them again at once,
-// where it would wait, longer each time, to start a container again that stopped. The cluster's workloads run on.
+// each to be ready in a container of its own. The cluster's workloads run on.
 func (s *stageChanges) restartControlPlane(ctx context.Context, r stageRun) error {
 	components, err := s.staticComponents(ctx)
 	if err != nil {
@@ -177,33 +188,10 @@ func (s *stageChanges) restartControlPlane(ctx context.Context, r stageRun) erro
 	if err != nil {
 		return err
 	}
-	pods, err := s.ids(ctx, "the control plane's Pods",
-		crictl(socket)+" pods -q --namespace kube-system --name "+remote.Quote("^("+strings.Join(components, "|")+")-"+r.node.Name+"$"))
-	if err != nil {
-		return err
-	}
 	s.log(runlog.Info, fmt.Sprintf("Restarting %s with the new certificates. The API server stops answering for some seconds, and the cluster's workloads keep running.",
 		prose.JoinAnd(components)))
 	s.changes = append(s.changes, Change{Kind: ChangeRestart, Files: components})
-	// What one of these couldn't do, as when the kubelet gets to a container first, is in the log: what counts is what comes back
-	do := func(what string, ids []string) error {
-		if len(ids) == 0 {
-			return nil
-		}
-		return s.change(ctx, crictl(socket)+" "+what+" "+strings.Join(ids, " ")+" || true", "")
-	}
-	// Those that lead go first, while the API server is there to hear it: the scheduler gives its lease up, which the next
-	// one would wait out otherwise, with no Pod given a node meanwhile
-	for _, together := range [][]string{{"kube-controller-manager", "kube-scheduler"}, {"etcd", "kube-apiserver"}} {
-		running, err := s.ids(ctx, "the control plane's containers", runningContainers(socket, together))
-		if err != nil {
-			return err
-		}
-		if err := do("stop --timeout "+stopGrace, running); err != nil {
-			return err
-		}
-	}
-	if err := do("rmp -f", pods); err != nil {
+	if err := s.replaceContainers(ctx, socket, r.node.Name, components); err != nil {
 		return err
 	}
 	if err := waitFor(ctx, readyTimeout, func() (string, error) { return s.notReady(ctx, r.node.Name, components, before) }); err != nil {
@@ -212,6 +200,34 @@ func (s *stageChanges) restartControlPlane(ctx context.Context, r stageRun) erro
 	}
 	s.log(runlog.Info, fmt.Sprintf("The control plane is ready again: %s.", prose.JoinAnd(components)))
 	return nil
+}
+
+// replaceContainers stops the components' containers and removes their Pods from the runtime, for the kubelet to make both
+// again at once. It's frozen meanwhile: it looks every second, and would start a container that's stopped in the Pod that's
+// about to go, fail, and wait 10 seconds or more to try again. It goes on as the command ends, however that does.
+func (s *stageChanges) replaceContainers(ctx context.Context, socket, node string, components []string) error {
+	cmds := []string{"trap 'systemctl kill -s CONT kubelet' EXIT", "systemctl kill -s STOP kubelet"}
+	// Those that lead go first, while the API server is there to hear it: the scheduler gives its lease up, which the next
+	// one would wait out otherwise, with no Pod given a node meanwhile. etcd goes once nothing writes to it
+	for _, together := range [][]string{{"kube-controller-manager", "kube-scheduler"}, {"kube-apiserver"}, {"etcd"}} {
+		running, err := s.ids(ctx, "the control plane's containers", runningContainers(socket, together))
+		if err != nil {
+			return err
+		}
+		if len(running) > 0 {
+			cmds = append(cmds, crictl(socket)+" stop --timeout "+stopGrace+" "+strings.Join(running, " "))
+		}
+	}
+	pods, err := s.ids(ctx, "the control plane's Pods",
+		crictl(socket)+" pods -q --namespace kube-system --name "+remote.Quote("^("+strings.Join(components, "|")+")-"+node+"$"))
+	if err != nil {
+		return err
+	}
+	if len(pods) > 0 {
+		cmds = append(cmds, crictl(socket)+" rmp -f "+strings.Join(pods, " "))
+	}
+	// What these couldn't do is in the log, and what counts is what comes back
+	return s.change(ctx, strings.Join(cmds, "; ")+" || true", "")
 }
 
 // staticComponents are the control plane's components the kubelet runs on the node from kubeadm's manifests, which has no

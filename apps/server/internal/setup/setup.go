@@ -170,8 +170,8 @@ const (
 	// ChangeUpgrade upgraded the node with kubeadm, Name's command, from Kubernetes Previous to Value; resetting the node
 	// with kubeadm, as undoing its control plane or its join does, takes what it changed with it
 	ChangeUpgrade ChangeKind = "upgrade"
-	// ChangeCertificates renewed the control plane's certificates, the first of which expires on Value; resetting the node
-	// deletes them
+	// ChangeCertificates renewed the control plane's certificates, the first of which expires on Value, when Velrod could
+	// read it; resetting the node deletes them
 	ChangeCertificates ChangeKind = "certificates"
 	// ChangeRestart restarted Files, the control plane's components, so they use certificates renewed before
 	ChangeRestart ChangeKind = "restart"
@@ -227,6 +227,9 @@ func (c Change) Summary() string {
 	case ChangeUpgrade:
 		return fmt.Sprintf("Upgraded the node with %s, from Kubernetes %s to %s.", c.Name, c.Previous, c.Value)
 	case ChangeCertificates:
+		if c.Value == "" {
+			return "Renewed the control plane's certificates."
+		}
 		return fmt.Sprintf("Renewed the control plane's certificates, which now last until %s.", c.Value)
 	case ChangeRestart:
 		return fmt.Sprintf("Restarted %s with the new certificates.", prose.JoinAnd(c.Files))

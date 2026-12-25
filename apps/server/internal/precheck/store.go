@@ -164,8 +164,10 @@ func (s *Store) StartNode(ctx context.Context, nodeID uuid.UUID) (Run, error) {
 // tx, which holds the cluster with what of sc is busy.
 func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, sc scope.Scope, busy scope.Busy, fixes []RunFix) (Run, error) {
 	// A setup or rollback stands in the way first, then what's set up, then a check already under way
-	if err := (scope.Busy{SettingUp: busy.SettingUp, RollingBack: busy.RollingBack}).Err(); err != nil {
-		return Run{}, err
+	for _, err := range busy {
+		if err == scope.ErrSettingUp || err == scope.ErrRollingBack {
+			return Run{}, err
+		}
 	}
 	// A cluster is checked until it's set up; a node joining it on its own, from then until its own setup. What Velrod
 	// connected was set up by someone else, and is never checked
@@ -183,7 +185,7 @@ func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, sc scope.Scope, busy s
 		return Run{}, ErrNodeSetUp
 	case sc.Node != nil && !clusterSetUp:
 		return Run{}, ErrNotSetUp
-	case busy.Checking:
+	case slices.Contains(busy, scope.ErrChecking):
 		return Run{}, scope.ErrChecking
 	}
 	if fixes == nil {
@@ -245,7 +247,7 @@ func (s *Store) StartFixes(ctx context.Context, runID uuid.UUID, picks []FixPick
 		return Run{}, err
 	}
 	// A check under way may make this run stale; what else stands in the way, insertRun says
-	if busy.Checking {
+	if slices.Contains(busy, scope.ErrChecking) {
 		return Run{}, scope.ErrChecking
 	}
 	var latest bool

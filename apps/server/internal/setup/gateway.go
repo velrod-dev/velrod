@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/riverqueue/river"
 
-	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/gateway"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
@@ -41,15 +40,12 @@ var gatewayStages = []string{StageGatewayAPI, StageCertManager, StageEnvoyGatewa
 // which brings the cluster to the nodes recorded: it puts there what public traffic needs, or with no nodes, takes it
 // out.
 type Gateways struct {
-	store    *Store
-	clusters ClusterGetter
-	keys     SignerSource
-	dial     dialFunc
+	access
 }
 
 // NewGateways returns Gateways that record runs in store and log in to nodes with the key keys gives.
 func NewGateways(store *Store, clusters ClusterGetter, keys SignerSource) *Gateways {
-	return &Gateways{store: store, clusters: clusters, keys: keys, dial: dialSSH}
+	return &Gateways{newAccess(store, clusters, keys)}
 }
 
 // Gateway is how public traffic reaches a cluster.
@@ -127,19 +123,11 @@ func (g *Gateways) Get(ctx context.Context, clusterID uuid.UUID) (Gateway, error
 	if out.Nodes, err = g.store.gatewayNodes(ctx, clusterID, picked); err != nil {
 		return Gateway{}, err
 	}
-	rows, _ := g.store.pool.Query(ctx, `SELECT `+runColumns+` FROM setup_runs WHERE cluster_id = $1 AND kind = 'gateway'
-		ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID)
-	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return out, nil
-	}
-	if err != nil {
+	if run, err := g.store.latest(ctx, clusterID, "gateway"); err == nil {
+		out.Run = &run
+	} else if !errors.Is(err, ErrNoRun) {
 		return Gateway{}, err
 	}
-	if run, err = g.store.withStages(ctx, run); err != nil {
-		return Gateway{}, err
-	}
-	out.Run = &run
 	return out, nil
 }
 
@@ -149,10 +137,9 @@ func (g *Gateways) Get(ctx context.Context, clusterID uuid.UUID) (Gateway, error
 const (
 	picked  = "g.picked"
 	serving = "g.serving"
-	kept    = serving + ` AND EXISTS (SELECT 1 FROM gateway_nodes p WHERE p.cluster_id = g.cluster_id AND p.picked)
-		AND NOT EXISTS (SELECT 1 FROM setup_runs r WHERE r.cluster_id = g.cluster_id AND r.node_id IS NULL AND r.status IN ('queued', 'running'))
-		AND NOT EXISTS (SELECT 1 FROM rollbacks b WHERE b.cluster_id = g.cluster_id AND b.node_id IS NULL AND b.status IN ('queued', 'running'))`
 )
+
+var kept = serving + ` AND EXISTS (SELECT 1 FROM gateway_nodes p WHERE p.cluster_id = g.cluster_id AND p.picked) AND NOT ` + changing("g.cluster_id")
 
 // gatewayNodes are the cluster's nodes that which is true of, in the cluster's order.
 func (s *Store) gatewayNodes(ctx context.Context, clusterID uuid.UUID, which string) ([]GatewayNode, error) {
@@ -191,7 +178,7 @@ func (g *Gateways) Plan(ctx context.Context, clusterID uuid.UUID) (GatewayPlan, 
 	if err != nil {
 		return GatewayPlan{}, err
 	}
-	signer, known, err := credentials(ctx, g.store.pool, g.keys, c.ID)
+	signer, known, err := g.credentials(ctx, c.ID)
 	if err != nil {
 		return GatewayPlan{}, err
 	}
@@ -384,11 +371,8 @@ func queueGateway(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], 
 	if !on {
 		stages = []string{StageGatewayRemoval}
 	}
-	by := actor.From(ctx)
-	var runID uuid.UUID
-	// An account removed by now records no ID, and keeps its name
-	if err := tx.QueryRow(ctx, `INSERT INTO setup_runs (cluster_id, kind, requested_by, requested_by_name)
-		VALUES ($1, 'gateway', (SELECT id FROM users WHERE id = $2), NULLIF($3, '')) RETURNING id`, clusterID, by.ID, by.Name).Scan(&runID); err != nil {
+	runID, err := insertRun(ctx, tx, clusterID, "gateway")
+	if err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO setup_stages (run_id, node_id, stage, position)
@@ -397,7 +381,7 @@ func queueGateway(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], 
 			WHERE n.cluster_id = $2 AND n.role = 'control-plane'`, runID, clusterID, StagePorts, stages); err != nil {
 		return err
 	}
-	_, err := client.InsertTx(ctx, tx, GatewayArgs{RunID: runID}, nil)
+	_, err = client.InsertTx(ctx, tx, GatewayArgs{RunID: runID}, nil)
 	return err
 }
 

@@ -109,7 +109,7 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 // holding is the cluster, for a job that deletes services' objects there, and whether it holds any: one that's gone or was
 // rolled back has none. While it's upgraded or rolled back, the error has the job wait.
 func (d *Deployer) holding(ctx context.Context, id uuid.UUID) (cl clusters.Cluster, holds bool, err error) {
-	if err := scope.Hold(ctx, d.store.pool, id); errors.Is(err, scope.ErrUpgrading) || errors.Is(err, scope.ErrRollingBack) {
+	if err := scope.Hold(ctx, d.store.pool, id); scope.Held(err) {
 		return cl, false, river.JobSnooze(clusterRetry)
 	}
 	cl, err = d.clusters.Get(ctx, id)

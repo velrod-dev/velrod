@@ -87,15 +87,12 @@ var statusPhrases = map[nodes.Status]string{
 
 // Upgrades plans and runs upgrades of clusters' Kubernetes.
 type Upgrades struct {
-	store    *Store
-	clusters ClusterGetter
-	keys     SignerSource
-	dial     dialFunc
+	access
 }
 
 // NewUpgrades returns Upgrades that record runs in store and log in to nodes with the key keys gives.
 func NewUpgrades(store *Store, clusters ClusterGetter, keys SignerSource) *Upgrades {
-	return &Upgrades{store: store, clusters: clusters, keys: keys, dial: dialSSH}
+	return &Upgrades{newAccess(store, clusters, keys)}
 }
 
 // Plan reads the cluster from its nodes, changing nothing, and says what upgrading it would do: the release it goes
@@ -133,7 +130,7 @@ func (u *Upgrades) Plan(ctx context.Context, clusterID uuid.UUID) (UpgradePlan, 
 	if err != nil {
 		return UpgradePlan{}, err
 	}
-	signer, known, err := credentials(ctx, u.store.pool, u.keys, c.ID)
+	signer, known, err := u.credentials(ctx, c.ID)
 	if err != nil {
 		return UpgradePlan{}, err
 	}

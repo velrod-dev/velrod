@@ -222,17 +222,6 @@ func (s *Store) rollbackFailed(ctx context.Context, q querier, clusterID uuid.UU
 	return failed, err
 }
 
-// beginUpgrade marks the upgrade as running and returns it, without its stages, or errRunGone.
-func (s *Store) beginUpgrade(ctx context.Context, runID uuid.UUID) (UpgradeRun, error) {
-	var r UpgradeRun
-	err := s.pool.QueryRow(ctx, `UPDATE setup_runs SET status = 'running', started_at = coalesce(started_at, now())
-		WHERE id = $1 RETURNING id, cluster_id, from_release, to_release, mode`, runID).Scan(&r.ID, &r.ClusterID, &r.From, &r.To, &r.Mode)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return UpgradeRun{}, errRunGone
-	}
-	return r, err
-}
-
 // recordRelease makes the cluster's Kubernetes version the minor version its control plane runs, once the upgrade
 // upgraded it: workers that join later, and their CRI-O, follow it.
 func (s *Store) recordRelease(ctx context.Context, r UpgradeRun) error {

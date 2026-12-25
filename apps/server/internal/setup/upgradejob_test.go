@@ -104,7 +104,7 @@ func (l *upgradeLab) queue(t *testing.T, mode UpgradeMode) uuid.UUID {
 
 func (l *upgradeLab) latest(t *testing.T) UpgradeRun {
 	t.Helper()
-	r, err := (&Upgrades{store: NewStore(l.pool, nil)}).Latest(t.Context(), l.cluster.ID)
+	r, err := (&Upgrades{access{store: NewStore(l.pool, nil)}}).Latest(t.Context(), l.cluster.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

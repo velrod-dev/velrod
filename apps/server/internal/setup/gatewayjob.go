@@ -2,7 +2,6 @@ package setup
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/gateway"
-	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 )
@@ -23,17 +21,14 @@ import (
 // what it needs in the cluster from the control plane, or with no nodes, takes it out from there.
 type GatewayWorker struct {
 	river.WorkerDefaults[GatewayArgs]
-	store    *Store
-	clusters ClusterGetter
-	keys     SignerSource
-	dial     dialFunc
+	access
 	// reach requests a node's address from where Velrod runs; a test replaces it
 	reach func(ctx context.Context, address netip.Addr) error
 }
 
 // NewGatewayWorker returns a GatewayWorker that records runs in store.
 func NewGatewayWorker(store *Store, clusters ClusterGetter, keys SignerSource) *GatewayWorker {
-	return &GatewayWorker{store: store, clusters: clusters, keys: keys, dial: dialSSH, reach: reachAddress}
+	return &GatewayWorker{access: newAccess(store, clusters, keys), reach: reachAddress}
 }
 
 // Timeout leaves a minute beyond the longest the stages take: the nodes', side by side, then the control plane's.
@@ -41,29 +36,13 @@ func (w *GatewayWorker) Timeout(*river.Job[GatewayArgs]) time.Duration {
 	return time.Duration(1+len(gatewayStages))*stageTimeout + time.Minute
 }
 
-// Work takes the run's nodes through their stages and records how it went. A bug in it fails the run as an error would,
-// rather than leave it unfinished.
-func (w *GatewayWorker) Work(ctx context.Context, job *river.Job[GatewayArgs]) (err error) {
-	j := runJob[GatewayArgs]{store: w.store, job: job, runID: job.Args.RunID, noun: "run"}
-	var bug error
-	defer func() {
-		if bug != nil {
-			err = j.retryOrFail(ctx, bug)
-		}
-	}()
-	defer jobs.Recover(&bug)
-	return w.work(ctx, j)
+// Work takes the run's nodes through their stages and records how it went.
+func (w *GatewayWorker) Work(ctx context.Context, job *river.Job[GatewayArgs]) error {
+	return runJob[GatewayArgs]{store: w.store, job: job, runID: job.Args.RunID, noun: "run"}.guard(ctx, w.work)
 }
 
 func (w *GatewayWorker) work(ctx context.Context, j runJob[GatewayArgs]) error {
-	clusterID, _, err := w.store.begin(ctx, j.runID)
-	if errors.Is(err, errRunGone) {
-		return nil
-	}
-	if err != nil {
-		return j.retryOrFail(ctx, err)
-	}
-	sr, err := j.prepare(ctx, w.clusters, w.keys, w.dial, clusterID)
+	sr, err := j.begin(ctx, w.access)
 	if sr == nil {
 		return err
 	}
@@ -103,18 +82,11 @@ func (w *GatewayWorker) work(ctx context.Context, j runJob[GatewayArgs]) error {
 	failure := ""
 	if len(failed) > 0 {
 		failure = fmt.Sprintf("Velrod couldn't finish it: a stage failed on %s.", prose.JoinAnd(failed))
-		sr.log(uuid.Nil, runlog.Error, failure)
-	} else {
-		if err := w.store.recordGateway(ctx, c.ID, revision); err != nil {
-			return j.retryOrFail(ctx, err)
-		}
-		sr.log(uuid.Nil, runlog.Success, fmt.Sprintf(done, c.Name))
-	}
-	if err := j.finish(ctx, failure); err != nil {
+	} else if err := w.store.recordGateway(ctx, c.ID, revision); err != nil {
 		return j.retryOrFail(ctx, err)
 	}
 	slog.Info("changed how public traffic comes in", "cluster", c.Name, "nodes", len(list), "run", j.runID, "failed", len(failed))
-	return nil
+	return j.end(ctx, sr.log, failure, fmt.Sprintf(done, c.Name))
 }
 
 // recordGateway records what a run left in the cluster: this Velrod's revision of it, which its domains go in next, or nil

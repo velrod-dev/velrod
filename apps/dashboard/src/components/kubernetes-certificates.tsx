@@ -141,22 +141,26 @@ function rowState(
   const tone = expiryTone(first.expiresAt)
   const on = dayFormat.format(new Date(first.expiresAt))
   if (tone === 'ok') {
+    const renewing = operate ? ' Every upgrade renews them, and you can renew them at any time.' : ' Every upgrade renews them.'
     return {
       icon: <ToneIcon tone="ok" />,
       title: `Valid until ${on}`,
-      text: "The control plane's components prove who they are with them, and once one expires, nothing reaches the API server. Every upgrade renews them, and you can renew them at any time.",
+      text: `The control plane's components prove who they are with them, and once one expires, nothing reaches the API server.${groups.some((g) => g.renewer === 'velrod') ? renewing : ''}`,
     }
   }
   const past = isPast(first.expiresAt)
   const consequence = past
-    ? `Nothing reaches the API server since ${on}, so kubectl, deploys and Velrod's readings fail. Workloads that were running keep running.`
+    ? `Nothing has reached the API server since ${on}, so kubectl, deploys and Velrod's readings fail. Workloads that were running keep running.`
     : `Once the first expires, on ${on}, nothing reaches the API server: kubectl, deploys and Velrod's readings fail.`
+  // Those Velrod renews may need it too, when the first to expire is one it can't
+  const others = first.renewer !== 'velrod' && groups.some((g) => g.renewer === 'velrod' && expiryTone(g.expiresAt) !== 'ok')
   return {
     icon: <ToneIcon tone={tone} />,
     title: past ? `Expired on ${on}` : `Expiring ${daysAway(first.expiresAt)}`,
     text: (
       <>
         {consequence} {remedy(first, past, operate)}
+        {others ? ' Velrod can renew the others that need it.' : null}
       </>
     ),
   }
@@ -186,14 +190,14 @@ function remedy({ renewer, names }: CertificateGroup, past: boolean, operate: bo
 
 const renewedBy: Record<Renewer, string> = {
   velrod: 'Velrod, or an upgrade',
-  elsewhere: 'You, where the key that signs them is kept',
+  elsewhere: 'You, where the signing key is kept',
   'by-hand': 'You, by hand: they sign the others',
 }
 
 // Each certificate by kubeadm's name for it, those alike in one row
 function Expiries({ groups }: { groups: CertificateGroup[] }) {
   return (
-    <DataTable caption="When each certificate expires, and who renews it">
+    <DataTable caption="When each certificate expires, and who renews it" className="max-h-none">
       <DataTableHeader>
         <TableRow>
           <TableHead scope="col" className="px-4">
@@ -219,10 +223,15 @@ function Expiries({ groups }: { groups: CertificateGroup[] }) {
               <DataTableCell label="Expires">
                 <span className="inline-flex items-center gap-1.5">
                   {tone === 'ok' ? null : <ToneIcon tone={tone} />}
-                  <time dateTime={g.expiresAt}>{dayFormat.format(new Date(g.expiresAt))}</time>
+                  <span>
+                    <time dateTime={g.expiresAt}>{dayFormat.format(new Date(g.expiresAt))}</time>
+                    {tone === 'ok' ? null : `, ${daysAway(g.expiresAt)}`}
+                  </span>
                 </span>
               </DataTableCell>
-              <DataTableCell label="Renewed by">{renewedBy[g.renewer]}</DataTableCell>
+              <DataTableCell label="Renewed by" className="@max-3xl:whitespace-normal">
+                {renewedBy[g.renewer]}
+              </DataTableCell>
             </DataTableRow>
           )
         })}

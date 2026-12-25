@@ -118,7 +118,7 @@ func TestLockSeesTheRunsInTheWay(t *testing.T) {
 	rows, _ := pool.Query(ctx, `SELECT DISTINCT m[1] FROM pg_constraint, regexp_matches(pg_get_constraintdef(oid), '''([a-z-]+)''::', 'g') m
 		WHERE conname = 'setup_runs_kind_check'`)
 	kinds, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(kinds) < 3 {
+	if err != nil || len(kinds) < 4 {
 		t.Fatalf("kinds = %q, %v", kinds, err)
 	}
 	said := map[error]bool{}
@@ -181,6 +181,9 @@ func TestServicesAndUpgradesTakeTurns(t *testing.T) {
 	exec(`UPDATE rollbacks SET status = 'done'`)
 	exec(`INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode) VALUES ($1, 'upgrade', '1.37.3', '1.37.4', 'one-at-a-time')`, c.ID)
 	held(scope.ErrUpgrading)
+	exec(`UPDATE setup_runs SET status = 'done'`)
+	exec(`INSERT INTO setup_runs (cluster_id, kind) VALUES ($1, 'certificates')`, c.ID)
+	held(scope.ErrRenewing)
 	exec(`UPDATE setup_runs SET status = 'done'`)
 	// How public traffic comes in changes beside them
 	exec(`INSERT INTO setup_runs (cluster_id, kind) VALUES ($1, 'gateway')`, c.ID)

@@ -40,6 +40,10 @@ tags:
     description: >-
       Upgrading a cluster's Kubernetes with kubeadm, one release at a time, as the version skew
       policy recommends.
+  - name: certificates
+    description: >-
+      The certificates kubeadm made for a cluster's control plane, which last a year: when they
+      expire, and renewing them.
   - name: gateway
     description: >-
       How public traffic reaches a cluster: through the nodes someone picks, at their own addresses,
@@ -1322,6 +1326,60 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/clusters/{clusterId}/certificates:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    get:
+      operationId: getCertificates
+      tags: [certificates]
+      summary: Get when the cluster's certificates expire
+      description: >-
+        The certificates of the cluster's control plane, as Velrod last read them, and the latest run
+        that renewed them. Velrod reads them every hour, and once a setup, an upgrade, a renewal or a
+        rollback is over.
+      responses:
+        '200':
+          description: The certificates, none until Velrod has read them.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterCertificates'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/clusters/{clusterId}/certificates/renewals:
+    parameters:
+      - $ref: '#/components/parameters/ClusterID'
+    post:
+      operationId: renewCertificates
+      security:
+        - session: [operate]
+      tags: [certificates]
+      summary: Renew the cluster's certificates
+      description: >-
+        Queues a run that renews every certificate kubeadm manages on the control plane, however long
+        they have left, then restarts its components, which read them as they start. The API server
+        stops answering for some seconds; the workloads keep running, and deploys wait. It works on a
+        cluster whose certificates have expired too. Refused while a run of the cluster's or a deploy
+        on it is under way. Follow it with streamSetupLogs.
+      responses:
+        '202':
+          description: The run is queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterCertificates'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/clusters/{clusterId}/gateway:
     parameters:
@@ -3416,6 +3474,12 @@ components:
         warnings:
           type: integer
           description: How many warnings Kubernetes recorded in the last hour, 50 at most.
+        certificatesExpireAt:
+          type: string
+          format: date-time
+          description: >-
+            When the first of its control plane's certificates expires, or of the authorities that
+            sign them; absent until Velrod has read them.
         cpuCapacity:
           type: number
           format: double
@@ -3861,13 +3925,13 @@ components:
       description: >-
         One of Velrod's runs on a cluster or one of its nodes: its checks, with any fixes, a setup,
         an upgrade, one that brings public traffic in or changes its nodes, one that takes it out,
-        or a rollback.
+        one that renews the cluster's certificates, or a rollback.
       required: [kind, status, thenDelete, checksFailed, createdAt]
       properties:
         kind:
           type: string
-          enum: [checks, setup, upgrade, gateway, gateway-off, rollback]
-          x-enum-varnames: [ActivityChecks, ActivitySetup, ActivityUpgrade, ActivityGateway, ActivityGatewayOff, ActivityRollback]
+          enum: [checks, setup, upgrade, gateway, gateway-off, certificates, rollback]
+          x-enum-varnames: [ActivityChecks, ActivitySetup, ActivityUpgrade, ActivityGateway, ActivityGatewayOff, ActivityCertificates, ActivityRollback]
         status:
           $ref: '#/components/schemas/SetupRunStatus'
         nodeId:
@@ -3991,6 +4055,51 @@ components:
               description: >-
                 Whether the backup taken right before the upgrade is still on the nodes, which
                 rolling it back restores. A later upgrade, rolled back since, replaced it.
+
+    ClusterCertificates:
+      type: object
+      description: The certificates of a cluster's control plane, as Velrod last read them.
+      required: [certificates, authorities]
+      properties:
+        readAt:
+          type: string
+          format: date-time
+          description: When Velrod last read them; absent until it has.
+        problem:
+          type: string
+          description: Why Velrod's latest try to read them failed; absent when it didn't.
+        certificates:
+          type: array
+          description: The certificates kubeadm made, in the order it lists them, none until Velrod has read them.
+          items:
+            $ref: '#/components/schemas/ClusterCertificate'
+        authorities:
+          type: array
+          description: The authorities that sign them, which last ten years and which kubeadm doesn't renew.
+          items:
+            $ref: '#/components/schemas/ClusterCertificate'
+        run:
+          $ref: '#/components/schemas/SetupRun'
+          description: >-
+            The latest run that renewed them, absent before the first. The control plane alone goes
+            through its stages, renewal then restart.
+
+    ClusterCertificate:
+      type: object
+      required: [name, expiresAt, external]
+      properties:
+        name:
+          type: string
+          description: Its name in kubeadm, or the kubeconfig file it's in.
+          examples: [apiserver, admin.conf]
+        expiresAt:
+          type: string
+          format: date-time
+        external:
+          type: boolean
+          description: >-
+            Whether the key that signs it is kept elsewhere than on the control plane, so kubeadm
+            can't renew it.
 
     Gateway:
       type: object

@@ -154,16 +154,18 @@ func (n *node) change(ctx context.Context, cmd, stdin string) error {
 		return fmt.Errorf("couldn't run %q: %w", cmd, err)
 	}
 	if out.ExitCode != 0 {
-		last := printed
-		if i := strings.LastIndex(printed, "\n"); i >= 0 {
-			last = printed[i+1:]
-		}
-		if last = strings.TrimSpace(last); last != "" {
+		if last := lastLine(printed); last != "" {
 			return fmt.Errorf("%q exited with status %d: %s", cmd, out.ExitCode, last)
 		}
 		return fmt.Errorf("%q exited with status %d", cmd, out.ExitCode)
 	}
 	return nil
+}
+
+// lastLine is the last line a command that failed printed, which says why, but for kubeadm's hint on how to trace it.
+func lastLine(printed string) string {
+	printed = strings.TrimSuffix(printed, "\nTo see the stack trace of this error execute with --v=5 or higher")
+	return strings.TrimSpace(printed[strings.LastIndex(printed, "\n")+1:])
 }
 
 // writeFile makes path hold content, keeping a file it replaces as path+suffix, and logs what it writes when show is

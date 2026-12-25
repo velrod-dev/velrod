@@ -51,6 +51,8 @@ export function activityText(a: ClusterActivity, node?: string) {
       return busy ? 'Bringing public traffic in' : failed ? "Couldn't bring public traffic in" : 'Brought public traffic in'
     case 'gateway-off':
       return busy ? 'Turning public traffic off' : failed ? "Couldn't turn public traffic off" : 'Turned public traffic off'
+    case 'certificates':
+      return busy ? 'Renewing its certificates' : failed ? "Couldn't renew its certificates" : 'Renewed its certificates'
     case 'rollback': {
       // A rollback that deletes is how a node is removed, or the cluster deleted; once done, it's gone with them
       if (a.thenDelete && node) return busy ? `Removing ${node}` : `Couldn't remove ${node}`

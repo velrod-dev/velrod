@@ -25,13 +25,26 @@ func (s *server) GetOverview(ctx context.Context, _ GetOverviewRequestObject) (G
 	if err != nil {
 		return nil, err
 	}
+	expiry, err := s.Certificates.FirstExpiry(ctx, idsOf(list))
+	if err != nil {
+		return nil, err
+	}
 	out := Overview{Step: int(bounds.Step / time.Second), From: bounds.From, To: bounds.To, Clusters: make([]ClusterSummary, len(list))}
 	for i, c := range list {
 		if out.Clusters[i], err = s.summarize(ctx, c, read, now, bounds.From); err != nil {
 			return nil, err
 		}
+		out.Clusters[i].CertificatesExpireAt = timeOrNil(expiry[c.ID])
 	}
 	return GetOverview200JSONResponse(out), nil
+}
+
+func idsOf(list []clusters.Cluster) []uuid.UUID {
+	ids := make([]uuid.UUID, len(list))
+	for i, c := range list {
+		ids[i] = c.ID
+	}
+	return ids
 }
 
 // readings are what Velrod last read of the clusters as wholes, by cluster, and of their nodes, by node.
@@ -42,10 +55,7 @@ type readings struct {
 
 // readAll reads what Velrod last read of every cluster in list and of each of their nodes, all of them at once.
 func (s *server) readAll(ctx context.Context, list []clusters.Cluster) (readings, error) {
-	ids := make([]uuid.UUID, len(list))
-	for i, c := range list {
-		ids[i] = c.ID
-	}
+	ids := idsOf(list)
 	states, err := s.Metrics.ClusterStates(ctx, ids)
 	if err != nil {
 		return readings{}, err

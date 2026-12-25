@@ -42,12 +42,13 @@ const Connected = `EXISTS (SELECT 1 FROM nodes WHERE cluster_id = $1 AND ($2::uu
 var (
 	ErrClusterNotFound = errors.New("the cluster doesn't exist")
 	ErrNodeNotFound    = errors.New("the node doesn't exist")
-	// ErrChecking, ErrSettingUp, ErrUpgrading, ErrChangingGateway and ErrRollingBack mean a run of that kind waits or
-	// runs, which another can't start beside
+	// ErrChecking, ErrSettingUp, ErrUpgrading, ErrChangingGateway, ErrRenewing and ErrRollingBack mean a run of that kind
+	// waits or runs, which another can't start beside
 	ErrChecking        = errors.New("the nodes are being checked")
 	ErrSettingUp       = errors.New("the nodes are being set up")
 	ErrUpgrading       = errors.New("the cluster is being upgraded")
 	ErrChangingGateway = errors.New("how public traffic comes into the cluster is being changed")
+	ErrRenewing        = errors.New("the cluster's certificates are being renewed")
 	ErrRollingBack     = errors.New("the nodes are being rolled back")
 	// ErrDeploying means a service on the cluster is being deployed, which what Hold holds for can't start beside
 	ErrDeploying = errors.New("a service on the cluster is being deployed")
@@ -66,6 +67,7 @@ var runs = []struct {
 	{"setup", ErrSettingUp, false},
 	{"upgrade", ErrUpgrading, true},
 	{"gateway", ErrChangingGateway, false},
+	{"certificates", ErrRenewing, true},
 	{"rollback", ErrRollingBack, true},
 }
 

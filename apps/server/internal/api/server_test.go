@@ -95,6 +95,9 @@ func testStores(s Stores) Stores {
 	if s.Domains == nil {
 		s.Domains = &fakeDomains{}
 	}
+	if s.Certificates == nil {
+		s.Certificates = &fakeCertificates{}
+	}
 	if s.Nodes == nil {
 		s.Nodes = &fakeNodes{}
 	}

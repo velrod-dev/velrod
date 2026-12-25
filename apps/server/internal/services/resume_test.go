@@ -693,7 +693,7 @@ func TestDeployWaitsForTheCluster(t *testing.T) {
 			}
 		}
 		l.release(t, id, ReleaseQueued)
-		if said := l.said(id); !slices.Equal(said, []string{"Waiting for the cluster's upgrade, or its rollback, to finish."}) {
+		if said := l.said(id); !slices.Equal(said, []string{"Waiting for the cluster's upgrade, its rollback or the renewal of its certificates to finish."}) {
 			t.Errorf("log %q", said)
 		}
 		if _, err := l.d.Stop(l.ctx, l.svc.ID); !errors.Is(err, ErrDeploying) && !errors.Is(err, want) {
@@ -702,6 +702,9 @@ func TestDeployWaitsForTheCluster(t *testing.T) {
 	}
 	l.exec(t, `INSERT INTO setup_runs (cluster_id, kind, from_release, to_release, mode) VALUES ($1, 'upgrade', '1.37.3', '1.37.4', 'one-at-a-time')`, cluster)
 	busy(scope.ErrUpgrading)
+	l.exec(t, `UPDATE setup_runs SET status = 'done'`)
+	l.exec(t, `INSERT INTO setup_runs (cluster_id, kind) VALUES ($1, 'certificates')`, cluster)
+	busy(scope.ErrRenewing)
 	l.exec(t, `UPDATE setup_runs SET status = 'done'`)
 	l.exec(t, `INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'upgrade')`, cluster)
 	busy(scope.ErrRollingBack)

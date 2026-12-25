@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -35,6 +36,19 @@ func (f *fakeTailer) Tail(_ context.Context, env projects.Environment, only *uui
 		}
 		return nil
 	}, nil
+}
+
+// What was printed right before a stream ends still arrives, to the last line.
+func TestStreamProjectLogsToTheLastLine(t *testing.T) {
+	tail := &fakeTailer{}
+	for i := range 50 {
+		tail.lines = append(tail.lines, services.AppLine{ServiceID: testServiceID, Replica: "api-1", Text: fmt.Sprintf("line %d", i)})
+	}
+	h := handler(Stores{Projects: &fakeProjects{list: []projects.Project{testProject}}, AppLogs: tail})
+	rec := do(t, h, http.MethodGet, "/api/v1/projects/"+testProject.ID.String()+"/logs", "")
+	if got := strings.Count(rec.Body.String(), "event: log\n"); got != len(tail.lines) || !strings.Contains(rec.Body.String(), `"text":"line 49"`) {
+		t.Errorf("%d of %d lines arrived", got, len(tail.lines))
+	}
 }
 
 func TestStreamProjectLogs(t *testing.T) {

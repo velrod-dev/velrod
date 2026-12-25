@@ -62,12 +62,14 @@ func (l *appLogStream) VisitStreamProjectLogsResponse(w http.ResponseWriter) err
 		}
 		return nil
 	}
+	// Closed when the stream ends, so the lines still in it are sent first; ended then says why it did
 	lines := make(chan services.AppLine, 64)
-	ended := make(chan error, 1)
+	var ended error
 	ctx, cancel := context.WithCancel(l.ctx)
 	defer cancel()
 	go func() {
-		ended <- follow(func(line services.AppLine) error {
+		defer close(lines)
+		ended = follow(func(line services.AppLine) error {
 			select {
 			case lines <- line:
 				return nil
@@ -80,7 +82,13 @@ func (l *appLogStream) VisitStreamProjectLogsResponse(w http.ResponseWriter) err
 	defer keepAlive.Stop()
 	for {
 		select {
-		case line := <-lines:
+		case line, more := <-lines:
+			if !more {
+				if ended != nil && l.ctx.Err() == nil {
+					slog.Warn("app log stream ended early", "cluster", l.env.ClusterName, "err", ended)
+				}
+				return nil
+			}
 			data, err := json.Marshal(AppLogLine{At: line.At, ServiceID: line.ServiceID, Replica: line.Replica, Text: line.Text})
 			if err != nil {
 				return nil
@@ -96,11 +104,6 @@ func (l *appLogStream) VisitStreamProjectLogsResponse(w http.ResponseWriter) err
 			if _, err := fmt.Fprint(w, ": keep-alive\n\n"); err != nil || rc.Flush() != nil {
 				return nil
 			}
-		case err := <-ended:
-			if err != nil && l.ctx.Err() == nil {
-				slog.Warn("app log stream ended early", "cluster", l.env.ClusterName, "err", err)
-			}
-			return nil
 		}
 	}
 }

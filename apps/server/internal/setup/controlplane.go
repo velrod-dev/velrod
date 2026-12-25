@@ -340,6 +340,16 @@ func crictl(socket string) string {
 	return "crictl --config /dev/null --runtime-endpoint " + socket + " --timeout 60s"
 }
 
+// runningContainers lists the IDs of the containers of the control plane's components that run, one a line. Only its own
+// count, as an app may run an etcd as well.
+func runningContainers(socket string, components []string) string {
+	return crictl(socket) + " ps -q" + ofControlPlane(components)
+}
+
+func ofControlPlane(components []string) string {
+	return " --label io.kubernetes.pod.namespace=kube-system --name '^(" + strings.Join(components, "|") + ")$'"
+}
+
 // images lists the IDs of the images the runtime at socket holds.
 func (n *node) images(ctx context.Context, socket string) ([]string, error) {
 	out, ok, err := n.read(ctx, crictl(socket)+" images -q")

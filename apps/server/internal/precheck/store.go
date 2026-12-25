@@ -126,8 +126,8 @@ func scanRun(row pgx.CollectableRow) (Run, error) {
 }
 
 // Start queues a run of the checks on the cluster's nodes. It returns ErrSetUp once the cluster has a setup, or for one
-// Velrod connected, ErrClusterNotFound for an unknown cluster, and scope.ErrChecking, ErrSettingUp or ErrRollingBack
-// while anything of the cluster's waits or runs.
+// Velrod connected, ErrClusterNotFound for an unknown cluster, and scope's busy errors while anything of the cluster's
+// waits or runs.
 func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -145,8 +145,8 @@ func (s *Store) Start(ctx context.Context, clusterID uuid.UUID) (Run, error) {
 // StartNode queues a run of the checks on one worker added to a cluster that's set up, which joins it on its own. The
 // run reads the cluster's other nodes too, changing nothing, to compare the new one with them. Workers of the same
 // cluster are checked side by side. It returns ErrNodeNotFound for an unknown node, ErrNotSetUp until the cluster is
-// set up, ErrNodeSetUp once the node is part of a setup, and scope.ErrChecking, ErrSettingUp or ErrRollingBack while a
-// run of the whole cluster, or of the node, waits or runs.
+// set up, ErrNodeSetUp once the node is part of a setup, and scope's busy errors while a run of the whole cluster, or of
+// the node, waits or runs.
 func (s *Store) StartNode(ctx context.Context, nodeID uuid.UUID) (Run, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -163,11 +163,9 @@ func (s *Store) StartNode(ctx context.Context, nodeID uuid.UUID) (Run, error) {
 // insertRun adds a run that applies fixes, if any, then checks what sc covers, with the job that works it, and commits
 // tx, which holds the cluster with what of sc is busy.
 func (s *Store) insertRun(ctx context.Context, tx pgx.Tx, sc scope.Scope, busy scope.Busy, fixes []RunFix) (Run, error) {
-	// A setup or rollback stands in the way first, then what's set up, then a check already under way
-	for _, err := range busy {
-		if err == scope.ErrSettingUp || err == scope.ErrRollingBack {
-			return Run{}, err
-		}
+	// Whatever else runs stands in the way first, then what's set up, then a check already under way
+	if err := busy.Except(scope.ErrChecking).Err(); err != nil {
+		return Run{}, err
 	}
 	// A cluster is checked until it's set up; a node joining it on its own, from then until its own setup. What Velrod
 	// connected was set up by someone else, and is never checked

@@ -26,7 +26,7 @@ var errBusy = errors.New("the cluster is changing")
 // cluster off until that ends.
 func takes(ctx context.Context, q querier, cluster uuid.UUID) error {
 	err := scope.Hold(ctx, q, cluster)
-	if errors.Is(err, scope.ErrUpgrading) || errors.Is(err, scope.ErrRollingBack) || errors.Is(err, scope.ErrClusterNotFound) {
+	if scope.Held(err) || errors.Is(err, scope.ErrClusterNotFound) {
 		return errBusy
 	}
 	if err != nil {

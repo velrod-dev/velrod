@@ -275,15 +275,20 @@ func (u *undoer) resetNode(ctx context.Context, c Change) error {
 const kubeletSocketRead = `{ sed -n 's/^containerRuntimeEndpoint: *//p' /var/lib/kubelet/instance-config.yaml /var/lib/kubelet/config.yaml; ` +
 	`sed -n 's/.*--container-runtime-endpoint=\([^ "]*\).*/\1/p' /var/lib/kubelet/kubeadm-flags.env; } 2>/dev/null | head -n 1`
 
+// kubeletSocket is the runtime socket the node's kubelet uses, or fallback when it says none.
+func (n *node) kubeletSocket(ctx context.Context, fallback string) (string, error) {
+	out, _, err := n.read(ctx, kubeletSocketRead)
+	return cmp.Or(strings.Trim(strings.TrimSpace(out), `"'`), fallback), err
+}
+
 // leave takes a node someone else set up out of its cluster, as kubeadm removes a node: kubeadm reset with the runtime
 // socket its kubelet uses, or fallback when it says none, then what reset leaves that's the cluster's alone. What it
 // was before it joined was never recorded, so its packages, runtime, settings, images and files stay as they are.
 func (u *undoer) leave(ctx context.Context, fallback string) error {
-	out, _, err := u.read(ctx, kubeletSocketRead)
+	socket, err := u.kubeletSocket(ctx, fallback)
 	if err != nil {
 		return err
 	}
-	socket := cmp.Or(strings.Trim(strings.TrimSpace(out), `"'`), fallback)
 	if err := u.kubeadmReset(ctx, socket); err != nil {
 		return err
 	}

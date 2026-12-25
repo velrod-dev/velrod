@@ -141,7 +141,7 @@ func (d *Deployer) deploy(ctx context.Context, id uuid.UUID) error {
 		return nil
 	case errors.Is(err, errBusy):
 		return river.JobSnooze(busyRetry)
-	case errors.Is(err, scope.ErrUpgrading), errors.Is(err, scope.ErrRollingBack):
+	case scope.Held(err):
 		return waitFor("the cluster's upgrade, or its rollback, to finish.", clusterRetry)
 	case err != nil:
 		return err

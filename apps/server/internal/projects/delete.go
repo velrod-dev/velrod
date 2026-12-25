@@ -68,7 +68,7 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 	} else if deploying {
 		return river.JobSnooze(busyRetry)
 	}
-	if err := scope.Hold(ctx, w.store.pool, p.Environment.ClusterID); errors.Is(err, scope.ErrUpgrading) || errors.Is(err, scope.ErrRollingBack) {
+	if err := scope.Hold(ctx, w.store.pool, p.Environment.ClusterID); scope.Held(err) {
 		return river.JobSnooze(clusterRetry)
 	}
 	cl, err := w.store.clusters.Get(ctx, p.Environment.ClusterID)

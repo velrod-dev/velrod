@@ -284,10 +284,25 @@ func takeOver(ctx context.Context, tx pgx.Tx, failed, run uuid.UUID) error {
 	return err
 }
 
+// insertRun queues a run of the kind over the whole cluster, for whoever ctx acts for, and returns its ID. Its stages and
+// the job that works it are the caller's to add, in the same transaction.
+func insertRun(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, kind string) (id uuid.UUID, err error) {
+	by := actor.From(ctx)
+	// An account removed by now records no ID, and keeps its name
+	err = tx.QueryRow(ctx, `INSERT INTO setup_runs (cluster_id, kind, requested_by, requested_by_name)
+		VALUES ($1, $2, (SELECT id FROM users WHERE id = $3), NULLIF($4, '')) RETURNING id`, clusterID, kind, by.ID, by.Name).Scan(&id)
+	return id, err
+}
+
 // Latest returns the cluster's most recent setup with its stages, or ErrNoRun.
 func (s *Store) Latest(ctx context.Context, clusterID uuid.UUID) (Run, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT `+runColumns+` FROM setup_runs WHERE cluster_id = $1 AND node_id IS NULL AND kind = 'setup'
-		ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID)
+	return s.latest(ctx, clusterID, "setup")
+}
+
+// latest returns the most recent run of the kind over the whole cluster with its stages, or ErrNoRun.
+func (s *Store) latest(ctx context.Context, clusterID uuid.UUID, kind string) (Run, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT `+runColumns+` FROM setup_runs WHERE cluster_id = $1 AND node_id IS NULL AND kind = $2
+		ORDER BY created_at DESC, id DESC LIMIT 1`, clusterID, kind)
 	run, err := pgx.CollectExactlyOneRow(rows, scanRun)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, ErrNoRun
@@ -316,6 +331,12 @@ func (s *Store) LatestNode(ctx context.Context, nodeID uuid.UUID) (Run, error) {
 		return Run{}, err
 	}
 	return s.withStages(ctx, run)
+}
+
+// changing is SQL that's true while a run or a rollback of the whole cluster whose ID is the column given waits or runs.
+func changing(id string) string {
+	active := `.cluster_id = ` + id + ` AND r.node_id IS NULL AND r.status IN ('queued', 'running'))`
+	return `(EXISTS (SELECT 1 FROM setup_runs r WHERE r` + active + ` OR EXISTS (SELECT 1 FROM rollbacks r WHERE r` + active + `)`
 }
 
 // withStages reads the run's stages, control planes first, as each node goes through them.

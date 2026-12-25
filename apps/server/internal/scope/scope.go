@@ -5,6 +5,8 @@ package scope
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -47,30 +49,58 @@ var (
 	ErrUpgrading       = errors.New("the cluster is being upgraded")
 	ErrChangingGateway = errors.New("how public traffic comes into the cluster is being changed")
 	ErrRollingBack     = errors.New("the nodes are being rolled back")
-	// ErrDeploying means a service on the cluster is being deployed, which an upgrade or its rollback can't start beside
+	// ErrDeploying means a service on the cluster is being deployed, which what Hold holds for can't start beside
 	ErrDeploying = errors.New("a service on the cluster is being deployed")
 	// ErrConnected means what the scope covers is Connected: Velrod neither checks it nor sets it up
 	ErrConnected = errors.New("someone else set it up, and Velrod connected it")
 )
 
-// Busy is what of a scope's waits or runs, of the runs Sees takes in.
-type Busy struct{ Checking, SettingUp, Upgrading, ChangingGateway, RollingBack bool }
+// runs are the kinds of run on a cluster, its checks, those of setup_runs and rollbacks, with the error each stands in the
+// way with, the first to say so first. One that holds would undo or stop part way what changes the cluster's services.
+var runs = []struct {
+	kind  string
+	err   error
+	holds bool
+}{
+	{"checks", ErrChecking, false},
+	{"setup", ErrSettingUp, false},
+	{"upgrade", ErrUpgrading, true},
+	{"gateway", ErrChangingGateway, false},
+	{"rollback", ErrRollingBack, true},
+}
+
+// Busy is what waits or runs, as the errors that say so, in the order they're told.
+type Busy []error
 
 // Err is what stands in the way of starting another run, or nil when nothing does.
 func (b Busy) Err() error {
-	switch {
-	case b.Checking:
-		return ErrChecking
-	case b.SettingUp:
-		return ErrSettingUp
-	case b.Upgrading:
-		return ErrUpgrading
-	case b.ChangingGateway:
-		return ErrChangingGateway
-	case b.RollingBack:
-		return ErrRollingBack
+	if len(b) == 0 {
+		return nil
 	}
-	return nil
+	return b[0]
+}
+
+// busyWith reads what waits or runs of the runs where says, a condition on every run table's rows. A kind of run that runs
+// lacks is an error, rather than one that others start beside.
+func busyWith(ctx context.Context, q Querier, where string, args ...any) (Busy, error) {
+	active := func(kind, table string) string {
+		return `SELECT ` + kind + ` FROM ` + table + ` WHERE ` + where + ` AND status IN ('queued', 'running')`
+	}
+	var kinds []string
+	if err := q.QueryRow(ctx, `SELECT ARRAY(`+active(`'checks'`, "precheck_runs")+` UNION `+active("kind", "setup_runs")+` UNION `+
+		active(`'rollback'`, "rollbacks")+`)`, args...).Scan(&kinds); err != nil {
+		return nil, err
+	}
+	var busy Busy
+	for _, r := range runs {
+		if slices.Contains(kinds, r.kind) {
+			busy = append(busy, r.err)
+		}
+	}
+	if len(busy) < len(kinds) {
+		return nil, fmt.Errorf("a run of a kind scope doesn't know is under way, among %q", kinds)
+	}
+	return busy, nil
 }
 
 // LockCluster locks the cluster in tx, as every start does, and returns its scope and what of it waits or runs, or
@@ -87,10 +117,10 @@ func LockNode(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (Scope, Busy, er
 	s := Scope{Node: &nodeID}
 	err := tx.QueryRow(ctx, `SELECT cluster_id FROM nodes WHERE id = $1`, nodeID).Scan(&s.Cluster)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Scope{}, Busy{}, ErrNodeNotFound
+		return Scope{}, nil, ErrNodeNotFound
 	}
 	if err != nil {
-		return Scope{}, Busy{}, err
+		return Scope{}, nil, err
 	}
 	busy, err := Lock(ctx, tx, s)
 	return s, busy, err
@@ -101,28 +131,21 @@ func LockNode(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (Scope, Busy, er
 // while the lock waited.
 func Lock(ctx context.Context, tx pgx.Tx, s Scope) (Busy, error) {
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, s.Cluster); err != nil {
-		return Busy{}, err
+		return nil, err
 	}
-	active := func(table, also string) string {
-		return `EXISTS (SELECT 1 FROM ` + table + ` WHERE ` + Sees + also + ` AND status IN ('queued', 'running'))`
-	}
-	// In a statement of its own, which sees what committed while the lock waited
+	// In statements of their own, which see what committed while the lock waited
 	var exists bool
-	var b Busy
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM clusters WHERE id = $1)
-			AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM nodes WHERE id = $2 AND cluster_id = $1)), `+
-		active("precheck_runs", "")+`, `+active("setup_runs", ` AND kind = 'setup'`)+`, `+
-		active("setup_runs", ` AND kind = 'upgrade'`)+`, `+active("setup_runs", ` AND kind = 'gateway'`)+`, `+active("rollbacks", ""), s.Args()...).
-		Scan(&exists, &b.Checking, &b.SettingUp, &b.Upgrading, &b.ChangingGateway, &b.RollingBack)
+			AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM nodes WHERE id = $2 AND cluster_id = $1))`, s.Args()...).Scan(&exists)
 	switch {
 	case err != nil:
-		return Busy{}, err
+		return nil, err
 	case !exists && s.Node != nil:
-		return Busy{}, ErrNodeNotFound
+		return nil, ErrNodeNotFound
 	case !exists:
-		return Busy{}, ErrClusterNotFound
+		return nil, ErrClusterNotFound
 	}
-	return b, nil
+	return busyWith(ctx, tx, Sees, s.Args()...)
 }
 
 // Querier is a pool or a transaction.
@@ -130,8 +153,8 @@ type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// Hold returns ErrUpgrading or ErrRollingBack while the whole cluster is being upgraded or rolled back, for what changes
-// the services on it, which either would undo or stop part way. In a transaction, it holds both off until that ends.
+// Hold returns the error of a run of the whole cluster that holds its services, such as an upgrade, while one waits or
+// runs, for what changes them. In a transaction, it holds those runs off until that ends.
 func Hold(ctx context.Context, q Querier, clusterID uuid.UUID) error {
 	// In a statement of its own, so the next sees what committed while the lock waited
 	var locked int
@@ -140,18 +163,25 @@ func Hold(ctx context.Context, q Querier, clusterID uuid.UUID) error {
 	} else if err != nil {
 		return err
 	}
-	var b Busy
-	if err := q.QueryRow(ctx, `SELECT
-			EXISTS (SELECT 1 FROM setup_runs WHERE cluster_id = $1 AND kind = 'upgrade' AND status IN ('queued', 'running')),
-			EXISTS (SELECT 1 FROM rollbacks WHERE cluster_id = $1 AND node_id IS NULL AND status IN ('queued', 'running'))`, clusterID).
-		Scan(&b.Upgrading, &b.RollingBack); err != nil {
+	busy, err := busyWith(ctx, q, `cluster_id = $1 AND node_id IS NULL`, clusterID)
+	if err != nil {
 		return err
 	}
-	return b.Err()
+	return slices.DeleteFunc(busy, func(err error) bool { return !Held(err) }).Err()
 }
 
-// Deploying returns ErrDeploying while a service on the cluster is being deployed, for an upgrade or its rollback, which
-// have the cluster locked, so no other deploy begins.
+// Held reports whether err is Hold's while the cluster's services are held, which ends on its own, for what then waits.
+func Held(err error) bool {
+	for _, r := range runs {
+		if r.holds && errors.Is(err, r.err) {
+			return true
+		}
+	}
+	return false
+}
+
+// Deploying returns ErrDeploying while a service on the cluster is being deployed, for the runs Hold holds for, which have
+// the cluster locked as they start, so no other deploy begins.
 func Deploying(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID) error {
 	var deploying bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM releases r JOIN environments e ON e.id = r.environment_id

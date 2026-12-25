@@ -2,7 +2,6 @@ package setup
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
-	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
@@ -22,17 +20,14 @@ import (
 // or all at once, and records how each stage went.
 type UpgradeWorker struct {
 	river.WorkerDefaults[UpgradeArgs]
-	store    *Store
-	clusters ClusterGetter
-	keys     SignerSource
-	dial     dialFunc
+	access
 	// stage runs one stage of an upgrade on a node; a test replaces it
 	stage func(u *upgrade, ctx context.Context, r stageRun, stage string) ([]Change, error)
 }
 
 // NewUpgradeWorker returns an UpgradeWorker that records upgrades in store.
 func NewUpgradeWorker(store *Store, clusters ClusterGetter, keys SignerSource) *UpgradeWorker {
-	return &UpgradeWorker{store: store, clusters: clusters, keys: keys, dial: dialSSH, stage: (*upgrade).runStage}
+	return &UpgradeWorker{access: newAccess(store, clusters, keys), stage: (*upgrade).runStage}
 }
 
 // Timeout leaves a minute beyond the longest the stages take: the backups, side by side, the control plane's two
@@ -52,31 +47,19 @@ type upgrade struct {
 	cp      *controlPlane
 }
 
-// Work takes the upgrade's nodes through their stages and records how it went. A bug in it fails the run as an error
-// would, rather than leave it unfinished.
-func (w *UpgradeWorker) Work(ctx context.Context, job *river.Job[UpgradeArgs]) (err error) {
-	j := runJob[UpgradeArgs]{store: w.store, job: job, runID: job.Args.RunID, noun: "upgrade"}
-	var bug error
-	defer func() {
-		if bug != nil {
-			err = j.retryOrFail(ctx, bug)
-		}
-	}()
-	defer jobs.Recover(&bug)
-	return w.work(ctx, j)
+// Work takes the upgrade's nodes through their stages and records how it went.
+func (w *UpgradeWorker) Work(ctx context.Context, job *river.Job[UpgradeArgs]) error {
+	return runJob[UpgradeArgs]{store: w.store, job: job, runID: job.Args.RunID, noun: "upgrade"}.guard(ctx, w.work)
 }
 
 func (w *UpgradeWorker) work(ctx context.Context, j runJob[UpgradeArgs]) error {
-	r, err := w.store.beginUpgrade(ctx, j.runID)
-	if errors.Is(err, errRunGone) {
-		return nil
-	}
-	if err != nil {
-		return j.retryOrFail(ctx, err)
-	}
-	sr, err := j.prepare(ctx, w.clusters, w.keys, w.dial, r.ClusterID)
+	sr, err := j.begin(ctx, w.access)
 	if sr == nil {
 		return err
+	}
+	r, err := w.store.upgrade(ctx, `id = $1`, j.runID)
+	if err != nil {
+		return j.retryOrFail(ctx, err)
 	}
 	c := sr.base.cluster
 	how := "draining one worker at a time, so its workloads move to the other nodes"
@@ -104,15 +87,9 @@ func (w *UpgradeWorker) work(ctx context.Context, j runJob[UpgradeArgs]) error {
 		if len(stopped) > 0 {
 			failure += fmt.Sprintf(" Velrod stopped before upgrading %s.", prose.JoinAnd(stopped))
 		}
-		sr.log(uuid.Nil, runlog.Error, failure)
-	} else {
-		sr.log(uuid.Nil, runlog.Success, fmt.Sprintf("Finished: every node of %s runs Kubernetes %s.", c.Name, r.To))
-	}
-	if err := j.finish(ctx, failure); err != nil {
-		return j.retryOrFail(ctx, err)
 	}
 	slog.Info("upgraded nodes", "cluster", c.Name, "run", r.ID, "to", r.To, "failed", len(failed))
-	return nil
+	return j.end(ctx, sr.log, failure, fmt.Sprintf("Finished: every node of %s runs Kubernetes %s.", c.Name, r.To))
 }
 
 // phase is nodes that go through their stages side by side, each through those it has in the phase.

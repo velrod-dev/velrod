@@ -488,7 +488,7 @@ func TestRollbackWorker(t *testing.T) {
 		t.Errorf("the setup is left after the rollback: %v", err)
 	}
 	// The upgrades went with it, back to the release the cluster was set up at
-	if _, err := (&Upgrades{store: store}).Latest(ctx, c.ID); err != ErrNoRun {
+	if _, err := (&Upgrades{access{store: store}}).Latest(ctx, c.ID); err != ErrNoRun {
 		t.Errorf("an upgrade is left after the rollback: %v", err)
 	}
 	if v := version(); v != "1.37" {

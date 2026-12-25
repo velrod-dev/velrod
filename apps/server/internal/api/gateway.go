@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/domains"
-	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
 )
 
@@ -73,10 +72,6 @@ func (s *server) ChangeGateway(ctx context.Context, req ChangeGatewayRequestObje
 		return invalid("must be nodes of the cluster")
 	case errors.Is(err, setup.ErrNoGateway):
 		return conflict("No public traffic", "Public traffic doesn't come into the cluster, so there's nothing to turn off.")
-	case errors.Is(err, scope.ErrChecking):
-		return conflict("Checking", "Nodes of the cluster are being checked. Try again once that's over.")
-	case errors.Is(err, scope.ErrSettingUp):
-		return conflict("Setting up", "A node is joining the cluster. Try again once that's over.")
 	case err != nil:
 		return nil, err
 	}

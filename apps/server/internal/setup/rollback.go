@@ -205,15 +205,12 @@ func (RollbackArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxA
 // removes the cluster's setups.
 type RollbackWorker struct {
 	river.WorkerDefaults[RollbackArgs]
-	store    *Store
-	clusters ClusterGetter
-	keys     SignerSource
-	dial     dialFunc
+	access
 }
 
 // NewRollbackWorker returns a RollbackWorker that records rollbacks in store.
 func NewRollbackWorker(store *Store, clusters ClusterGetter, keys SignerSource) *RollbackWorker {
-	return &RollbackWorker{store: store, clusters: clusters, keys: keys, dial: dialSSH}
+	return &RollbackWorker{access: newAccess(store, clusters, keys)}
 }
 
 // Timeout leaves a minute beyond the nodes' own limit, which they share since they run in parallel, and a node leaving a

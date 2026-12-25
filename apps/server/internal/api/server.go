@@ -538,10 +538,14 @@ func NewHandler(stores Stores, dashboard http.Handler, hosts []string) http.Hand
 	return newHandler(&server{stores}, stores.Sessions, dashboard, hosts)
 }
 
-// clusterBusy is the conflict any operation that would change a cluster has with what's going on there: an upgrade stops
-// whatever else would, as its rollback does, and waits for the services' deploys in turn. It's empty for other errors.
+// clusterBusy is the conflict any operation that would change a cluster has with what's going on there, unless it says more
+// of its own. It's empty for other errors.
 func clusterBusy(err error) (title, detail string) {
 	switch {
+	case errors.Is(err, scope.ErrChecking):
+		return "Checking", "Nodes of the cluster are being checked. Try again once that's over."
+	case errors.Is(err, scope.ErrSettingUp):
+		return "Setting up", "Nodes of the cluster are being set up. Try again once that's over."
 	case errors.Is(err, scope.ErrUpgrading):
 		return "Upgrading", "The cluster is being upgraded. Try again once that's over."
 	case errors.Is(err, scope.ErrChangingGateway):

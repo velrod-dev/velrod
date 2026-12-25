@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
@@ -72,13 +71,25 @@ func connect(ctx context.Context, dial dialFunc, t remote.Target, signer ssh.Sig
 
 func (n *node) close() { n.s.Close() }
 
+// access is what getting to clusters' nodes takes: Velrod's records of the clusters, the SSH key keys gives, and dial.
+type access struct {
+	store    *Store
+	clusters ClusterGetter
+	keys     SignerSource
+	dial     dialFunc
+}
+
+func newAccess(store *Store, clusters ClusterGetter, keys SignerSource) access {
+	return access{store: store, clusters: clusters, keys: keys, dial: dialSSH}
+}
+
 // credentials are what logging in to the cluster's nodes takes: Velrod's SSH key, and the host keys it recorded for them.
-func credentials(ctx context.Context, pool *pgxpool.Pool, keys SignerSource, clusterID uuid.UUID) (ssh.Signer, map[uuid.UUID]ssh.PublicKey, error) {
-	signer, err := keys.Signer(ctx)
+func (a access) credentials(ctx context.Context, clusterID uuid.UUID) (ssh.Signer, map[uuid.UUID]ssh.PublicKey, error) {
+	signer, err := a.keys.Signer(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read Velrod's SSH key: %w", err)
 	}
-	known, err := nodes.HostKeys(ctx, pool, clusterID)
+	known, err := nodes.HostKeys(ctx, a.store.pool, clusterID)
 	return signer, known, err
 }
 

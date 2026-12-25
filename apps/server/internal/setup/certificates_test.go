@@ -2,13 +2,18 @@ package setup
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -84,10 +89,31 @@ type certificateNode struct {
 	crash, fail string
 }
 
-// adminUntil is an admin.conf, or a copy of it, by what its certificate is
-func adminUntil(when string) string {
-	return "server: https://prod:6443\n    client-certificate-data: " + when + "\n    client-key-data: " + when + "\n"
+// kubeconfigOf is a kubeconfig of the cluster prod whose certificate is name's, and expires when it's said to
+func kubeconfigOf(name string, until time.Time) string {
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name, Organization: []string{"kubeadm:cluster-admins"}}, NotAfter: until}
+	ca := &x509.Certificate{Subject: pkix.Name{CommonName: "kubernetes"}}
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, ca, public, private)
+	if err != nil {
+		panic(err)
+	}
+	data := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	return "server: https://prod:6443\nusers:\n- name: kubernetes-admin\n  user:\n    client-certificate-data: " + data +
+		"\n    client-key-data: " + base64.StdEncoding.EncodeToString(private) + "\n"
 }
+
+// The admin.conf there is, the one a renewal makes, and the one from before the last renewal
+var (
+	adminNow     = kubeconfigOf("kubernetes-admin", before)
+	adminRenewed = kubeconfigOf("kubernetes-admin", before.AddDate(1, 0, 0))
+	adminOld     = kubeconfigOf("kubernetes-admin", before.AddDate(-1, 0, 0))
+	// The same with a certificate they chose, of a user of their own
+	adminAsDev = kubeconfigOf("dev", before.AddDate(-1, 0, 0))
+)
 
 var before = time.Date(2027, 1, 10, 8, 0, 0, 0, time.UTC)
 
@@ -101,7 +127,7 @@ func newCertificateNode() *certificateNode {
 		n.files["/etc/kubernetes/manifests/"+c+".yaml"] = "kubeadm"
 		n.containers[c] = "old-" + c
 	}
-	n.files[adminConf] = adminUntil("January")
+	n.files[adminConf] = adminNow
 	n.active["kubelet"] = true
 	return n
 }
@@ -140,7 +166,7 @@ func (n *certificateNode) Run(ctx context.Context, cmd string, stdin io.Reader) 
 				n.expires[name] = before.AddDate(1, 0, 0)
 			}
 			if name == "admin.conf" {
-				n.files[adminConf] = adminUntil("next January")
+				n.files[adminConf] = adminRenewed
 			}
 		}
 		return ok("Done renewing certificates.\n")
@@ -154,7 +180,7 @@ func (n *certificateNode) Run(ctx context.Context, cmd string, stdin io.Reader) 
 		return ok("")
 	case strings.HasPrefix(c, "tar -C / -xf '/run/velrod/certificates-"):
 		n.changed = append(n.changed, "put back")
-		n.expires, n.files[adminConf] = clone(n.kept), adminUntil("January")
+		n.expires, n.files[adminConf] = clone(n.kept), adminNow
 		return ok("")
 	case strings.HasPrefix(c, "rm -f '/run/velrod/certificates-"):
 		n.changed, n.kept = append(n.changed, "forget"), nil
@@ -385,9 +411,9 @@ func TestRenewCertificates(t *testing.T) {
 func TestRenewingRenewsTheCopyOfAdminConf(t *testing.T) {
 	const copied = "/home/ops/.kube/config"
 	for name, tc := range map[string]struct{ had, want string }{
-		"the copy setup gave":                   {adminUntil("January"), adminUntil("next January")},
+		"the copy setup gave":                   {adminNow, adminRenewed},
 		"one of their own":                      {"another cluster's", "another cluster's"},
-		"one a renewal that was cut short left": {adminUntil("last January"), adminUntil("next January")},
+		"one a renewal that was cut short left": {adminOld, adminRenewed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newCertificateLab(t)
@@ -468,7 +494,7 @@ func TestRenewalGoesOnOnceTheCertificatesAreRenewed(t *testing.T) {
 		setUpCluster(t, l.pool, l.cluster)
 		l.exec(t, `UPDATE clusters SET kubectl_for_ssh_user = true WHERE id = $1`, l.cluster.ID)
 		l.exec(t, `UPDATE nodes SET ssh_user = 'ops' WHERE cluster_id = $1`, l.cluster.ID)
-		l.node.dirs["/home/ops/.kube"], l.node.files["/home/ops/.kube/config"] = true, adminUntil("January")
+		l.node.dirs["/home/ops/.kube"], l.node.files["/home/ops/.kube/config"] = true, adminNow
 		return l
 	}
 	t.Run("the dates can't be recorded", func(t *testing.T) {
@@ -487,7 +513,7 @@ func TestRenewalGoesOnOnceTheCertificatesAreRenewed(t *testing.T) {
 		restarted(t, l, "Velrod couldn't give ops the renewed kubeconfig")
 		// Another renewal still knows it for a copy
 		l.node.fail = ""
-		if run, log := l.renew(t); run.Status != RunDone || l.node.files["/home/ops/.kube/config"] != adminUntil("next January") {
+		if run, log := l.renew(t); run.Status != RunDone || l.node.files["/home/ops/.kube/config"] != adminRenewed {
 			t.Errorf("run = %+v, the copy is %q\n%s", run, l.node.files["/home/ops/.kube/config"], log)
 		}
 	})
@@ -505,37 +531,35 @@ func TestRenewalGoesOnOnceTheCertificatesAreRenewed(t *testing.T) {
 		if first, second := l.next(), l.next(); first != river.EventKindJobFailed || second != river.EventKindJobCompleted {
 			t.Fatalf("jobs ended as %s and %s", first, second)
 		}
-		if c := l.get(t); c.Run.Status != RunDone || l.node.files["/home/ops/.kube/config"] != adminUntil("next January") {
+		if c := l.get(t); c.Run.Status != RunDone || l.node.files["/home/ops/.kube/config"] != adminRenewed {
 			t.Errorf("run = %+v, the copy is %q", c.Run, l.node.files["/home/ops/.kube/config"])
 		}
 	})
 }
 
-// The command run by bash as a node does: the certificate and key don't count, and everything else does.
-func TestSameKubeconfig(t *testing.T) {
-	dir := t.TempDir()
-	file := func(name, content string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	admin := file("admin.conf", adminUntil("next January"))
+// Only one that's the same but for an earlier certificate of the same user is a copy that a renewal left.
+func TestOutdatedCopy(t *testing.T) {
+	// As it's read from the node
+	withoutKey := func(kubeconfig string) string { return clientKey.ReplaceAllString(kubeconfig, "") }
 	for name, tc := range map[string]struct {
-		path string
-		want bool
+		theirs string
+		want   bool
 	}{
-		"the same":              {file("same", adminUntil("next January")), true},
-		"from before a renewal": {file("old", adminUntil("January")), true},
-		"another cluster's":     {file("other", strings.Replace(adminUntil("January"), "prod", "staging", 1)), false},
-		"with one added":        {file("added", adminUntil("January")+"current-context: staging\n"), false},
-		"empty":                 {file("empty", ""), false},
-		"none":                  {filepath.Join(dir, "none"), false},
+		"from before a renewal":             {adminOld, true},
+		"another user's certificate":        {adminAsDev, false},
+		"one that lasts longer":             {kubeconfigOf("kubernetes-admin", before.AddDate(10, 0, 0)), false},
+		"another cluster's":                 {strings.Replace(adminOld, "prod", "staging", 1), false},
+		"with one added":                    {adminOld + "current-context: staging\n", false},
+		"with a certificate that isn't one": {clientCertificate.ReplaceAllString(adminOld, "    client-certificate-data: bm90IG9uZQ=="), false},
+		"with a file for its certificate":   {strings.Replace(adminOld, "client-certificate-data", "client-certificate", 1), false},
+		"none":                              {"", false},
 	} {
-		if got := exec.Command("bash", "-c", sameKubeconfig(admin, tc.path)).Run() == nil; got != tc.want {
+		if got := outdatedCopy(withoutKey(adminNow), withoutKey(tc.theirs)); got != tc.want {
 			t.Errorf("%s: %t, want %t", name, got, tc.want)
 		}
+	}
+	if outdatedCopy("", "") {
+		t.Error("two empty files are a copy")
 	}
 }
 

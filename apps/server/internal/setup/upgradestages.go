@@ -330,23 +330,6 @@ func (s *stageChanges) upgradeHeld(ctx context.Context, release string, names ..
 	return s.checkHeldAt(ctx, release, names...)
 }
 
-// sameKubeconfig is a command that succeeds when the kubeconfig at path is the one at admin, but for the certificate and
-// key in it: a copy from before those were renewed is still a copy, as when what renewed them stopped before it gave a new one.
-func sameKubeconfig(admin, path string) string {
-	rest := ` <(grep -vE '^ *client-(certificate|key)-data:' `
-	return "[ -f " + remote.Quote(path) + " ] && cmp -s" + rest + admin + ")" + rest + remote.Quote(path) + ")"
-}
-
-// sameAsAdminConf is whether user's kubeconfig is still the copy of the admin kubeconfig setup gave it.
-func (s *stageChanges) sameAsAdminConf(ctx context.Context, user string) (bool, error) {
-	out, ok, err := s.read(ctx, "getent passwd "+remote.Quote(user)+" | cut -d: -f6")
-	if err != nil || !ok || strings.TrimSpace(out) == "" {
-		return false, err
-	}
-	_, same, err := s.read(ctx, sameKubeconfig(adminConf, path.Join(strings.TrimSpace(out), ".kube", "config")))
-	return same, err
-}
-
 // on is the control plane's login, logging to log, for kubectl about another node, which runs beside other nodes'.
 func (cp *controlPlane) on(ctx context.Context, log func(runlog.Level, string)) (*node, error) {
 	cp.mu.Lock()

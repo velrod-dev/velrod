@@ -10,7 +10,7 @@ test("renews the certificates of a cluster's control plane", async ({ page, proj
 
   await page.getByRole('button', { name: 'Renew the certificates' }).click()
   await confirm(page, `Renew ${cluster.name}'s certificates?`, 'Renew certificates')
-  await expect(row.getByText(/^Renewed .+, in \d+ seconds\.$/)).toBeVisible(clusterTime)
+  await expect(row.getByText(/^Renewed .+, in \d+ (seconds|minutes)\.$/)).toBeVisible(clusterTime)
   await expect(row.getByText(/^Valid until /)).toBeVisible()
   await expect(row.getByRole('row', { name: /^admin\.conf, apiserver, .+ Velrod, or an upgrade$/ })).toBeVisible()
 

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -78,6 +80,13 @@ type certificateNode struct {
 	made               int
 	// dead components don't come back
 	dead []string
+	// crash and fail are commands, by how they begin, that the worker dies at once, and that fail
+	crash, fail string
+}
+
+// adminUntil is an admin.conf, or a copy of it, by what its certificate is
+func adminUntil(when string) string {
+	return "server: https://prod:6443\n    client-certificate-data: " + when + "\n    client-key-data: " + when + "\n"
 }
 
 var before = time.Date(2027, 1, 10, 8, 0, 0, 0, time.UTC)
@@ -92,7 +101,7 @@ func newCertificateNode() *certificateNode {
 		n.files["/etc/kubernetes/manifests/"+c+".yaml"] = "kubeadm"
 		n.containers[c] = "old-" + c
 	}
-	n.files[adminConf] = "admin until January"
+	n.files[adminConf] = adminUntil("January")
 	n.active["kubelet"] = true
 	return n
 }
@@ -103,8 +112,15 @@ func (n *certificateNode) Run(ctx context.Context, cmd string, stdin io.Reader) 
 	ok := func(s string) (remote.Output, error) { return remote.Output{Stdout: []byte(s)}, nil }
 	c := unquote(strings.TrimPrefix(cmd, "sudo -n bash -c "))
 	c, changing := strings.CutPrefix(c, "exec 2>&1\n")
-	crictl, isCrictl := strings.CutPrefix(c, crictl(containerdSocket)+" ")
+	const frozen = "trap 'systemctl kill -s CONT kubelet' EXIT; systemctl kill -s STOP kubelet; "
+	runtime := crictl(containerdSocket) + " "
+	crictl, isCrictl := strings.CutPrefix(c, runtime)
 	switch {
+	case n.crash != "" && strings.HasPrefix(c, n.crash):
+		n.crash = ""
+		panic("the worker is gone")
+	case n.fail != "" && strings.HasPrefix(c, n.fail):
+		return remote.Output{ExitCode: 1, Stdout: []byte("No space left on device\n")}, nil
 	case c == "getent passwd 'ops' | cut -d: -f6":
 		return ok(homes["ops"] + "\n")
 	case c == certificatesRead:
@@ -124,7 +140,7 @@ func (n *certificateNode) Run(ctx context.Context, cmd string, stdin io.Reader) 
 				n.expires[name] = before.AddDate(1, 0, 0)
 			}
 			if name == "admin.conf" {
-				n.files[adminConf] = "admin until next January"
+				n.files[adminConf] = adminUntil("next January")
 			}
 		}
 		return ok("Done renewing certificates.\n")
@@ -138,7 +154,7 @@ func (n *certificateNode) Run(ctx context.Context, cmd string, stdin io.Reader) 
 		return ok("")
 	case strings.HasPrefix(c, "tar -C / -xf '/run/velrod/certificates-"):
 		n.changed = append(n.changed, "put back")
-		n.expires, n.files[adminConf] = clone(n.kept), "admin until January"
+		n.expires, n.files[adminConf] = clone(n.kept), adminUntil("January")
 		return ok("")
 	case strings.HasPrefix(c, "rm -f '/run/velrod/certificates-"):
 		n.changed, n.kept = append(n.changed, "forget"), nil
@@ -168,12 +184,13 @@ func (n *certificateNode) Run(ctx context.Context, cmd string, stdin io.Reader) 
 			return remote.Output{}, fmt.Errorf("lists other nodes' Pods: %s", c)
 		}
 		return ok(strings.Join(ids, "\n"))
-	case changing && isCrictl:
-		n.changed = append(n.changed, crictl)
-		if strings.HasPrefix(crictl, "rmp -f ") {
+	case changing && strings.HasPrefix(c, frozen):
+		cmds := strings.ReplaceAll(strings.TrimPrefix(c, frozen), runtime, "")
+		n.changed = append(n.changed, cmds)
+		if strings.Contains(cmds, "rmp -f ") {
 			n.before = map[string]string{}
 			for _, component := range controlPlaneComponents {
-				if strings.Contains(crictl, "pod-"+component) {
+				if strings.Contains(cmds, "pod-"+component) {
 					n.before[component] = n.containers[component]
 					n.made++
 					if n.containers[component] = fmt.Sprintf("new-%d", n.made); slices.Contains(n.dead, component) {
@@ -333,10 +350,9 @@ func TestRenewCertificates(t *testing.T) {
 	if stages := run.Nodes[0].Stages; len(stages) != 2 || stages[0].Title != "Renewal" || stages[1].Title != "Restart" {
 		t.Errorf("stages = %+v", stages)
 	}
-	// Kept, renewed, then restarted by removing the Pods, with a moment to stop, those that lead first
-	want := []string{"keep", "kubeadm certs renew all", "forget",
-		"stop --timeout 5 old-kube-controller-manager old-kube-scheduler || true", "stop --timeout 5 old-etcd old-kube-apiserver || true",
-		"rmp -f pod-etcd pod-kube-apiserver pod-kube-controller-manager pod-kube-scheduler || true"}
+	// Kept, renewed, then restarted with the kubelet frozen, those that lead first, by removing the Pods
+	want := []string{"keep", "kubeadm certs renew all", "forget", "stop --timeout 5 old-kube-controller-manager old-kube-scheduler; " +
+		"stop --timeout 5 old-kube-apiserver; stop --timeout 5 old-etcd; rmp -f pod-etcd pod-kube-apiserver pod-kube-controller-manager pod-kube-scheduler || true"}
 	if !slices.Equal(l.node.changed, want) {
 		t.Errorf("ran %q\nwant %q", l.node.changed, want)
 	}
@@ -369,8 +385,9 @@ func TestRenewCertificates(t *testing.T) {
 func TestRenewingRenewsTheCopyOfAdminConf(t *testing.T) {
 	const copied = "/home/ops/.kube/config"
 	for name, tc := range map[string]struct{ had, want string }{
-		"the copy setup gave": {"admin until January", "admin until next January"},
-		"one of their own":    {"another cluster's", "another cluster's"},
+		"the copy setup gave":                   {adminUntil("January"), adminUntil("next January")},
+		"one of their own":                      {"another cluster's", "another cluster's"},
+		"one a renewal that was cut short left": {adminUntil("last January"), adminUntil("next January")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newCertificateLab(t)
@@ -432,6 +449,94 @@ func TestRenewalThatFails(t *testing.T) {
 			t.Errorf("run = %+v", run)
 		}
 	})
+}
+
+// Once they're renewed only a restart has them used, so it goes on whatever else fails, and the log says what did.
+func TestRenewalGoesOnOnceTheCertificatesAreRenewed(t *testing.T) {
+	restarted := func(t *testing.T, l *certificateLab, warning string) {
+		t.Helper()
+		run, log := l.renew(t)
+		if run.Status != RunDone || !strings.Contains(l.node.changed[len(l.node.changed)-1], "rmp -f pod-etcd ") {
+			t.Errorf("run = %+v, ran %q", run, l.node.changed)
+		}
+		if !strings.Contains(log, "warning "+warning) {
+			t.Errorf("the log lacks %q:\n%s", warning, log)
+		}
+	}
+	lab := func(t *testing.T) *certificateLab {
+		l := newCertificateLab(t)
+		setUpCluster(t, l.pool, l.cluster)
+		l.exec(t, `UPDATE clusters SET kubectl_for_ssh_user = true WHERE id = $1`, l.cluster.ID)
+		l.exec(t, `UPDATE nodes SET ssh_user = 'ops' WHERE cluster_id = $1`, l.cluster.ID)
+		l.node.dirs["/home/ops/.kube"], l.node.files["/home/ops/.kube/config"] = true, adminUntil("January")
+		return l
+	}
+	t.Run("the dates can't be recorded", func(t *testing.T) {
+		l := lab(t)
+		l.exec(t, `ALTER TABLE cluster_certificates ADD CONSTRAINT refuse_all CHECK (false) NOT VALID`)
+		restarted(t, l, "Velrod couldn't record when they expire now")
+		// The next reading has them, right after the run
+		l.exec(t, `ALTER TABLE cluster_certificates DROP CONSTRAINT refuse_all`)
+		if c := l.read(t); len(c.Certificates) != 3 || !c.Certificates[0].ExpiresAt.Equal(before.AddDate(1, 0, 0)) {
+			t.Errorf("read %+v", c)
+		}
+	})
+	t.Run("the user's copy can't be written", func(t *testing.T) {
+		l := lab(t)
+		l.node.fail = "install -m 0600 "
+		restarted(t, l, "Velrod couldn't give ops the renewed kubeconfig")
+		// Another renewal still knows it for a copy
+		l.node.fail = ""
+		if run, log := l.renew(t); run.Status != RunDone || l.node.files["/home/ops/.kube/config"] != adminUntil("next January") {
+			t.Errorf("run = %+v, the copy is %q\n%s", run, l.node.files["/home/ops/.kube/config"], log)
+		}
+	})
+	t.Run("what was kept can't be removed", func(t *testing.T) {
+		l := lab(t)
+		l.node.fail = "rm -f '/run/velrod/certificates-"
+		restarted(t, l, "Velrod couldn't delete the certificates from before")
+	})
+	t.Run("the worker dies before it gives the copy", func(t *testing.T) {
+		l := lab(t)
+		l.node.crash = "install -m 0600 "
+		if err := l.certs.Renew(t.Context(), l.cluster.ID); err != nil {
+			t.Fatal(err)
+		}
+		if first, second := l.next(), l.next(); first != river.EventKindJobFailed || second != river.EventKindJobCompleted {
+			t.Fatalf("jobs ended as %s and %s", first, second)
+		}
+		if c := l.get(t); c.Run.Status != RunDone || l.node.files["/home/ops/.kube/config"] != adminUntil("next January") {
+			t.Errorf("run = %+v, the copy is %q", c.Run, l.node.files["/home/ops/.kube/config"])
+		}
+	})
+}
+
+// The command run by bash as a node does: the certificate and key don't count, and everything else does.
+func TestSameKubeconfig(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	admin := file("admin.conf", adminUntil("next January"))
+	for name, tc := range map[string]struct {
+		path string
+		want bool
+	}{
+		"the same":              {file("same", adminUntil("next January")), true},
+		"from before a renewal": {file("old", adminUntil("January")), true},
+		"another cluster's":     {file("other", strings.Replace(adminUntil("January"), "prod", "staging", 1)), false},
+		"with one added":        {file("added", adminUntil("January")+"current-context: staging\n"), false},
+		"empty":                 {file("empty", ""), false},
+		"none":                  {filepath.Join(dir, "none"), false},
+	} {
+		if got := exec.Command("bash", "-c", sameKubeconfig(admin, tc.path)).Run() == nil; got != tc.want {
+			t.Errorf("%s: %t, want %t", name, got, tc.want)
+		}
+	}
 }
 
 // kubeadm renews what it can, and the log names what it can't; etcd elsewhere has no static Pod to restart.

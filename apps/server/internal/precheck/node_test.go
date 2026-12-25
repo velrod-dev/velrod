@@ -101,6 +101,16 @@ func TestStartNodeChecksAWorkerJoiningASetUpCluster(t *testing.T) {
 	}
 	exec(`UPDATE precheck_runs SET status = 'done' WHERE cluster_id = $1`, c.ID)
 	exec(`UPDATE rollbacks SET status = 'done' WHERE cluster_id = $1`, c.ID)
+	// So does each of the cluster's other runs: an upgrade restarts the API server its check must reach
+	for kind, want := range map[string]error{"upgrade": scope.ErrUpgrading, "gateway": scope.ErrChangingGateway} {
+		exec(`INSERT INTO setup_runs (cluster_id, kind, status, from_release, to_release, mode) SELECT $1, k, 'running', CASE k WHEN 'upgrade' THEN '1.37.3' END,
+			CASE k WHEN 'upgrade' THEN '1.37.4' END, CASE k WHEN 'upgrade' THEN 'one-at-a-time' END FROM (SELECT $2::text) t (k)`, c.ID, kind)
+		if _, err := store.StartNode(ctx, w3); !errors.Is(err, want) {
+			t.Errorf("w3 during a run of the kind %s: err = %v, want %v", kind, err, want)
+		}
+		exec(`DELETE FROM setup_runs WHERE cluster_id = $1 AND kind = $2`, c.ID, kind)
+		exec(`UPDATE precheck_runs SET status = 'done' WHERE cluster_id = $1`, c.ID)
+	}
 	exec(`INSERT INTO rollbacks (cluster_id, step) VALUES ($1, 'setup')`, c.ID)
 	if _, err := store.StartNode(ctx, w3); !errors.Is(err, scope.ErrRollingBack) {
 		t.Errorf("w3 while the cluster is rolled back: err = %v, want scope.ErrRollingBack", err)

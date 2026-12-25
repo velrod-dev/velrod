@@ -80,6 +80,11 @@ func (b Busy) Err() error {
 	return b[0]
 }
 
+// Except is what else waits or runs than err says.
+func (b Busy) Except(err error) Busy {
+	return slices.DeleteFunc(slices.Clone(b), func(e error) bool { return e == err })
+}
+
 // busyWith reads what waits or runs of the runs where says, a condition on every run table's rows. A kind of run that runs
 // lacks is an error, rather than one that others start beside.
 func busyWith(ctx context.Context, q Querier, where string, args ...any) (Busy, error) {

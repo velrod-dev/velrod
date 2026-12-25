@@ -381,9 +381,8 @@ func (n *node) restoreNode(ctx context.Context, c clusters.Cluster, dir string, 
 		if err := n.change(ctx, `for f in /etc/kubernetes/manifests/*.yaml; do if [ -e "$f" ]; then mv -f "$f" `+remote.Quote(replaced+"/manifests/")+`; fi; done`, ""); err != nil {
 			return err
 		}
-		running := crictl(criSocket(c)) + " ps -q --name '^(etcd|kube-apiserver|kube-controller-manager|kube-scheduler)$'"
 		if err := waitFor(ctx, readyTimeout, func() (string, error) {
-			out, _, err := n.read(ctx, running)
+			out, _, err := n.read(ctx, runningContainers(criSocket(c), controlPlaneComponents))
 			if strings.TrimSpace(out) != "" {
 				return "the control plane's containers are still running", err
 			}

@@ -1,6 +1,7 @@
 package volumes
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,6 +54,38 @@ func TestNormalize(t *testing.T) {
 				t.Errorf("path %q, problems %+v", got.Path, errs)
 			}
 		})
+	}
+}
+
+func TestMounts(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	one, problem := Mounts(nil).With(a, "/data")
+	if problem != "" {
+		t.Fatal(problem)
+	}
+	two, _ := one.With(b, "/more")
+	if !slices.Equal(two.IDs(), []uuid.UUID{a, b}) {
+		t.Errorf("both: %+v", two)
+	}
+	// Moved, it keeps its place, and what it was moved from stays as it was
+	if moved, problem := two.With(a, "/files"); problem != "" || moved[0] != (Mount{a, "/files"}) || two[0].Path != "/data" {
+		t.Errorf("moved: %+v, %q, from %+v", moved, problem, two)
+	}
+	if same, problem := two.With(b, "/data"); problem != "is where another of its volumes is" || !slices.Equal(same, two) {
+		t.Errorf("where the other is: %+v, %q", same, problem)
+	}
+	full := two
+	for _, p := range []string{"/3", "/4", "/5"} {
+		full, _ = full.With(uuid.New(), p)
+	}
+	if _, problem := full.With(uuid.New(), "/6"); problem != "is one more than the 5 volumes a service can have" {
+		t.Errorf("a sixth: %q", problem)
+	}
+	if _, problem := full.With(a, "/6"); problem != "" {
+		t.Errorf("moving one of five: %q", problem)
+	}
+	if left := two.Without(b); !slices.Equal(left, one) || left.Without(a) != nil {
+		t.Errorf("without one: %+v, without both: %+v", left, left.Without(a))
 	}
 }
 
@@ -226,13 +259,14 @@ func TestFolders(t *testing.T) {
 
 // Disks are written again as they were, but bound to their claim by name alone, as its UID is another's by then
 func TestDiskOf(t *testing.T) {
-	got, err := diskOf([]byte(`{"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": "pvc-1", "uid": "x", "resourceVersion": "9",
+	disk, err := diskOf([]byte(`{"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": "pvc-1", "uid": "x", "resourceVersion": "9",
 		"annotations": {"pv.kubernetes.io/provisioned-by": "ebs"}, "labels": {"velrod.dev/volume": "a"}},
 		"spec": {"claimRef": {"kind": "PersistentVolumeClaim", "namespace": "shop", "name": "files", "uid": "y", "resourceVersion": "8"},
 			"csi": {"driver": "ebs", "volumeHandle": "vol-1"}, "persistentVolumeReclaimPolicy": "Retain"}, "status": {"phase": "Bound"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	got, _ := json.Marshal(disk)
 	for _, want := range []string{`"volumeHandle":"vol-1"`, `"provisioned-by`, `"name":"files"`, `"velrod.dev/volume":"a"`} {
 		if !strings.Contains(strings.ReplaceAll(string(got), "pv.kubernetes.io/", `"`), want) {
 			t.Errorf("without %s: %s", want, got)

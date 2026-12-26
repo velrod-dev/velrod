@@ -1,21 +1,15 @@
 package volumes
 
 import (
-	"cmp"
 	"context"
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
@@ -31,26 +25,13 @@ var (
 	foldersScript string
 	//go:embed claims.sh
 	claimsScript string
-	//go:embed disks.sh
-	disksScript string
-	//go:embed usage.sh
-	usageScript string
-	//go:embed remove.sh
-	removeScript string
-	//go:embed drop.sh
-	dropScript string
 )
 
 const (
 	// ensureTimeout bounds making a service's volumes, logging in to their node included
 	ensureTimeout = 2 * time.Minute
-	// removeTimeout bounds deleting a volume, whose claim the script waits a minute for, and whose folder may be large
-	removeTimeout = 15 * time.Minute
-	// lookTimeout bounds reading what a cluster's volumes hold
-	lookTimeout = 5 * time.Minute
-	// growTimeout and optionsTimeout bound what someone waits for
-	growTimeout    = 30 * time.Second
-	optionsTimeout = 30 * time.Second
+	// growTimeout bounds what someone waits for
+	growTimeout = 30 * time.Second
 )
 
 // Error says why Velrod couldn't do something with a volume, in a sentence or two for the person to act on.
@@ -172,23 +153,6 @@ func (k *Keeper) settle(ctx context.Context, clients kubernetes.Interface, cl cl
 	return at.label, nil
 }
 
-// spots are the cluster's nodes, as somewhere for a service that needs so much.
-func (k *Keeper) spots(ctx context.Context, clients kubernetes.Interface, cl clusters.Cluster, need Need) ([]Spot, error) {
-	have, err := clients.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	pods, err := clients.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	health, err := k.health(ctx, cl.ID)
-	if err != nil {
-		return nil, err
-	}
-	return spots(cl, have.Items, pods.Items, health, need), nil
-}
-
 // makeFolders makes the volumes' folders on the node they're all on.
 func (k *Keeper) makeFolders(ctx context.Context, cl clusters.Cluster, folders []*Volume) error {
 	var lines strings.Builder
@@ -245,7 +209,7 @@ func (k *Keeper) makeClaims(ctx context.Context, plane Root, list []Volume, labe
 	return nil
 }
 
-// onNode runs the script, which has Folders as $folders, as root on the cluster's node.
+// onNode runs the script, which has foldersPath as $folders, as root on the cluster's node.
 func (k *Keeper) onNode(ctx context.Context, cl clusters.Cluster, node uuid.UUID, script, stdin string) (string, error) {
 	i := slices.IndexFunc(cl.Nodes, func(n nodes.Node) bool { return n.ID == node })
 	if i < 0 {
@@ -256,7 +220,7 @@ func (k *Keeper) onNode(ctx context.Context, cl clusters.Cluster, node uuid.UUID
 		return "", err
 	}
 	defer root.Close()
-	return asRoot(ctx, root, "folders="+Folders+"\n"+script, stdin)
+	return asRoot(ctx, root, "folders="+foldersPath+"\n"+script, stdin)
 }
 
 // asRoot runs the script as root through the login, and returns what it printed.
@@ -274,163 +238,6 @@ func explain(err error, failed string) error {
 		return err
 	}
 	return &Error{failed + ": " + prose.EndSentence(err.Error())}
-}
-
-// Remove deletes the volume from its cluster, with everything in it. It returns an *Error saying why it couldn't.
-func (k *Keeper) Remove(ctx context.Context, cl clusters.Cluster, v Volume) error {
-	ctx, cancel := context.WithTimeout(ctx, removeTimeout)
-	defer cancel()
-	if err := k.unclaim(ctx, cl, v); err != nil {
-		return err
-	}
-	if v.NodeID == nil {
-		return nil
-	}
-	if _, err := k.onNode(ctx, cl, *v.NodeID, "id="+v.ID.String()+"\n"+dropScript, ""); err != nil {
-		return explain(err, "Velrod couldn't delete its folder on "+v.NodeName)
-	}
-	return nil
-}
-
-// unclaim deletes the volume's claim, and what it's bound to, which a disk of a StorageClass goes with.
-func (k *Keeper) unclaim(ctx context.Context, cl clusters.Cluster, v Volume) error {
-	root, err := k.planes.LogIn(ctx, cl)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	script := kube.Prelude + "id=" + v.ID.String() + "\nnamespace=" + remote.Quote(v.Namespace) + "\nclaim=" + remote.Quote(v.Claim) + "\n" + removeScript
-	if _, err := asRoot(ctx, root, script, ""); err != nil {
-		return explain(err, "Velrod couldn't delete its claim in the cluster")
-	}
-	return nil
-}
-
-// RemoveOf deletes every volume of the environment from its cluster, with everything in them, once its namespace is gone. An
-// *Error says which it couldn't, and why.
-func (k *Keeper) RemoveOf(ctx context.Context, cl clusters.Cluster, environment uuid.UUID) error {
-	list, err := read(ctx, k.store.pool, `v.environment_id = $1 AND v.made_at IS NOT NULL`, environment)
-	if err != nil {
-		return err
-	}
-	for _, v := range list {
-		if err := k.Remove(ctx, cl, v); err != nil {
-			return &Error{fmt.Sprintf("Velrod couldn't delete the volume %s: %s", v.Name, prose.EndSentence(err.Error()))}
-		}
-		if err := forget(ctx, k.store.pool, v); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Undone deletes from the cluster the volumes that were deleted since then, which rolling its upgrade back brought back
-// there, without what was in them. Those made since are written again as their services are.
-func (k *Keeper) Undone(ctx context.Context, cl clusters.Cluster, since time.Time) error {
-	gone, err := k.store.removedSince(ctx, cl.ID, since)
-	if err != nil {
-		return err
-	}
-	for _, v := range gone {
-		err = errors.Join(err, k.unclaim(ctx, cl, v))
-	}
-	return err
-}
-
-// Look reads what each of the cluster's volumes holds, and remembers the disks StorageClasses made. What it can't read keeps
-// what it last read.
-func (k *Keeper) Look(ctx context.Context, cl clusters.Cluster) error {
-	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
-	defer cancel()
-	onNodes, err := OnNodes(ctx, k.store.pool, cl.ID)
-	if err != nil {
-		return err
-	}
-	for node, list := range onNodes {
-		err = errors.Join(err, k.lookAt(ctx, cl, node, list))
-	}
-	disks, readErr := read(ctx, k.store.pool, `e.cluster_id = $1 AND v.storage_class IS NOT NULL AND v.made_at IS NOT NULL AND NOT v.deleting`, cl.ID)
-	if readErr != nil || len(disks) == 0 {
-		return errors.Join(err, readErr)
-	}
-	return errors.Join(err, k.lookAtDisks(ctx, cl, disks))
-}
-
-// lookAt reads what the volumes' folders on the node hold.
-func (k *Keeper) lookAt(ctx context.Context, cl clusters.Cluster, node uuid.UUID, list []Volume) error {
-	var ids strings.Builder
-	for _, v := range list {
-		fmt.Fprintln(&ids, v.ID)
-	}
-	out, err := k.onNode(ctx, cl, node, usageScript, ids.String())
-	if err != nil {
-		return err
-	}
-	for line := range strings.Lines(out) {
-		id, held, _ := strings.Cut(strings.TrimSpace(line), " ")
-		used, numErr := strconv.ParseInt(held, 10, 64)
-		if i := slices.IndexFunc(list, func(v Volume) bool { return v.ID.String() == id }); i >= 0 && numErr == nil {
-			err = errors.Join(err, k.store.holds(ctx, list[i].ID, used, nil, k.now()))
-		}
-	}
-	return err
-}
-
-// summary is the part of a kubelet's Summary API that says what its Pods' volumes hold.
-type summary struct {
-	Pods []struct {
-		Volumes []struct {
-			Claim *struct {
-				Name      string `json:"name"`
-				Namespace string `json:"namespace"`
-			} `json:"pvcRef"`
-			Used     *int64 `json:"usedBytes"`
-			Capacity *int64 `json:"capacityBytes"`
-		} `json:"volume"`
-	} `json:"pods"`
-}
-
-// lookAtDisks reads what the disks StorageClasses made hold, as their Pods' kubelets see them, and what each is, for Velrod to
-// write it again should the cluster lose it.
-func (k *Keeper) lookAtDisks(ctx context.Context, cl clusters.Cluster, disks []Volume) error {
-	root, err := k.planes.LogIn(ctx, cl)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	out, err := asRoot(ctx, root, kube.Prelude+disksScript, "")
-	if err != nil {
-		return err
-	}
-	said := remote.Sections(out)
-	for _, name := range slices.Sorted(maps.Keys(said)) {
-		if id, ok := strings.CutPrefix(name, "disk "); ok {
-			if i := slices.IndexFunc(disks, func(v Volume) bool { return v.ID.String() == id }); i >= 0 {
-				disk, diskErr := diskOf([]byte(said[name]))
-				if diskErr == nil {
-					diskErr = k.store.cameAs(ctx, disks[i].ID, disk)
-				}
-				err = errors.Join(err, diskErr)
-			}
-			continue
-		}
-		// A kubelet that didn't answer said nothing
-		var s summary
-		if json.Unmarshal([]byte(said[name]), &s) != nil {
-			continue
-		}
-		for _, p := range s.Pods {
-			for _, held := range p.Volumes {
-				if held.Claim == nil || held.Used == nil {
-					continue
-				}
-				if i := slices.IndexFunc(disks, func(v Volume) bool { return v.Namespace == held.Claim.Namespace && v.Claim == held.Claim.Name }); i >= 0 {
-					err = errors.Join(err, k.store.holds(ctx, disks[i].ID, *held.Used, held.Capacity, k.now()))
-				}
-			}
-		}
-	}
-	return err
 }
 
 // Grow makes the volume's disk larger, where its StorageClass can, as it's used. It returns ErrNotFound, ErrDeleting, ErrNoSize
@@ -468,57 +275,4 @@ func (k *Keeper) Grow(ctx context.Context, clusters ClusterGetter, id uuid.UUID,
 		return Volume{}, err
 	}
 	return k.store.Get(ctx, id)
-}
-
-// Class is one of a cluster's StorageClasses.
-type Class struct {
-	Name string
-	// Default is whether the cluster gives its disks to claims that name none, and Grows whether they can grow
-	Default, Grows bool
-}
-
-// Options are where volumes could go in a cluster.
-type Options struct {
-	Spots   []Spot
-	Classes []Class
-}
-
-// Options reads where volumes could go in the cluster now. An *Error, or a *kube.LoginError, says why it couldn't.
-func (k *Keeper) Options(ctx context.Context, cl clusters.Cluster) (Options, error) {
-	ctx, cancel := context.WithTimeout(ctx, optionsTimeout)
-	defer cancel()
-	conn, err := k.planes.Connect(ctx, cl, kube.Deployer)
-	if err != nil {
-		return Options{}, explain(err, "Velrod couldn't read the cluster")
-	}
-	defer conn.Close()
-	var o Options
-	if o.Spots, err = k.spots(ctx, conn.Clients, cl, Need{}); err != nil {
-		return Options{}, explain(err, "Velrod couldn't read the cluster's nodes")
-	}
-	classes, err := conn.Clients.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return Options{}, explain(err, "Velrod couldn't read the cluster's storage classes")
-	}
-	for _, c := range classes.Items {
-		o.Classes = append(o.Classes, Class{Name: c.Name, Default: c.Annotations["storageclass.kubernetes.io/is-default-class"] == "true",
-			Grows: c.AllowVolumeExpansion != nil && *c.AllowVolumeExpansion})
-	}
-	slices.SortFunc(o.Classes, func(a, b Class) int { return cmp.Compare(a.Name, b.Name) })
-	return o, nil
-}
-
-// diskOf is a PersistentVolume a StorageClass made, as Velrod writes it again: bound to its claim by name, without what's of
-// that one time in one cluster.
-func diskOf(raw []byte) (json.RawMessage, error) {
-	var pv corev1.PersistentVolume
-	if err := json.Unmarshal(raw, &pv); err != nil {
-		return nil, fmt.Errorf("read a volume's PersistentVolume: %w", err)
-	}
-	again := corev1.PersistentVolume{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolume"},
-		ObjectMeta: metav1.ObjectMeta{Name: pv.Name, Labels: pv.Labels, Annotations: pv.Annotations}, Spec: pv.Spec}
-	if ref := again.Spec.ClaimRef; ref != nil {
-		again.Spec.ClaimRef = &corev1.ObjectReference{APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: ref.Namespace, Name: ref.Name}
-	}
-	return json.Marshal(again)
 }

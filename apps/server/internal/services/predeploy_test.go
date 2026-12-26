@@ -220,7 +220,7 @@ func TestJobsOutlivePrunes(t *testing.T) {
 	if _, err := c.BatchV1().Jobs("shop").Apply(t.Context(), o.job, metav1.ApplyOptions{FieldManager: "velrod"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := apply(t.Context(), c, o, discard); err != nil {
+	if _, _, err := apply(t.Context(), c, tg, o, discard); err != nil {
 		t.Fatal(err)
 	}
 	if err := prune(t.Context(), c, tg, o, true); err != nil {

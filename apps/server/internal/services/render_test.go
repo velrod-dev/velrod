@@ -32,12 +32,7 @@ func manifest(t *testing.T, o objects) string {
 	for _, p := range o.policies {
 		all = append(all, p)
 	}
-	if o.deployment != nil {
-		all = append(all, o.deployment)
-	}
-	if o.statefulSet != nil {
-		all = append(all, o.statefulSet)
-	}
+	all = append(all, o.workload)
 	for _, b := range o.budgets {
 		all = append(all, b)
 	}
@@ -95,7 +90,7 @@ func TestRender(t *testing.T) {
 			target: func(t target) target {
 				t.hostname = "files"
 				t.userNamespaces = true
-				t.claims = map[uuid.UUID]string{uuid.MustParse("01a29500-0000-7000-8000-00000000000a"): "files-0000000a"}
+				t.volumes = map[uuid.UUID]volumes.Volume{uuid.MustParse("01a29500-0000-7000-8000-00000000000a"): {Claim: "files-0000000a"}}
 				return t
 			},
 			spec: spec{number: 4, image: "docker.io/acme/files:4@sha256:" + strings.Repeat("d", 64), user: "1001",
@@ -154,7 +149,7 @@ func TestNamesNeverOverlap(t *testing.T) {
 	seen := map[string]string{}
 	for _, name := range []string{"API", "API nodes", "api--nodes", "API v1 pre-deploy", strings.Repeat("a", 60), strings.Repeat("a", 55) + " b"} {
 		o := render(target{hostname: HostnameFor(name), namespace: "shop", service: uuid.New()}, spec{number: 1, image: "nginx:1", settings: settings})
-		names := []string{"Deployment/" + *o.deployment.Name, "Job/" + *o.job.Name}
+		names := []string{"Deployment/" + *o.workload.(deployment).Name, "Job/" + *o.job.Name}
 		for _, s := range o.services {
 			names = append(names, "Service/"+*s.Name)
 		}

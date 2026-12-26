@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ type lab struct {
 	taker   Taker
 	clients *fake.Clientset
 	// ran is what ran, as "where: script" with its input after it, and says what each answers, by what's in it
+	mu   sync.Mutex
 	ran  []string
 	says map[string]remote.Output
 	down map[string]bool
@@ -94,15 +96,15 @@ func (l *lab) service(t *testing.T, name string) Taker {
 
 func (l *lab) add(t *testing.T, to Taker, n New) (Mount, error) {
 	t.Helper()
-	var m Mount
 	var errs validation.Errors
-	err := pgx.BeginFunc(t.Context(), l.pool, func(tx pgx.Tx) (err error) {
-		if m, err = Add(t.Context(), tx, to, n, "", &errs); err != nil {
+	n = n.Normalize("", &errs)
+	err := pgx.BeginFunc(t.Context(), l.pool, func(tx pgx.Tx) error {
+		if err := Add(t.Context(), tx, to, n, "", &errs); err != nil {
 			return err
 		}
 		return errs.Err()
 	})
-	return m, err
+	return Mount{Volume: n.ID, Path: n.Path}, err
 }
 
 func (l *lab) node(name string) *uuid.UUID {
@@ -125,6 +127,8 @@ func (a at) Run(_ context.Context, cmd string, stdin io.Reader) (remote.Output, 
 		raw, _ := io.ReadAll(stdin)
 		in = string(raw)
 	}
+	a.l.mu.Lock()
+	defer a.l.mu.Unlock()
 	a.l.ran = append(a.l.ran, a.name+": "+cmd+"\n<"+in)
 	for has, out := range a.l.says {
 		if strings.Contains(cmd, has) {
@@ -308,13 +312,27 @@ func TestLookAtFolders(t *testing.T) {
 	if v.Used == nil || *v.Used != 40960 || v.Capacity != nil || v.ReadAt == nil {
 		t.Errorf("looked at: %+v", v)
 	}
-	// What can't be read keeps what was
+	// What can't be read keeps what was, and holds up nothing else
+	other, err := l.add(t, l.service(t, "Other"), New{Path: "/data", Node: l.node("w-2")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.ensure(t, other.Volume); err != nil {
+		t.Fatal(err)
+	}
 	l.down["w-1"] = true
+	l.says["du -sxB1"] = remote.Output{Stdout: []byte(other.Volume.String() + " 8192\n")}
 	if err := l.keeper.Look(t.Context(), l.cl); err == nil {
 		t.Error("read a node that's down")
 	}
-	if v, _ := l.store.Get(t.Context(), m.Volume); v.Used == nil || *v.Used != 40960 {
-		t.Errorf("after its node went down: %+v", v)
+	for id, want := range map[uuid.UUID]int64{m.Volume: 40960, other.Volume: 8192} {
+		if v, _ := l.store.Get(t.Context(), id); v.Used == nil || *v.Used != want {
+			t.Errorf("with w-1 down: %+v, want %d", v, want)
+		}
+	}
+	// Only those asked for are read, as after a deploy
+	if l.ran = nil; l.keeper.LookAt(t.Context(), l.cl, []uuid.UUID{other.Volume}) != nil || len(l.ran) != 1 || !strings.HasPrefix(l.ran[0], "w-2: ") {
+		t.Errorf("ran %q", l.ran)
 	}
 }
 

@@ -3,8 +3,6 @@ package services
 import (
 	"context"
 	"errors"
-	"fmt"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -37,58 +35,69 @@ func (s *Store) AddVolume(ctx context.Context, id uuid.UUID, n volumes.New) (Ser
 			errs.Add("path", "needs a service with a shorter address, which one added again under a shorter name has")
 			return errs.Err()
 		}
-		m, err := volumes.Add(ctx, tx, t, n, "", &errs)
-		if err != nil || errs.Err() != nil {
+		if err := volumes.Add(ctx, tx, t, n, "", &errs); err != nil || errs.Err() != nil {
 			return errors.Join(err, errs.Err())
 		}
-		settings.Mounts = append(settings.Mounts, m)
-		settings.Replicas = min(settings.Replicas, 1)
-		return nil
+		return settings.mount(n.ID, n.Path)
 	})
 }
 
 // Mount has the service mount one of its volumes at the path, from its next deploy on, whether it mounts it elsewhere now or
 // not at all.
 func (s *Store) Mount(ctx context.Context, id, volume uuid.UUID, path string) (Service, error) {
-	var errs validation.Errors
-	at := volumes.New{Path: path}.Normalize("", &errs).Path
-	if errs.Err() != nil {
-		return Service{}, errs.Err()
+	path, problem := volumes.CleanPath(path)
+	if problem != "" {
+		return Service{}, pathError(problem)
 	}
 	return s.remount(ctx, id, func(tx pgx.Tx, settings *Settings) error {
-		var has bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM volumes WHERE id = $1 AND service_id = $2 AND NOT deleting)`, volume, id).Scan(&has); err != nil {
+		if has, err := volumes.Has(ctx, tx, id, volume); err != nil {
 			return err
-		}
-		if !has {
+		} else if !has {
 			return ErrVolumeNotFound
 		}
-		if i := slices.IndexFunc(settings.Mounts, func(m volumes.Mount) bool { return m.Volume == volume }); i >= 0 {
-			settings.Mounts[i].Path = at
-			return nil
-		}
-		settings.Mounts = append(settings.Mounts, volumes.Mount{Volume: volume, Path: at})
-		settings.Replicas = min(settings.Replicas, 1)
-		return nil
+		return settings.mount(volume, path)
 	})
 }
 
 // Unmount has the service mount the volume no more, from its next deploy on. The volume stays, for the service to mount again.
 func (s *Store) Unmount(ctx context.Context, id, volume uuid.UUID) (Service, error) {
 	return s.remount(ctx, id, func(_ pgx.Tx, settings *Settings) error {
-		had := len(settings.Mounts)
-		settings.Mounts = slices.DeleteFunc(settings.Mounts, func(m volumes.Mount) bool { return m.Volume == volume })
-		if len(settings.Mounts) == had {
+		left := settings.Mounts.Without(volume)
+		if len(left) == len(settings.Mounts) {
 			return ErrVolumeNotFound
 		}
+		settings.Mounts = left
 		return nil
 	})
 }
 
-// remount changes what the service's draft mounts, with its row locked. A path another volume has is a *validation.Error.
+// mount has the settings mount the volume at path, with one replica at most. A path it can't be at is a *validation.Error.
+func (s *Settings) mount(volume uuid.UUID, path string) error {
+	mounts, problem := s.Mounts.With(volume, path)
+	if problem != "" {
+		return pathError(problem)
+	}
+	s.Mounts, s.Replicas = mounts, min(s.Replicas, 1)
+	return nil
+}
+
+// pathError is the *validation.Error of a path a volume can't be at.
+func pathError(problem string) error {
+	var errs validation.Errors
+	errs.Add("path", problem)
+	return errs.Err()
+}
+
+// remount changes what the service's draft mounts, with its row locked.
 func (s *Store) remount(ctx context.Context, id uuid.UUID, change func(pgx.Tx, *Settings) error) (Service, error) {
 	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := volumes.Hold(ctx, tx, id); err != nil {
+		var project uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT project_id FROM services WHERE id = $1`, id).Scan(&project); errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if err := volumes.Hold(ctx, tx, project); err != nil {
 			return err
 		}
 		if err := s.lockService(ctx, tx, id); err != nil {
@@ -101,41 +110,9 @@ func (s *Store) remount(ctx context.Context, id uuid.UUID, change func(pgx.Tx, *
 		if err := change(tx, &settings); err != nil {
 			return err
 		}
-		if len(settings.Mounts) == 0 {
-			settings.Mounts = nil
-		}
-		var errs validation.Errors
-		for i, m := range settings.Mounts {
-			if slices.ContainsFunc(settings.Mounts[:i], func(o volumes.Mount) bool { return o.Path == m.Path }) {
-				errs.Add("path", "is where another of its volumes is")
-			}
-		}
-		if len(settings.Mounts) > volumes.MaxMounts {
-			errs.Add("path", fmt.Sprintf("is one more than the %d volumes a service can have", volumes.MaxMounts))
-		}
-		if err := errs.Err(); err != nil {
-			return err
-		}
 		return saveSettings(ctx, tx, id, settings)
 	}); err != nil {
 		return Service{}, err
 	}
 	return s.Get(ctx, id)
-}
-
-// has reports whether the service still has each volume the settings mount.
-func has(ctx context.Context, tx pgx.Tx, service uuid.UUID, s Settings) (bool, error) {
-	ids := mounted(s)
-	var n int
-	err := tx.QueryRow(ctx, `SELECT count(*) FROM volumes WHERE id = ANY($1) AND service_id = $2 AND NOT deleting`, ids, service).Scan(&n)
-	return n == len(ids), err
-}
-
-// mounted are the volumes the settings mount.
-func mounted(s Settings) []uuid.UUID {
-	ids := make([]uuid.UUID, len(s.Mounts))
-	for i, m := range s.Mounts {
-		ids[i] = m.Volume
-	}
-	return ids
 }

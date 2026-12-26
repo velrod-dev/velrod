@@ -1,7 +1,6 @@
 package services
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -20,7 +19,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
-	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
 	batchv1ac "k8s.io/client-go/applyconfigurations/batch/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -29,6 +27,7 @@ import (
 
 	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 // The labels and annotations Velrod reads back
@@ -47,18 +46,18 @@ type target struct {
 	userNamespaces bool
 	// archs are the architectures the Pods may run on, when the image isn't built for every node's; nil means any
 	archs []string
-	// claims are the claims of the service's volumes, by volume
-	claims map[uuid.UUID]string
-	// holder is the node its volumes are on the disk of, empty while they're on none
-	holder string
+	// volumes are the service's, by ID, whichever of them a release mounts
+	volumes map[uuid.UUID]volumes.Volume
 }
 
-// only is the one node that can run a release with the settings, as what it mounts is there, empty when any may.
-func (t target) only(s Settings) string {
-	if len(s.Mounts) == 0 {
-		return ""
+// holder is the one node that can run a release with the settings, as what it mounts is on its disk, empty when any may.
+func (t target) holder(s Settings) string {
+	for _, id := range s.Mounts.IDs() {
+		if on := t.volumes[id].NodeName; on != "" {
+			return on
+		}
 	}
-	return t.holder
+	return ""
 }
 
 // led is the service as its domains know it.
@@ -69,10 +68,9 @@ func (t target) led() domains.Service {
 // targetOf is where the service runs, before anything's read of its cluster.
 func targetOf(svc Service) target {
 	t := target{cluster: svc.Environment.ClusterID, project: svc.ProjectID, environment: svc.Environment.ID, service: svc.ID, namespace: svc.Environment.Namespace,
-		hostname: svc.Hostname, claims: map[uuid.UUID]string{}}
+		hostname: svc.Hostname, volumes: map[uuid.UUID]volumes.Volume{}}
 	for _, v := range svc.Volumes {
-		t.claims[v.ID] = v.Claim
-		t.holder = cmp.Or(t.holder, v.NodeName)
+		t.volumes[v.ID] = v
 	}
 	return t
 }
@@ -98,12 +96,10 @@ type objects struct {
 	secrets  []*corev1ac.SecretApplyConfiguration
 	services []*corev1ac.ServiceApplyConfiguration
 	policies []*networkingv1ac.NetworkPolicyApplyConfiguration
-	// name is the workload's, and runsAs its kind, whose own object is the one of these there is
-	name        string
-	runsAs      workloadKind
-	deployment  *appsv1ac.DeploymentApplyConfiguration
-	statefulSet *appsv1ac.StatefulSetApplyConfiguration
-	budgets     []*policyv1ac.PodDisruptionBudgetApplyConfiguration
+	// runsAs is the workload's kind
+	runsAs   workloadKind
+	workload workloadObject
+	budgets  []*policyv1ac.PodDisruptionBudgetApplyConfiguration
 	// job runs the pre-deploy command, after the Secrets and before the rest; nil without one
 	job *batchv1ac.JobApplyConfiguration
 }
@@ -134,7 +130,7 @@ func (t target) selector() map[string]string {
 // replica stops before the next starts.
 func render(t target, r spec) objects {
 	s := r.settings
-	o := objects{name: t.hostname, runsAs: s.runsAs()}
+	o := objects{runsAs: s.runsAs()}
 	var env, pull string
 	if len(r.variables) > 0 {
 		secret := hashed(t, t.hostname+"-env", corev1.SecretTypeOpaque, variableData(r.variables))
@@ -172,9 +168,9 @@ func render(t target, r spec) objects {
 		container.
 			WithStartupProbe(check().WithPeriodSeconds(5).WithTimeoutSeconds(3).WithFailureThreshold(int32(start / (5 * time.Second)))).
 			WithReadinessProbe(check().WithPeriodSeconds(5).WithTimeoutSeconds(3).WithFailureThreshold(3))
-		if len(s.Mounts) == 0 {
-			// Endpoints stop sending it traffic before it's told to stop. With volumes nothing else could take it, so a pause
-			// would only keep the next replica waiting
+		if o.runsAs.overlaps() {
+			// Endpoints stop sending it traffic before it's told to stop. Where nothing else could take it, a pause would only
+			// keep the next replica waiting
 			container.WithLifecycle(corev1ac.Lifecycle().WithPreStop(corev1ac.LifecycleHandler().WithSleep(corev1ac.SleepAction().WithSeconds(5))))
 		}
 	}
@@ -190,7 +186,7 @@ func render(t target, r spec) objects {
 				WithUnhealthyPodEvictionPolicy(policyv1.AlwaysAllow).
 				WithSelector(metav1ac.LabelSelector().WithMatchLabels(t.selector()))))
 	}
-	replicas := int32(s.Replicas)
+	replicas := s.Replicas
 	if r.stopped {
 		replicas = 0
 	}
@@ -199,30 +195,8 @@ func render(t target, r spec) objects {
 	if tag := tagOf(r.image); tag != "" && len(validation.IsValidLabelValue(tag)) == 0 {
 		podLabels["app.kubernetes.io/version"] = tag
 	}
-	template := corev1ac.PodTemplateSpec().WithLabels(podLabels).WithAnnotations(release).WithSpec(pod.WithContainers(container))
-	if len(s.Mounts) > 0 {
-		o.statefulSet = appsv1ac.StatefulSet(t.hostname, t.namespace).WithLabels(t.labels()).WithAnnotations(release).
-			WithSpec(appsv1ac.StatefulSetSpec().
-				WithReplicas(replicas).
-				WithServiceName(t.hostname).
-				WithRevisionHistoryLimit(3).
-				WithMinReadySeconds(5).
-				WithSelector(metav1ac.LabelSelector().WithMatchLabels(t.selector())).
-				WithTemplate(template))
-		return o
-	}
-	o.deployment = appsv1ac.Deployment(t.hostname, t.namespace).WithLabels(t.labels()).WithAnnotations(release).
-		WithSpec(appsv1ac.DeploymentSpec().
-			WithReplicas(replicas).
-			WithRevisionHistoryLimit(3).
-			WithMinReadySeconds(5).
-			WithProgressDeadlineSeconds(600).
-			WithStrategy(appsv1ac.DeploymentStrategy().WithType(appsv1.RollingUpdateDeploymentStrategyType).
-				WithRollingUpdate(appsv1ac.RollingUpdateDeployment().
-					WithMaxSurge(intstr.FromString("25%")).
-					WithMaxUnavailable(intstr.FromInt32(0)))).
-			WithSelector(metav1ac.LabelSelector().WithMatchLabels(t.selector())).
-			WithTemplate(template))
+	o.workload = o.runsAs.render(t, replicas,
+		corev1ac.PodTemplateSpec().WithLabels(podLabels).WithAnnotations(release).WithSpec(pod.WithContainers(container)))
 	return o
 }
 
@@ -242,7 +216,7 @@ func mount(t target, r spec, pod *corev1ac.PodSpecApplyConfiguration, container 
 	for i, m := range r.settings.Mounts {
 		name := "volume-" + strconv.Itoa(i+1)
 		pod.WithVolumes(corev1ac.Volume().WithName(name).
-			WithPersistentVolumeClaim(corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(t.claims[m.Volume])))
+			WithPersistentVolumeClaim(corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(t.volumes[m.Volume].Claim)))
 		container.WithVolumeMounts(corev1ac.VolumeMount().WithName(name).WithMountPath(m.Path))
 	}
 }

@@ -42,7 +42,7 @@ type Settings struct {
 	PreDeploy string `json:"preDeploy,omitempty"`
 	// Mounts are where its volumes are in its one replica. They change on their own, never with the rest, so settings saved
 	// from before one was added don't take it away
-	Mounts []volumes.Mount `json:"mounts,omitempty"`
+	Mounts volumes.Mounts `json:"mounts,omitempty"`
 }
 
 // Port is a port the service listens on, which its other services reach at its hostname.
@@ -277,7 +277,6 @@ func (s Settings) normalize(prefix string, errs *validation.Errors) Settings {
 	if s.Ports == nil {
 		s.Ports = []Port{}
 	}
-	volumes.CheckMounts(s.Mounts, prefix+"mounts", errs)
 	if len(s.Mounts) > 0 && s.Replicas > 1 {
 		errs.Add(prefix+"replicas", "can be 1 at most with a volume, which one replica at a time writes to")
 	}

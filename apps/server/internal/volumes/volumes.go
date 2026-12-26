@@ -5,14 +5,15 @@ package volumes
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/google/uuid"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
@@ -38,7 +39,7 @@ type Volume struct {
 	// Made is whether a deploy made it, so its data may be there
 	Made bool
 	// disk is the PersistentVolume a Class's disk came as, nil until it's known
-	disk json.RawMessage
+	disk *corev1.PersistentVolume
 	// Used is what it holds, and Capacity what it could, in bytes as last read at ReadAt; nil until then, and Capacity for
 	// one on a node's disk, which it shares
 	Used, Capacity *int64
@@ -56,8 +57,50 @@ type Mount struct {
 	Path   string    `json:"path"`
 }
 
+// Mounts are where a service mounts its volumes, each at a path of its own, which With and Without keep so.
+type Mounts []Mount
+
+// IDs are the volumes mounted.
+func (m Mounts) IDs() []uuid.UUID {
+	ids := make([]uuid.UUID, len(m))
+	for i, o := range m {
+		ids[i] = o.Volume
+	}
+	return ids
+}
+
+// With is m with the volume mounted at path too, which CleanPath cleaned, or there instead of where it was. A problem says
+// why it can't be, as the end of a sentence about the path.
+func (m Mounts) With(volume uuid.UUID, path string) (_ Mounts, problem string) {
+	if slices.ContainsFunc(m, func(o Mount) bool { return o.Path == path && o.Volume != volume }) {
+		return m, "is where another of its volumes is"
+	}
+	out := slices.Clone(m)
+	if i := slices.IndexFunc(out, func(o Mount) bool { return o.Volume == volume }); i >= 0 {
+		out[i].Path = path
+		return out, ""
+	}
+	if len(out) == maxMounts {
+		return m, fmt.Sprintf("is one more than the %d volumes a service can have", maxMounts)
+	}
+	return append(out, Mount{Volume: volume, Path: path}), ""
+}
+
+// Without is m without the volume, nil once none is left.
+func (m Mounts) Without(volume uuid.UUID) Mounts {
+	var out Mounts
+	for _, o := range m {
+		if o.Volume != volume {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 // New is a volume to add to a service, as submitted.
 type New struct {
+	// ID is the volume it will be, which Normalize gives it: the one Kept names, or a new one
+	ID uuid.UUID
 	// Path is where the service mounts it
 	Path string
 	// Kept is the volume to take, one whose service was deleted, in place of a new one
@@ -70,18 +113,24 @@ type New struct {
 }
 
 const (
-	// MaxMounts is how many volumes a service has at most
-	MaxMounts = 5
+	// maxMounts is how many volumes a service mounts at most
+	maxMounts = 5
 	maxPath   = 256
 	maxClass  = 253
 	maxSize   = 65_536
 )
 
-// Folders is where volumes' folders are on their nodes, each named by its volume's ID.
-const Folders = "/var/lib/velrod/volumes"
+// foldersPath is where volumes' folders are on their nodes, each named by its volume's ID, in a folder of Velrod's.
+const (
+	velrodFolder = "/var/lib/velrod"
+	foldersPath  = velrodFolder + "/volumes"
+)
+
+// Wipe is the command that deletes every volume on the disk of a node whose cluster is gone, as root.
+const Wipe = "rm -rf --one-file-system " + foldersPath + " && rmdir --ignore-fail-on-non-empty " + velrodFolder
 
 // Folder is the volume's folder on its node.
-func Folder(id uuid.UUID) string { return Folders + "/" + id.String() }
+func Folder(id uuid.UUID) string { return foldersPath + "/" + id.String() }
 
 // persistentVolume is the name of the PersistentVolume of a volume on a node's disk.
 func persistentVolume(id uuid.UUID) string { return "velrod-" + id.String() }
@@ -89,12 +138,17 @@ func persistentVolume(id uuid.UUID) string { return "velrod-" + id.String() }
 // What a container has of its own there, which a volume over it would keep it from starting with
 var reserved = []string{"/dev", "/etc", "/proc", "/sys"}
 
-// Normalize trims n and checks it, reporting each problem under prefix, such as "volumes[0].".
+// Normalize trims n, checks it, reporting each problem under prefix, such as "volumes[0].", and gives it its ID.
 func (n New) Normalize(prefix string, errs *validation.Errors) New {
-	n.Path, n.Class = cleanPath(n.Path), strings.TrimSpace(n.Class)
-	if problem := pathProblem(n.Path); problem != "" {
+	n.ID = uuid.Must(uuid.NewV7())
+	if n.Kept != nil {
+		n.ID = *n.Kept
+	}
+	clean, problem := CleanPath(n.Path)
+	if problem != "" {
 		errs.Add(prefix+"path", problem)
 	}
+	n.Path, n.Class = clean, strings.TrimSpace(n.Class)
 	switch {
 	case n.Kept != nil && (n.Node != nil || n.Class != "" || n.SizeGiB != 0):
 		errs.Add(prefix+"volumeId", "is where it is already, so it takes no node, storage class or size")
@@ -110,43 +164,20 @@ func (n New) Normalize(prefix string, errs *validation.Errors) New {
 	return n
 }
 
-func cleanPath(p string) string {
-	if p = strings.TrimSpace(p); strings.HasPrefix(p, "/") {
-		return path.Clean(p)
+// CleanPath is p as a service would mount a volume there, and why it can't, or nothing when it can.
+func CleanPath(p string) (clean, problem string) {
+	if p = strings.TrimSpace(p); !strings.HasPrefix(p, "/") || len(p) > maxPath || strings.ContainsFunc(p, func(r rune) bool { return r == ':' || unicode.IsControl(r) }) {
+		return p, "must be a folder's full path, such as /data"
 	}
-	return p
-}
-
-// pathProblem says why a service can't mount a volume at p, or nothing when it can.
-func pathProblem(p string) string {
-	switch {
-	case !strings.HasPrefix(p, "/") || len(p) > maxPath || strings.ContainsFunc(p, func(r rune) bool { return r == ':' || unicode.IsControl(r) }):
-		return "must be a folder's full path, such as /data"
-	case p == "/":
-		return "can't be /, which holds the image itself"
+	if p = path.Clean(p); p == "/" {
+		return p, "can't be /, which holds the image itself"
 	}
 	for _, r := range reserved {
 		if p == r || strings.HasPrefix(p, r+"/") && r != "/etc" {
-			return fmt.Sprintf("can't be in %s, which the container needs as it is", r)
+			return p, fmt.Sprintf("can't be in %s, which the container needs as it is", r)
 		}
 	}
-	return ""
-}
-
-// CheckMounts reports, under prefix, each of the mounts at a path another has.
-func CheckMounts(mounts []Mount, prefix string, errs *validation.Errors) {
-	if len(mounts) > MaxMounts {
-		errs.Add(prefix, fmt.Sprintf("can be at most %d", MaxMounts))
-	}
-	seen := map[string]bool{}
-	for i, m := range mounts {
-		if problem := pathProblem(m.Path); problem != "" {
-			errs.Add(fmt.Sprintf("%s[%d].path", prefix, i), problem)
-		} else if seen[m.Path] {
-			errs.Add(fmt.Sprintf("%s[%d].path", prefix, i), "is where another of its volumes is")
-		}
-		seen[m.Path] = true
-	}
+	return p, ""
 }
 
 // claimFor is the claim's name of a volume of the service at hostname: the hostname, cut to leave room, and the last

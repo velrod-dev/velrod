@@ -94,14 +94,17 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 	n.Name = strings.TrimSpace(n.Name)
 	checkName(n.Name, &errs)
 	n.Settings.Mounts = nil
+	at := func(i int) string { return fmt.Sprintf("volumes[%d].", i) }
+	for i, v := range n.Volumes {
+		v = v.Normalize(at(i), &errs)
+		mounts, problem := n.Settings.Mounts.With(v.ID, v.Path)
+		if problem != "" {
+			errs.Add(at(i)+"path", problem)
+		}
+		n.Volumes[i], n.Settings.Mounts = v, mounts
+	}
 	n.Settings = n.Settings.normalize("settings.", &errs)
 	checkVariables(n.Variables, &errs)
-	if len(n.Volumes) > volumes.MaxMounts {
-		errs.Add("volumes", fmt.Sprintf("can be at most %d", volumes.MaxMounts))
-	}
-	for i := range n.Volumes {
-		n.Volumes[i] = n.Volumes[i].Normalize(fmt.Sprintf("volumes[%d].", i), &errs)
-	}
 	if err := errs.Err(); err != nil {
 		return Service{}, err
 	}
@@ -148,18 +151,12 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 	}
 	taker := volumes.Taker{ID: id, Environment: envID, Cluster: clusterID, Name: n.Name, Hostname: HostnameFor(n.Name)}
 	for i, v := range n.Volumes {
-		m, err := volumes.Add(ctx, tx, taker, v, fmt.Sprintf("volumes[%d].", i), &errs)
-		if err != nil {
+		if err := volumes.Add(ctx, tx, taker, v, at(i), &errs); err != nil {
 			return Service{}, err
 		}
-		n.Settings.Mounts = append(n.Settings.Mounts, m)
 	}
 	if err := errs.Err(); err != nil {
 		return Service{}, err
-	}
-	// Checked again, with its volumes
-	if n.Settings = n.Settings.normalize("settings.", &errs); errs.Err() != nil {
-		return Service{}, errs.Err()
 	}
 	settings, _ := json.Marshal(n.Settings)
 	if _, err := tx.Exec(ctx, `INSERT INTO service_settings (service_id, environment_id, settings, login) VALUES ($1, $2, $3, $4)`,

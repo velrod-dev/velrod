@@ -2,15 +2,20 @@ package volumes
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/metrics"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
@@ -108,11 +113,11 @@ func whyNot(k corev1.Node, asked corev1.ResourceList, need Need) string {
 	return ""
 }
 
-// free is how many bytes are free on the filesystem that Folders is on: of those mounted at a folder it's in, the deepest.
+// free is how many bytes are free on the filesystem that foldersPath is on: of those mounted at a folder it's in, the deepest.
 func free(filesystems []metrics.Filesystem) int64 {
 	var on *metrics.Filesystem
 	for i, f := range filesystems {
-		if at := strings.TrimSuffix(f.Path, "/") + "/"; strings.HasPrefix(Folders+"/", at) && (on == nil || len(f.Path) > len(on.Path)) {
+		if at := strings.TrimSuffix(f.Path, "/") + "/"; strings.HasPrefix(foldersPath+"/", at) && (on == nil || len(f.Path) > len(on.Path)) {
 			on = &filesystems[i]
 		}
 	}
@@ -149,4 +154,62 @@ func noSpot(list []Spot) error {
 		return &Error{"None of the cluster's Nodes are ones Velrod knows, so its volume can't go anywhere."}
 	}
 	return &Error{"No node can take its volume: " + prose.JoinAnd(why) + "."}
+}
+
+// optionsTimeout bounds what someone waits for
+const optionsTimeout = 30 * time.Second
+
+// Class is one of a cluster's StorageClasses.
+type Class struct {
+	Name string
+	// Default is whether the cluster gives its disks to claims that name none, and Grows whether they can grow
+	Default, Grows bool
+}
+
+// Options are where volumes could go in a cluster.
+type Options struct {
+	Spots   []Spot
+	Classes []Class
+}
+
+// Options reads where volumes could go in the cluster now. An *Error, or a *kube.LoginError, says why it couldn't.
+func (k *Keeper) Options(ctx context.Context, cl clusters.Cluster) (Options, error) {
+	ctx, cancel := context.WithTimeout(ctx, optionsTimeout)
+	defer cancel()
+	conn, err := k.planes.Connect(ctx, cl, kube.Deployer)
+	if err != nil {
+		return Options{}, explain(err, "Velrod couldn't read the cluster")
+	}
+	defer conn.Close()
+	var o Options
+	if o.Spots, err = k.spots(ctx, conn.Clients, cl, Need{}); err != nil {
+		return Options{}, explain(err, "Velrod couldn't read the cluster's nodes")
+	}
+	classes, err := conn.Clients.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return Options{}, explain(err, "Velrod couldn't read the cluster's storage classes")
+	}
+	for _, c := range classes.Items {
+		o.Classes = append(o.Classes, Class{Name: c.Name, Default: c.Annotations["storageclass.kubernetes.io/is-default-class"] == "true",
+			Grows: c.AllowVolumeExpansion != nil && *c.AllowVolumeExpansion})
+	}
+	slices.SortFunc(o.Classes, func(a, b Class) int { return cmp.Compare(a.Name, b.Name) })
+	return o, nil
+}
+
+// spots are the cluster's nodes, as somewhere for a service that needs so much.
+func (k *Keeper) spots(ctx context.Context, clients kubernetes.Interface, cl clusters.Cluster, need Need) ([]Spot, error) {
+	have, err := clients.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	pods, err := clients.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	health, err := k.health(ctx, cl.ID)
+	if err != nil {
+		return nil, err
+	}
+	return spots(cl, have.Items, pods.Items, health, need), nil
 }

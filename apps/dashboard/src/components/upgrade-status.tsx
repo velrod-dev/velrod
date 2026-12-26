@@ -438,7 +438,7 @@ function RollBackUpgrade({ cluster, run, label, onStarted }: { cluster: Cluster;
           <p>
             <span className="font-medium">Everything changed in the cluster since the backup is lost.</span> Deployments,
             ConfigMaps, Secrets and anything else created, changed or deleted after it go back as they were. The workloads
-            stop while the cluster is restored.
+            stop while the cluster is restored. What services keep in volumes stays as it is now.
           </p>
         </div>
         <ul className="flex list-disc flex-col gap-1 ps-5">

@@ -68,6 +68,9 @@ export const releaseQuery = (releaseId: string) =>
 export const releaseEnds: ReleaseStatus[] = ['live', 'failed', 'cancelled', 'superseded', 'replaced']
 export const releaseOver = (r: Release) => releaseEnds.includes(r.status)
 
+// The node whose disk the volumes its live release mounts are on, the only one that can run it
+const holderOf = (s: Service) => s.volumes.find((v) => v.nodeName && s.live?.settings.mounts?.some((m) => m.volumeId === v.id))?.nodeName
+
 // Whether Velrod is at work on the service, so its pages ask again as often as they do while a run goes
 export const serviceBusy = (s: Service) =>
   s.deleting || (s.latest !== undefined && !releaseOver(s.latest)) || (s.live !== undefined && s.domains.some(domainBusy))
@@ -89,11 +92,11 @@ const reasonWords: Record<string, string> = {
 }
 
 // Why its replicas aren't ready, as the first of them that says
-function notReady(replicas: Replica[]) {
+function notReady(replicas: Replica[], holder?: string) {
   if (replicas.length === 0) return { label: 'No replicas', reason: undefined }
   const failing = replicas.find((r) => !r.ready && r.reason)
   if (failing?.reason) return { label: reasonWords[failing.reason] ?? 'Not ready', reason: failing.reason }
-  if (replicas.some((r) => !r.node)) return { label: 'Waiting for a node', reason: undefined }
+  if (replicas.some((r) => !r.node)) return { label: `Waiting for ${holder ?? 'a node'}`, reason: undefined }
   return { label: 'Not ready', reason: undefined }
 }
 
@@ -109,12 +112,17 @@ function liveState(s: Service, now: number): State {
     return ofReading('bad', "Can't read it", `Velrod last read its replicas ${ago(status.readAt, now)}.`)
   }
   if (status.ready >= status.desired) return ofReading('ok', 'Running')
-  const why = notReady(status.replicas)
+  const holder = holderOf(s)
+  const why = notReady(status.replicas, holder)
   const detail = why.reason
     ? `Kubernetes says ${why.reason}.`
     : status.replicas.length === 0
       ? `The cluster has none of its replicas. If someone deleted them there, deploy v${live?.number} again to bring them back.`
-      : undefined
+      : holder && status.replicas.some((r) => !r.node)
+        ? `Its data is on ${holder}, so no other node can run it. It starts once ${holder} is up and takes workloads.`
+        : holder
+          ? `Its data is on ${holder}, so if that's down, it's back once ${holder} is.`
+          : undefined
   if (status.ready === 0) return ofReading('bad', why.label, detail)
   return ofReading('warning', `${status.ready} of ${status.desired} ready`, detail)
 }
@@ -237,7 +245,7 @@ export const stagedServices = (services: Service[]) => services.filter((s) => s.
 export const replicasText = (n: number) => plural(n, 'replica', 'replicas')
 
 // The hostname a service named name gets, as the server makes it: the name as a DNS label that starts with a letter,
-// short enough for the Service that opens its ports on nodes to add --nodes
+// short enough for what Kubernetes adds to it
 export function hostnameFor(name: string) {
   let label = name
     .normalize('NFKD')
@@ -246,7 +254,7 @@ export function hostnameFor(name: string) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
   if (label === '' || /^[0-9]/.test(label)) label = `service-${label}`.replace(/-+$/, '')
-  return label.slice(0, 63 - '--nodes'.length).replace(/-+$/, '')
+  return label.slice(0, 52).replace(/-+$/, '')
 }
 
 // The service panel's tabs, in order
@@ -292,9 +300,9 @@ export function serviceConcerns(services: Service[], projects: Project[], cluste
   })
 }
 
-// A service's Deployment among the cluster's workloads, which Velrod names by its hostname in its project's namespace
+// What runs a service among the cluster's workloads: a Deployment, or with volumes a StatefulSet, which Velrod names by its hostname in its project's namespace
 export const usageOf = (metrics: WorkloadMetrics | undefined, namespace: string, s: Service) =>
-  metrics?.workloads.find((w) => w.kind === 'Deployment' && w.namespace === namespace && w.name === s.hostname)
+  metrics?.workloads.find((w) => w.kind !== 'DaemonSet' && w.namespace === namespace && w.name === s.hostname)
 
 // Its replicas' restarts together, as Velrod last read them
 export const restartsOf = (s: Service) => s.status?.replicas.reduce((n, r) => n + (r.restarts ?? 0), 0) ?? 0

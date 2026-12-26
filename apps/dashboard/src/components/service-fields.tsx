@@ -105,7 +105,7 @@ function imageFacts(d: ImageDetails) {
     d.root ? 'It runs as root, in a user namespace of its own where the nodes can give it one.' : `It runs as user ${d.user}.`,
   ]
   if (d.volumes.length > 0) {
-    facts.push(`It keeps data in ${nameList(d.volumes)}, which goes whenever it restarts, until Velrod gives services volumes.`)
+    facts.push(`It keeps data in ${nameList(d.volumes)}, which outlives its replicas only in a volume.`)
   }
   return facts
 }
@@ -240,12 +240,15 @@ export function PortsField({
 export function RunFields({
   id,
   draft,
+  single = false,
   onChange,
   errors,
   onEdit,
 }: {
   id: string
   draft: SettingsDraft
+  // Whether it has a volume, which one replica at a time can use
+  single?: boolean
   onChange: (change: Partial<SettingsDraft>) => void
   errors: Record<string, string | undefined>
   onEdit?: (name: string) => void
@@ -304,11 +307,11 @@ export function RunFields({
           id={`${id}-replicas`}
           name="settings.replicas"
           label="Replicas"
-          hint="How many copies run, spread over the nodes. 0 stops it."
+          hint={single ? 'One at most, as one at a time can use its volume. 0 stops it.' : 'How many copies run, spread over the nodes. 0 stops it.'}
           {...number}
           min={0}
-          max={20}
-          constraintMessage="Enter from 0 to 20 replicas."
+          max={single ? 1 : 20}
+          constraintMessage={single ? 'Enter 0 or 1: one replica at a time can use its volume.' : 'Enter from 0 to 20 replicas.'}
           serverError={errors['settings.replicas']}
           onEdit={onEdit}
           value={draft.replicas}

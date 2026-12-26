@@ -17,6 +17,7 @@ import {
   ArrowRightIcon,
   ArrowUpIcon,
   EllipsisIcon,
+  HardDriveIcon,
   MaximizeIcon,
   MinusIcon,
   PlusIcon,
@@ -31,6 +32,7 @@ import {
   type Service,
   type ServicePlacement,
   type ServicePosition,
+  type Volume,
 } from '@/api/api.gen'
 import { FormErrors } from '@/components/form-field'
 import { useServiceActions, type Action } from '@/components/service-actions'
@@ -49,12 +51,15 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { canvasExtent, cardHeight, cardWidth, grid, moved, snap, type Direction } from '@/lib/canvas'
+import { plural } from '@/lib/clusters'
 import { useColorScheme } from '@/lib/color-scheme'
 import { domainState, domainUrl } from '@/lib/domains'
+import { formatBytes } from '@/lib/format'
 import type { Tone } from '@/lib/states'
 import { privateAddress, releaseSummary, runningSettings, serviceState, shortImage, stopped, type ProjectSearch } from '@/lib/services'
 import { focusRing, textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
+import { whereIs } from '@/lib/volumes'
 
 type ServiceNode = Node<{ service: Service }, 'service'>
 
@@ -477,6 +482,7 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <StateBadge state={state} />
         {s.status && s.live && !stopped(s) ? <Replicas ready={s.status.ready} desired={s.status.desired} /> : null}
+        {s.volumes.length > 0 ? <CardVolumes volumes={s.volumes} /> : null}
       </div>
       <dl className="mt-auto grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
         {s.domains.length > 0 ? (
@@ -534,6 +540,24 @@ function CardDomain({ domains }: { domains: Domain[] }) {
         </span>
       ) : null}
     </>
+  )
+}
+
+// That the service keeps data, with how much once it's read
+function CardVolumes({ volumes }: { volumes: Volume[] }) {
+  const used = volumes.reduce((sum, v) => sum + (v.usedBytes ?? 0), 0)
+  return (
+    <span className="inline-flex items-center gap-1 tabular-nums" title={volumes.map((v) => `${v.name}, ${whereIs(v)}`).join('\n')}>
+      <HardDriveIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+      {used > 0 ? (
+        <span>
+          {formatBytes(used)}
+          <span className="sr-only"> in {plural(volumes.length, 'volume', 'volumes')}</span>
+        </span>
+      ) : (
+        plural(volumes.length, 'volume', 'volumes')
+      )}
+    </span>
   )
 }
 

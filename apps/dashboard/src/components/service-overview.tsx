@@ -23,6 +23,7 @@ import {
 import { Notice } from '@/components/notice'
 import { useServiceActions } from '@/components/service-actions'
 import { ServiceDomains } from '@/components/service-domains'
+import { ServiceVolumes } from '@/components/service-volumes'
 import { Facts } from '@/components/status'
 import { Button } from '@/components/ui/button'
 import { TableHead, TableRow } from '@/components/ui/table'
@@ -94,6 +95,7 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
         </p>
       ) : null}
       <ServiceDomains project={project} service={s} />
+      <ServiceVolumes project={project} service={s} />
       <Facts facts={facts} />
       <NodePorts service={s} nodes={nodes} />
       <section aria-labelledby="replicas-heading" className="flex flex-col gap-3">

@@ -25,6 +25,8 @@ export function StagedChanges({
   const staged = stagedServices(services)
   if (staged.length === 0) return null
   const names = nameList(staged.map((s) => s.name))
+  // Those that run on a volume already, or give one up: with a first one, the new replica starts beside the old
+  const stops = staged.filter((s) => s.live?.settings.mounts?.length && s.settings.mounts?.length).map((s) => s.name)
   const title =
     staged.length === 1 ? `${names} has changes that aren't deployed` : `${staged.length} services have changes that aren't deployed`
 
@@ -53,6 +55,7 @@ export function StagedChanges({
           </h2>
           <p className="text-sm text-pretty text-muted-foreground">
             {staged.length === 1 ? "Its replicas get them once they're deployed." : `${names}. Their replicas get them once they're deployed.`}
+            {stops.length > 0 ? ` Deploying stops ${nameList(stops)} for a few seconds, as one replica at a time can use a volume.` : null}
           </p>
         </div>
         <Deploy>

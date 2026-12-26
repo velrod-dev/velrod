@@ -123,6 +123,7 @@ function SettingsForm({ project, service, onSaved }: { project: Project; service
       <RunFields
         id="settings"
         draft={draft}
+        single={(service.settings.mounts ?? []).length > 0}
         onChange={(change) => setDraft((d) => ({ ...d, ...change }))}
         errors={Object.fromEntries(Object.keys(settingsLabels).map((k) => [k, form.field(k).serverError]))}
         onEdit={clear}

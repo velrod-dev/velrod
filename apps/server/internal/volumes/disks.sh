@@ -5,8 +5,7 @@
 claims=$(k get pvc -A -l "velrod.dev/volume in ($ids)" -o 'jsonpath={range .items[*]}{.metadata.labels.velrod\.dev/volume} {.spec.volumeName}{"\n"}{end}')
 while read -r id volume; do
   [ -n "$volume" ] || continue
-  k patch pv "$volume" --type merge -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}' >/dev/null
-  k label pv "$volume" --overwrite app.kubernetes.io/managed-by=velrod "velrod.dev/volume=$id" >/dev/null
   echo "=== disk $id"
-  k get pv "$volume" -o json
+  k patch pv "$volume" --type merge -o json -p \
+    '{"metadata":{"labels":{"app.kubernetes.io/managed-by":"velrod","velrod.dev/volume":"'"$id"'"}},"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
 done <<<"$claims"

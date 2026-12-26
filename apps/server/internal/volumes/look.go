@@ -125,8 +125,19 @@ func (k *Keeper) Keep(ctx context.Context, root Root, ids []uuid.UUID) (bool, er
 	if err != nil {
 		return false, err
 	}
-	_, kept, err := k.keep(ctx, login, unknown, "")
-	return kept == len(unknown), err
+	// Each on its own, so what's kept stays known when time runs out, and the next try goes on from there
+	kept := 0
+	for _, v := range unknown {
+		_, one, err := k.keep(ctx, login, []Volume{v}, "")
+		if err != nil && kept == 0 {
+			return false, err
+		}
+		if err != nil {
+			return false, nil
+		}
+		kept += one
+	}
+	return kept == len(unknown), nil
 }
 
 // keep is Keep through the login, with what the script more, run after, prints too. It returns how many it has.

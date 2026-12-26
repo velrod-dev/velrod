@@ -52,6 +52,11 @@ tags:
     description: >-
       The names visitors reach services at over HTTPS, through their cluster's public traffic: any of
       your own, or generated ones under the cluster's base domain.
+  - name: volumes
+    description: >-
+      What services keep across their releases: folders Velrod makes on nodes' disks, or disks of the
+      cluster's storage classes, each mounted by one service. Only Velrod deletes what's in one, and
+      only when asked to.
   - name: users
     description: >-
       The people who sign in to Velrod, each with one role over everything it manages, and the
@@ -2346,9 +2351,19 @@ paths:
       tags: [services]
       summary: Delete a service
       description: >-
-        Deletes the service's objects in its cluster, its Deployment first, so its replicas stop,
+        Deletes the service's objects in its cluster, its workload first, so its replicas stop,
         then the service with its releases. Velrod does it in the background, trying again until
-        it can; the service shows as deleting meanwhile.
+        it can; the service shows as deleting meanwhile. Its volumes stay in the project, for another
+        service to take, unless asked to go too.
+      parameters:
+        - name: volumes
+          in: query
+          description: Whether to delete its volumes too, with everything in them, or keep them.
+          schema:
+            type: string
+            enum: [keep, delete]
+            x-enum-varnames: [KeepVolumes, DeleteVolumes]
+            default: keep
       responses:
         '202':
           description: The service, being deleted.
@@ -2360,6 +2375,204 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/services/{serviceId}/volumes:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    post:
+      operationId: addVolume
+      security:
+        - session: [deploy]
+      tags: [volumes]
+      summary: Give a service a volume
+      description: >-
+        Gives the service a volume, new, or kept from a service that was deleted, mounted from its
+        next deploy on, which makes it. A service with a volume runs one replica at most, which each
+        deploy and restart stops before the next starts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewVolume'
+      responses:
+        '201':
+          description: The service, with its volume in its draft.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/services/{serviceId}/volumes/{volumeId}:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+      - $ref: '#/components/parameters/VolumeID'
+    put:
+      operationId: mountVolume
+      security:
+        - session: [deploy]
+      tags: [volumes]
+      summary: Change where a service mounts a volume
+      description: >-
+        Has the service mount one of its volumes at the path from its next deploy on, whether it
+        mounts it elsewhere now or not at all.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VolumeMountChange'
+      responses:
+        '200':
+          description: The service, with its draft changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      operationId: unmountVolume
+      security:
+        - session: [deploy]
+      tags: [volumes]
+      summary: Take a volume off a service
+      description: >-
+        Has the service run without the volume from its next deploy on. The volume stays, with
+        everything in it, for the service to mount again or for someone to delete.
+      responses:
+        '200':
+          description: The service, with its draft changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/volumes:
+    get:
+      operationId: listVolumes
+      tags: [volumes]
+      summary: List every project's volumes
+      responses:
+        '200':
+          description: The volumes, by name.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VolumeList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/volumes/{volumeId}:
+    parameters:
+      - $ref: '#/components/parameters/VolumeID'
+    patch:
+      operationId: growVolume
+      security:
+        - session: [deploy]
+      tags: [volumes]
+      summary: Make a volume larger
+      description: >-
+        Makes a storage class's disk larger, at once and with no deploy, where the class can. 409 for
+        a folder on a node, which has no size of its own, or a volume that's being deleted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VolumeGrowth'
+      responses:
+        '200':
+          description: The volume.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Volume'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ClusterUnchanged'
+    delete:
+      operationId: deleteVolume
+      security:
+        - session: [deploy]
+      tags: [volumes]
+      summary: Delete a volume, with everything in it
+      description: >-
+        Deletes the volume and its data for good, in the background, trying again until it can; the
+        volume shows as deleting meanwhile. 409 while its service mounts it, in its draft or in a
+        release that's live or on its way.
+      responses:
+        '202':
+          description: The volume, being deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Volume'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/projects/{projectId}/volume-options:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    get:
+      operationId: getVolumeOptions
+      tags: [volumes]
+      summary: Read where a project's volumes can go
+      description: >-
+        Reads the nodes of the project's cluster as they are now, with what's free on each one's disk,
+        and the cluster's storage classes.
+      responses:
+        '200':
+          description: Where volumes can go.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VolumeOptions'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -2492,7 +2705,7 @@ paths:
       summary: Restart a service
       description: >-
         Replaces each of its live release's replicas with a new one, as a deploy rolls them out: the
-        old keep serving until the new are ready. 409 while a release of it is on its way, before it
+        old keep serving until the new are ready, or with a volume, stop first. 409 while a release of it is on its way, before it
         has a live release, while it's stopped, or while its cluster is being upgraded or rolled back.
       responses:
         '202':
@@ -4997,7 +5210,7 @@ components:
       description: >-
         One image with its settings, running in its project's environment: its draft, which a
         deploy copies into a release, with its releases and replicas.
-      required: [id, projectId, name, hostname, position, createdAt, deleting, settings, login, staged, stopped, domains]
+      required: [id, projectId, name, hostname, position, createdAt, deleting, settings, login, staged, stopped, domains, volumes]
       properties:
         id:
           type: string
@@ -5054,6 +5267,13 @@ components:
           description: The names visitors reach it at, in the order they were added.
           items:
             $ref: '#/components/schemas/Domain'
+        volumes:
+          type: array
+          description: >-
+            Its volumes, by name, those it doesn't mount any more among them. Its settings say where it
+            mounts the rest.
+          items:
+            $ref: '#/components/schemas/Volume'
 
     ServiceEventList:
       type: object
@@ -5225,9 +5445,205 @@ components:
             A command each deploy runs once with /bin/sh, with the image and variables it
             deploys, before any of its replicas start, such as a database's migrations. A deploy
             whose command fails, or runs longer than 15 minutes, goes no further. Absent or empty
-            runs none.
+            runs none. It runs without the service's volumes.
           maxLength: 4096
           examples: [npm run migrate]
+        mounts:
+          type: array
+          readOnly: true
+          maxItems: 5
+          description: >-
+            Where its volumes are in its one replica, absent without any. Settings sent with others
+            leave them as they are: they change through the service's volumes alone.
+          items:
+            $ref: '#/components/schemas/VolumeMount'
+
+    VolumeMount:
+      type: object
+      additionalProperties: false
+      required: [volumeId, path]
+      properties:
+        volumeId:
+          type: string
+          format: uuid
+        path:
+          $ref: '#/components/schemas/MountPath'
+
+    MountPath:
+      type: string
+      description: The folder's full path in the service's container.
+      minLength: 1
+      maxLength: 256
+      examples: [/data]
+
+    NewVolume:
+      type: object
+      additionalProperties: false
+      description: >-
+        A volume for a service: a folder on a node's disk, unless it names a storage class, or one the
+        project kept.
+      required: [path]
+      properties:
+        path:
+          $ref: '#/components/schemas/MountPath'
+        volumeId:
+          type: string
+          format: uuid
+          description: A volume of the project that no service has, to take in place of a new one.
+        nodeId:
+          type: string
+          format: uuid
+          description: >-
+            The node whose disk it goes on, for good. Absent, its first deploy picks the one with the
+            most free disk of those with room for the service.
+        storageClass:
+          type: string
+          maxLength: 253
+          description: The cluster's storage class to have a disk from, in place of a node's.
+        sizeGiB:
+          type: integer
+          minimum: 1
+          maximum: 65536
+          description: How large a storage class's disk is, which it takes.
+
+    VolumeMountChange:
+      type: object
+      additionalProperties: false
+      required: [path]
+      properties:
+        path:
+          $ref: '#/components/schemas/MountPath'
+
+    VolumeGrowth:
+      type: object
+      additionalProperties: false
+      required: [sizeGiB]
+      properties:
+        sizeGiB:
+          type: integer
+          minimum: 1
+          maximum: 65536
+
+    VolumeList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Volume'
+
+    Volume:
+      type: object
+      description: >-
+        What a service keeps across its releases: a folder on the disk of one of its cluster's nodes, or
+        a storage class's disk.
+      required: [id, projectId, clusterId, name, made, createdAt, deleting]
+      properties:
+        id:
+          type: string
+          format: uuid
+        projectId:
+          type: string
+          format: uuid
+        clusterId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: Made from its first service's name, and unique in its project.
+          examples: [Postgres data]
+        serviceId:
+          type: string
+          format: uuid
+          description: The service it's of, absent for one kept once its service was deleted.
+        nodeId:
+          type: string
+          format: uuid
+          description: >-
+            The node whose disk it's on, absent for a storage class's, and until its first deploy picks
+            one.
+        nodeName:
+          type: string
+        storageClass:
+          type: string
+        sizeGiB:
+          type: integer
+          description: How large a storage class's disk is.
+        made:
+          type: boolean
+          description: Whether a deploy made it, so there may be data in it.
+        usedBytes:
+          type: integer
+          format: int64
+          description: What it holds, as last read, which Velrod does every 10 minutes and after each deploy.
+        capacityBytes:
+          type: integer
+          format: int64
+          description: What a storage class's disk can hold. A folder shares its node's disk.
+        readAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          description: The name of whoever added it, as it was then.
+        deleting:
+          type: boolean
+          description: Whether Velrod is deleting it, or its service is going with it.
+        problem:
+          type: string
+          description: Why Velrod's latest try at deleting it failed, while it tries again.
+
+    VolumeOptions:
+      type: object
+      required: [nodes, storageClasses]
+      properties:
+        nodes:
+          type: array
+          description: The cluster's nodes, in its order.
+          items:
+            $ref: '#/components/schemas/VolumeNode'
+        storageClasses:
+          type: array
+          items:
+            $ref: '#/components/schemas/StorageClass'
+        problem:
+          type: string
+          description: Why Velrod couldn't read them now, in a sentence or two. A volume can still be added.
+
+    VolumeNode:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        freeBytes:
+          type: integer
+          format: int64
+          description: What's free on the disk volumes would be on, absent until Velrod has read it.
+        problem:
+          type: string
+          description: Why a volume can't go there now, as the end of a sentence about the node.
+          examples: [takes no workloads]
+
+    StorageClass:
+      type: object
+      required: [name, default, grows]
+      properties:
+        name:
+          type: string
+        default:
+          type: boolean
+          description: Whether the cluster gives its disks to claims that name no class.
+        grows:
+          type: boolean
+          description: Whether its disks can be made larger.
 
     ServicePort:
       type: object
@@ -5263,6 +5679,12 @@ components:
             Its variables, by name: letters, digits and underscores, not starting with a digit.
           additionalProperties:
             type: string
+        volumes:
+          type: array
+          maxItems: 5
+          description: The volumes it gets, with which it runs one replica at most.
+          items:
+            $ref: '#/components/schemas/NewVolume'
         deploy:
           type: boolean
           description: Whether to deploy it at once.
@@ -5991,6 +6413,13 @@ components:
         format: uuid
     DomainID:
       name: domainId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    VolumeID:
+      name: volumeId
       in: path
       required: true
       schema:

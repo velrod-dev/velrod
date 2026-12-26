@@ -541,7 +541,7 @@ func TestDeployProject(t *testing.T) {
 	changed, _ := store.Create(ctx, shop, New{Name: "API", Settings: web("nginx:1.29")})
 	deployed, _ := store.Create(ctx, shop, New{Name: "Web", Settings: web("nginx:1.29"), Deploy: true})
 	gone, _ := store.Create(ctx, shop, New{Name: "Old", Settings: web("nginx:1.29")})
-	if _, err := store.Delete(ctx, gone.ID); err != nil {
+	if _, err := store.Delete(ctx, gone.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	other, _ := store.Create(ctx, project(t, pool, "blog"), New{Name: "API", Settings: web("nginx:1.29")})
@@ -662,7 +662,7 @@ func TestLayout(t *testing.T) {
 		t.Errorf("after a rejected move it sits at %+v", got.Position)
 	}
 
-	if _, err := store.Delete(ctx, placed[2].ID); err != nil {
+	if _, err := store.Delete(ctx, placed[2].ID, false); err != nil {
 		t.Fatal(err)
 	}
 	// A card being deleted still moves
@@ -678,11 +678,11 @@ func TestDelete(t *testing.T) {
 	store, pool, ctx := newStore(t)
 	svc, _ := store.Create(ctx, project(t, pool, "shop"), New{Name: "API", Settings: web("nginx:1.29")})
 
-	deleting, err := store.Delete(ctx, svc.ID)
+	deleting, err := store.Delete(ctx, svc.ID, false)
 	if err != nil || !deleting.Deleting || jobsQueued(t, pool, DeleteArgs{}.Kind()) != 1 {
 		t.Fatalf("Delete = %+v, %v", deleting, err)
 	}
-	if _, err := store.Delete(ctx, svc.ID); err != nil || jobsQueued(t, pool, DeleteArgs{}.Kind()) != 1 {
+	if _, err := store.Delete(ctx, svc.ID, false); err != nil || jobsQueued(t, pool, DeleteArgs{}.Kind()) != 1 {
 		t.Errorf("asked again: %v", err)
 	}
 	if _, err := store.Update(ctx, svc.ID, Change{Name: new("Late")}); !errors.Is(err, ErrDeleting) {
@@ -691,7 +691,7 @@ func TestDelete(t *testing.T) {
 	if _, err := store.Deploy(ctx, []uuid.UUID{svc.ID}); !errors.Is(err, ErrDeleting) {
 		t.Errorf("deploy: %v", err)
 	}
-	if _, err := store.Delete(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
+	if _, err := store.Delete(ctx, uuid.New(), false); !errors.Is(err, ErrNotFound) {
 		t.Errorf("no such service: %v", err)
 	}
 	if err := store.forget(ctx, svc.Environment.ClusterID, svc.ID); err != nil {

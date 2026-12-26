@@ -13,9 +13,10 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
-// DeleteArgs is the job that deletes a project's namespace, and then the project.
+// DeleteArgs is the job that deletes a project's namespace, then its volumes, and then the project.
 type DeleteArgs struct {
 	ProjectID uuid.UUID `json:"projectId"`
 }
@@ -42,9 +43,10 @@ type DeleteWorker struct {
 // NewDeleteWorker returns a DeleteWorker that deletes the projects in store.
 func NewDeleteWorker(store *Store) *DeleteWorker { return &DeleteWorker{store: store} }
 
-// Timeout is past the longest a namespace is waited for.
+// Timeout is past the longest a namespace is waited for, with as long again for its volumes. Another try goes on with those
+// left.
 func (w *DeleteWorker) Timeout(*river.Job[DeleteArgs]) time.Duration {
-	return deleteTimeout + time.Minute
+	return 2*deleteTimeout + time.Minute
 }
 
 func (w *DeleteWorker) NextRetry(job *river.Job[DeleteArgs]) time.Time {
@@ -79,7 +81,12 @@ func (w *DeleteWorker) Work(ctx context.Context, job *river.Job[DeleteArgs]) (er
 	case err != nil:
 		return err
 	case TakesProjects(cl):
-		if err := w.store.namespaces.Delete(ctx, cl, p.Environment); err != nil {
+		// Nothing uses its volumes once its namespace is gone
+		err := w.store.namespaces.Delete(ctx, cl, p.Environment)
+		if err == nil {
+			err = w.store.volumes.RemoveOf(ctx, cl, p.Environment.ID)
+		}
+		if err != nil {
 			w.failed(ctx, id, err)
 			return err
 		}
@@ -93,6 +100,8 @@ func (w *DeleteWorker) failed(ctx context.Context, id uuid.UUID, err error) {
 	problem := "Velrod couldn't delete the project's namespace. It'll try again."
 	if clusterErr, ok := errors.AsType[*ClusterError](err); ok {
 		problem = prose.EndSentence(clusterErr.Reason) + " Velrod will try again."
+	} else if volumeErr, ok := errors.AsType[*volumes.Error](err); ok {
+		problem = volumeErr.Reason + " Velrod will try again."
 	}
 	if err := w.store.failedDeleting(context.WithoutCancel(ctx), id, problem); err != nil {
 		slog.Warn("couldn't record why deleting a project failed", "project", id, "err", err)

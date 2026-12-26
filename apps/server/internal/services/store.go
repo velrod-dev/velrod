@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/secrets"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 var (
@@ -35,14 +37,15 @@ var (
 
 // Store keeps services in Postgres, with their variables and logins sealed.
 type Store struct {
-	pool *pgxpool.Pool
-	jobs *river.Client[pgx.Tx]
-	box  *secrets.Box
+	pool    *pgxpool.Pool
+	jobs    *river.Client[pgx.Tx]
+	box     *secrets.Box
+	volumes *volumes.Store
 }
 
 // NewStore returns a Store backed by pool, which queues deploys and deletions with jobs and seals secrets with box.
 func NewStore(pool *pgxpool.Pool, jobs *river.Client[pgx.Tx], box *secrets.Box) *Store {
-	return &Store{pool: pool, jobs: jobs, box: box}
+	return &Store{pool: pool, jobs: jobs, box: box, volumes: volumes.NewStore(pool, jobs)}
 }
 
 // The labels secrets are sealed under, so one can't stand in for another
@@ -90,8 +93,15 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 	var errs validation.Errors
 	n.Name = strings.TrimSpace(n.Name)
 	checkName(n.Name, &errs)
+	n.Settings.Mounts = nil
 	n.Settings = n.Settings.normalize("settings.", &errs)
 	checkVariables(n.Variables, &errs)
+	if len(n.Volumes) > volumes.MaxMounts {
+		errs.Add("volumes", fmt.Sprintf("can be at most %d", volumes.MaxMounts))
+	}
+	for i := range n.Volumes {
+		n.Volumes[i] = n.Volumes[i].Normalize(fmt.Sprintf("volumes[%d].", i), &errs)
+	}
 	if err := errs.Err(); err != nil {
 		return Service{}, err
 	}
@@ -100,11 +110,16 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 		return Service{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var envID uuid.UUID
+	if len(n.Volumes) > 0 {
+		if err := volumes.Hold(ctx, tx, projectID); err != nil {
+			return Service{}, err
+		}
+	}
+	var envID, clusterID uuid.UUID
 	var deleting bool
 	// Creates in a project take turns, so two never pick the same free spot
-	err = tx.QueryRow(ctx, `SELECT e.id, p.deleting FROM projects p JOIN environments e ON e.project_id = p.id AND e.name = $2
-		WHERE p.id = $1 FOR NO KEY UPDATE OF p`, projectID, projects.Production).Scan(&envID, &deleting)
+	err = tx.QueryRow(ctx, `SELECT e.id, e.cluster_id, p.deleting FROM projects p JOIN environments e ON e.project_id = p.id AND e.name = $2
+		WHERE p.id = $1 FOR NO KEY UPDATE OF p`, projectID, projects.Production).Scan(&envID, &clusterID, &deleting)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Service{}, ErrProjectNotFound
@@ -130,6 +145,21 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 	}
 	if err != nil {
 		return Service{}, err
+	}
+	taker := volumes.Taker{ID: id, Environment: envID, Cluster: clusterID, Name: n.Name, Hostname: HostnameFor(n.Name)}
+	for i, v := range n.Volumes {
+		m, err := volumes.Add(ctx, tx, taker, v, fmt.Sprintf("volumes[%d].", i), &errs)
+		if err != nil {
+			return Service{}, err
+		}
+		n.Settings.Mounts = append(n.Settings.Mounts, m)
+	}
+	if err := errs.Err(); err != nil {
+		return Service{}, err
+	}
+	// Checked again, with its volumes
+	if n.Settings = n.Settings.normalize("settings.", &errs); errs.Err() != nil {
+		return Service{}, errs.Err()
 	}
 	settings, _ := json.Marshal(n.Settings)
 	if _, err := tx.Exec(ctx, `INSERT INTO service_settings (service_id, environment_id, settings, login) VALUES ($1, $2, $3, $4)`,
@@ -206,9 +236,13 @@ func (s *Store) read(ctx context.Context, q querier, where string, args ...any) 
 	if err != nil {
 		return nil, err
 	}
+	held, err := volumes.Of(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
 	for i := range drafts {
 		d := &drafts[i]
-		d.Live, d.Latest, d.Status, d.Domains = live[d.ID], latest[d.ID], status[d.ID], names[d.ID]
+		d.Live, d.Latest, d.Status, d.Domains, d.Volumes = live[d.ID], latest[d.ID], status[d.ID], names[d.ID], held[d.ID]
 	}
 	if err := s.markStaged(ctx, q, drafts); err != nil {
 		return nil, err
@@ -298,8 +332,8 @@ func (s *Store) draftVariables(ctx context.Context, q querier, ids []uuid.UUID) 
 	return out, err
 }
 
-// Update changes the service's draft as c says; nothing changes in the cluster until a deploy. Invalid input returns
-// a *validation.Error, a clash ErrNameTaken, and a service being deleted ErrDeleting.
+// Update changes the service's draft as c says, but for its volumes; nothing changes in the cluster until a deploy.
+// Invalid input returns a *validation.Error, a clash ErrNameTaken, and a service being deleted ErrDeleting.
 func (s *Store) Update(ctx context.Context, id uuid.UUID, c Change) (Service, error) {
 	var errs validation.Errors
 	if c.Name != nil {
@@ -307,19 +341,24 @@ func (s *Store) Update(ctx context.Context, id uuid.UUID, c Change) (Service, er
 		checkName(name, &errs)
 		c.Name = &name
 	}
-	if c.Settings != nil {
-		settings := c.Settings.normalize("settings.", &errs)
-		c.Settings = &settings
-	}
-	if err := errs.Err(); err != nil {
-		return Service{}, err
-	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Service{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := s.lockService(ctx, tx, id); err != nil {
+		return Service{}, err
+	}
+	var had Settings
+	if c.Settings != nil {
+		if had, err = draftSettings(ctx, tx, id); err != nil {
+			return Service{}, err
+		}
+		c.Settings.Mounts = had.Mounts
+		settings := c.Settings.normalize("settings.", &errs)
+		c.Settings = &settings
+	}
+	if err := errs.Err(); err != nil {
 		return Service{}, err
 	}
 	if c.Name != nil {
@@ -334,13 +373,8 @@ func (s *Store) Update(ctx context.Context, id uuid.UUID, c Change) (Service, er
 	// A login is for one registry, so it doesn't follow the image to another
 	movedRegistry := false
 	if c.Settings != nil {
-		var image string
-		if err := tx.QueryRow(ctx, `SELECT settings->>'image' FROM service_settings WHERE service_id = $1`, id).Scan(&image); err != nil {
-			return Service{}, err
-		}
-		movedRegistry = images.RegistryOf(image) != images.RegistryOf(c.Settings.Image)
-		settings, _ := json.Marshal(*c.Settings)
-		if _, err := tx.Exec(ctx, `UPDATE service_settings SET settings = $2, updated_at = now() WHERE service_id = $1`, id, settings); err != nil {
+		movedRegistry = images.RegistryOf(had.Image) != images.RegistryOf(c.Settings.Image)
+		if err := saveSettings(ctx, tx, id, *c.Settings); err != nil {
 			return Service{}, err
 		}
 	}
@@ -357,6 +391,18 @@ func (s *Store) Update(ctx context.Context, id uuid.UUID, c Change) (Service, er
 		return Service{}, err
 	}
 	return s.Get(ctx, id)
+}
+
+// draftSettings reads the settings of the service's draft, whose row is locked in tx.
+func draftSettings(ctx context.Context, tx pgx.Tx, id uuid.UUID) (s Settings, err error) {
+	err = tx.QueryRow(ctx, `SELECT settings FROM service_settings WHERE service_id = $1`, id).Scan(&s)
+	return s, err
+}
+
+func saveSettings(ctx context.Context, tx pgx.Tx, id uuid.UUID, s Settings) error {
+	settings, _ := json.Marshal(s)
+	_, err := tx.Exec(ctx, `UPDATE service_settings SET settings = $2, updated_at = now() WHERE service_id = $1`, id, settings)
+	return err
 }
 
 // LoginFor returns the login the service's draft has saved, for reading image with, or nil when it has none or image is

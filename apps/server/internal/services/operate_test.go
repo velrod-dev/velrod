@@ -65,7 +65,7 @@ func TestOperate(t *testing.T) {
 		d.Spec.Replicas = &s.Spec.Replicas
 		return true, s, c.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), d, "shop-production")
 	})
-	d := NewDeployer(store, setUp{}, nil, connected{c}, nil, nil)
+	d := NewDeployer(store, setUp{}, nil, connected{c}, nil, nil, nil)
 	want := func(n int32) {
 		t.Helper()
 		got, _ := c.AppsV1().Deployments("shop-production").Get(ctx, "api", metav1.GetOptions{})

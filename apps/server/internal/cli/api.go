@@ -31,6 +31,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
 	"github.com/velrod-dev/velrod/apps/server/internal/tlscerts"
 	"github.com/velrod-dev/velrod/apps/server/internal/users"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 	"github.com/velrod-dev/velrod/apps/server/internal/web"
 )
 
@@ -108,6 +109,8 @@ func newAPICmd() *cobra.Command {
 			clusterStore, setups := clusters.NewStore(pool), setup.NewStore(pool, jobClient)
 			planes := kube.NewControlPlanes(pool, keys)
 			namespaces, serviceStore := projects.NewNamespaces(planes), services.NewStore(pool, jobClient, box)
+			volumeStore := volumes.NewStore(pool, jobClient)
+			volumeKeeper := volumes.NewKeeper(volumeStore, planes)
 			return api.Serve(cmd.Context(), addr, api.NewHandler(api.Stores{
 				DB:           pool,
 				Clusters:     clusterStore,
@@ -127,11 +130,13 @@ func newAPICmd() *cobra.Command {
 				Credentials:  users.NewSignIn(accounts),
 				Users:        accounts,
 				Metrics:      metrics.NewStore(pool),
-				Projects:     projects.NewStore(pool, jobClient, clusterStore, namespaces),
+				Projects:     projects.NewStore(pool, jobClient, clusterStore, namespaces, volumeKeeper),
 				Services:     serviceStore,
 				Images:       images.NewCache(images.Reader{}),
 				AppLogs:      services.NewTailer(clusterStore, planes),
-				Operator:     services.NewDeployer(serviceStore, clusterStore, namespaces, planes, images.Reader{}, domains.NewKeeper(pool, clusterStore, planes)),
+				Operator:     services.NewDeployer(serviceStore, clusterStore, namespaces, planes, images.Reader{}, domains.NewKeeper(pool, clusterStore, planes), volumeKeeper),
+				Volumes:      volumeStore,
+				VolumeKeeper: volumeKeeper,
 			}, web.Handler(dashboard), hostnames(hosts)), tlsConfig)
 		},
 	}

@@ -32,6 +32,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 func node(name, arch, kernel string, userNamespaces bool) *corev1.Node {
@@ -393,6 +394,8 @@ func objectNames(t *testing.T, c *fake.Clientset, namespace string) []string {
 	add("PodDisruptionBudget", err, namesOf(budgets.Items, func(b policyv1.PodDisruptionBudget) string { return b.Name })...)
 	deps, err := c.AppsV1().Deployments(namespace).List(ctx, opts)
 	add("Deployment", err, namesOf(deps.Items, func(d appsv1.Deployment) string { return d.Name })...)
+	sets, err := c.AppsV1().StatefulSets(namespace).List(ctx, opts)
+	add("StatefulSet", err, namesOf(sets.Items, func(s appsv1.StatefulSet) string { return s.Name })...)
 	jobs, err := c.BatchV1().Jobs(namespace).List(ctx, opts)
 	add("Job", err, namesOf(jobs.Items, func(j batchv1.Job) string { return j.Name })...)
 	slices.Sort(names)
@@ -438,6 +441,30 @@ func (prepared) Admit(context.Context, clusters.Cluster, projects.Project, proje
 
 func (prepared) Delete(context.Context, clusters.Cluster, projects.Environment) error  { return nil }
 func (prepared) Discard(context.Context, clusters.Cluster, projects.Environment) error { return nil }
+
+// kept is Volumes that are all on w-1, or fail with err, which remembers what it was asked to make.
+type kept struct {
+	err    error
+	made   []uuid.UUID
+	need   volumes.Need
+	looked int
+}
+
+func (k *kept) Ensure(_ context.Context, _ kubernetes.Interface, _ volumes.Root, _ clusters.Cluster, ids []uuid.UUID, need volumes.Need, _ func(string)) ([]volumes.Volume, error) {
+	k.made, k.need = append(k.made, ids...), need
+	list := make([]volumes.Volume, len(ids))
+	for i, id := range ids {
+		list[i] = volumes.Volume{ID: id, NodeName: "w-1"}
+	}
+	return list, k.err
+}
+
+func (k *kept) Look(context.Context, clusters.Cluster) error {
+	k.looked++
+	return nil
+}
+
+func (*kept) Undone(context.Context, clusters.Cluster, time.Time) error { return nil }
 
 // readable is an ImageReader that reads every image as one built for amd64, or fails with err, after meanwhile, if set.
 type readable struct {
@@ -488,7 +515,7 @@ func TestDeploy(t *testing.T) {
 		return handled, obj, err
 	})
 	reader := &readable{}
-	d := NewDeployer(store, setUp{}, prepared{}, connected{c}, reader, &leads{})
+	d := NewDeployer(store, setUp{}, prepared{}, connected{c}, reader, &leads{}, &kept{})
 	d.poll = time.Millisecond
 
 	settings := web("nginx:1.29")
@@ -617,7 +644,7 @@ func TestDeploy(t *testing.T) {
 	var waiting error
 	reader.meanwhile = func() {
 		next = queue()
-		if _, err := store.Delete(ctx, svc.ID); err != nil {
+		if _, err := store.Delete(ctx, svc.ID, false); err != nil {
 			t.Fatal(err)
 		}
 		waiting = work()

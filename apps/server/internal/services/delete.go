@@ -29,8 +29,9 @@ func (DeleteArgs) Kind() string { return "delete_service" }
 func (DeleteArgs) InsertOpts() river.InsertOpts { return jobs.Endless }
 
 // Delete queues the deletion of the service's objects in its cluster, after which the service goes, and returns it as
-// it's being deleted. ErrNotFound is an unknown service; asked again while it's under way, it changes nothing.
-func (s *Store) Delete(ctx context.Context, id uuid.UUID) (Service, error) {
+// it's being deleted. Its volumes go after it too, with everything in them, when asked to; otherwise they stay, for another
+// service of the project to take. ErrNotFound is an unknown service; asked again while it's under way, it changes nothing.
+func (s *Store) Delete(ctx context.Context, id uuid.UUID, withVolumes bool) (Service, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Service{}, err
@@ -47,6 +48,11 @@ func (s *Store) Delete(ctx context.Context, id uuid.UUID) (Service, error) {
 	if !deleting {
 		if _, err := tx.Exec(ctx, `UPDATE services SET deleting = true, problem = NULL WHERE id = $1`, id); err != nil {
 			return Service{}, err
+		}
+		if withVolumes {
+			if _, err := tx.Exec(ctx, `UPDATE volumes SET deleting = true WHERE service_id = $1`, id); err != nil {
+				return Service{}, err
+			}
 		}
 		if _, err := s.jobs.InsertTx(ctx, tx, DeleteArgs{ServiceID: id}, nil); err != nil {
 			return Service{}, err
@@ -153,10 +159,14 @@ func (s *Store) failedDeleting(ctx context.Context, id uuid.UUID, problem string
 }
 
 // forget deletes the service from Velrod, with its settings, variables, releases, status and domains, which its cluster is
-// then brought in step with, but for that it was, should rolling the cluster's upgrade back bring it back there.
+// then brought in step with, but for that it was, should rolling the cluster's upgrade back bring it back there. Its volumes
+// go next, or stay without it.
 func (s *Store) forget(ctx context.Context, clusterID, id uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := domains.Soon(ctx, tx, clusterID); err != nil {
+			return err
+		}
+		if err := s.volumes.Let(ctx, tx, id); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `WITH gone AS (DELETE FROM services WHERE id = $1 RETURNING id, project_id)

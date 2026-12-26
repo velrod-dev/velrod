@@ -94,9 +94,10 @@ func toAPIDiscovered(f connect.Found) DiscoveredCluster {
 }
 
 // omitEmpty is s, or nil to leave the field out when it's empty.
-func omitEmpty[T ~string](s T) *T {
-	if s == "" {
+func omitEmpty[T comparable](v T) *T {
+	var none T
+	if v == none {
 		return nil
 	}
-	return &s
+	return &v
 }

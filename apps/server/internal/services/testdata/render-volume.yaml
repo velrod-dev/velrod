@@ -1,0 +1,161 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  labels:
+    app.kubernetes.io/component: pre-deploy
+    app.kubernetes.io/instance: files
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: files
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: files-v4-pre-deploy
+  namespace: acme-store-production
+spec:
+  activeDeadlineSeconds: 900
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: pre-deploy
+        app.kubernetes.io/instance: files
+        app.kubernetes.io/managed-by: velrod
+        app.kubernetes.io/name: files
+        velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+        velrod.dev/pre-deploy-of: 01a29500-0000-7000-8000-000000000001
+        velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    spec:
+      activeDeadlineSeconds: 930
+      automountServiceAccountToken: false
+      containers:
+      - command:
+        - /bin/sh
+        - -c
+        - "true"
+        image: docker.io/acme/files:4@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+        name: pre-deploy
+        resources:
+          limits:
+            memory: 512Mi
+          requests:
+            cpu: 250m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          runAsNonRoot: true
+      enableServiceLinks: false
+      hostUsers: false
+      restartPolicy: Never
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+  ttlSecondsAfterFinished: 3600
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: files
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: files
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: files
+  namespace: acme-store-production
+spec:
+  ports:
+  - name: port-8080
+    port: 8080
+    protocol: TCP
+    targetPort: port-8080
+  selector:
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  annotations:
+    velrod.dev/release: "4"
+  labels:
+    app.kubernetes.io/instance: files
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: files
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: files
+  namespace: acme-store-production
+spec:
+  minReadySeconds: 5
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  serviceName: files
+  template:
+    metadata:
+      annotations:
+        velrod.dev/release: "4"
+      labels:
+        app.kubernetes.io/instance: files
+        app.kubernetes.io/managed-by: velrod
+        app.kubernetes.io/name: files
+        app.kubernetes.io/version: "4"
+        velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+        velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+        velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - image: docker.io/acme/files:4@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+        name: files
+        ports:
+        - containerPort: 8080
+          name: port-8080
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          periodSeconds: 5
+          tcpSocket:
+            port: 8080
+          timeoutSeconds: 3
+        resources:
+          limits:
+            memory: 512Mi
+          requests:
+            cpu: 250m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          runAsNonRoot: true
+        startupProbe:
+          failureThreshold: 480
+          periodSeconds: 5
+          tcpSocket:
+            port: 8080
+          timeoutSeconds: 3
+        volumeMounts:
+        - mountPath: /data
+          name: volume-1
+      enableServiceLinks: false
+      hostUsers: false
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 120
+      volumes:
+      - name: volume-1
+        persistentVolumeClaim:
+          claimName: files-0000000a

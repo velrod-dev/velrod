@@ -30,6 +30,33 @@ import type {
 
 import { apiFetch } from './fetch';
 import type { ErrorType } from './fetch';
+
+// https://stackoverflow.com/questions/49579094/typescript-conditional-types-filter-out-readonly-properties-pick-only-requir/49579497#49579497
+type IfEquals<X, Y, A = X, B = never> = (<T>() => T extends X ? 1 : 2) extends <
+T,
+>() => T extends Y ? 1 : 2
+? A
+: B;
+
+type WritableKeys<T> = {
+[P in keyof T]-?: IfEquals<
+  { [Q in P]: T[P] },
+  { -readonly [Q in P]: T[P] },
+  P
+>;
+}[keyof T];
+
+type UnionToIntersection<U> =
+  (U extends any ? (k: U)=>void : never) extends ((k: infer I)=>void) ? I : never;
+type DistributeReadOnlyOverUnions<T> = T extends any ? NonReadonly<T> : never;
+
+type Writable<T> = Pick<T, WritableKeys<T>>;
+type NonReadonly<T> = [T] extends [UnionToIntersection<T>] ? {
+  [P in keyof Writable<T>]: T[P] extends object
+    ? NonReadonly<NonNullable<T[P]>>
+    : T[P];
+} : DistributeReadOnlyOverUnions<T>;
+
 /**
  * A node's part in its cluster. Kubernetes calls the role that runs the API server, etcd and the scheduler the control plane (formerly "master").
  */
@@ -1335,6 +1362,18 @@ export interface ServicePort {
 }
 
 /**
+ * The folder's full path in the service's container.
+ * @minLength 1
+ * @maxLength 256
+ */
+export type MountPath = string;
+
+export interface VolumeMount {
+  volumeId: string;
+  path: MountPath;
+}
+
+/**
  * How a service runs, as its draft has them and each of its releases keeps them.
  */
 export interface ServiceSettings {
@@ -1372,10 +1411,15 @@ export interface ServiceSettings {
      */
   replicas: number;
   /**
-     * A command each deploy runs once with /bin/sh, with the image and variables it deploys, before any of its replicas start, such as a database's migrations. A deploy whose command fails, or runs longer than 15 minutes, goes no further. Absent or empty runs none.
+     * A command each deploy runs once with /bin/sh, with the image and variables it deploys, before any of its replicas start, such as a database's migrations. A deploy whose command fails, or runs longer than 15 minutes, goes no further. Absent or empty runs none. It runs without the service's volumes.
      * @maxLength 4096
      */
   preDeploy?: string;
+  /**
+     * Where its volumes are in its one replica, absent without any. Settings sent with others leave them as they are: they change through the service's volumes alone.
+     * @maxItems 5
+     */
+  readonly mounts?: readonly VolumeMount[];
 }
 
 /**
@@ -1472,6 +1516,39 @@ export interface ServiceStatus {
 }
 
 /**
+ * What a service keeps across its releases: a folder on the disk of one of its cluster's nodes, or a storage class's disk.
+ */
+export interface Volume {
+  id: string;
+  projectId: string;
+  clusterId: string;
+  /** Made from its first service's name, and unique in its project. */
+  name: string;
+  /** The service it's of, absent for one kept once its service was deleted. */
+  serviceId?: string;
+  /** The node whose disk it's on, absent for a storage class's, and until its first deploy picks one. */
+  nodeId?: string;
+  nodeName?: string;
+  storageClass?: string;
+  /** How large a storage class's disk is. */
+  sizeGiB?: number;
+  /** Whether a deploy made it, so there may be data in it. */
+  made: boolean;
+  /** What it holds, as last read, which Velrod does every 10 minutes and after each deploy. */
+  usedBytes?: number;
+  /** What a storage class's disk can hold. A folder shares its node's disk. */
+  capacityBytes?: number;
+  readAt?: string;
+  createdAt: string;
+  /** The name of whoever added it, as it was then. */
+  createdBy?: string;
+  /** Whether Velrod is deleting it, or its service is going with it. */
+  deleting: boolean;
+  /** Why Velrod's latest try at deleting it failed, while it tries again. */
+  problem?: string;
+}
+
+/**
  * One image with its settings, running in its project's environment: its draft, which a deploy copies into a release, with its releases and replicas.
  */
 export interface Service {
@@ -1501,6 +1578,8 @@ export interface Service {
   status?: ServiceStatus;
   /** The names visitors reach it at, in the order they were added. */
   domains: Domain[];
+  /** Its volumes, by name, those it doesn't mount any more among them. Its settings say where it mounts the rest. */
+  volumes: Volume[];
 }
 
 export interface ServiceList {
@@ -1583,6 +1662,69 @@ export interface ServiceLayout {
 }
 
 /**
+ * A volume for a service: a folder on a node's disk, unless it names a storage class, or one the project kept.
+ */
+export interface NewVolume {
+  path: MountPath;
+  /** A volume of the project that no service has, to take in place of a new one. */
+  volumeId?: string;
+  /** The node whose disk it goes on, for good. Absent, its first deploy picks the one with the most free disk of those with room for the service. */
+  nodeId?: string;
+  /**
+     * The cluster's storage class to have a disk from, in place of a node's.
+     * @maxLength 253
+     */
+  storageClass?: string;
+  /**
+     * How large a storage class's disk is, which it takes.
+     * @minimum 1
+     * @maximum 65536
+     */
+  sizeGiB?: number;
+}
+
+export interface VolumeMountChange {
+  path: MountPath;
+}
+
+export interface VolumeGrowth {
+  /**
+     * @minimum 1
+     * @maximum 65536
+     */
+  sizeGiB: number;
+}
+
+export interface VolumeList {
+  items: Volume[];
+}
+
+export interface VolumeNode {
+  id: string;
+  name: string;
+  /** What's free on the disk volumes would be on, absent until Velrod has read it. */
+  freeBytes?: number;
+  /** Why a volume can't go there now, as the end of a sentence about the node. */
+  problem?: string;
+}
+
+export interface StorageClass {
+  name: string;
+  /** Whether the cluster gives its disks to claims that name no class. */
+  default: boolean;
+  /** Whether its disks can be made larger. */
+  grows: boolean;
+}
+
+export interface VolumeOptions {
+  /** The cluster's nodes, in its order. */
+  nodes: VolumeNode[];
+  storageClasses: StorageClass[];
+  /** Why Velrod couldn't read them now, in a sentence or two. A volume can still be added. */
+  problem?: string;
+}
+
+/**
  * Its variables, by name: letters, digits and underscores, not starting with a digit.
  */
 export type NewServiceVariables = {[key: string]: string};
@@ -1612,6 +1754,11 @@ export interface NewService {
   login?: RegistryLogin;
   /** Its variables, by name: letters, digits and underscores, not starting with a digit. */
   variables?: NewServiceVariables;
+  /**
+     * The volumes it gets, with which it runs one replica at most.
+     * @maxItems 5
+     */
+  volumes?: NewVolume[];
   /** Whether to deploy it at once. */
   deploy?: boolean;
 }
@@ -2023,6 +2170,19 @@ export type StreamProjectLogsParams = {
   /** How far back the first lines go. */
   since?: LogsSince;
 };
+
+export type DeleteServiceParams = {
+  /** Whether to delete its volumes too, with everything in them, or keep them. */
+  volumes?: DeleteServiceVolumes;
+};
+
+export type DeleteServiceVolumes = typeof DeleteServiceVolumes[keyof typeof DeleteServiceVolumes];
+
+
+export const DeleteServiceVolumes = {
+  KeepVolumes: 'keep',
+  DeleteVolumes: 'delete',
+} as const;
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
 
@@ -14058,7 +14218,7 @@ export const getCreateServiceUrl = (projectId: string,) => {
  * @summary Add a service to a project
  */
 export const createService = async (projectId: string,
-    newService: NewService, options?: Parameters<typeof apiFetch>[1]): Promise<createServiceResponse> => {
+    newService: NonReadonly<NewService>, options?: Parameters<typeof apiFetch>[1]): Promise<createServiceResponse> => {
 
   return apiFetch<createServiceResponse>(getCreateServiceUrl(projectId),
   {
@@ -14103,9 +14263,9 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
   return  { mutationFn, ...mutationOptions }}
 
     export type CreateServiceMutationResult = NonNullable<Awaited<ReturnType<typeof createService>>>
-    export type CreateServiceMutationBody = NewService
+    export type CreateServiceMutationBody = NonReadonly<NewService>
     export type CreateServiceMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
-    export type CreateServiceMutationVariables = {projectId: string;data: NewService}
+    export type CreateServiceMutationVariables = {projectId: string;data: NonReadonly<NewService>}
 
     /**
  * Adds a service, one image with its settings, variables and registry login, and with deploy, as it is unless set false, queues its first release. Its hostname comes from its name: its objects' name in Kubernetes, and the address its project's other services reach it at. Its card lands in the first free spot on the project's canvas.
@@ -15001,7 +15161,7 @@ export const getUpdateServiceUrl = (serviceId: string,) => {
  * @summary Change a service's draft
  */
 export const updateService = async (serviceId: string,
-    serviceUpdate: ServiceUpdate, options?: Parameters<typeof apiFetch>[1]): Promise<updateServiceResponse> => {
+    serviceUpdate: NonReadonly<ServiceUpdate>, options?: Parameters<typeof apiFetch>[1]): Promise<updateServiceResponse> => {
 
   return apiFetch<updateServiceResponse>(getUpdateServiceUrl(serviceId),
   {
@@ -15046,9 +15206,9 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
   return  { mutationFn, ...mutationOptions }}
 
     export type UpdateServiceMutationResult = NonNullable<Awaited<ReturnType<typeof updateService>>>
-    export type UpdateServiceMutationBody = ServiceUpdate
+    export type UpdateServiceMutationBody = NonReadonly<ServiceUpdate>
     export type UpdateServiceMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
-    export type UpdateServiceMutationVariables = {serviceId: string;data: ServiceUpdate}
+    export type UpdateServiceMutationVariables = {serviceId: string;data: NonReadonly<ServiceUpdate>}
 
     /**
  * Changes the service's name, its settings or its registry login, in its draft. Nothing changes in the cluster until the draft is deployed. Its hostname stays as it is.
@@ -15094,21 +15254,30 @@ export type deleteServiceResponseError = (deleteServiceResponse401 | deleteServi
 
 export type deleteServiceResponse = (deleteServiceResponseSuccess | deleteServiceResponseError)
 
-export const getDeleteServiceUrl = (serviceId: string,) => {
+export const getDeleteServiceUrl = (serviceId: string,
+    params?: DeleteServiceParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/v1/services/${serviceId}`
+  return stringifiedParams.length > 0 ? `/api/v1/services/${serviceId}?${stringifiedParams}` : `/api/v1/services/${serviceId}`
 }
 
 /**
- * Deletes the service's objects in its cluster, its Deployment first, so its replicas stop, then the service with its releases. Velrod does it in the background, trying again until it can; the service shows as deleting meanwhile.
+ * Deletes the service's objects in its cluster, its workload first, so its replicas stop, then the service with its releases. Velrod does it in the background, trying again until it can; the service shows as deleting meanwhile. Its volumes stay in the project, for another service to take, unless asked to go too.
  * @summary Delete a service
  */
-export const deleteService = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<deleteServiceResponse> => {
+export const deleteService = async (serviceId: string,
+    params?: DeleteServiceParams, options?: Parameters<typeof apiFetch>[1]): Promise<deleteServiceResponse> => {
 
-  return apiFetch<deleteServiceResponse>(getDeleteServiceUrl(serviceId),
+  return apiFetch<deleteServiceResponse>(getDeleteServiceUrl(serviceId,params),
   {
     ...options,
     method: 'DELETE'
@@ -15138,9 +15307,9 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
       const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteService>>, DeleteServiceMutationVariables> = (props) => {
-          const {serviceId} = props ?? {};
+          const {serviceId,params} = props ?? {};
 
-          return  deleteService(serviceId,requestOptions)
+          return  deleteService(serviceId,params,requestOptions)
         }
 
 
@@ -15153,10 +15322,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DeleteServiceMutationResult = NonNullable<Awaited<ReturnType<typeof deleteService>>>
 
     export type DeleteServiceMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
-    export type DeleteServiceMutationVariables = {serviceId: string}
+    export type DeleteServiceMutationVariables = {serviceId: string;params?: DeleteServiceParams}
 
     /**
- * Deletes the service's objects in its cluster, its Deployment first, so its replicas stop, then the service with its releases. Velrod does it in the background, trying again until it can; the service shows as deleting meanwhile.
+ * Deletes the service's objects in its cluster, its workload first, so its replicas stop, then the service with its releases. Velrod does it in the background, trying again until it can; the service shows as deleting meanwhile. Its volumes stay in the project, for another service to take, unless asked to go too.
  * @summary Delete a service
  */
 export const useDeleteService = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
@@ -15169,6 +15338,963 @@ export const useDeleteService = <TError = ErrorType<UnauthorizedResponse | Forbi
       > => {
       return useMutation(getDeleteServiceMutationOptions(options), queryClient);
     }
+
+export type addVolumeResponse201 = {
+  data: Service
+  status: 201
+}
+
+export type addVolumeResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type addVolumeResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type addVolumeResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type addVolumeResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type addVolumeResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type addVolumeResponseSuccess = (addVolumeResponse201) & {
+  headers: Headers;
+};
+export type addVolumeResponseError = (addVolumeResponse400 | addVolumeResponse401 | addVolumeResponse403 | addVolumeResponse404 | addVolumeResponse409) & {
+  headers: Headers;
+};
+
+export type addVolumeResponse = (addVolumeResponseSuccess | addVolumeResponseError)
+
+export const getAddVolumeUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/volumes`
+}
+
+/**
+ * Gives the service a volume, new, or kept from a service that was deleted, mounted from its next deploy on, which makes it. A service with a volume runs one replica at most, which each deploy and restart stops before the next starts.
+ * @summary Give a service a volume
+ */
+export const addVolume = async (serviceId: string,
+    newVolume: NewVolume, options?: Parameters<typeof apiFetch>[1]): Promise<addVolumeResponse> => {
+
+  return apiFetch<addVolumeResponse>(getAddVolumeUrl(serviceId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(newVolume)
+  }
+);}
+
+
+
+
+
+export const getAddVolumeMutationKey = () => ['addVolume'] as const;
+
+export const getAddVolumeMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addVolume>>, TError,AddVolumeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof addVolume>>, TError,AddVolumeMutationVariables, TContext> => {
+
+const mutationKey = getAddVolumeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof addVolume>>, AddVolumeMutationVariables> = (props) => {
+          const {serviceId,data} = props ?? {};
+
+          return  addVolume(serviceId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AddVolumeMutationResult = NonNullable<Awaited<ReturnType<typeof addVolume>>>
+    export type AddVolumeMutationBody = NewVolume
+    export type AddVolumeMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type AddVolumeMutationVariables = {serviceId: string;data: NewVolume}
+
+    /**
+ * Gives the service a volume, new, or kept from a service that was deleted, mounted from its next deploy on, which makes it. A service with a volume runs one replica at most, which each deploy and restart stops before the next starts.
+ * @summary Give a service a volume
+ */
+export const useAddVolume = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addVolume>>, TError,AddVolumeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof addVolume>>,
+        TError,
+        AddVolumeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getAddVolumeMutationOptions(options), queryClient);
+    }
+
+export type mountVolumeResponse200 = {
+  data: Service
+  status: 200
+}
+
+export type mountVolumeResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type mountVolumeResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type mountVolumeResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type mountVolumeResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type mountVolumeResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type mountVolumeResponseSuccess = (mountVolumeResponse200) & {
+  headers: Headers;
+};
+export type mountVolumeResponseError = (mountVolumeResponse400 | mountVolumeResponse401 | mountVolumeResponse403 | mountVolumeResponse404 | mountVolumeResponse409) & {
+  headers: Headers;
+};
+
+export type mountVolumeResponse = (mountVolumeResponseSuccess | mountVolumeResponseError)
+
+export const getMountVolumeUrl = (serviceId: string,
+    volumeId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/volumes/${volumeId}`
+}
+
+/**
+ * Has the service mount one of its volumes at the path from its next deploy on, whether it mounts it elsewhere now or not at all.
+ * @summary Change where a service mounts a volume
+ */
+export const mountVolume = async (serviceId: string,
+    volumeId: string,
+    volumeMountChange: VolumeMountChange, options?: Parameters<typeof apiFetch>[1]): Promise<mountVolumeResponse> => {
+
+  return apiFetch<mountVolumeResponse>(getMountVolumeUrl(serviceId,volumeId),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(volumeMountChange)
+  }
+);}
+
+
+
+
+
+export const getMountVolumeMutationKey = () => ['mountVolume'] as const;
+
+export const getMountVolumeMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mountVolume>>, TError,MountVolumeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof mountVolume>>, TError,MountVolumeMutationVariables, TContext> => {
+
+const mutationKey = getMountVolumeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof mountVolume>>, MountVolumeMutationVariables> = (props) => {
+          const {serviceId,volumeId,data} = props ?? {};
+
+          return  mountVolume(serviceId,volumeId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type MountVolumeMutationResult = NonNullable<Awaited<ReturnType<typeof mountVolume>>>
+    export type MountVolumeMutationBody = VolumeMountChange
+    export type MountVolumeMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type MountVolumeMutationVariables = {serviceId: string;volumeId: string;data: VolumeMountChange}
+
+    /**
+ * Has the service mount one of its volumes at the path from its next deploy on, whether it mounts it elsewhere now or not at all.
+ * @summary Change where a service mounts a volume
+ */
+export const useMountVolume = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mountVolume>>, TError,MountVolumeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof mountVolume>>,
+        TError,
+        MountVolumeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getMountVolumeMutationOptions(options), queryClient);
+    }
+
+export type unmountVolumeResponse200 = {
+  data: Service
+  status: 200
+}
+
+export type unmountVolumeResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type unmountVolumeResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type unmountVolumeResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type unmountVolumeResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type unmountVolumeResponseSuccess = (unmountVolumeResponse200) & {
+  headers: Headers;
+};
+export type unmountVolumeResponseError = (unmountVolumeResponse401 | unmountVolumeResponse403 | unmountVolumeResponse404 | unmountVolumeResponse409) & {
+  headers: Headers;
+};
+
+export type unmountVolumeResponse = (unmountVolumeResponseSuccess | unmountVolumeResponseError)
+
+export const getUnmountVolumeUrl = (serviceId: string,
+    volumeId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/volumes/${volumeId}`
+}
+
+/**
+ * Has the service run without the volume from its next deploy on. The volume stays, with everything in it, for the service to mount again or for someone to delete.
+ * @summary Take a volume off a service
+ */
+export const unmountVolume = async (serviceId: string,
+    volumeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<unmountVolumeResponse> => {
+
+  return apiFetch<unmountVolumeResponse>(getUnmountVolumeUrl(serviceId,volumeId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getUnmountVolumeMutationKey = () => ['unmountVolume'] as const;
+
+export const getUnmountVolumeMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof unmountVolume>>, TError,UnmountVolumeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof unmountVolume>>, TError,UnmountVolumeMutationVariables, TContext> => {
+
+const mutationKey = getUnmountVolumeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof unmountVolume>>, UnmountVolumeMutationVariables> = (props) => {
+          const {serviceId,volumeId} = props ?? {};
+
+          return  unmountVolume(serviceId,volumeId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UnmountVolumeMutationResult = NonNullable<Awaited<ReturnType<typeof unmountVolume>>>
+
+    export type UnmountVolumeMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type UnmountVolumeMutationVariables = {serviceId: string;volumeId: string}
+
+    /**
+ * Has the service run without the volume from its next deploy on. The volume stays, with everything in it, for the service to mount again or for someone to delete.
+ * @summary Take a volume off a service
+ */
+export const useUnmountVolume = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof unmountVolume>>, TError,UnmountVolumeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof unmountVolume>>,
+        TError,
+        UnmountVolumeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getUnmountVolumeMutationOptions(options), queryClient);
+    }
+
+export type listVolumesResponse200 = {
+  data: VolumeList
+  status: 200
+}
+
+export type listVolumesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listVolumesResponseSuccess = (listVolumesResponse200) & {
+  headers: Headers;
+};
+export type listVolumesResponseError = (listVolumesResponse401) & {
+  headers: Headers;
+};
+
+export type listVolumesResponse = (listVolumesResponseSuccess | listVolumesResponseError)
+
+export const getListVolumesUrl = () => {
+
+
+
+
+  return `/api/v1/volumes`
+}
+
+/**
+ * @summary List every project's volumes
+ */
+export const listVolumes = async ( options?: Parameters<typeof apiFetch>[1]): Promise<listVolumesResponse> => {
+
+  return apiFetch<listVolumesResponse>(getListVolumesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListVolumesQueryKey = () => {
+    return [
+    `/api/v1/volumes`
+    ] as const;
+    }
+
+
+export const getListVolumesQueryOptions = <TData = Awaited<ReturnType<typeof listVolumes>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listVolumes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListVolumesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listVolumes>>> = ({ signal }) => listVolumes({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listVolumes>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListVolumesQueryResult = NonNullable<Awaited<ReturnType<typeof listVolumes>>>
+export type ListVolumesQueryError = ErrorType<UnauthorizedResponse>
+
+
+/** @summary List every project's volumes */
+export function useListVolumes<TData = Awaited<ReturnType<typeof listVolumes>>, TError = ErrorType<UnauthorizedResponse>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listVolumes>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listVolumes>>,
+          TError,
+          Awaited<ReturnType<typeof listVolumes>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary List every project's volumes */
+export function useListVolumes<TData = Awaited<ReturnType<typeof listVolumes>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listVolumes>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listVolumes>>,
+          TError,
+          Awaited<ReturnType<typeof listVolumes>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary List every project's volumes */
+export function useListVolumes<TData = Awaited<ReturnType<typeof listVolumes>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listVolumes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary List every project's volumes */
+export function useListVolumes<TData = Awaited<ReturnType<typeof listVolumes>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listVolumes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListVolumesQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListVolumesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listVolumes>>, TError = ErrorType<UnauthorizedResponse>>( options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listVolumes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListVolumesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listVolumes>>> = ({ signal }) => listVolumes({ signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listVolumes>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListVolumesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listVolumes>>>
+export type ListVolumesSuspenseQueryError = ErrorType<UnauthorizedResponse>
+
+
+/** @summary List every project's volumes */
+export function useListVolumesSuspense<TData = Awaited<ReturnType<typeof listVolumes>>, TError = ErrorType<UnauthorizedResponse>>(
+  options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listVolumes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary List every project's volumes */
+export function useListVolumesSuspense<TData = Awaited<ReturnType<typeof listVolumes>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listVolumes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary List every project's volumes */
+export function useListVolumesSuspense<TData = Awaited<ReturnType<typeof listVolumes>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listVolumes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/** @summary List every project's volumes */
+export function useListVolumesSuspense<TData = Awaited<ReturnType<typeof listVolumes>>, TError = ErrorType<UnauthorizedResponse>>(
+  options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listVolumes>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListVolumesSuspenseQueryOptions(options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type growVolumeResponse200 = {
+  data: Volume
+  status: 200
+}
+
+export type growVolumeResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type growVolumeResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type growVolumeResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type growVolumeResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type growVolumeResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type growVolumeResponse422 = {
+  data: ClusterUnchangedResponse
+  status: 422
+}
+
+export type growVolumeResponseSuccess = (growVolumeResponse200) & {
+  headers: Headers;
+};
+export type growVolumeResponseError = (growVolumeResponse400 | growVolumeResponse401 | growVolumeResponse403 | growVolumeResponse404 | growVolumeResponse409 | growVolumeResponse422) & {
+  headers: Headers;
+};
+
+export type growVolumeResponse = (growVolumeResponseSuccess | growVolumeResponseError)
+
+export const getGrowVolumeUrl = (volumeId: string,) => {
+
+
+
+
+  return `/api/v1/volumes/${volumeId}`
+}
+
+/**
+ * Makes a storage class's disk larger, at once and with no deploy, where the class can. 409 for a folder on a node, which has no size of its own, or a volume that's being deleted.
+ * @summary Make a volume larger
+ */
+export const growVolume = async (volumeId: string,
+    volumeGrowth: VolumeGrowth, options?: Parameters<typeof apiFetch>[1]): Promise<growVolumeResponse> => {
+
+  return apiFetch<growVolumeResponse>(getGrowVolumeUrl(volumeId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(volumeGrowth)
+  }
+);}
+
+
+
+
+
+export const getGrowVolumeMutationKey = () => ['growVolume'] as const;
+
+export const getGrowVolumeMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof growVolume>>, TError,GrowVolumeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof growVolume>>, TError,GrowVolumeMutationVariables, TContext> => {
+
+const mutationKey = getGrowVolumeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof growVolume>>, GrowVolumeMutationVariables> = (props) => {
+          const {volumeId,data} = props ?? {};
+
+          return  growVolume(volumeId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type GrowVolumeMutationResult = NonNullable<Awaited<ReturnType<typeof growVolume>>>
+    export type GrowVolumeMutationBody = VolumeGrowth
+    export type GrowVolumeMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>
+    export type GrowVolumeMutationVariables = {volumeId: string;data: VolumeGrowth}
+
+    /**
+ * Makes a storage class's disk larger, at once and with no deploy, where the class can. 409 for a folder on a node, which has no size of its own, or a volume that's being deleted.
+ * @summary Make a volume larger
+ */
+export const useGrowVolume = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof growVolume>>, TError,GrowVolumeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof growVolume>>,
+        TError,
+        GrowVolumeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getGrowVolumeMutationOptions(options), queryClient);
+    }
+
+export type deleteVolumeResponse202 = {
+  data: Volume
+  status: 202
+}
+
+export type deleteVolumeResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type deleteVolumeResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type deleteVolumeResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type deleteVolumeResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type deleteVolumeResponseSuccess = (deleteVolumeResponse202) & {
+  headers: Headers;
+};
+export type deleteVolumeResponseError = (deleteVolumeResponse401 | deleteVolumeResponse403 | deleteVolumeResponse404 | deleteVolumeResponse409) & {
+  headers: Headers;
+};
+
+export type deleteVolumeResponse = (deleteVolumeResponseSuccess | deleteVolumeResponseError)
+
+export const getDeleteVolumeUrl = (volumeId: string,) => {
+
+
+
+
+  return `/api/v1/volumes/${volumeId}`
+}
+
+/**
+ * Deletes the volume and its data for good, in the background, trying again until it can; the volume shows as deleting meanwhile. 409 while its service mounts it, in its draft or in a release that's live or on its way.
+ * @summary Delete a volume, with everything in it
+ */
+export const deleteVolume = async (volumeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<deleteVolumeResponse> => {
+
+  return apiFetch<deleteVolumeResponse>(getDeleteVolumeUrl(volumeId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteVolumeMutationKey = () => ['deleteVolume'] as const;
+
+export const getDeleteVolumeMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteVolume>>, TError,DeleteVolumeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteVolume>>, TError,DeleteVolumeMutationVariables, TContext> => {
+
+const mutationKey = getDeleteVolumeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteVolume>>, DeleteVolumeMutationVariables> = (props) => {
+          const {volumeId} = props ?? {};
+
+          return  deleteVolume(volumeId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteVolumeMutationResult = NonNullable<Awaited<ReturnType<typeof deleteVolume>>>
+
+    export type DeleteVolumeMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type DeleteVolumeMutationVariables = {volumeId: string}
+
+    /**
+ * Deletes the volume and its data for good, in the background, trying again until it can; the volume shows as deleting meanwhile. 409 while its service mounts it, in its draft or in a release that's live or on its way.
+ * @summary Delete a volume, with everything in it
+ */
+export const useDeleteVolume = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteVolume>>, TError,DeleteVolumeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteVolume>>,
+        TError,
+        DeleteVolumeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeleteVolumeMutationOptions(options), queryClient);
+    }
+
+export type getVolumeOptionsResponse200 = {
+  data: VolumeOptions
+  status: 200
+}
+
+export type getVolumeOptionsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getVolumeOptionsResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type getVolumeOptionsResponseSuccess = (getVolumeOptionsResponse200) & {
+  headers: Headers;
+};
+export type getVolumeOptionsResponseError = (getVolumeOptionsResponse401 | getVolumeOptionsResponse404) & {
+  headers: Headers;
+};
+
+export type getVolumeOptionsResponse = (getVolumeOptionsResponseSuccess | getVolumeOptionsResponseError)
+
+export const getGetVolumeOptionsUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}/volume-options`
+}
+
+/**
+ * Reads the nodes of the project's cluster as they are now, with what's free on each one's disk, and the cluster's storage classes.
+ * @summary Read where a project's volumes can go
+ */
+export const getVolumeOptions = async (projectId: string, options?: Parameters<typeof apiFetch>[1]): Promise<getVolumeOptionsResponse> => {
+
+  return apiFetch<getVolumeOptionsResponse>(getGetVolumeOptionsUrl(projectId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetVolumeOptionsQueryKey = (projectId: string,) => {
+    return [
+    `/api/v1/projects/${projectId}/volume-options`
+    ] as const;
+    }
+
+
+export const getGetVolumeOptionsQueryOptions = <TData = Awaited<ReturnType<typeof getVolumeOptions>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getVolumeOptions>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetVolumeOptionsQueryKey(projectId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getVolumeOptions>>> = ({ signal }) => getVolumeOptions(projectId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: projectId !== null && projectId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getVolumeOptions>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetVolumeOptionsQueryResult = NonNullable<Awaited<ReturnType<typeof getVolumeOptions>>>
+export type GetVolumeOptionsQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * Reads the nodes of the project's cluster as they are now, with what's free on each one's disk, and the cluster's storage classes.
+ * @summary Read where a project's volumes can go
+ */
+export function useGetVolumeOptions<TData = Awaited<ReturnType<typeof getVolumeOptions>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getVolumeOptions>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getVolumeOptions>>,
+          TError,
+          Awaited<ReturnType<typeof getVolumeOptions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the nodes of the project's cluster as they are now, with what's free on each one's disk, and the cluster's storage classes.
+ * @summary Read where a project's volumes can go
+ */
+export function useGetVolumeOptions<TData = Awaited<ReturnType<typeof getVolumeOptions>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getVolumeOptions>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getVolumeOptions>>,
+          TError,
+          Awaited<ReturnType<typeof getVolumeOptions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the nodes of the project's cluster as they are now, with what's free on each one's disk, and the cluster's storage classes.
+ * @summary Read where a project's volumes can go
+ */
+export function useGetVolumeOptions<TData = Awaited<ReturnType<typeof getVolumeOptions>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getVolumeOptions>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the nodes of the project's cluster as they are now, with what's free on each one's disk, and the cluster's storage classes.
+ * @summary Read where a project's volumes can go
+ */
+export function useGetVolumeOptions<TData = Awaited<ReturnType<typeof getVolumeOptions>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getVolumeOptions>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetVolumeOptionsQueryOptions(projectId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetVolumeOptionsSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof getVolumeOptions>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getVolumeOptions>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetVolumeOptionsQueryKey(projectId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getVolumeOptions>>> = ({ signal }) => getVolumeOptions(projectId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof getVolumeOptions>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type GetVolumeOptionsSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof getVolumeOptions>>>
+export type GetVolumeOptionsSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * Reads the nodes of the project's cluster as they are now, with what's free on each one's disk, and the cluster's storage classes.
+ * @summary Read where a project's volumes can go
+ */
+export function useGetVolumeOptionsSuspense<TData = Awaited<ReturnType<typeof getVolumeOptions>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getVolumeOptions>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the nodes of the project's cluster as they are now, with what's free on each one's disk, and the cluster's storage classes.
+ * @summary Read where a project's volumes can go
+ */
+export function useGetVolumeOptionsSuspense<TData = Awaited<ReturnType<typeof getVolumeOptions>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getVolumeOptions>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the nodes of the project's cluster as they are now, with what's free on each one's disk, and the cluster's storage classes.
+ * @summary Read where a project's volumes can go
+ */
+export function useGetVolumeOptionsSuspense<TData = Awaited<ReturnType<typeof getVolumeOptions>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getVolumeOptions>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * Reads the nodes of the project's cluster as they are now, with what's free on each one's disk, and the cluster's storage classes.
+ * @summary Read where a project's volumes can go
+ */
+export function useGetVolumeOptionsSuspense<TData = Awaited<ReturnType<typeof getVolumeOptions>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof getVolumeOptions>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetVolumeOptionsSuspenseQueryOptions(projectId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 
 export type addDomainResponse201 = {
   data: Domain
@@ -15666,7 +16792,7 @@ export const getRestartServiceUrl = (serviceId: string,) => {
 }
 
 /**
- * Replaces each of its live release's replicas with a new one, as a deploy rolls them out: the old keep serving until the new are ready. 409 while a release of it is on its way, before it has a live release, while it's stopped, or while its cluster is being upgraded or rolled back.
+ * Replaces each of its live release's replicas with a new one, as a deploy rolls them out: the old keep serving until the new are ready, or with a volume, stop first. 409 while a release of it is on its way, before it has a live release, while it's stopped, or while its cluster is being upgraded or rolled back.
  * @summary Restart a service
  */
 export const restartService = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<restartServiceResponse> => {
@@ -15719,7 +16845,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type RestartServiceMutationVariables = {serviceId: string}
 
     /**
- * Replaces each of its live release's replicas with a new one, as a deploy rolls them out: the old keep serving until the new are ready. 409 while a release of it is on its way, before it has a live release, while it's stopped, or while its cluster is being upgraded or rolled back.
+ * Replaces each of its live release's replicas with a new one, as a deploy rolls them out: the old keep serving until the new are ready, or with a volume, stop first. 409 while a release of it is on its way, before it has a live release, while it's stopped, or while its cluster is being upgraded or rolled back.
  * @summary Restart a service
  */
 export const useRestartService = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,

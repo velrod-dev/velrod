@@ -50,7 +50,7 @@ type ClusterLister interface {
 	List(ctx context.Context) ([]clusters.Cluster, error)
 }
 
-// Watcher keeps what Velrod reads of services' Deployments and Pods, from every cluster with services, as they
+// Watcher keeps what Velrod reads of services' workloads and Pods, from every cluster with services, as they
 // change: informers through the deployer's connection to each, which a write turns into service_status.
 type Watcher struct {
 	pool     *pgxpool.Pool
@@ -196,13 +196,13 @@ func (cw *clusterWatch) run(ctx context.Context, cl clusters.Cluster) error {
 	defer conn.Close()
 	factory := informers.NewSharedInformerFactoryWithOptions(conn.Clients, 0,
 		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = managed }))
-	deployments, pods := factory.Apps().V1().Deployments(), factory.Core().V1().Pods()
+	deployments, statefulSets, pods := factory.Apps().V1().Deployments(), factory.Apps().V1().StatefulSets(), factory.Core().V1().Pods()
 	handler := cache.ResourceEventHandlerFuncs{
 		AddFunc:    cw.changed,
 		UpdateFunc: func(_, obj any) { cw.changed(obj) },
 		DeleteFunc: cw.changed,
 	}
-	for _, inf := range []cache.SharedIndexInformer{deployments.Informer(), pods.Informer()} {
+	for _, inf := range []cache.SharedIndexInformer{deployments.Informer(), statefulSets.Informer(), pods.Informer()} {
 		if _, err := inf.AddEventHandler(handler); err != nil {
 			return err
 		}
@@ -234,7 +234,7 @@ func (cw *clusterWatch) run(ctx context.Context, cl clusters.Cluster) error {
 		case <-ctx.Done():
 			return nil
 		case <-flush.C:
-			cw.flush(ctx, deployments.Lister().List, pods.Lister().List)
+			cw.flush(ctx, workloadsOf(deployments.Lister().List, statefulSets.Lister().List), pods.Lister().List)
 		case <-fresh.C:
 			cw.markFresh(ctx, conn.Clients)
 		}
@@ -260,7 +260,7 @@ func (cw *clusterWatch) queue(service, env uuid.UUID) {
 	cw.pending[service] = env
 }
 
-// changed queues the service a Deployment or Pod belongs to, by its labels, for the next flush.
+// changed queues the service a workload or Pod belongs to, by its labels, for the next flush.
 func (cw *clusterWatch) changed(obj any) {
 	if tomb, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 		obj = tomb.Obj
@@ -278,13 +278,37 @@ func (cw *clusterWatch) changed(obj any) {
 }
 
 type (
-	listDeployments func(labels.Selector) ([]*appsv1.Deployment, error)
-	listPods        func(labels.Selector) ([]*corev1.Pod, error)
+	listWorkloads func(labels.Selector) ([]workload, error)
+	listPods      func(labels.Selector) ([]*corev1.Pod, error)
 )
+
+// workloadsOf lists the workloads of either kind, that of the newest release first: a service has one of each only while a
+// deploy that gave it its first volume, or took its last, goes from one to the other.
+func workloadsOf(deployments func(labels.Selector) ([]*appsv1.Deployment, error), statefulSets func(labels.Selector) ([]*appsv1.StatefulSet, error)) listWorkloads {
+	return func(sel labels.Selector) ([]workload, error) {
+		deps, err := deployments(sel)
+		if err != nil {
+			return nil, err
+		}
+		sets, err := statefulSets(sel)
+		if err != nil {
+			return nil, err
+		}
+		var list []workload
+		for _, d := range deps {
+			list = append(list, ofDeployment(d))
+		}
+		for _, s := range sets {
+			list = append(list, ofStatefulSet(s))
+		}
+		slices.SortStableFunc(list, func(a, b workload) int { return b.release - a.release })
+		return list, nil
+	}
+}
 
 // flush writes the status of each service that changed, from what the informers hold. One that can't be written waits
 // for the next.
-func (cw *clusterWatch) flush(ctx context.Context, deployments listDeployments, pods listPods) {
+func (cw *clusterWatch) flush(ctx context.Context, workloads listWorkloads, pods listPods) {
 	cw.mu.Lock()
 	pending := cw.pending
 	cw.pending = map[uuid.UUID]uuid.UUID{}
@@ -296,17 +320,17 @@ func (cw *clusterWatch) flush(ctx context.Context, deployments listDeployments, 
 	defer cancel()
 	for _, service := range slices.SortedFunc(maps.Keys(pending), func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) }) {
 		sel, env := labels.SelectorFromSet(labels.Set{serviceLabel: service.String()}), pending[service]
-		deps, err := deployments(sel)
+		running, err := workloads(sel)
 		var replicas []*corev1.Pod
 		if err == nil {
 			replicas, err = pods(sel)
 		}
 		switch {
 		case err != nil:
-		case len(deps) == 0:
+		case len(running) == 0:
 			err = cw.w.writeMissing(ctx, service, env)
 		default:
-			err = cw.w.write(ctx, service, env, statusOf(ofDeployment(deps[0]), replicas, cw.w.now()))
+			err = cw.w.write(ctx, service, env, statusOf(running[0], replicas, cw.w.now()))
 		}
 		if err != nil {
 			slog.Warn("couldn't store a service's status", "service", service, "err", err)
@@ -343,7 +367,7 @@ func (cw *clusterWatch) markFresh(ctx context.Context, c kubernetes.Interface) {
 	}
 }
 
-// writeMissing stores the status of a service with no Deployment on its cluster: none of the replicas its live release
+// writeMissing stores the status of a service with no workload on its cluster: none of the replicas its live release
 // wants, as when someone deleted it there, or no status when nothing of it's live.
 func (w *Watcher) writeMissing(ctx context.Context, service, env uuid.UUID) error {
 	var desired int

@@ -8,8 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
@@ -35,7 +33,7 @@ const (
 	operateTimeout = 30 * time.Second
 	// recordTimeout bounds recording what an action did, once it has
 	recordTimeout = 10 * time.Second
-	// restartedAnnotation on a Deployment's Pod template is when someone last restarted it, whose change rolls out new
+	// restartedAnnotation on a workload's Pod template is when someone last restarted it, whose change rolls out new
 	// replicas as kubectl rollout restart's does
 	restartedAnnotation = "velrod.dev/restarted-at"
 	// The field managers of what Velrod changes outside a release, which the next release's apply takes back
@@ -52,9 +50,7 @@ func (d *Deployer) Restart(ctx context.Context, id uuid.UUID) (Service, error) {
 		}
 		return nil
 	}, func(ctx context.Context, c kubernetes.Interface, svc Service) (bool, Event, error) {
-		patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, restartedAnnotation, d.now().UTC().Format(time.RFC3339))
-		_, err := c.AppsV1().Deployments(svc.Environment.Namespace).Patch(ctx, svc.Hostname, types.StrategicMergePatchType, []byte(patch),
-			metav1.PatchOptions{FieldManager: restartManager})
+		err := restart(ctx, c, svc.Live.Settings.runsAs(), svc.Environment.Namespace, svc.Hostname, d.now())
 		return svc.Stopped, Event{Kind: EventRestarted, Message: "Restarted its replicas.", Release: svc.Live.Number}, err
 	})
 }
@@ -62,7 +58,7 @@ func (d *Deployer) Restart(ctx context.Context, id uuid.UUID) (Service, error) {
 // Stop stops every replica of the service, until it's started or deployed again.
 func (d *Deployer) Stop(ctx context.Context, id uuid.UUID) (Service, error) {
 	return d.operate(ctx, id, nil, func(ctx context.Context, c kubernetes.Interface, svc Service) (bool, Event, error) {
-		return true, Event{Kind: EventStopped, Message: "Stopped its replicas.", Release: svc.Live.Number}, scale(ctx, c, svc, 0)
+		return true, Event{Kind: EventStopped, Message: "Stopped its replicas.", Release: svc.Live.Number}, scaleLive(ctx, c, svc, 0)
 	})
 }
 
@@ -71,8 +67,13 @@ func (d *Deployer) Start(ctx context.Context, id uuid.UUID) (Service, error) {
 	return d.operate(ctx, id, nil, func(ctx context.Context, c kubernetes.Interface, svc Service) (bool, Event, error) {
 		replicas := svc.Live.Settings.Replicas
 		return false, Event{Kind: EventStarted, Message: fmt.Sprintf("Started %s of v%d.", prose.Plural(replicas, "replica", "replicas"), svc.Live.Number),
-			Release: svc.Live.Number}, scale(ctx, c, svc, replicas)
+			Release: svc.Live.Number}, scaleLive(ctx, c, svc, replicas)
 	})
+}
+
+// scaleLive sets how many replicas run of the service's live release.
+func scaleLive(ctx context.Context, c kubernetes.Interface, svc Service, replicas int) error {
+	return scale(ctx, c, svc.Live.Settings.runsAs(), svc.Environment.Namespace, svc.Hostname, replicas)
 }
 
 // operate acts on the service's live release in its cluster, holding the service's row so no deploy begins meanwhile,
@@ -160,18 +161,6 @@ func (d *Deployer) operate(ctx context.Context, id uuid.UUID, check func(Service
 type ClusterError struct{ Reason string }
 
 func (e *ClusterError) Error() string { return e.Reason }
-
-// scale sets how many replicas the service's Deployment runs, through its scale, as kubectl scale does.
-func scale(ctx context.Context, c kubernetes.Interface, svc Service, replicas int) error {
-	deployments := c.AppsV1().Deployments(svc.Environment.Namespace)
-	s, err := deployments.GetScale(ctx, svc.Hostname, metav1.GetOptions{})
-	if err != nil {
-		return err
-	}
-	s.Spec.Replicas = int32(replicas)
-	_, err = deployments.UpdateScale(ctx, svc.Hostname, s, metav1.UpdateOptions{FieldManager: scaleManager})
-	return err
-}
 
 // Cancel cancels the release: one that's queued never runs, and one deploying stops at its next step, going back to
 // the live release. ErrReleaseNotFound is an unknown release, and ErrReleaseDone one that's over.

@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
-	appsv1 "k8s.io/api/apps/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
@@ -380,7 +379,7 @@ func (d *Deployer) follow(ctx context.Context, conn *kube.Conn, t target, s spec
 	c := conn.Clients
 	objs.services, objs.policies = reach(t, portsDuring(s.settings.Ports, was))
 	ro := &rollout{podWatch: podWatch{waiter: w, clients: c, namespace: t.namespace, memory: s.settings.Memory, log: log},
-		hostname: t.hostname, service: t.service.String(), number: s.number,
+		runsAs: objs.runsAs, hostname: t.hostname, service: t.service.String(), number: s.number,
 		lead: func(ctx context.Context) error {
 			err := d.domains.Lead(ctx, conn.Dynamic, t.led(), mainPort(s.settings.Ports))
 			if refused, ok := errors.AsType[*domains.RefusedError](err); ok {
@@ -394,11 +393,11 @@ func (d *Deployer) follow(ctx context.Context, conn *kube.Conn, t target, s spec
 		if ro.before, err = restartsBefore(ctx, c, t); err != nil {
 			return false, err
 		}
-		var dep *appsv1.Deployment
-		if nodePorts, dep, err = apply(ctx, c, objs, log); err != nil {
+		var w workload
+		if nodePorts, w, err = apply(ctx, c, objs, log); err != nil {
 			return false, err
 		}
-		ro.timedOut = timedOut(dep)
+		ro.timedOut = w.timedOut
 		return true, nil
 	}
 	var err error

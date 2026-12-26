@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -307,7 +306,7 @@ func (cw *clusterWatch) flush(ctx context.Context, deployments listDeployments, 
 		case len(deps) == 0:
 			err = cw.w.writeMissing(ctx, service, env)
 		default:
-			err = cw.w.write(ctx, service, env, statusOf(deps[0], replicas, cw.w.now()))
+			err = cw.w.write(ctx, service, env, statusOf(ofDeployment(deps[0]), replicas, cw.w.now()))
 		}
 		if err != nil {
 			slog.Warn("couldn't store a service's status", "service", service, "err", err)
@@ -426,21 +425,15 @@ func stops(before, now []Replica) []Event {
 	return events
 }
 
-// statusOf is a service's status, from its Deployment and Pods.
-func statusOf(d *appsv1.Deployment, pods []*corev1.Pod, now time.Time) Status {
-	st := Status{Ready: int(d.Status.ReadyReplicas), Updated: int(d.Status.UpdatedReplicas), Available: int(d.Status.AvailableReplicas),
-		Replicas: []Replica{}, ReadAt: now}
-	st.Desired = 1
-	if d.Spec.Replicas != nil {
-		st.Desired = int(*d.Spec.Replicas)
-	}
+// statusOf is a service's status, from its workload and Pods.
+func statusOf(w workload, pods []*corev1.Pod, now time.Time) Status {
+	st := Status{Desired: w.want, Ready: w.ready, Updated: w.updated, Available: w.available, Replicas: []Replica{}, ReadAt: now}
 	for _, p := range pods {
 		if p.DeletionTimestamp != nil {
 			continue
 		}
 		state := kube.Explain(kube.ViewOf(p))
-		number, _ := strconv.Atoi(p.Annotations[releaseAnnotation])
-		r := Replica{Name: p.Name, Node: p.Spec.NodeName, Ready: podReady(p), Restarts: state.Restarts, Reason: state.Reason, Release: number}
+		r := Replica{Name: p.Name, Node: p.Spec.NodeName, Ready: podReady(p), Restarts: state.Restarts, Reason: state.Reason, Release: releaseOf(p)}
 		if p.Status.StartTime != nil {
 			started := p.Status.StartTime.UTC()
 			r.StartedAt = &started

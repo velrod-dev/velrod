@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 
-	appsv1 "k8s.io/api/apps/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -55,29 +54,29 @@ func applyReach(ctx context.Context, c kubernetes.Interface, o objects) (nodePor
 }
 
 // apply applies what the release's replicas read, what reaches them and what runs them, in order, and returns the ports on
-// every node Kubernetes assigned the service's ports, and the Deployment, its status still of the release before.
-func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (map[int]int, *appsv1.Deployment, error) {
+// every node Kubernetes assigned the service's ports, and the workload, its counts still of the release before.
+func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (map[int]int, workload, error) {
 	applied, err := applySecrets(ctx, c, o)
 	if err != nil {
-		return nil, nil, err
+		return nil, workload{}, err
 	}
 	nodePorts, reached, err := applyReach(ctx, c, o)
 	if err != nil {
-		return nil, nil, err
+		return nil, workload{}, err
 	}
-	d, err := c.AppsV1().Deployments(*o.deployment.Namespace).Apply(ctx, o.deployment, applyOptions)
+	w, err := o.runsAs.apply(ctx, c, o)
 	if err != nil {
-		return nil, nil, err
+		return nil, workload{}, err
 	}
-	applied = append(append(applied, reached...), "Deployment "+*o.deployment.Name)
+	applied = append(append(applied, reached...), o.runsAs.kind()+" "+o.name)
 	for _, b := range o.budgets {
 		if _, err := c.PolicyV1().PodDisruptionBudgets(*b.Namespace).Apply(ctx, b, applyOptions); err != nil {
-			return nil, nil, err
+			return nil, workload{}, err
 		}
 		applied = append(applied, "PodDisruptionBudget "+*b.Name)
 	}
 	log(runlog.Info, "Applied %s.", prose.JoinAnd(applied))
-	return nodePorts, d, nil
+	return nodePorts, w, nil
 }
 
 // prune deletes the service's objects these objects don't name, as a port's or the variables' that a release before

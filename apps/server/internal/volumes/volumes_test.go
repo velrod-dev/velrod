@@ -257,6 +257,25 @@ func TestFolders(t *testing.T) {
 	}
 }
 
+// A claim that's gone has lost the disk Velrod didn't know, but one that can't be read hasn't
+func TestLostClaim(t *testing.T) {
+	for _, c := range []struct {
+		name, reads string
+		lost, fails bool
+	}{
+		{"there", "echo persistentvolumeclaim/files-1", false, false},
+		{"gone", "true", true, false},
+		{"unread", "echo 'Unable to connect to the server' >&2; return 1", false, true},
+	} {
+		script := `apply() { cat; }; namespace=shop
+			k() { case "$*" in *"-o name") ` + c.reads + ` ;; esac; }` + "\n" + claimsScript + "claim files-1 '' made <<'VELROD'\nkind: PersistentVolumeClaim\nVELROD\n"
+		out, err := exec.CommandContext(t.Context(), "bash", "-eo", "pipefail", "-c", script).Output()
+		if lost := strings.Contains(string(out), "=== lost\nfiles-1\n"); lost != c.lost || (err != nil) != c.fails {
+			t.Errorf("%s: lost %v, %v", c.name, lost, err)
+		}
+	}
+}
+
 // Velrod deletes its own PersistentVolumes, and has a class delete its disks, which can be local paths too
 func TestRemove(t *testing.T) {
 	id := uuid.NewString()

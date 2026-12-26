@@ -6,7 +6,7 @@
 # which stays as it is while the cluster has it, and made when one did that Velrod doesn't know: another in its place would
 # start the service without its data, so a claim that's gone isn't made again.
 claim() {
-  local manifests ours bound going
+  local manifests ours bound going there
   manifests=$(cat)
   going=$(k -n "$namespace" get pvc "$1" --ignore-not-found -o 'jsonpath={.metadata.deletionTimestamp}')
   if [ -n "$going" ]; then
@@ -14,10 +14,14 @@ claim() {
     echo "$1"
     exit 0
   fi
-  if [ "$3" = made ] && [ -z "$(k -n "$namespace" get pvc "$1" --ignore-not-found -o name)" ]; then
-    echo '=== lost'
-    echo "$1"
-    exit 0
+  if [ "$3" = made ]; then
+    # Read on its own, as in a test a read that fails would pass for a claim that's gone
+    there=$(k -n "$namespace" get pvc "$1" --ignore-not-found -o name)
+    if [ -z "$there" ]; then
+      echo '=== lost'
+      echo "$1"
+      exit 0
+    fi
   fi
   if [ -n "$2" ]; then
     # A volume stays bound to the claim it had, by its UID, which one made again in its place hasn't got

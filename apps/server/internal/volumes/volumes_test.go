@@ -257,6 +257,35 @@ func TestFolders(t *testing.T) {
 	}
 }
 
+// Velrod deletes its own PersistentVolumes, and has a class delete its disks, which can be local paths too
+func TestRemove(t *testing.T) {
+	id := uuid.NewString()
+	for volume, want := range map[string][]string{
+		"velrod-" + id: {"delete pvc files-1", "delete pv velrod-" + id},
+		"pvc-9":        {`patch pv pvc-9 --type merge -p {"spec":{"persistentVolumeReclaimPolicy":"Delete"}}`, "delete pvc files-1"},
+	} {
+		// What there is until it's deleted, and what was asked of it, on stderr
+		script := `k() { case "$*" in
+			"get pv -l"*) echo ` + volume + ` ;; "get pv ` + volume + `"*name*jsonpath*|"get pv ` + volume + ` --ignore-not-found -o jsonpath"*) echo ` + volume + ` ;;
+			*spec.local.path*) echo /somewhere ;; *delete*|patch*) echo "$*" >&2 ;; esac; }
+			namespace=shop claim=files-1 id=` + id + ` folder=velrod-` + id + "\n" + removeScript
+		cmd := exec.CommandContext(t.Context(), "bash", "-eo", "pipefail", "-c", script)
+		var did strings.Builder
+		cmd.Stderr = &did
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("%s: %v, %s", volume, err, did.String())
+		}
+		for _, w := range want {
+			if !strings.Contains(did.String(), w) {
+				t.Errorf("%s without %q: %s", volume, w, did.String())
+			}
+		}
+		if volume == "pvc-9" && strings.Contains(did.String(), "delete pv ") {
+			t.Errorf("deleted a class's PersistentVolume itself, which leaves its disk: %s", did.String())
+		}
+	}
+}
+
 // Disks are written again as they were, but bound to their claim by name alone, as its UID is another's by then
 func TestDiskOf(t *testing.T) {
 	disk, err := diskOf([]byte(`{"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": "pvc-1", "uid": "x", "resourceVersion": "9",

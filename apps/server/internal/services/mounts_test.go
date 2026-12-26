@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
@@ -293,6 +294,82 @@ func TestWorkloadFollowsVolumes(t *testing.T) {
 	}
 	deploy(ReleaseLive)
 	runs("Deployment/api")
+}
+
+// Going back, what the live release mounts is made sure of too, as the cluster may have lost it, and one that can't be has the
+// release put back once it can
+func TestGoingBackMakesVolumes(t *testing.T) {
+	l := newLab(t, web("nginx:1.29"))
+	svc, err := l.store.AddVolume(l.ctx, l.svc.ID, volumes.New{Path: "/data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := svc.Volumes[0].ID
+	deploy := func(want ReleaseStatus) {
+		t.Helper()
+		queued, err := l.store.Deploy(l.ctx, []uuid.UUID{l.svc.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.d.deploy(l.ctx, queued[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		l.release(t, queued[0].ID, want)
+	}
+	deploy(ReleaseLive)
+	if _, err := l.store.Unmount(l.ctx, l.svc.ID, id); err != nil {
+		t.Fatal(err)
+	}
+	l.volumes.made, l.stuck = nil, []string{"2"}
+	l.c.PrependReactor("patch", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return false, nil, l.c.Tracker().Add(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "api-x", Namespace: "shop-production", UID: "of-v2",
+			Labels: map[string]string{serviceLabel: l.svc.ID.String()}, Annotations: map[string]string{releaseAnnotation: "2"}},
+			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "api", RestartCount: 3,
+				LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1}}}}}})
+	})
+	deploy(ReleaseFailed)
+	if !slices.Equal(l.volumes.made, []uuid.UUID{id}) {
+		t.Errorf("going back made %v, want v1's volume", l.volumes.made)
+	}
+}
+
+// A replica of the service that had a volume before may still be stopping, which another's waits for
+func TestLetGo(t *testing.T) {
+	v := volumes.Volume{ID: uuid.New(), Claim: "files-1"}
+	tg := target{namespace: "shop", service: uuid.New(), volumes: map[uuid.UUID]volumes.Volume{v.ID: v}}
+	pod := func(name, service, claim string, phase corev1.PodPhase) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop", Labels: map[string]string{serviceLabel: service}}, Status: corev1.PodStatus{Phase: phase},
+			Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "v", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim}}}}}}
+	}
+	other := uuid.NewString()
+	c := fake.NewClientset(pod("mine-0", tg.service.String(), v.Claim, corev1.PodRunning), pod("else-0", other, "more-1", corev1.PodRunning),
+		pod("over-0", other, v.Claim, corev1.PodSucceeded), pod("old-0", other, v.Claim, corev1.PodRunning))
+	now, looks, l := time.Now(), 0, &logged{}
+	w := waiter{poll: time.Millisecond, now: func() time.Time { return now }, stop: func() error {
+		if looks++; looks == 4 {
+			return c.CoreV1().Pods("shop").Delete(t.Context(), "old-0", metav1.DeleteOptions{})
+		}
+		return nil
+	}}
+	mounts := volumes.Mounts{{Volume: v.ID, Path: "/data"}}
+	if err := letGo(t.Context(), c, tg, mounts, w, l.log); err != nil || looks != 4 {
+		t.Errorf("after %d looks: %v", looks, err)
+	}
+	if !slices.Equal(l.lines, []string{"info: Waiting for old-0, of the service that had its volume before, to stop."}) {
+		t.Errorf("log %q", l.lines)
+	}
+	if err := letGo(t.Context(), c, tg, nil, w, l.log); err != nil {
+		t.Errorf("mounting nothing: %v", err)
+	}
+
+	// One that never stops fails the deploy, rather than have two write to it
+	if err := c.Tracker().Add(pod("old-0", other, v.Claim, corev1.PodRunning)); err != nil {
+		t.Fatal(err)
+	}
+	w.stop = func() error { now = now.Add(letGoTimeout); return nil }
+	if err := letGo(t.Context(), c, tg, mounts, w, l.log); !strings.HasPrefix(reasonOf(err, deployFailed), "old-0, of the service that had its volume before, still hasn't stopped.") {
+		t.Errorf("one that stays: %v", err)
+	}
 }
 
 // A StatefulSet waits for good for a replica that never gets ready before it replaces it, so the rollout stops one of another

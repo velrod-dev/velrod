@@ -3,13 +3,19 @@
 
 # claim makes claim $1 and its PersistentVolume $2, empty when a StorageClass is still to make one, from the manifests on
 # stdin: the claim's, and the volume's after a line "=== volume". $3 is keep when the volume is one a StorageClass made,
-# which stays as it is while the cluster has it.
+# which stays as it is while the cluster has it, and made when one did that Velrod doesn't know: another in its place would
+# start the service without its data, so a claim that's gone isn't made again.
 claim() {
   local manifests ours bound going
   manifests=$(cat)
   going=$(k -n "$namespace" get pvc "$1" --ignore-not-found -o 'jsonpath={.metadata.deletionTimestamp}')
   if [ -n "$going" ]; then
     echo '=== leaving'
+    echo "$1"
+    exit 0
+  fi
+  if [ "$3" = made ] && [ -z "$(k -n "$namespace" get pvc "$1" --ignore-not-found -o name)" ]; then
+    echo '=== lost'
     echo "$1"
     exit 0
   fi

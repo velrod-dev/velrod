@@ -131,6 +131,10 @@ func Add(ctx context.Context, tx pgx.Tx, t Taker, n New, prefix string, errs *va
 	if err != nil {
 		return err
 	}
+	if len(have) >= maxVolumes {
+		errs.Add(prefix+"path", tooMany)
+		return nil
+	}
 	// All of a service's volumes on nodes are on one, or none could run it
 	var other *Volume
 	for i := range have {
@@ -285,6 +289,16 @@ func (s *Store) of(ctx context.Context, ids []uuid.UUID) ([]Volume, error) {
 	return out, nil
 }
 
+// home is a volume of the service the volume is of that's on a node's disk, which all of its volumes on one go to, or nil
+// while none is.
+func (s *Store) home(ctx context.Context, id uuid.UUID) (*Volume, error) {
+	list, err := read(ctx, s.pool, `v.service_id = (SELECT service_id FROM volumes WHERE id = $1) AND v.node_id IS NOT NULL AND NOT v.deleting`, id)
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	return &list[0], nil
+}
+
 // place records that the volumes go on the node, unless it's leaving the cluster, which is an *Error.
 func (s *Store) place(ctx context.Context, cluster uuid.UUID, ids []uuid.UUID, node uuid.UUID, name string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -318,9 +332,9 @@ func (s *Store) cameAs(ctx context.Context, id uuid.UUID, disk *corev1.Persisten
 	return err
 }
 
-// grown records the size of the volume's disk.
+// grown records the size of the volume's disk, unless another request made it larger meanwhile.
 func (s *Store) grown(ctx context.Context, id uuid.UUID, size int) error {
-	_, err := s.pool.Exec(ctx, `UPDATE volumes SET size_gib = $2 WHERE id = $1`, id, size)
+	_, err := s.pool.Exec(ctx, `UPDATE volumes SET size_gib = greatest(size_gib, $2) WHERE id = $1`, id, size)
 	return err
 }
 

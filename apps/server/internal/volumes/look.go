@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +26,8 @@ import (
 var (
 	//go:embed disks.sh
 	disksScript string
+	//go:embed stats.sh
+	statsScript string
 	//go:embed usage.sh
 	usageScript string
 )
@@ -112,33 +113,65 @@ type summary struct {
 	} `json:"pods"`
 }
 
-// lookAtDisks reads what the disks StorageClasses made hold, as their Pods' kubelets see them, and what each is, for Velrod to
-// write it again should the cluster lose it.
+// Keep has the disks StorageClasses made for the volumes outlive their claims, and remembers what they are, for Velrod to write
+// them again should the cluster lose them. It reports whether it has them all: a class may make one only as a node is found
+// for the replica that mounts it.
+func (k *Keeper) Keep(ctx context.Context, root Root, ids []uuid.UUID) (bool, error) {
+	unknown, err := read(ctx, k.store.pool, `v.id = ANY($1) AND v.storage_class IS NOT NULL AND v.disk IS NULL`, ids)
+	if err != nil || len(unknown) == 0 {
+		return err == nil, err
+	}
+	login, err := root.Root(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, kept, err := k.keep(ctx, login, unknown, "")
+	return kept == len(unknown), err
+}
+
+// keep is Keep through the login, with what the script more, run after, prints too. It returns how many it has.
+func (k *Keeper) keep(ctx context.Context, root *remote.RootLogin, disks []Volume, more string) (said map[string]string, kept int, err error) {
+	ids := make([]string, len(disks))
+	for i, v := range disks {
+		ids[i] = v.ID.String()
+	}
+	out, err := asRoot(ctx, root, kube.Prelude+"ids="+strings.Join(ids, ",")+"\n"+disksScript+more, "")
+	if err != nil {
+		return nil, 0, err
+	}
+	said = remote.Sections(out)
+	for _, v := range disks {
+		raw, there := said["disk "+v.ID.String()]
+		if !there {
+			continue
+		}
+		disk, diskErr := diskOf([]byte(raw))
+		if diskErr == nil {
+			diskErr = k.store.cameAs(ctx, v.ID, disk)
+		}
+		if diskErr == nil {
+			kept++
+		}
+		err = errors.Join(err, diskErr)
+	}
+	return said, kept, err
+}
+
+// lookAtDisks reads what the disks StorageClasses made hold, as their Pods' kubelets see them, and keeps them.
 func (k *Keeper) lookAtDisks(ctx context.Context, cl clusters.Cluster, disks []Volume) error {
 	root, err := k.planes.LogIn(ctx, cl)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	out, err := asRoot(ctx, root, kube.Prelude+disksScript, "")
-	if err != nil {
-		return err
-	}
-	said := remote.Sections(out)
-	for _, name := range slices.Sorted(maps.Keys(said)) {
-		if id, ok := strings.CutPrefix(name, "disk "); ok {
-			if i := slices.IndexFunc(disks, func(v Volume) bool { return v.ID.String() == id }); i >= 0 {
-				disk, diskErr := diskOf([]byte(said[name]))
-				if diskErr == nil {
-					diskErr = k.store.cameAs(ctx, disks[i].ID, disk)
-				}
-				err = errors.Join(err, diskErr)
-			}
+	said, _, err := k.keep(ctx, root, disks, statsScript)
+	for name, stats := range said {
+		if !strings.HasPrefix(name, "node ") {
 			continue
 		}
 		// A kubelet that didn't answer said nothing
 		var s summary
-		if json.Unmarshal([]byte(said[name]), &s) != nil {
+		if json.Unmarshal([]byte(stats), &s) != nil {
 			continue
 		}
 		for _, p := range s.Pods {

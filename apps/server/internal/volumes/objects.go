@@ -33,7 +33,7 @@ func (v Volume) claimCall(label string) (string, error) {
 		return corev1ac.VolumeResourceRequirements().WithRequests(corev1.ResourceList{corev1.ResourceStorage: size})
 	}
 	var bound any
-	name, keep := "", ""
+	name, state := "", ""
 	if v.Class == "" {
 		name = persistentVolume(v.ID)
 		claim.WithVolumeName(name).WithResources(asks(folderSize))
@@ -51,8 +51,10 @@ func (v Volume) claimCall(label string) (string, error) {
 	} else {
 		claim.WithResources(asks(resource.MustParse(fmt.Sprintf("%dGi", v.SizeGiB))))
 		if v.disk != nil {
-			name, keep, bound = v.disk.Name, "keep", v.disk
+			name, state, bound = v.disk.Name, "keep", v.disk
 			claim.WithVolumeName(name)
+		} else if v.Made {
+			state = "made"
 		}
 	}
 	doc, err := yaml.Marshal(corev1ac.PersistentVolumeClaim(v.Claim, v.Namespace).WithLabels(v.labels()).WithSpec(claim))
@@ -66,5 +68,5 @@ func (v Volume) claimCall(label string) (string, error) {
 		}
 		manifests += "=== volume\n" + string(doc)
 	}
-	return fmt.Sprintf("claim %s %s %s <<'VELROD'\n%sVELROD\n", remote.Quote(v.Claim), remote.Quote(name), remote.Quote(keep), manifests), nil
+	return fmt.Sprintf("claim %s %s %s <<'VELROD'\n%sVELROD\n", remote.Quote(v.Claim), remote.Quote(name), remote.Quote(state), manifests), nil
 }

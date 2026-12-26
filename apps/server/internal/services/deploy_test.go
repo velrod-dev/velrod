@@ -356,8 +356,8 @@ func TestRequestsEnd(t *testing.T) {
 	// It would go on for minutes, so the worker stops a moment in, which is no deadline
 	stopped, stop := context.WithCancel(ctx)
 	time.AfterFunc(50*time.Millisecond, stop)
-	d.goBack(stopped, &kube.Conn{Clients: c}, tg, nil, &run{previous: &live}, errors.New("no answer"), discard)
-	d.goBack(ctx, &kube.Conn{Clients: c}, tg, nil, &run{}, &cancelled{}, discard)
+	d.goBack(stopped, &kube.Conn{Clients: c}, clusters.Cluster{}, tg, nil, &run{previous: &live}, errors.New("no answer"), discard)
+	d.goBack(ctx, &kube.Conn{Clients: c}, clusters.Cluster{}, tg, nil, &run{}, &cancelled{}, discard)
 	if _, err := d.put(ctx, &kube.Conn{Clients: c}, tg, spec{number: 1, image: "nginx:1", settings: live.release.Settings}, nil, discard, func() error { return nil }); err == nil {
 		t.Error("applied to a cluster that never answers")
 	}
@@ -448,6 +448,8 @@ type kept struct {
 	made   []uuid.UUID
 	need   volumes.Need
 	looked int
+	// unkept is whether its disks aren't there to keep yet
+	unkept bool
 }
 
 func (k *kept) Ensure(_ context.Context, _ kubernetes.Interface, _ volumes.Root, _ clusters.Cluster, ids []uuid.UUID, need volumes.Need, _ func(string)) ([]volumes.Volume, error) {
@@ -458,6 +460,8 @@ func (k *kept) Ensure(_ context.Context, _ kubernetes.Interface, _ volumes.Root,
 	}
 	return list, k.err
 }
+
+func (k *kept) Keep(context.Context, volumes.Root, []uuid.UUID) (bool, error) { return !k.unkept, nil }
 
 func (k *kept) LookAt(context.Context, clusters.Cluster, []uuid.UUID) error {
 	k.looked++

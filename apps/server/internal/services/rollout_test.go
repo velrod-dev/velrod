@@ -49,12 +49,15 @@ func (l *logged) log(level runlog.Level, format string, args ...any) {
 	l.lines = append(l.lines, string(level)+": "+fmt.Sprintf(format, args...))
 }
 
+// always keeps what a rollout asks to be kept
+func always(context.Context) (bool, error) { return true, nil }
+
 func newRollout(objs ...runtime.Object) (*rollout, *logged, *time.Time) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	l := &logged{}
 	r := &rollout{podWatch: podWatch{clients: fake.NewClientset(objs...), namespace: "shop", memory: 256, log: l.log,
 		waiter: waiter{poll: time.Millisecond, now: func() time.Time { return now }, stop: func() error { return nil }}},
-		runsAs: deployments{}, hostname: "api", service: rolloutService, number: 2, said: map[string]string{}, lead: nowhere}
+		runsAs: deployments{}, hostname: "api", service: rolloutService, number: 2, said: map[string]string{}, lead: nowhere, keep: always}
 	return r, l, &now
 }
 
@@ -130,6 +133,36 @@ func TestRolloutFails(t *testing.T) {
 				t.Errorf("got %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+// A release isn't live before the disks it writes to are kept, or losing the namespace would lose them. One that runs no
+// replicas has none to wait for
+func TestRolloutKeepsDisks(t *testing.T) {
+	r, _, _ := newRollout(deploymentAt(2, appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 2, AvailableReplicas: 2}))
+	asked, there := 0, false
+	r.keep = func(context.Context) (bool, error) { asked++; return there, nil }
+	if done, err := r.check(t.Context()); done || err != nil {
+		t.Errorf("before there's a disk: done %v, %v", done, err)
+	}
+	there = true
+	for range 2 {
+		if done, err := r.check(t.Context()); !done || err != nil {
+			t.Errorf("once it's kept: done %v, %v", done, err)
+		}
+	}
+	if asked != 2 {
+		t.Errorf("asked %d times, though it was kept the second", asked)
+	}
+	idle, _, _ := newRollout(deploymentAt(0, appsv1.DeploymentStatus{}))
+	idle.keep = func(context.Context) (bool, error) { return false, nil }
+	if done, err := idle.check(t.Context()); !done || err != nil {
+		t.Errorf("without replicas: done %v, %v", done, err)
+	}
+	r, _, _ = newRollout(deploymentAt(1, appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}))
+	r.keep = func(context.Context) (bool, error) { return false, errors.New("connection reset by peer") }
+	if done, err := r.check(t.Context()); done || err == nil {
+		t.Errorf("when it can't be: done %v, %v", done, err)
 	}
 }
 
@@ -247,7 +280,7 @@ func TestRolloutStalls(t *testing.T) {
 					return true, list, nil
 				})
 				r := &rollout{podWatch: podWatch{clients: c, namespace: "shop", memory: 256, log: discard,
-					waiter: waiter{poll: 2 * time.Second, now: time.Now, stop: func() error { return nil }}}, runsAs: deployments{}, hostname: "api", service: rolloutService, number: 2, lead: nowhere}
+					waiter: waiter{poll: 2 * time.Second, now: time.Now, stop: func() error { return nil }}}, runsAs: deployments{}, hostname: "api", service: rolloutService, number: 2, lead: nowhere, keep: always}
 				err := r.wait(t.Context())
 				if took := time.Since(start); (err == nil) != tc.ok || took < tc.took-time.Minute || took > tc.took+2*time.Minute {
 					t.Errorf("after %s: %v", took, err)

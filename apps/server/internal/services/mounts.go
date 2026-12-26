@@ -3,10 +3,17 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
@@ -79,6 +86,41 @@ func (s *Settings) mount(volume uuid.UUID, path string) error {
 	}
 	s.Mounts, s.Replicas = mounts, min(s.Replicas, 1)
 	return nil
+}
+
+// letGo waits until no replica of another service uses what the settings mount, as one of the service that had a volume before
+// may still be stopping: on one node, Kubernetes would have both write to it.
+func letGo(ctx context.Context, c kubernetes.Interface, t target, mounts volumes.Mounts, w waiter, log logf) error {
+	claims := map[string]bool{}
+	for _, id := range mounts.IDs() {
+		claims[t.volumes[id].Claim] = true
+	}
+	if len(claims) == 0 {
+		return nil
+	}
+	var since time.Time
+	return w.until(ctx, func(ctx context.Context) (bool, error) {
+		pods, err := c.CoreV1().Pods(t.namespace).List(ctx, metav1.ListOptions{LabelSelector: serviceLabel})
+		if err != nil {
+			return false, err
+		}
+		i := slices.IndexFunc(pods.Items, func(p corev1.Pod) bool {
+			over := p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+			return !over && p.Labels[serviceLabel] != t.service.String() && slices.ContainsFunc(p.Spec.Volumes, func(v corev1.Volume) bool {
+				return v.PersistentVolumeClaim != nil && claims[v.PersistentVolumeClaim.ClaimName]
+			})
+		})
+		switch {
+		case i < 0:
+			return true, nil
+		case since.IsZero():
+			since = w.now()
+			log(runlog.Info, "Waiting for %s, of the service that had its volume before, to stop.", pods.Items[i].Name)
+		case w.now().Sub(since) >= letGoTimeout:
+			return false, &failure{fmt.Sprintf("%s, of the service that had its volume before, still hasn't stopped. Two at once could damage what's in it.", pods.Items[i].Name)}
+		}
+		return false, nil
+	})
 }
 
 // pathError is the *validation.Error of a path a volume can't be at.

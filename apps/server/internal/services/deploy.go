@@ -43,6 +43,9 @@ const (
 	closeTimeout = time.Minute
 	// lookAfter bounds reading what a release's volumes hold once it's over
 	lookAfter = time.Minute
+	// letGoTimeout is how long a replica of a service that's gone may take to let go of its volumes, past the longest one
+	// gets to stop
+	letGoTimeout = 3 * time.Minute
 	// backTimeout is how long going back tries to apply the live release, before a release of its own goes on with it
 	backTimeout = 5 * time.Minute
 	// busyRetry is how soon a release waiting for another of its service tries again
@@ -77,10 +80,11 @@ type Domains interface {
 	Lead(ctx context.Context, c dynamic.Interface, s domains.Service, port int) error
 }
 
-// Volumes makes a service's volumes ready for its replica to mount, reads what they hold, and deletes those that rolling a
-// cluster's upgrade back brought back, as *volumes.Keeper does.
+// Volumes makes a service's volumes ready for its replica to mount, has those it's made disks for outlive their claims, reads
+// what they hold, and deletes those that rolling a cluster's upgrade back brought back, as *volumes.Keeper does.
 type Volumes interface {
 	Ensure(ctx context.Context, clients kubernetes.Interface, root volumes.Root, cl clusters.Cluster, ids []uuid.UUID, need volumes.Need, log func(string)) ([]volumes.Volume, error)
+	Keep(ctx context.Context, root volumes.Root, ids []uuid.UUID) (bool, error)
 	LookAt(ctx context.Context, cl clusters.Cluster, ids []uuid.UUID) error
 	Undone(ctx context.Context, cl clusters.Cluster, since time.Time) error
 }
@@ -310,7 +314,12 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 		log(runlog.Warning, "Not every node of %s can run containers in user namespaces of their own, so root in its containers is root on their node.", cl.Name)
 	}
 
-	if err := d.makeVolumes(ctx, conn, cl, t, rel, log); err != nil {
+	stop := func() error { return d.store.cancelled(ctx, rel.ID) }
+	err = d.makeVolumes(ctx, conn, cl, t, rel, log)
+	if err == nil {
+		err = letGo(ctx, conn.Clients, t, rel.Settings.Mounts, d.waiter(stop), log)
+	}
+	if err != nil {
 		o.unreached = rel.PutsBack
 		return fail(err)
 	}
@@ -320,7 +329,6 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	if rel.PutsBack {
 		s.settings.PreDeploy, s.stopped, s.back = "", r.service.Stopped, true
 	}
-	stop := func() error { return d.store.cancelled(ctx, rel.ID) }
 	// One an earlier deploy couldn't stop must not run beside this release or its own command
 	if err := d.stopCommands(ctx, conn.Clients, t, preDeployName(t, rel.Number), stopTimeout, log); err != nil {
 		o.unreached = rel.PutsBack
@@ -368,7 +376,7 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 			d.endCommands(ctx, conn.Clients, t, max(stopTimeout, began.Add(preDeployOver).Sub(d.now())), log)
 		}
 		if !stopping(ctx) {
-			o.nodePorts, o.settled = d.goBack(ctx, conn, t, archs, r, err, log)
+			o.nodePorts, o.settled = d.goBack(ctx, conn, cl, t, archs, r, err, log)
 		}
 		return o
 	}
@@ -437,7 +445,9 @@ func (d *Deployer) follow(ctx context.Context, conn *kube.Conn, t target, s spec
 				return &failure{refused.Error()}
 			}
 			return err
-		}}
+		},
+		keep: func(ctx context.Context) (bool, error) { return d.volumes.Keep(ctx, conn, s.settings.Mounts.IDs()) },
+		kept: len(s.settings.Mounts) == 0}
 	var nodePorts map[int]int
 	applied := func(ctx context.Context) (_ bool, err error) {
 		if ro.before, err = restartsBefore(ctx, c, t); err != nil {
@@ -478,7 +488,7 @@ func (d *Deployer) waiter(stop func() error) waiter {
 // for the deploy, and as the worker stops, the rest is for the next try. It returns the node ports the live release has
 // now, as one that was closed opens at another, and whether the cluster has that release again, however its replicas do, or
 // nothing, with none live.
-func (d *Deployer) goBack(ctx context.Context, conn *kube.Conn, t target, archs []string, r *run, err error, log logf) (nodePorts map[int]int, settled bool) {
+func (d *Deployer) goBack(ctx context.Context, conn *kube.Conn, cl clusters.Cluster, t target, archs []string, r *run, err error, log logf) (nodePorts map[int]int, settled bool) {
 	deleted := func() error {
 		if c, ok := errors.AsType[*cancelled](d.store.cancelled(ctx, r.release.ID)); ok && c.deleting {
 			return c
@@ -511,6 +521,11 @@ func (d *Deployer) goBack(ctx context.Context, conn *kube.Conn, t target, archs 
 	// Its image ran on them before, whatever they are now
 	t.archs, _ = runsOn(images.Image{Platforms: r.previous.release.Platforms}, archs)
 	log(runlog.Info, "Going back to v%d.", s.number)
+	// The cluster may have lost what it mounts, which the release that failed had no need of
+	unmade := d.makeVolumes(ctx, conn, cl, t, r.previous.release, log)
+	if unmade != nil && !stopping(ctx) {
+		log(runlog.Warning, "Velrod couldn't make sure of the volumes of v%d: %s", s.number, reasonOf(unmade, "The cluster didn't take them"))
+	}
 	// Its domains' visitors come to the port of the one that failed until they're led back, so that alone stays open till then
 	var led []Port
 	if port := mainPort(r.release.Settings.Ports); port != 0 {
@@ -521,7 +536,7 @@ func (d *Deployer) goBack(ctx context.Context, conn *kube.Conn, t target, archs 
 			return nodePorts, false
 		}
 		log(runlog.Error, "v%d didn't come back: %s", s.number, reasonOf(err, "Velrod couldn't put it back"))
-		if _, ok := errors.AsType[unapplied](err); ok {
+		if _, ok := errors.AsType[unapplied](err); ok || unmade != nil {
 			log(runlog.Warning, "Velrod puts v%d back once the cluster takes it, as a release of its own.", s.number)
 			return nodePorts, false
 		}

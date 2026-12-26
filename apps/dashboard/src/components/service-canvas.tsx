@@ -454,7 +454,7 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
       className={cn(
         // Only the card itself is picked up and moved with keys, not whichever of its controls has focus
         'nokey',
-        'relative flex size-full flex-col gap-3 overflow-hidden rounded-xl border bg-card py-4 ps-5 pe-3 text-sm text-card-foreground shadow-sm',
+        'relative flex size-full flex-col gap-2 overflow-hidden rounded-xl border bg-card py-4 ps-5 pe-3 text-sm text-card-foreground shadow-sm',
         // Picked up to move, and open in the panel, each marked apart from color alone
         'in-[.selected]:border-dashed in-[.selected]:border-foreground',
         isOpen && 'ring-2 ring-foreground',
@@ -480,11 +480,11 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
         <CardMenu service={s} />
       </header>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <StateBadge state={state} />
+        <StateBadge state={state} oneLine />
         {s.status && s.live && !stopped(s) ? <Replicas ready={s.status.ready} desired={s.status.desired} /> : null}
         {s.volumes.length > 0 ? <CardVolumes volumes={s.volumes} /> : null}
       </div>
-      <dl className="mt-auto grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+      <dl className="mt-auto grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
         {s.domains.length > 0 ? (
           <>
             <dt className="text-muted-foreground">{s.domains.length === 1 ? 'Domain' : 'Domains'}</dt>

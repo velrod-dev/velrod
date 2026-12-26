@@ -10,7 +10,7 @@ import { nameList } from '@/lib/format'
 import { validForm } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 import { projectsQuery } from '@/lib/projects'
-import { volumeNames, volumesQuery } from '@/lib/volumes'
+import { clusterVolumesQuery, volumeNames } from '@/lib/volumes'
 
 type How = 'roll-back' | 'forget'
 
@@ -77,18 +77,19 @@ export function ClusterMenu({ cluster, ...handlers }: { cluster: Cluster } & Del
  * unless rolling back takes down the cluster they run on.
  */
 function ItsProjects({ cluster }: { cluster: Cluster }) {
-  const { data: names = [] } = useQuery({
+  const { data: names } = useQuery({
     ...projectsQuery(),
     select: (projects) => projects.filter((p) => p.environment.clusterId === cluster.id).map((p) => p.name),
   })
-  const { data: held = [] } = useQuery({ ...volumesQuery(), select: (list) => list.filter((v) => v.clusterId === cluster.id && v.made) })
-  if (names.length === 0) return null
+  const { data: held } = useQuery(clusterVolumesQuery(cluster.id))
+  if (names?.length === 0) return null
+  const data = held?.length === 0 ? '' : `, and deletes the data in ${held ? `their volumes: ${volumeNames(held)}` : 'any volumes they have'}`
   return (
     <p className="mb-4 text-pretty">
-      Velrod forgets {names.length === 1 ? 'its project' : 'its projects'}, {nameList(names)}, with it.{' '}
+      Velrod forgets {names ? `${names.length === 1 ? 'its project' : 'its projects'}, ${nameList(names)},` : 'its projects'} with it.{' '}
       {cluster.connected
         ? 'Their apps keep running on the cluster.'
-        : `Their apps keep running unless the nodes are rolled back, which takes the cluster down with them${held.length > 0 ? `, and deletes the data in their volumes: ${volumeNames(held)}` : ''}.`}
+        : `Their apps keep running unless the nodes are rolled back, which takes the cluster down with them${data}.`}
     </p>
   )
 }

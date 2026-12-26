@@ -10,6 +10,7 @@ import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { useApiForm } from '@/hooks/use-api-form'
 import { identifierInput } from '@/lib/forms'
+import { fieldSelect } from '@/lib/styles'
 
 // The port a domain leads to: the service's first, whichever that is, or one of the others
 function PortField({ id, service, defaultValue }: { id: string; service: Service; defaultValue?: number }) {
@@ -23,7 +24,7 @@ function PortField({ id, service, defaultValue }: { id: string; service: Service
         name="port"
         aria-describedby={`${id}-hint`}
         defaultValue={others.some((p) => p.number === defaultValue) ? defaultValue : ''}
-        className="w-full"
+        className={fieldSelect}
       >
         <NativeSelectOption value="">{first.number}, or whichever is first</NativeSelectOption>
         {others.map((p) => (

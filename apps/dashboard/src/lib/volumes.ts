@@ -19,6 +19,12 @@ export const volumesQuery = () =>
     queryFn: async ({ signal }) => successData(await listVolumes({ signal })).items,
   })
 
+// Those with data on the cluster, which rolling its setup back deletes. While they aren't known, what asks says so all the same
+export const clusterVolumesQuery = (clusterId: string) => ({
+  ...volumesQuery(),
+  select: (list: Volume[]) => list.filter((v) => v.clusterId === clusterId && v.made),
+})
+
 // Where a project's volumes can go, read from its cluster each time it's asked, which takes a second or two
 export const volumeOptionsQuery = (projectId: string) =>
   queryOptions({

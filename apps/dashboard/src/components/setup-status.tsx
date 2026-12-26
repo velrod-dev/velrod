@@ -17,7 +17,7 @@ import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestSetupQuery, runtimeSteps } from '@/lib/setups'
 import { noError } from '@/lib/states'
 import { cn } from '@/lib/utils'
-import { volumeNames, volumesQuery } from '@/lib/volumes'
+import { clusterVolumesQuery, volumeNames } from '@/lib/volumes'
 
 // The kubeconfig kubeadm init writes for the cluster's admin, which only root can read
 const adminConf = '/etc/kubernetes/admin.conf'
@@ -447,7 +447,7 @@ function StartSetup({
 function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label: ReactNode; onStarted: () => void }) {
   const queryClient = useQueryClient()
   const start = useStartSetupRollback()
-  const { data: held = [] } = useQuery({ ...volumesQuery(), select: (list) => list.filter((v) => v.clusterId === cluster.id && v.made) })
+  const { data: held } = useQuery(clusterVolumesQuery(cluster.id))
   // Workers only checked so far, which no setup reached, have nothing to undo
   const nodes = plural(cluster.nodes.filter((n) => !checkedOnly.has(n.status)).length, 'node', 'nodes')
 
@@ -478,11 +478,12 @@ function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label:
         }}
       >
         <ul className="flex list-disc flex-col gap-1 ps-5">
-          {held.length > 0 ? (
+          {held?.length === 0 ? null : (
             <li>
-              <strong className="font-medium">Deletes the data its services keep in volumes</strong>, which nothing brings back: {volumeNames(held)}.
+              <strong className="font-medium">Deletes the data its services keep in volumes</strong>, which nothing brings back
+              {held ? `: ${volumeNames(held)}` : ''}.
             </li>
-          ) : null}
+          )}
           <li>
             Deletes the Pod network from the cluster, if setup installed one, then resets the control plane and the
             workers with kubeadm reset, where setup created or joined them, and removes what that leaves: the iptables rules

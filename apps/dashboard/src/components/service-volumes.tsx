@@ -19,6 +19,12 @@ export function ServiceVolumes({ project, service: s }: { project: Project; serv
   const [notice, setNotice] = useState('')
   const headingRef = useRef<HTMLHeadingElement>(null)
   const { volumes } = s
+  const hints = [
+    mountsVolumes(s) && 'One replica at a time can use a volume, so each deploy and restart stops the service for a few seconds.',
+    volumes.length === 0 && 'None: what it writes is lost when a replica is replaced, as each deploy does.',
+    canDeploy && volumes.length === 0 && 'Add a volume to keep it.',
+    canDeploy && volumes.length >= maxVolumes && `${maxVolumes} volumes are the most a service can have.`,
+  ].filter(Boolean)
   const changed = (message: string) => {
     setNotice(message)
     refresh(s.id)
@@ -29,7 +35,7 @@ export function ServiceVolumes({ project, service: s }: { project: Project; serv
         <h3 id="volumes-heading" ref={headingRef} tabIndex={-1} className="text-sm font-medium outline-none">
           Volumes
         </h3>
-        {canDeploy && volumes.length < maxVolumes ? <AddVolume service={s} onAdded={() => changed('Added a volume. Deploy the changes to use it.')} /> : null}
+        {canDeploy && volumes.length < maxVolumes ? <AddVolume service={s} onAdded={() => changed('Added a volume.')} /> : null}
       </div>
       <Notice message={notice} />
       {volumes.length > 0 ? (
@@ -50,13 +56,7 @@ export function ServiceVolumes({ project, service: s }: { project: Project; serv
           ))}
         </ul>
       ) : null}
-      <p className="text-sm text-pretty text-muted-foreground">
-        {mountsVolumes(s)
-          ? 'One replica at a time can use a volume, so each deploy and restart stops the service for a few seconds.'
-          : volumes.length > 0
-            ? null
-            : 'None: what it writes is lost when a replica is replaced, as each deploy does. Add a volume to keep it.'}
-      </p>
+      {hints.length > 0 ? <p className="text-sm text-pretty text-muted-foreground">{hints.join(' ')}</p> : null}
     </section>
   )
 }
@@ -67,11 +67,11 @@ function mountText(v: Volume, { live, coming, draft, release }: ReturnType<typeo
   const next = deploying ? coming : draft
   const [from, until] = deploying ? [`once v${release} is live`, `until v${release} is live`] : ['from the next deploy on', 'until the next deploy']
   if (v.deleting) return 'Being deleted.'
-  if (next && next === live) return { path: live, after: '' }
-  if (next && live) return { path: live, after: `, and ${next} ${from}` }
-  if (next) return { path: next, after: ` ${from}` }
-  if (live) return { path: live, after: ` ${until}` }
-  return 'Not mounted. What was in it stays until you delete it.'
+  if (!live && !next) return 'Not mounted. What was in it stays until you delete it.'
+  const path = (at?: string) => <span className="font-mono text-xs">{at}</span>
+  if (!live) return <>Mounted at {path(next)} {from}.</>
+  if (next === live) return <>Mounted at {path(live)}.</>
+  return <>Mounted at {path(live)} {until}{next ? <>, then at {path(next)}</> : null}.</>
 }
 
 // One volume: where it's mounted, where its data is, and what can be done with it
@@ -100,21 +100,11 @@ function VolumeRow({
   })
   const mounts = mountsOf(s, v)
   const path = mounts.draft
-  const where = mountText(v, mounts)
   return (
     <li className="flex items-start gap-2 border-b px-3 py-3 text-sm last:border-b-0">
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="font-medium wrap-anywhere">{v.name}</span>
-        <p className="text-pretty wrap-anywhere">
-          {typeof where === 'string' ? (
-            where
-          ) : (
-            <>
-              Mounted at <span className="font-mono text-xs">{where.path}</span>
-              {where.after}.
-            </>
-          )}
-        </p>
+        <p className="text-pretty wrap-anywhere">{mountText(v, mounts)}</p>
         <p className="text-pretty wrap-anywhere text-muted-foreground">
           {v.usedBytes === undefined ? `${holds(v)}, ${whereIs(v)}.` : `${holds(v)}, ${whereIs(v)}${v.readAt ? `, read ${ago(v.readAt)}` : ''}.`}
         </p>
@@ -131,8 +121,8 @@ function VolumeRow({
           ]}
         />
       ) : null}
-      <MountVolume ref={mountRef} volume={v} service={s} path={path} onDone={() => onChanged(`Changed where ${v.name} is mounted. Deploy the changes to use it there.`)} />
-      <UnmountVolume ref={unmountRef} volume={v} service={s} onDone={() => onChanged(`${v.name} comes off when the changes are deployed.`)} />
+      <MountVolume ref={mountRef} volume={v} service={s} path={path} onDone={() => onChanged(path ? `Changed where ${v.name} is mounted.` : `Mounted ${v.name} again.`)} />
+      <UnmountVolume ref={unmountRef} volume={v} service={s} onDone={() => onChanged(`Took ${v.name} off ${s.name}.`)} />
       <GrowVolume ref={growRef} volume={v} onDone={() => onChanged(`${v.name} is larger.`)} />
       <DeleteVolume ref={deleteRef} volume={v} onDone={onDeleted} />
     </li>

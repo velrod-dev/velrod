@@ -37,7 +37,7 @@ export function ProjectVolumes({ project }: { project: Project }) {
         <p className="text-sm text-muted-foreground">Loading them…</p>
       ) : volumes.data.length === 0 ? (
         <p className="text-sm text-pretty text-muted-foreground">
-          None. A volume keeps what a service writes across its releases. Add one from the service, under Overview.
+          None. A volume keeps what a service writes across its releases.{canDeploy ? ' Add one from the service, under Overview.' : ''}
         </p>
       ) : (
         <ul className="flex flex-col rounded-lg border">
@@ -79,7 +79,7 @@ function VolumeRow({ volume: v, service: s, canDelete, onDeleted }: { volume: Vo
               .
             </>
           ) : (
-            'Kept from a service that was deleted. Another can take it, as you add a volume to it.'
+            `Kept from a service that was deleted.${canDelete ? ' Another can take it, as you add a volume to it.' : ''}`
           )}
         </p>
         <p className="text-pretty wrap-anywhere text-muted-foreground">

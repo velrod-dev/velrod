@@ -5,6 +5,7 @@ import { FieldErrorText, TextField } from '@/components/form-field'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { identifierInput } from '@/lib/forms'
+import { fieldSelect } from '@/lib/styles'
 import { nodeOption, volumeOptionsQuery, volumesQuery, whereIs, type VolumePlace } from '@/lib/volumes'
 
 type FormField = (name: string) => { serverError?: string; onEdit?: (name: string) => void }
@@ -45,7 +46,7 @@ export function VolumeFields({
       ? [{ value: 'class' as const, label: 'On a disk of a storage class', description: 'A disk of its own, of the size you ask for, from what your cluster has set up.' }]
       : []),
     ...(kept.length > 0
-      ? [{ value: 'kept' as const, label: 'One the project kept', description: 'With what was in it when its service was deleted.' }]
+      ? [{ value: 'kept' as const, label: 'In a volume the project kept', description: 'With what was in it when its service was deleted.' }]
       : []),
   ]
   const place = choices.some((c) => c.value === chosen) ? chosen : 'node'
@@ -74,7 +75,11 @@ export function VolumeFields({
           id={`${id}-node`}
           name={`${prefix}nodeId`}
           label="Node"
-          hint={options.data?.problem ?? 'It stays on this node for good, so pick one with room to grow.'}
+          hint={
+            options.isError
+              ? "Velrod couldn't read the cluster's nodes and storage classes to choose from, so the deploy picks the node."
+              : (options.data?.problem ?? 'It stays on this node for good, so pick one with room to grow.')
+          }
           error={field(`${prefix}nodeId`).serverError}
           onEdit={field(`${prefix}nodeId`).onEdit}
         >
@@ -172,7 +177,7 @@ function Picker({
         aria-describedby={error ? `${id}-hint ${id}-error` : `${id}-hint`}
         aria-invalid={error ? true : undefined}
         onChange={() => onEdit?.(name)}
-        className="w-full"
+        className={fieldSelect}
       >
         {children}
       </NativeSelect>

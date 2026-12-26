@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -161,17 +160,18 @@ func restartsBefore(ctx context.Context, c kubernetes.Interface, t target) (map[
 	return before, nil
 }
 
-// rollout follows a Deployment until every replica of release number runs its template and is available, as kubectl
+// rollout follows a workload until every replica of release number runs its template and is available, as kubectl
 // rollout status does, saying how it goes in the log. It gives up early, with a *failure saying why, when a new
 // replica won't run.
 type rollout struct {
 	podWatch
+	runsAs   workloadKind
 	hostname string
 	service  string
 	number   int
-	// timedOut is the Deployment's timedOut as the release was applied: Kubernetes keeps saying it of the one before until
+	// timedOut is the workload's timedOut as the release was applied: Kubernetes keeps saying it of the one before until
 	// this one gets somewhere
-	timedOut *appsv1.DeploymentCondition
+	timedOut *timedOut
 	// lead sends the visitors of the service's domains to the release, as soon as half its replicas are ready: those of the
 	// one before may listen elsewhere, and go as the last of these come. Led is whether it has
 	lead func(ctx context.Context) error
@@ -191,20 +191,20 @@ func (r *rollout) wait(ctx context.Context) error {
 	return r.until(ctx, r.check)
 }
 
-// check reads the Deployment and its new replicas once, and reports whether the rollout is done.
+// check reads the workload and its new replicas once, and reports whether the rollout is done.
 func (r *rollout) check(ctx context.Context) (bool, error) {
-	d, err := r.clients.AppsV1().Deployments(r.namespace).Get(ctx, r.hostname, metav1.GetOptions{})
+	w, err := r.runsAs.get(ctx, r.clients, r.namespace, r.hostname)
 	if err != nil {
 		return false, err
 	}
 	if stalled := r.now().Sub(r.moved); !r.moved.IsZero() && stalled >= stalledFor {
 		return false, &failure{fmt.Sprintf("It got no further for %d minutes, so Velrod stopped waiting for it.", int(stalled.Minutes()))}
 	}
-	if d.Generation > d.Status.ObservedGeneration {
+	if !w.settled {
 		return false, nil
 	}
-	if c := timedOut(d); c != nil && (r.timedOut == nil || !c.LastUpdateTime.Equal(&r.timedOut.LastUpdateTime)) {
-		return false, &failure{"Kubernetes stopped waiting for it: " + prose.EndSentence(c.Message)}
+	if o := w.timedOut; o != nil && (r.timedOut == nil || !o.at.Equal(r.timedOut.at)) {
+		return false, &failure{"Kubernetes stopped waiting for it: " + prose.EndSentence(o.message)}
 	}
 	pods, err := r.clients.CoreV1().Pods(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: serviceLabel + "=" + r.service})
 	if err != nil {
@@ -223,39 +223,24 @@ func (r *rollout) check(ctx context.Context) (bool, error) {
 			ready++
 		}
 	}
-	want := int32(1)
-	if d.Spec.Replicas != nil {
-		want = *d.Spec.Replicas
-	}
-	st := d.Status
 	// As kubectl rollout status has it: every replica updated and available, and none of an older template left
-	done := st.UpdatedReplicas >= want && st.Replicas <= st.UpdatedReplicas && st.AvailableReplicas >= st.UpdatedReplicas
-	if !r.led && (done || 2*ready >= int(want)) {
+	done := w.updated >= w.want && w.replicas <= w.updated && w.available >= w.updated
+	if !r.led && (done || 2*ready >= w.want) {
 		if err := r.lead(ctx); err != nil {
 			return false, fmt.Errorf("send its domains' visitors to v%d: %w", r.number, err)
 		}
 		r.led = true
 	}
-	// The Deployment counts every replica available, of the releases before too, so the release's own are counted here
-	if progress := fmt.Sprintf("%d of %d replicas of v%d ready.", min(ready, int(want)), want, r.number); want > 0 && progress != r.progress {
+	// The workload counts every replica available, of the releases before too, so the release's own are counted here
+	if progress := fmt.Sprintf("%d of %d replicas of v%d ready.", min(ready, w.want), w.want, r.number); w.want > 0 && progress != r.progress {
 		r.progress = progress
 		r.log(runlog.Info, "%s", progress)
 	}
 	// Each step a replica takes counts once, so one that's ready now and then doesn't keep it going
-	if far := int(st.UpdatedReplicas) + ready - int(st.Replicas-st.UpdatedReplicas); far > r.furthest {
+	if far := w.updated + ready - (w.replicas - w.updated); far > r.furthest {
 		r.furthest, r.moved = far, r.now()
 	}
 	return done, nil
-}
-
-// timedOut is the Deployment's condition that says its rollout ran out of time, nil while it hasn't.
-func timedOut(d *appsv1.Deployment) *appsv1.DeploymentCondition {
-	for i, c := range d.Status.Conditions {
-		if c.Type == appsv1.DeploymentProgressing && c.Reason == "ProgressDeadlineExceeded" {
-			return &d.Status.Conditions[i]
-		}
-	}
-	return nil
 }
 
 // follow says in the log what changed of a new replica, and returns a *failure when it fails the rollout.

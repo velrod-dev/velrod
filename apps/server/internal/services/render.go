@@ -75,11 +75,14 @@ type spec struct {
 }
 
 // objects are what a release renders as, in the order they're applied: what the Pods read, how they're reached, the
-// Deployment that runs them, and the budget that keeps them up through drains.
+// workload that runs them, and the budget that keeps them up through drains.
 type objects struct {
-	secrets    []*corev1ac.SecretApplyConfiguration
-	services   []*corev1ac.ServiceApplyConfiguration
-	policies   []*networkingv1ac.NetworkPolicyApplyConfiguration
+	secrets  []*corev1ac.SecretApplyConfiguration
+	services []*corev1ac.ServiceApplyConfiguration
+	policies []*networkingv1ac.NetworkPolicyApplyConfiguration
+	// name is the workload's, and runsAs its kind, whose own object is the one of these there is
+	name       string
+	runsAs     workloadKind
 	deployment *appsv1ac.DeploymentApplyConfiguration
 	budgets    []*policyv1ac.PodDisruptionBudgetApplyConfiguration
 	// job runs the pre-deploy command, after the Secrets and before the rest; nil without one
@@ -110,8 +113,8 @@ func (t target) selector() map[string]string {
 // variables of other Services, replicas spread across nodes with a budget, and variables in an immutable Secret named
 // by its content, so a change of them rolls out like any other.
 func render(t target, r spec) objects {
-	var o objects
 	s := r.settings
+	o := objects{name: t.hostname, runsAs: s.runsAs()}
 	var env, pull string
 	if len(r.variables) > 0 {
 		secret := hashed(t, t.hostname+"-env", corev1.SecretTypeOpaque, variableData(r.variables))

@@ -54,7 +54,7 @@ func newRollout(objs ...runtime.Object) (*rollout, *logged, *time.Time) {
 	l := &logged{}
 	r := &rollout{podWatch: podWatch{clients: fake.NewClientset(objs...), namespace: "shop", memory: 256, log: l.log,
 		waiter: waiter{poll: time.Millisecond, now: func() time.Time { return now }, stop: func() error { return nil }}},
-		hostname: "api", service: rolloutService, number: 2, said: map[string]string{}, lead: nowhere}
+		runsAs: deployments{}, hostname: "api", service: rolloutService, number: 2, said: map[string]string{}, lead: nowhere}
 	return r, l, &now
 }
 
@@ -247,7 +247,7 @@ func TestRolloutStalls(t *testing.T) {
 					return true, list, nil
 				})
 				r := &rollout{podWatch: podWatch{clients: c, namespace: "shop", memory: 256, log: discard,
-					waiter: waiter{poll: 2 * time.Second, now: time.Now, stop: func() error { return nil }}}, hostname: "api", service: rolloutService, number: 2, lead: nowhere}
+					waiter: waiter{poll: 2 * time.Second, now: time.Now, stop: func() error { return nil }}}, runsAs: deployments{}, hostname: "api", service: rolloutService, number: 2, lead: nowhere}
 				err := r.wait(t.Context())
 				if took := time.Since(start); (err == nil) != tc.ok || took < tc.took-time.Minute || took > tc.took+2*time.Minute {
 					t.Errorf("after %s: %v", took, err)

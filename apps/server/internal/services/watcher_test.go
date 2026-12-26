@@ -36,7 +36,7 @@ func TestStatusOf(t *testing.T) {
 	going := replica("api-d", 1, "w-2")
 	going.DeletionTimestamp = &started
 
-	st := statusOf(d, []*corev1.Pod{ready, crashing, older, going}, now)
+	st := statusOf(ofDeployment(d), []*corev1.Pod{ready, crashing, older, going}, now)
 	if st.Desired != 2 || st.Ready != 2 || st.Updated != 1 || st.Available != 2 || !st.ReadAt.Equal(now) {
 		t.Errorf("counts %+v", st)
 	}

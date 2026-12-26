@@ -1,7 +1,6 @@
 package volumes
 
 import (
-	"encoding/json"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -35,8 +34,7 @@ func (v Volume) claimCall(label string) (string, error) {
 	}
 	var bound any
 	name, keep := "", ""
-	switch {
-	case v.Class == "":
+	if v.Class == "" {
 		name = persistentVolume(v.ID)
 		claim.WithVolumeName(name).WithResources(asks(folderSize))
 		bound = corev1ac.PersistentVolume(name).WithLabels(v.labels()).WithSpec(corev1ac.PersistentVolumeSpec().
@@ -50,18 +48,10 @@ func (v Volume) claimCall(label string) (string, error) {
 			WithNodeAffinity(corev1ac.VolumeNodeAffinity().WithRequired(corev1ac.NodeSelector().WithNodeSelectorTerms(
 				corev1ac.NodeSelectorTerm().WithMatchExpressions(corev1ac.NodeSelectorRequirement().
 					WithKey(corev1.LabelHostname).WithOperator(corev1.NodeSelectorOpIn).WithValues(label))))))
-	default:
+	} else {
 		claim.WithResources(asks(resource.MustParse(fmt.Sprintf("%dGi", v.SizeGiB))))
 		if v.disk != nil {
-			var disk struct {
-				Metadata struct {
-					Name string `json:"name"`
-				} `json:"metadata"`
-			}
-			if err := json.Unmarshal(v.disk, &disk); err != nil {
-				return "", fmt.Errorf("read what %s's disk came as: %w", v.Name, err)
-			}
-			name, keep, bound = disk.Metadata.Name, "keep", v.disk
+			name, keep, bound = v.disk.Name, "keep", v.disk
 			claim.WithVolumeName(name)
 		}
 	}

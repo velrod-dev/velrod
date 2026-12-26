@@ -13,6 +13,10 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
+	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -39,8 +43,10 @@ type timedOut struct {
 // workloadKind is a kind of object that runs services' replicas.
 type workloadKind interface {
 	kind() string
-	// apply applies the one o has, and returns it, its counts still of the release before
-	apply(ctx context.Context, c kubernetes.Interface, o objects) (workload, error)
+	// render is the object that runs so many replicas of the template at the target, with the release's annotations it has
+	render(t target, replicas int, template *corev1ac.PodTemplateSpecApplyConfiguration) workloadObject
+	// overlaps reports whether a rollout runs the old replicas beside the new, so there are always some to answer
+	overlaps() bool
 	get(ctx context.Context, c kubernetes.Interface, namespace, name string) (workload, error)
 	// patch changes it as the field manager
 	patch(ctx context.Context, c kubernetes.Interface, namespace, name, patch, manager string) error
@@ -50,6 +56,11 @@ type workloadKind interface {
 	waitsFor(p *corev1.Pod) bool
 	// patience is how long a replica may take to start, and how long a rollout may get no further before Velrod gives up
 	patience() (start, stall time.Duration)
+}
+
+// workloadObject is an object of a kind, as a release renders it. Applied, its counts are still of the release before.
+type workloadObject interface {
+	apply(ctx context.Context, c kubernetes.Interface) (workload, error)
 }
 
 // scaler reads and sets how many replicas workloads of a kind run, as kubectl scale does.
@@ -116,8 +127,29 @@ type deployments struct{}
 
 func (deployments) kind() string { return "Deployment" }
 
-func (deployments) apply(ctx context.Context, c kubernetes.Interface, o objects) (workload, error) {
-	d, err := c.AppsV1().Deployments(*o.deployment.Namespace).Apply(ctx, o.deployment, applyOptions)
+func (deployments) overlaps() bool { return true }
+
+func (deployments) render(t target, replicas int, template *corev1ac.PodTemplateSpecApplyConfiguration) workloadObject {
+	return deployment{appsv1ac.Deployment(t.hostname, t.namespace).WithLabels(t.labels()).WithAnnotations(template.Annotations).
+		WithSpec(appsv1ac.DeploymentSpec().
+			WithReplicas(int32(replicas)).
+			WithRevisionHistoryLimit(3).
+			WithMinReadySeconds(5).
+			WithProgressDeadlineSeconds(600).
+			WithStrategy(appsv1ac.DeploymentStrategy().WithType(appsv1.RollingUpdateDeploymentStrategyType).
+				WithRollingUpdate(appsv1ac.RollingUpdateDeployment().
+					WithMaxSurge(intstr.FromString("25%")).
+					WithMaxUnavailable(intstr.FromInt32(0)))).
+			WithSelector(metav1ac.LabelSelector().WithMatchLabels(t.selector())).
+			WithTemplate(template))}
+}
+
+type deployment struct {
+	*appsv1ac.DeploymentApplyConfiguration
+}
+
+func (o deployment) apply(ctx context.Context, c kubernetes.Interface) (workload, error) {
+	d, err := c.AppsV1().Deployments(*o.Namespace).Apply(ctx, o.DeploymentApplyConfiguration, applyOptions)
 	if err != nil {
 		return workload{}, err
 	}
@@ -164,8 +196,25 @@ type statefulSets struct{}
 
 func (statefulSets) kind() string { return "StatefulSet" }
 
-func (statefulSets) apply(ctx context.Context, c kubernetes.Interface, o objects) (workload, error) {
-	s, err := c.AppsV1().StatefulSets(*o.statefulSet.Namespace).Apply(ctx, o.statefulSet, applyOptions)
+func (statefulSets) overlaps() bool { return false }
+
+func (statefulSets) render(t target, replicas int, template *corev1ac.PodTemplateSpecApplyConfiguration) workloadObject {
+	return statefulSet{appsv1ac.StatefulSet(t.hostname, t.namespace).WithLabels(t.labels()).WithAnnotations(template.Annotations).
+		WithSpec(appsv1ac.StatefulSetSpec().
+			WithReplicas(int32(replicas)).
+			WithServiceName(t.hostname).
+			WithRevisionHistoryLimit(3).
+			WithMinReadySeconds(5).
+			WithSelector(metav1ac.LabelSelector().WithMatchLabels(t.selector())).
+			WithTemplate(template))}
+}
+
+type statefulSet struct {
+	*appsv1ac.StatefulSetApplyConfiguration
+}
+
+func (o statefulSet) apply(ctx context.Context, c kubernetes.Interface) (workload, error) {
+	s, err := c.AppsV1().StatefulSets(*o.Namespace).Apply(ctx, o.StatefulSetApplyConfiguration, applyOptions)
 	if err != nil {
 		return workload{}, err
 	}

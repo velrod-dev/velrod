@@ -36,7 +36,7 @@ func TestVolumesInADraft(t *testing.T) {
 	if _, err := store.Create(ctx, shop, New{Name: "Two", Settings: settings, Volumes: []volumes.New{{Path: "/data"}}}); !slices.Equal(fields(err), []string{"settings.replicas"}) {
 		t.Errorf("two replicas on one volume: %v", err)
 	}
-	if _, err := store.Create(ctx, shop, New{Name: "Same", Settings: web("nginx:1.29"), Volumes: []volumes.New{{Path: "/data"}, {Path: "/data/"}}}); !slices.Equal(fields(err), []string{"settings.mounts[1].path"}) {
+	if _, err := store.Create(ctx, shop, New{Name: "Same", Settings: web("nginx:1.29"), Volumes: []volumes.New{{Path: "/data"}, {Path: "/data/"}}}); !slices.Equal(fields(err), []string{"volumes[1].path"}) {
 		t.Errorf("two volumes at one path: %v", err)
 	}
 	if all, _ := store.volumes.List(ctx); len(all) != 0 {
@@ -338,13 +338,18 @@ func TestRolloutUnsticks(t *testing.T) {
 
 // A service that doesn't mount what it keeps on a node any more runs anywhere, which a replica with no place says
 func TestOnlyItsVolumesNodeRunsIt(t *testing.T) {
-	v := volumes.Volume{ID: uuid.New(), Claim: "files-1", NodeName: "w-1"}
-	tg := targetOf(Service{Volumes: []volumes.Volume{v}})
-	if got := tg.only(Settings{Mounts: []volumes.Mount{{Volume: v.ID, Path: "/data"}}}); got != "w-1" || tg.claims[v.ID] != "files-1" {
-		t.Errorf("mounting it, only %q runs it", got)
+	folder, disk := volumes.Volume{ID: uuid.New(), NodeName: "w-1"}, volumes.Volume{ID: uuid.New(), Class: "fast"}
+	tg := targetOf(Service{Volumes: []volumes.Volume{folder, disk}})
+	for want, mounts := range map[string]volumes.Mounts{
+		"w-1": {{Volume: disk.ID, Path: "/more"}, {Volume: folder.ID, Path: "/data"}},
+		"":    {{Volume: disk.ID, Path: "/more"}},
+	} {
+		if got := tg.holder(Settings{Mounts: mounts}); got != want {
+			t.Errorf("mounting %+v, only %q runs it, want %q", mounts, got, want)
+		}
 	}
-	if got := tg.only(Settings{}); got != "" {
-		t.Errorf("not mounting it, only %q runs it", got)
+	if got := tg.holder(Settings{}); got != "" {
+		t.Errorf("mounting nothing, only %q runs it", got)
 	}
 
 	for holder, want := range map[string]string{

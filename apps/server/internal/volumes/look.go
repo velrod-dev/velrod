@@ -1,0 +1,227 @@
+package volumes
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/riverqueue/river"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
+	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
+	"github.com/velrod-dev/velrod/apps/server/internal/kube"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+)
+
+var (
+	//go:embed disks.sh
+	disksScript string
+	//go:embed usage.sh
+	usageScript string
+)
+
+// lookTimeout bounds reading what volumes hold
+const lookTimeout = 5 * time.Minute
+
+// Look reads what each of the cluster's volumes holds, and remembers the disks StorageClasses made. What it can't read keeps
+// what it last read.
+func (k *Keeper) Look(ctx context.Context, cl clusters.Cluster) error {
+	return k.look(ctx, cl, `e.cluster_id = $1`, cl.ID)
+}
+
+// LookAt is Look at only the volumes with the IDs, all of the cluster's.
+func (k *Keeper) LookAt(ctx context.Context, cl clusters.Cluster, ids []uuid.UUID) error {
+	return k.look(ctx, cl, `v.id = ANY($1)`, ids)
+}
+
+func (k *Keeper) look(ctx context.Context, cl clusters.Cluster, where string, arg any) error {
+	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
+	defer cancel()
+	list, err := read(ctx, k.store.pool, where+` AND v.made_at IS NOT NULL AND NOT v.deleting`, arg)
+	if err != nil {
+		return err
+	}
+	folders := map[uuid.UUID][]Volume{}
+	var disks []Volume
+	for _, v := range list {
+		if v.NodeID != nil {
+			folders[*v.NodeID] = append(folders[*v.NodeID], v)
+		} else {
+			disks = append(disks, v)
+		}
+	}
+	// All at once, so a server that's down holds up none of the others
+	var each jobs.Group
+	errs := make(chan error, len(folders)+1)
+	for node, held := range folders {
+		each.Go(func() { errs <- k.lookAt(ctx, cl, node, held) })
+	}
+	if len(disks) > 0 {
+		each.Go(func() { errs <- k.lookAtDisks(ctx, cl, disks) })
+	}
+	err = each.Wait()
+	close(errs)
+	for one := range errs {
+		err = errors.Join(err, one)
+	}
+	return err
+}
+
+// lookAt reads what the volumes' folders on the node hold.
+func (k *Keeper) lookAt(ctx context.Context, cl clusters.Cluster, node uuid.UUID, list []Volume) error {
+	var ids strings.Builder
+	for _, v := range list {
+		fmt.Fprintln(&ids, v.ID)
+	}
+	out, err := k.onNode(ctx, cl, node, usageScript, ids.String())
+	if err != nil {
+		return err
+	}
+	for line := range strings.Lines(out) {
+		id, held, _ := strings.Cut(strings.TrimSpace(line), " ")
+		used, numErr := strconv.ParseInt(held, 10, 64)
+		if i := slices.IndexFunc(list, func(v Volume) bool { return v.ID.String() == id }); i >= 0 && numErr == nil {
+			err = errors.Join(err, k.store.holds(ctx, list[i].ID, used, nil, k.now()))
+		}
+	}
+	return err
+}
+
+// summary is the part of a kubelet's Summary API that says what its Pods' volumes hold.
+type summary struct {
+	Pods []struct {
+		Volumes []struct {
+			Claim *struct {
+				Name      string `json:"name"`
+				Namespace string `json:"namespace"`
+			} `json:"pvcRef"`
+			Used     *int64 `json:"usedBytes"`
+			Capacity *int64 `json:"capacityBytes"`
+		} `json:"volume"`
+	} `json:"pods"`
+}
+
+// lookAtDisks reads what the disks StorageClasses made hold, as their Pods' kubelets see them, and what each is, for Velrod to
+// write it again should the cluster lose it.
+func (k *Keeper) lookAtDisks(ctx context.Context, cl clusters.Cluster, disks []Volume) error {
+	root, err := k.planes.LogIn(ctx, cl)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	out, err := asRoot(ctx, root, kube.Prelude+disksScript, "")
+	if err != nil {
+		return err
+	}
+	said := remote.Sections(out)
+	for _, name := range slices.Sorted(maps.Keys(said)) {
+		if id, ok := strings.CutPrefix(name, "disk "); ok {
+			if i := slices.IndexFunc(disks, func(v Volume) bool { return v.ID.String() == id }); i >= 0 {
+				disk, diskErr := diskOf([]byte(said[name]))
+				if diskErr == nil {
+					diskErr = k.store.cameAs(ctx, disks[i].ID, disk)
+				}
+				err = errors.Join(err, diskErr)
+			}
+			continue
+		}
+		// A kubelet that didn't answer said nothing
+		var s summary
+		if json.Unmarshal([]byte(said[name]), &s) != nil {
+			continue
+		}
+		for _, p := range s.Pods {
+			for _, held := range p.Volumes {
+				if held.Claim == nil || held.Used == nil {
+					continue
+				}
+				if i := slices.IndexFunc(disks, func(v Volume) bool { return v.Namespace == held.Claim.Namespace && v.Claim == held.Claim.Name }); i >= 0 {
+					err = errors.Join(err, k.store.holds(ctx, disks[i].ID, *held.Used, held.Capacity, k.now()))
+				}
+			}
+		}
+	}
+	return err
+}
+
+// diskOf is a PersistentVolume a StorageClass made, as Velrod writes it again: bound to its claim by name, without what's of
+// that one time in one cluster.
+func diskOf(raw []byte) (*corev1.PersistentVolume, error) {
+	var pv corev1.PersistentVolume
+	if err := json.Unmarshal(raw, &pv); err != nil {
+		return nil, fmt.Errorf("read a volume's PersistentVolume: %w", err)
+	}
+	again := &corev1.PersistentVolume{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolume"},
+		ObjectMeta: metav1.ObjectMeta{Name: pv.Name, Labels: pv.Labels, Annotations: pv.Annotations}, Spec: pv.Spec}
+	if ref := again.Spec.ClaimRef; ref != nil {
+		again.Spec.ClaimRef = &corev1.ObjectReference{APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: ref.Namespace, Name: ref.Name}
+	}
+	return again, nil
+}
+
+// lookEvery is how often Velrod reads what volumes hold
+const lookEvery = 10 * time.Minute
+
+// LookArgs is the periodic job that reads what every cluster's volumes hold.
+type LookArgs struct{}
+
+func (LookArgs) Kind() string { return "look_at_volumes" }
+
+// InsertOpts tries once, since the next comes soon, and has no two wait at once.
+func (LookArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 1} }
+
+// Periodic reads what volumes hold every few minutes, and when the worker starts.
+func Periodic() *river.PeriodicJob {
+	return river.NewPeriodicJob(river.PeriodicInterval(lookEvery), func() (river.JobArgs, *river.InsertOpts) { return LookArgs{}, nil },
+		&river.PeriodicJobOpts{ID: LookArgs{}.Kind(), RunOnStart: true})
+}
+
+// ClusterLister lists the clusters Velrod knows, as *clusters.Store does.
+type ClusterLister interface {
+	List(ctx context.Context) ([]clusters.Cluster, error)
+}
+
+// LookWorker reads what volumes hold.
+type LookWorker struct {
+	river.WorkerDefaults[LookArgs]
+	keeper   *Keeper
+	clusters ClusterLister
+}
+
+// NewLookWorker returns a LookWorker that reads as k does.
+func NewLookWorker(k *Keeper, clusters ClusterLister) *LookWorker {
+	return &LookWorker{keeper: k, clusters: clusters}
+}
+
+func (w *LookWorker) Timeout(*river.Job[LookArgs]) time.Duration { return lookTimeout + time.Minute }
+
+func (w *LookWorker) Work(ctx context.Context, _ *river.Job[LookArgs]) (err error) {
+	defer jobs.Recover(&err)
+	list, err := w.clusters.List(ctx)
+	if err != nil {
+		return err
+	}
+	var each jobs.Group
+	for _, cl := range list {
+		if !cl.SetUp || cl.Deleting {
+			continue
+		}
+		each.Go(func() {
+			if err := w.keeper.Look(ctx, cl); err != nil {
+				slog.Debug("couldn't read what a cluster's volumes hold", "cluster", cl.Name, "err", err)
+			}
+		})
+	}
+	return each.Wait()
+}

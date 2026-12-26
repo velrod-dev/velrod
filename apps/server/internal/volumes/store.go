@@ -2,7 +2,6 @@ package volumes
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
@@ -110,20 +110,26 @@ type Taker struct {
 	Name, Hostname           string
 }
 
-// Hold holds the cluster of the project or service with the ID in tx, for a change that adds volumes, before anything of the
-// project's is locked: deleting the cluster locks it first, then what it had, so neither waits for the other.
-func Hold(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
-	_, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id IN (SELECT e.cluster_id FROM environments e
-		WHERE e.project_id = $1 OR e.project_id = (SELECT project_id FROM services WHERE id = $1)) FOR SHARE`, id)
+// Hold holds the project's cluster in tx, for a change that adds volumes, before anything of the project's is locked:
+// deleting the cluster locks it first, then what it had, so neither waits for the other.
+func Hold(ctx context.Context, tx pgx.Tx, project uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT 1 FROM clusters WHERE id IN (SELECT cluster_id FROM environments WHERE project_id = $1) FOR SHARE`, project)
 	return err
 }
 
-// Add gives the service the volume n asks for in tx, a new one or one that was kept, and returns where it's mounted. What's
-// wrong with n it reports under prefix.
-func Add(ctx context.Context, tx pgx.Tx, t Taker, n New, prefix string, errs *validation.Errors) (Mount, error) {
+// Has reports whether each of the volumes is the service's, and none is being deleted.
+func Has(ctx context.Context, tx pgx.Tx, service uuid.UUID, ids ...uuid.UUID) (bool, error) {
+	var n int
+	err := tx.QueryRow(ctx, `SELECT count(*) FROM volumes WHERE id = ANY($1) AND service_id = $2 AND NOT deleting`, ids, service).Scan(&n)
+	return n == len(ids), err
+}
+
+// Add gives the service the volume n asks for in tx, a new one or one that was kept. What's wrong with n it reports under
+// prefix.
+func Add(ctx context.Context, tx pgx.Tx, t Taker, n New, prefix string, errs *validation.Errors) error {
 	have, err := read(ctx, tx, `v.service_id = $1`, t.ID)
 	if err != nil {
-		return Mount{}, err
+		return err
 	}
 	// All of a service's volumes on nodes are on one, or none could run it
 	var other *Volume
@@ -134,46 +140,46 @@ func Add(ctx context.Context, tx pgx.Tx, t Taker, n New, prefix string, errs *va
 	}
 	elsewhere := func(node *uuid.UUID) bool { return other != nil && node != nil && *node != *other.NodeID }
 	if n.Kept != nil {
-		v, err := get(ctx, tx, *n.Kept)
+		v, err := get(ctx, tx, n.ID)
 		switch {
 		case errors.Is(err, ErrNotFound) || err == nil && (v.EnvironmentID != t.Environment || v.ServiceID != nil || v.Deleting):
 			errs.Add(prefix+"volumeId", "isn't a volume the project keeps for a service to take")
-			return Mount{}, nil
+			return nil
 		case err != nil:
-			return Mount{}, err
+			return err
 		case elsewhere(v.NodeID):
 			errs.Add(prefix+"volumeId", fmt.Sprintf("is on %s, and the service's %s is on %s, so no node has both", v.NodeName, other.Name, other.NodeName))
-			return Mount{}, nil
+			return nil
 		}
 		tag, err := tx.Exec(ctx, `UPDATE volumes SET service_id = $2 WHERE id = $1 AND service_id IS NULL AND NOT deleting`, v.ID, t.ID)
 		if err == nil && tag.RowsAffected() == 0 {
 			errs.Add(prefix+"volumeId", "was taken or deleted meanwhile")
 		}
-		return Mount{Volume: v.ID, Path: n.Path}, err
+		return err
 	}
 	if n.Node != nil {
 		if elsewhere(n.Node) {
 			errs.Add(prefix+"nodeId", fmt.Sprintf("must be %s, where the service's %s is", other.NodeName, other.Name))
-			return Mount{}, nil
+			return nil
 		}
 		staying, err := stays(ctx, tx, t.Cluster, *n.Node)
 		if err != nil {
-			return Mount{}, err
+			return err
 		}
 		if !staying {
 			errs.Add(prefix+"nodeId", "must be a node of the project's cluster that isn't being removed")
-			return Mount{}, nil
+			return nil
 		}
 	}
 	name, err := freeName(ctx, tx, t.Environment, t.Name+" data")
 	if err != nil {
-		return Mount{}, err
+		return err
 	}
-	id, by := uuid.Must(uuid.NewV7()), actor.From(ctx)
+	by := actor.From(ctx)
 	_, err = tx.Exec(ctx, `INSERT INTO volumes (id, environment_id, service_id, name, claim, node_id, storage_class, size_gib, created_by, created_by_name)
 		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), NULLIF($8, 0), $9, NULLIF($10, ''))`,
-		id, t.Environment, t.ID, name, claimFor(t.Hostname, id), n.Node, n.Class, n.SizeGiB, by.ID, by.Name)
-	return Mount{Volume: id, Path: n.Path}, err
+		n.ID, t.Environment, t.ID, name, claimFor(t.Hostname, n.ID), n.Node, n.Class, n.SizeGiB, by.ID, by.Name)
+	return err
 }
 
 // freeName is name, with a number after it when a volume of the environment has it.
@@ -232,10 +238,20 @@ func OnNodes(ctx context.Context, q reader, cluster uuid.UUID) (map[uuid.UUID][]
 	return out, err
 }
 
-// Emptied records, in tx, that what the volumes the condition picks held is gone with their cluster's setup, so the next
-// deploy makes them anew.
-func Emptied(ctx context.Context, q querier, where string, args ...any) error {
-	_, err := q.Exec(ctx, `UPDATE volumes v SET made_at = NULL, node_id = NULL, disk = NULL, used = NULL, capacity = NULL, read_at = NULL WHERE `+where, args...)
+// WentWithNode records that what the volumes on the node's disk held is gone, so the next deploy makes them anew.
+func WentWithNode(ctx context.Context, q querier, node uuid.UUID) error {
+	return emptied(ctx, q, `node_id = $1`, node)
+}
+
+// WentWithCluster records the same of all of the cluster's volumes, once its setup is rolled back. A connected cluster stays up,
+// and they with it.
+func WentWithCluster(ctx context.Context, q querier, cluster uuid.UUID) error {
+	return emptied(ctx, q, `environment_id IN (SELECT id FROM environments WHERE cluster_id = $1)
+		AND NOT EXISTS (SELECT 1 FROM nodes WHERE cluster_id = $1 AND connected)`, cluster)
+}
+
+func emptied(ctx context.Context, q querier, where string, of uuid.UUID) error {
+	_, err := q.Exec(ctx, `UPDATE volumes SET made_at = NULL, node_id = NULL, disk = NULL, used = NULL, capacity = NULL, read_at = NULL WHERE `+where, of)
 	return err
 }
 
@@ -297,7 +313,7 @@ func (s *Store) holds(ctx context.Context, id uuid.UUID, used int64, capacity *i
 }
 
 // cameAs records the PersistentVolume the volume's disk came as.
-func (s *Store) cameAs(ctx context.Context, id uuid.UUID, disk json.RawMessage) error {
+func (s *Store) cameAs(ctx context.Context, id uuid.UUID, disk *corev1.PersistentVolume) error {
 	_, err := s.pool.Exec(ctx, `UPDATE volumes SET disk = $2 WHERE id = $1`, id, disk)
 	return err
 }
@@ -363,7 +379,13 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, id uuid.UUID) (err error) 
 	return err
 }
 
-// Let lets go of the service's volumes in tx, as the service is about to go: those marked for deletion are deleted next, and
+// Condemn has every volume of the service go with it, with everything in them, once Let does.
+func Condemn(ctx context.Context, tx pgx.Tx, service uuid.UUID) error {
+	_, err := tx.Exec(ctx, `UPDATE volumes SET deleting = true WHERE service_id = $1`, service)
+	return err
+}
+
+// Let lets go of the service's volumes in tx, as the service is about to go: those Condemn marked are deleted next, and
 // so is each no deploy made, which holds nothing. The rest stay, for another service to take.
 func (s *Store) Let(ctx context.Context, tx pgx.Tx, service uuid.UUID) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM volumes WHERE service_id = $1 AND made_at IS NULL`, service); err != nil {

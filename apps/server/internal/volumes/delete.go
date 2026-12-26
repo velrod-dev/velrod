@@ -2,7 +2,9 @@ package volumes
 
 import (
 	"context"
+	_ "embed"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -13,8 +15,19 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
+	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 )
+
+var (
+	//go:embed remove.sh
+	removeScript string
+	//go:embed drop.sh
+	dropScript string
+)
+
+// removeTimeout bounds deleting a volume, whose claim the script waits a minute for, and whose folder may be large
+const removeTimeout = 15 * time.Minute
 
 // ClusterGetter reads a cluster with its nodes, as *clusters.Store does.
 type ClusterGetter interface {
@@ -102,58 +115,63 @@ func reasonOf(err error) string {
 	return ""
 }
 
-// lookEvery is how often Velrod reads what volumes hold
-const lookEvery = 10 * time.Minute
-
-// LookArgs is the periodic job that reads what every cluster's volumes hold.
-type LookArgs struct{}
-
-func (LookArgs) Kind() string { return "look_at_volumes" }
-
-// InsertOpts tries once, since the next comes soon, and has no two wait at once.
-func (LookArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 1} }
-
-// Periodic reads what volumes hold every few minutes, and when the worker starts.
-func Periodic() *river.PeriodicJob {
-	return river.NewPeriodicJob(river.PeriodicInterval(lookEvery), func() (river.JobArgs, *river.InsertOpts) { return LookArgs{}, nil },
-		&river.PeriodicJobOpts{ID: LookArgs{}.Kind(), RunOnStart: true})
+// Remove deletes the volume from its cluster, with everything in it. It returns an *Error saying why it couldn't.
+func (k *Keeper) Remove(ctx context.Context, cl clusters.Cluster, v Volume) error {
+	ctx, cancel := context.WithTimeout(ctx, removeTimeout)
+	defer cancel()
+	if err := k.unclaim(ctx, cl, v); err != nil {
+		return err
+	}
+	if v.NodeID == nil {
+		return nil
+	}
+	if _, err := k.onNode(ctx, cl, *v.NodeID, "id="+v.ID.String()+"\n"+dropScript, ""); err != nil {
+		return explain(err, "Velrod couldn't delete its folder on "+v.NodeName)
+	}
+	return nil
 }
 
-// ClusterLister lists the clusters Velrod knows, as *clusters.Store does.
-type ClusterLister interface {
-	List(ctx context.Context) ([]clusters.Cluster, error)
-}
-
-// LookWorker reads what volumes hold.
-type LookWorker struct {
-	river.WorkerDefaults[LookArgs]
-	keeper   *Keeper
-	clusters ClusterLister
-}
-
-// NewLookWorker returns a LookWorker that reads as k does.
-func NewLookWorker(k *Keeper, clusters ClusterLister) *LookWorker {
-	return &LookWorker{keeper: k, clusters: clusters}
-}
-
-func (w *LookWorker) Timeout(*river.Job[LookArgs]) time.Duration { return lookTimeout + time.Minute }
-
-func (w *LookWorker) Work(ctx context.Context, _ *river.Job[LookArgs]) (err error) {
-	defer jobs.Recover(&err)
-	list, err := w.clusters.List(ctx)
+// unclaim deletes the volume's claim, and what it's bound to, which a disk of a StorageClass goes with.
+func (k *Keeper) unclaim(ctx context.Context, cl clusters.Cluster, v Volume) error {
+	root, err := k.planes.LogIn(ctx, cl)
 	if err != nil {
 		return err
 	}
-	var each jobs.Group
-	for _, cl := range list {
-		if !cl.SetUp || cl.Deleting {
-			continue
-		}
-		each.Go(func() {
-			if err := w.keeper.Look(ctx, cl); err != nil {
-				slog.Debug("couldn't read what a cluster's volumes hold", "cluster", cl.Name, "err", err)
-			}
-		})
+	defer root.Close()
+	script := kube.Prelude + "id=" + v.ID.String() + "\nnamespace=" + remote.Quote(v.Namespace) + "\nclaim=" + remote.Quote(v.Claim) + "\n" + removeScript
+	if _, err := asRoot(ctx, root, script, ""); err != nil {
+		return explain(err, "Velrod couldn't delete its claim in the cluster")
 	}
-	return each.Wait()
+	return nil
+}
+
+// RemoveOf deletes every volume of the environment from its cluster, with everything in them, once its namespace is gone. An
+// *Error says which it couldn't, and why.
+func (k *Keeper) RemoveOf(ctx context.Context, cl clusters.Cluster, environment uuid.UUID) error {
+	list, err := read(ctx, k.store.pool, `v.environment_id = $1 AND v.made_at IS NOT NULL`, environment)
+	if err != nil {
+		return err
+	}
+	for _, v := range list {
+		if err := k.Remove(ctx, cl, v); err != nil {
+			return &Error{fmt.Sprintf("Velrod couldn't delete the volume %s: %s", v.Name, prose.EndSentence(err.Error()))}
+		}
+		if err := forget(ctx, k.store.pool, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Undone deletes from the cluster the volumes that were deleted since then, which rolling its upgrade back brought back
+// there, without what was in them. Those made since are written again as their services are.
+func (k *Keeper) Undone(ctx context.Context, cl clusters.Cluster, since time.Time) error {
+	gone, err := k.store.removedSince(ctx, cl.ID, since)
+	if err != nil {
+		return err
+	}
+	for _, v := range gone {
+		err = errors.Join(err, k.unclaim(ctx, cl, v))
+	}
+	return err
 }

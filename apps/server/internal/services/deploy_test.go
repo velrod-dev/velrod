@@ -108,7 +108,7 @@ func TestApplyAndPrune(t *testing.T) {
 		settings: Settings{Image: "nginx:1", Ports: []Port{{Number: 7777, OnNodes: true}}, CPU: 100, Memory: 64, Replicas: 2}})
 	put := func(o objects) map[int]int {
 		t.Helper()
-		nodePorts, _, err := apply(t.Context(), c, o, discard)
+		nodePorts, _, err := apply(t.Context(), c, tg, o, discard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -454,12 +454,12 @@ func (k *kept) Ensure(_ context.Context, _ kubernetes.Interface, _ volumes.Root,
 	k.made, k.need = append(k.made, ids...), need
 	list := make([]volumes.Volume, len(ids))
 	for i, id := range ids {
-		list[i] = volumes.Volume{ID: id, NodeName: "w-1"}
+		list[i] = volumes.Volume{ID: id, Claim: "files-" + id.String()[28:], NodeName: "w-1"}
 	}
 	return list, k.err
 }
 
-func (k *kept) Look(context.Context, clusters.Cluster) error {
+func (k *kept) LookAt(context.Context, clusters.Cluster, []uuid.UUID) error {
 	k.looked++
 	return nil
 }

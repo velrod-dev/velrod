@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path"
 	"slices"
 	"sync"
 	"time"
@@ -154,10 +153,10 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 			DELETE FROM gateway_nodes WHERE node_id = $2`, sc.Args()...); err != nil {
 			return err
 		}
-		// What its services kept went with it too, but for a connected one's, which stays up
-		if err := volumes.Emptied(ctx, tx, `v.environment_id IN (SELECT id FROM environments WHERE cluster_id = $1) AND $2::uuid IS NULL
-			AND NOT EXISTS (SELECT 1 FROM nodes WHERE cluster_id = $1 AND connected)`, sc.Args()...); err != nil {
-			return err
+		if sc.Node == nil {
+			if err := volumes.WentWithCluster(ctx, tx, sc.Cluster); err != nil {
+				return err
+			}
 		}
 	}
 	if err := rollback.Finish(ctx, tx, job.Args.RollbackID, failure); err != nil {
@@ -430,23 +429,31 @@ func (w *RollbackWorker) rollBackNode(ctx context.Context, n nodes.Node, signer 
 		changes = changes[len(batch):]
 	}
 	if len(held) > 0 {
-		names := make([]string, len(held))
-		for i, v := range held {
-			names[i] = v.Name
-		}
-		nodeLog(runlog.Info, fmt.Sprintf("Deleting the %s kept here, with everything in %s: %s.", prose.Agree(len(held), "volume", "volumes"), prose.Agree(len(held), "it", "them"), prose.JoinAnd(names)))
-		if err := conn.change(ctx, "rm -rf --one-file-system "+volumes.Folders+" && rmdir --ignore-fail-on-non-empty "+path.Dir(volumes.Folders), ""); err != nil {
-			nodeLog(runlog.Error, prose.Sentence(err))
-			return false, nil
-		}
-		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		if err := volumes.Emptied(record, w.store.pool, `v.node_id = $1`, n.ID); err != nil {
+		if ok, err := w.wipeVolumes(ctx, conn, n, held, nodeLog); !ok {
 			return false, err
 		}
 	}
 	nodeLog(runlog.Success, "Rolled back: the node is as it was before setup.")
 	return true, nil
+}
+
+// wipeVolumes deletes the volumes the node holds, once nothing of its cluster runs there. It reports whether it did, and an
+// error only when it couldn't record it.
+func (w *RollbackWorker) wipeVolumes(ctx context.Context, conn *node, n nodes.Node, held []volumes.Volume, log func(runlog.Level, string)) (bool, error) {
+	names := make([]string, len(held))
+	for i, v := range held {
+		names[i] = v.Name
+	}
+	log(runlog.Info, fmt.Sprintf("Deleting the %s kept here, with everything in %s: %s.",
+		prose.Agree(len(held), "volume", "volumes"), prose.Agree(len(held), "it", "them"), prose.JoinAnd(names)))
+	if err := conn.change(ctx, volumes.Wipe, ""); err != nil {
+		log(runlog.Error, prose.Sentence(err))
+		return false, nil
+	}
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	err := volumes.WentWithNode(record, w.store.pool, n.ID)
+	return err == nil, err
 }
 
 func (w *RollbackWorker) retryOrFail(ctx context.Context, job *river.Job[RollbackArgs], err error) error {

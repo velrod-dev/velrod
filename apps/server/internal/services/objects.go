@@ -55,7 +55,7 @@ func applyReach(ctx context.Context, c kubernetes.Interface, o objects) (nodePor
 
 // apply applies what the release's replicas read, what reaches them and what runs them, in order, and returns the ports on
 // every node Kubernetes assigned the service's ports, and the workload, its counts still of the release before.
-func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (map[int]int, workload, error) {
+func apply(ctx context.Context, c kubernetes.Interface, t target, o objects, log logf) (map[int]int, workload, error) {
 	applied, err := applySecrets(ctx, c, o)
 	if err != nil {
 		return nil, workload{}, err
@@ -64,11 +64,11 @@ func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (ma
 	if err != nil {
 		return nil, workload{}, err
 	}
-	w, err := o.runsAs.apply(ctx, c, o)
+	w, err := o.workload.apply(ctx, c)
 	if err != nil {
 		return nil, workload{}, err
 	}
-	applied = append(append(applied, reached...), o.runsAs.kind()+" "+o.name)
+	applied = append(append(applied, reached...), o.runsAs.kind()+" "+t.hostname)
 	for _, b := range o.budgets {
 		if _, err := c.PolicyV1().PodDisruptionBudgets(*b.Namespace).Apply(ctx, b, applyOptions); err != nil {
 			return nil, workload{}, err
@@ -84,7 +84,7 @@ func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (ma
 // hour after, so Logs keeps its output that long. Unless these objects were applied, what runs is another release's, which
 // stays with the Secrets it reads.
 func prune(ctx context.Context, c kubernetes.Interface, t target, o objects, applied bool) error {
-	keep := map[string]bool{o.runsAs.kind() + "/" + o.name: true}
+	keep := map[string]bool{o.runsAs.kind() + "/" + t.hostname: true}
 	for _, s := range o.secrets {
 		keep["Secret/"+*s.Name] = true
 	}

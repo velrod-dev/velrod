@@ -129,6 +129,7 @@ func (w *RollbackWorker) removeNode(ctx context.Context, c clusters.Cluster, con
 	case len(undo) == 0:
 		log(n.ID, runlog.Info, "Setup changed nothing on the node, so there's nothing to undo.")
 	default:
+		// It holds no volumes, or it couldn't leave
 		ok, err = w.rollBackNode(ctx, n, signer, known[n.ID], undo, nil, log)
 	}
 	if err != nil {

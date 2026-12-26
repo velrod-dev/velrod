@@ -16,6 +16,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 // DeleteArgs is the job that deletes a service's objects in its cluster, and then the service.
@@ -50,7 +51,7 @@ func (s *Store) Delete(ctx context.Context, id uuid.UUID, withVolumes bool) (Ser
 			return Service{}, err
 		}
 		if withVolumes {
-			if _, err := tx.Exec(ctx, `UPDATE volumes SET deleting = true WHERE service_id = $1`, id); err != nil {
+			if err := volumes.Condemn(ctx, tx, id); err != nil {
 				return Service{}, err
 			}
 		}

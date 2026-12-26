@@ -77,11 +77,11 @@ type Domains interface {
 	Lead(ctx context.Context, c dynamic.Interface, s domains.Service, port int) error
 }
 
-// Volumes makes a service's volumes ready for its replica to mount, reads what a cluster's hold, and deletes those that
-// rolling its upgrade back brought back, as *volumes.Keeper does.
+// Volumes makes a service's volumes ready for its replica to mount, reads what they hold, and deletes those that rolling a
+// cluster's upgrade back brought back, as *volumes.Keeper does.
 type Volumes interface {
 	Ensure(ctx context.Context, clients kubernetes.Interface, root volumes.Root, cl clusters.Cluster, ids []uuid.UUID, need volumes.Need, log func(string)) ([]volumes.Volume, error)
-	Look(ctx context.Context, cl clusters.Cluster) error
+	LookAt(ctx context.Context, cl clusters.Cluster, ids []uuid.UUID) error
 	Undone(ctx context.Context, cl clusters.Cluster, since time.Time) error
 }
 
@@ -205,7 +205,7 @@ func (d *Deployer) look(ctx context.Context, r *run) {
 	defer cancel()
 	cl, err := d.clusterOf(ctx, r.service.Environment)
 	if err == nil {
-		err = d.volumes.Look(ctx, cl)
+		err = d.volumes.LookAt(ctx, cl, r.release.Settings.Mounts.IDs())
 	}
 	if err != nil {
 		slog.Debug("couldn't read what a service's volumes hold after its deploy", "service", r.service.ID, "err", err)
@@ -310,16 +310,9 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 		log(runlog.Warning, "Not every node of %s can run containers in user namespaces of their own, so root in its containers is root on their node.", cl.Name)
 	}
 
-	if ids := mounted(rel.Settings); len(ids) > 0 {
-		need := volumes.Need{CPU: rel.Settings.CPU, Memory: rel.Settings.Memory, Runs: images.Image{Platforms: rel.Platforms}.Builds}
-		list, err := d.volumes.Ensure(ctx, conn.Clients, conn, cl, ids, need, func(line string) { log(runlog.Info, "%s", line) })
-		if err != nil {
-			o.unreached = rel.PutsBack
-			return fail(err)
-		}
-		for _, v := range list {
-			t.holder = cmp.Or(t.holder, v.NodeName)
-		}
+	if err := d.makeVolumes(ctx, conn, cl, t, rel, log); err != nil {
+		o.unreached = rel.PutsBack
+		return fail(err)
 	}
 
 	s := r.deployed.spec()
@@ -383,6 +376,19 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	return o
 }
 
+// makeVolumes makes what the release mounts ready for its replica, and has the target know where that is.
+func (d *Deployer) makeVolumes(ctx context.Context, conn *kube.Conn, cl clusters.Cluster, t target, rel Release, log logf) error {
+	if len(rel.Settings.Mounts) == 0 {
+		return nil
+	}
+	need := volumes.Need{CPU: rel.Settings.CPU, Memory: rel.Settings.Memory, Runs: images.Image{Platforms: rel.Platforms}.Builds}
+	made, err := d.volumes.Ensure(ctx, conn.Clients, conn, cl, rel.Settings.Mounts.IDs(), need, func(line string) { log(runlog.Info, "%s", line) })
+	for _, v := range made {
+		t.volumes[v.ID] = v
+	}
+	return err
+}
+
 // unapplied is why the cluster doesn't have all of a release: it couldn't be applied, or what it doesn't have couldn't be
 // closed or deleted.
 type unapplied struct{ error }
@@ -422,7 +428,7 @@ func (d *Deployer) put(ctx context.Context, conn *kube.Conn, t target, s spec, w
 func (d *Deployer) follow(ctx context.Context, conn *kube.Conn, t target, s spec, objs objects, was []Port, w waiter, log logf) (map[int]int, error) {
 	c := conn.Clients
 	objs.services, objs.policies = reach(t, portsDuring(s.settings.Ports, was))
-	ro := &rollout{podWatch: podWatch{waiter: w, clients: c, namespace: t.namespace, memory: s.settings.Memory, holder: t.only(s.settings), log: log},
+	ro := &rollout{podWatch: podWatch{waiter: w, clients: c, namespace: t.namespace, memory: s.settings.Memory, holder: t.holder(s.settings), log: log},
 		runsAs: objs.runsAs, hostname: t.hostname, service: t.service.String(), number: s.number,
 		lead: func(ctx context.Context) error {
 			err := d.domains.Lead(ctx, conn.Dynamic, t.led(), mainPort(s.settings.Ports))
@@ -438,7 +444,7 @@ func (d *Deployer) follow(ctx context.Context, conn *kube.Conn, t target, s spec
 			return false, err
 		}
 		var w workload
-		if nodePorts, w, err = apply(ctx, c, objs, log); err != nil {
+		if nodePorts, w, err = apply(ctx, c, t, objs, log); err != nil {
 			return false, err
 		}
 		ro.timedOut = w.timedOut
@@ -525,7 +531,7 @@ func (d *Deployer) goBack(ctx context.Context, conn *kube.Conn, t target, archs 
 		log(runlog.Info, "v%d is back, stopped as it was.", s.number)
 		return nodePorts, true
 	}
-	if len(s.settings.Mounts) > 0 {
+	if !s.settings.runsAs().overlaps() {
 		log(runlog.Info, "v%d is live again.", s.number)
 		return nodePorts, true
 	}

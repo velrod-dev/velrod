@@ -15,6 +15,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 // ErrReleaseNotFound means no release has the ID.
@@ -176,13 +177,13 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 		if vars, login, err = s.openRelease(*redeployOf, sealedVars, sealedLogin); err != nil {
 			return Release{}, err
 		}
-		var mounts Settings
-		if err := json.Unmarshal(settings, &mounts); err != nil {
+		var was Settings
+		if err := json.Unmarshal(settings, &was); err != nil {
 			return Release{}, err
 		}
-		if whole, err := has(ctx, tx, serviceID, mounts); err != nil {
+		if has, err := volumes.Has(ctx, tx, serviceID, was.Mounts.IDs()...); err != nil {
 			return Release{}, err
-		} else if !whole {
+		} else if !has {
 			return Release{}, ErrVolumeGone
 		}
 	}

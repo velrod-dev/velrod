@@ -14,7 +14,8 @@ metadata:
 ---
 # What the account may do in a project's namespace, where a RoleBinding grants it: run services, with their variables
 # in Secrets, read and restart their Pods and logs, stop and start them, run their pre-deploy commands as Jobs, open
-# ports on every node to them, send their domains' visitors to them, and keep two or more replicas up through drains
+# ports on every node to them, send their domains' visitors to them, and keep two or more replicas up through drains. It
+# may make no volumes, which Velrod does as root: one can reach anything on a node's disk
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -37,10 +38,10 @@ rules:
     resources: [events]
     verbs: [get, list, watch]
   - apiGroups: [apps]
-    resources: [deployments]
+    resources: [deployments, statefulsets]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [apps]
-    resources: [deployments/scale]
+    resources: [deployments/scale, statefulsets/scale]
     verbs: [get, update, patch]
   - apiGroups: [apps]
     resources: [replicasets]
@@ -59,7 +60,7 @@ rules:
     verbs: [get, list, watch, create, update, patch, delete]
 ---
 # What the account may read across the cluster: projects' Pods, workloads, events and domains, which it follows by label,
-# and the Nodes they run on
+# the Nodes they run on, and the StorageClasses their volumes can be of
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -76,8 +77,11 @@ rules:
     resources: [nodes]
     verbs: [get, list, watch]
   - apiGroups: [apps]
-    resources: [deployments, replicasets]
+    resources: [deployments, statefulsets, replicasets]
     verbs: [list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    verbs: [list]
   - apiGroups: [gateway.networking.k8s.io]
     resources: [httproutes]
     verbs: [list]

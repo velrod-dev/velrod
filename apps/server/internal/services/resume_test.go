@@ -40,8 +40,9 @@ type lab struct {
 	stuck   []string
 	running bool
 	reads   int
-	// leads is where its domains were led
-	leads leads
+	// leads is where its domains were led, and volumes what was made of its
+	leads   leads
+	volumes kept
 }
 
 func newLab(t *testing.T, settings Settings) *lab {
@@ -61,6 +62,19 @@ func newLab(t *testing.T, settings Settings) *lab {
 		}
 		return true, d, nil
 	})
+	l.c.PrependReactor("get", "statefulsets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		obj, err := l.c.Tracker().Get(a.GetResource(), a.GetNamespace(), a.(k8stesting.GetAction).GetName())
+		if err != nil {
+			return true, nil, err
+		}
+		s := obj.(*appsv1.StatefulSet).DeepCopy()
+		n := *s.Spec.Replicas
+		s.Status = appsv1.StatefulSetStatus{Replicas: n, UpdatedReplicas: n, ReadyReplicas: n, AvailableReplicas: n}
+		if slices.Contains(l.stuck, s.Annotations[releaseAnnotation]) {
+			s.Status.UpdatedReplicas, s.Status.AvailableReplicas = 0, 0
+		}
+		return true, s, nil
+	})
 	status := func() (s batchv1.JobStatus) {
 		if !l.running {
 			s.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
@@ -79,7 +93,7 @@ func newLab(t *testing.T, settings Settings) *lab {
 		}
 		return handled, obj, err
 	})
-	l.d = NewDeployer(l.store, setUp{}, prepared{}, connected{l.c}, &readable{meanwhile: func() { l.reads++ }}, &l.leads)
+	l.d = NewDeployer(l.store, setUp{}, prepared{}, connected{l.c}, &readable{meanwhile: func() { l.reads++ }}, &l.leads, &l.volumes)
 	l.d.poll = time.Millisecond
 	var err error
 	if l.svc, err = l.store.Create(l.ctx, project(t, l.pool, "shop"), New{Name: "API", Settings: settings}); err != nil {
@@ -714,7 +728,7 @@ func TestDeployWaitsForTheCluster(t *testing.T) {
 	if _, err := l.d.Stop(l.ctx, l.svc.ID); !errors.Is(err, scope.ErrRollingBack) {
 		t.Errorf("stop while the cluster's rolled back: %v", err)
 	}
-	if _, err := l.store.Delete(l.ctx, l.svc.ID); err != nil {
+	if _, err := l.store.Delete(l.ctx, l.svc.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	remove := func() error {
@@ -919,7 +933,7 @@ func TestPutBack(t *testing.T) {
 	// A service whose namespace is someone else's by now has nothing left to delete
 	l.d.namespaces = gone{}
 	l.c.ClearActions()
-	if _, err := l.store.Delete(l.ctx, before.ID); err != nil {
+	if _, err := l.store.Delete(l.ctx, before.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := NewDeleteWorker(l.d).Work(l.ctx, &river.Job[DeleteArgs]{Args: DeleteArgs{ServiceID: before.ID}}); err != nil {

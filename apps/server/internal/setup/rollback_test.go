@@ -31,6 +31,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 // snapshot is what a rollback puts back on a node: its packages, holds, files, services, what runs, its kernel
@@ -407,6 +408,19 @@ func TestRollbackWorker(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE clusters SET kubernetes_version = '1.39' WHERE id = $1`, c.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Its services kept data on the worker, which goes with the cluster, once its rollback gets that far
+	if _, err := pool.Exec(ctx, `WITH p AS (INSERT INTO projects (name) VALUES ('Shop') RETURNING id),
+			e AS (INSERT INTO environments (project_id, name, cluster_id, namespace) SELECT id, 'production', $1, 'shop-production' FROM p RETURNING id)
+		INSERT INTO volumes (environment_id, name, claim, node_id, made_at, used) SELECT id, 'Files data', 'files-1', $2, now(), 4096 FROM e`, c.ID, w1.ID); err != nil {
+		t.Fatal(err)
+	}
+	volume := func() (v volumes.Volume) {
+		list, err := volumes.NewStore(pool, nil).List(ctx)
+		if err != nil || len(list) != 1 {
+			t.Fatalf("volumes %+v, %v", list, err)
+		}
+		return list[0]
+	}
 	version := func() string {
 		got, err := clusters.NewStore(pool).Get(ctx, c.ID)
 		if err != nil {
@@ -430,6 +444,9 @@ func TestRollbackWorker(t *testing.T) {
 	latest, err := rollbacks.Latest(ctx, c.ID)
 	if err != nil || latest.ID != rb.ID || latest.Status != rollback.Failed || latest.Error != "Rollback failed on worker-1." {
 		t.Fatalf("LatestRollback = %+v, %v", latest, err)
+	}
+	if v := volume(); !v.Made || v.NodeID == nil {
+		t.Errorf("after the failed rollback, its volume is %+v", v)
 	}
 	if v := version(); v != "1.39" {
 		t.Errorf("after the failed rollback, the cluster is at %s", v)
@@ -483,6 +500,15 @@ func TestRollbackWorker(t *testing.T) {
 		if after := snap(m); !reflect.DeepEqual(after, before[addr]) {
 			t.Errorf("%s after the rollback:\n%+v\nwant:\n%+v", addr, after, before[addr])
 		}
+	}
+	// The next deploy makes it anew, wherever there's room then
+	if v := volume(); v.Made || v.NodeID != nil || v.Used != nil {
+		t.Errorf("after the rollback, its volume is %+v", v)
+	}
+	if !slices.ContainsFunc(worker.changed, func(ran string) bool {
+		return strings.Contains(ran, "rm -rf --one-file-system /var/lib/velrod/volumes && rmdir --ignore-fail-on-non-empty /var/lib/velrod")
+	}) {
+		t.Error("the volumes' folders are left on the worker")
 	}
 	if _, err := store.Latest(ctx, c.ID); err != ErrNoRun {
 		t.Errorf("the setup is left after the rollback: %v", err)

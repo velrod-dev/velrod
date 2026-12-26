@@ -28,6 +28,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 const (
@@ -40,6 +41,8 @@ const (
 	applyTimeout = time.Minute
 	// closeTimeout bounds closing and deleting what the release doesn't have
 	closeTimeout = time.Minute
+	// lookAfter bounds reading what a release's volumes hold once it's over
+	lookAfter = time.Minute
 	// backTimeout is how long going back tries to apply the live release, before a release of its own goes on with it
 	backTimeout = 5 * time.Minute
 	// busyRetry is how soon a release waiting for another of its service tries again
@@ -74,6 +77,14 @@ type Domains interface {
 	Lead(ctx context.Context, c dynamic.Interface, s domains.Service, port int) error
 }
 
+// Volumes makes a service's volumes ready for its replica to mount, reads what a cluster's hold, and deletes those that
+// rolling its upgrade back brought back, as *volumes.Keeper does.
+type Volumes interface {
+	Ensure(ctx context.Context, clients kubernetes.Interface, root volumes.Root, cl clusters.Cluster, ids []uuid.UUID, need volumes.Need, log func(string)) ([]volumes.Volume, error)
+	Look(ctx context.Context, cl clusters.Cluster) error
+	Undone(ctx context.Context, cl clusters.Cluster, since time.Time) error
+}
+
 // ImageReader reads images from their registries, as images.Reader does.
 type ImageReader interface {
 	Read(ctx context.Context, ref string, login *images.Login, arch string) (images.Image, error)
@@ -87,6 +98,7 @@ type Deployer struct {
 	connect    Connector
 	images     ImageReader
 	domains    Domains
+	volumes    Volumes
 	poll       time.Duration
 	// tryFor is tryTimeout, and backFor backTimeout, but in tests
 	tryFor, backFor time.Duration
@@ -94,8 +106,8 @@ type Deployer struct {
 }
 
 // NewDeployer returns a Deployer of the releases and services in store.
-func NewDeployer(store *Store, clusters ClusterGetter, namespaces Namespaces, connect Connector, images ImageReader, domains Domains) *Deployer {
-	return &Deployer{store: store, clusters: clusters, namespaces: namespaces, connect: connect, images: images, domains: domains, poll: 2 * time.Second, tryFor: tryTimeout, backFor: backTimeout, now: time.Now}
+func NewDeployer(store *Store, clusters ClusterGetter, namespaces Namespaces, connect Connector, images ImageReader, domains Domains, volumes Volumes) *Deployer {
+	return &Deployer{store: store, clusters: clusters, namespaces: namespaces, connect: connect, images: images, domains: domains, volumes: volumes, poll: 2 * time.Second, tryFor: tryTimeout, backFor: backTimeout, now: time.Now}
 }
 
 // DeployWorker deploys releases.
@@ -169,6 +181,9 @@ func (d *Deployer) deploy(ctx context.Context, id uuid.UUID) error {
 	// What it did is done, so a database that's away for a while, as while it restarts, mustn't undo it
 	for wait := d.poll; ; wait *= 2 {
 		err := d.store.finish(context.WithoutCancel(ctx), id, o)
+		if err == nil {
+			d.look(ctx, r)
+		}
 		if err == nil || wait > 16*d.poll {
 			return err
 		}
@@ -177,6 +192,23 @@ func (d *Deployer) deploy(ctx context.Context, id uuid.UUID) error {
 			return cmp.Or(jobs.Interrupted(ctx, err), err)
 		case <-time.After(wait):
 		}
+	}
+}
+
+// look reads what the release's volumes hold, now that it's over, rather than leave them unread for a while, and has Velrod
+// remember a disk that a StorageClass made for it.
+func (d *Deployer) look(ctx context.Context, r *run) {
+	if len(r.release.Settings.Mounts) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, lookAfter)
+	defer cancel()
+	cl, err := d.clusterOf(ctx, r.service.Environment)
+	if err == nil {
+		err = d.volumes.Look(ctx, cl)
+	}
+	if err != nil {
+		slog.Debug("couldn't read what a service's volumes hold after its deploy", "service", r.service.ID, "err", err)
 	}
 }
 
@@ -276,6 +308,18 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	}
 	if !userNamespaces {
 		log(runlog.Warning, "Not every node of %s can run containers in user namespaces of their own, so root in its containers is root on their node.", cl.Name)
+	}
+
+	if ids := mounted(rel.Settings); len(ids) > 0 {
+		need := volumes.Need{CPU: rel.Settings.CPU, Memory: rel.Settings.Memory, Runs: images.Image{Platforms: rel.Platforms}.Builds}
+		list, err := d.volumes.Ensure(ctx, conn.Clients, conn, cl, ids, need, func(line string) { log(runlog.Info, "%s", line) })
+		if err != nil {
+			o.unreached = rel.PutsBack
+			return fail(err)
+		}
+		for _, v := range list {
+			t.holder = cmp.Or(t.holder, v.NodeName)
+		}
 	}
 
 	s := r.deployed.spec()
@@ -378,7 +422,7 @@ func (d *Deployer) put(ctx context.Context, conn *kube.Conn, t target, s spec, w
 func (d *Deployer) follow(ctx context.Context, conn *kube.Conn, t target, s spec, objs objects, was []Port, w waiter, log logf) (map[int]int, error) {
 	c := conn.Clients
 	objs.services, objs.policies = reach(t, portsDuring(s.settings.Ports, was))
-	ro := &rollout{podWatch: podWatch{waiter: w, clients: c, namespace: t.namespace, memory: s.settings.Memory, log: log},
+	ro := &rollout{podWatch: podWatch{waiter: w, clients: c, namespace: t.namespace, memory: s.settings.Memory, holder: t.only(s.settings), log: log},
 		runsAs: objs.runsAs, hostname: t.hostname, service: t.service.String(), number: s.number,
 		lead: func(ctx context.Context) error {
 			err := d.domains.Lead(ctx, conn.Dynamic, t.led(), mainPort(s.settings.Ports))
@@ -481,6 +525,10 @@ func (d *Deployer) goBack(ctx context.Context, conn *kube.Conn, t target, archs 
 		log(runlog.Info, "v%d is back, stopped as it was.", s.number)
 		return nodePorts, true
 	}
+	if len(s.settings.Mounts) > 0 {
+		log(runlog.Info, "v%d is live again.", s.number)
+		return nodePorts, true
+	}
 	log(runlog.Info, "v%d is live again; the service kept running throughout.", s.number)
 	return nodePorts, true
 }
@@ -576,6 +624,9 @@ func knownReason(err error) string {
 		return e.Reason
 	}
 	if e, ok := errors.AsType[*kube.LoginError](err); ok {
+		return e.Reason
+	}
+	if e, ok := errors.AsType[*volumes.Error](err); ok {
 		return e.Reason
 	}
 	if status, ok := errors.AsType[*k8serrors.StatusError](err); ok {

@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files")
@@ -31,7 +32,12 @@ func manifest(t *testing.T, o objects) string {
 	for _, p := range o.policies {
 		all = append(all, p)
 	}
-	all = append(all, o.deployment)
+	if o.deployment != nil {
+		all = append(all, o.deployment)
+	}
+	if o.statefulSet != nil {
+		all = append(all, o.statefulSet)
+	}
 	for _, b := range o.budgets {
 		all = append(all, b)
 	}
@@ -83,6 +89,18 @@ func TestRender(t *testing.T) {
 			spec: spec{number: 2, image: "registry.example.com/acme/game:2@sha256:" + strings.Repeat("c", 64), user: "app",
 				login:    &images.Login{Username: "ada", Password: "token"},
 				settings: Settings{Image: "registry.example.com/acme/game:2", Ports: []Port{{Number: 7777, OnNodes: true}, {Number: 9100}}, CPU: 500, Memory: 1024, Replicas: 1}},
+		},
+		// One with data, as a user that isn't root, and a pre-deploy command, which gets none of it
+		"volume": {
+			target: func(t target) target {
+				t.hostname = "files"
+				t.userNamespaces = true
+				t.claims = map[uuid.UUID]string{uuid.MustParse("01a29500-0000-7000-8000-00000000000a"): "files-0000000a"}
+				return t
+			},
+			spec: spec{number: 4, image: "docker.io/acme/files:4@sha256:" + strings.Repeat("d", 64), user: "1001",
+				settings: Settings{Image: "acme/files:4", Ports: []Port{{Number: 8080}}, CPU: 250, Memory: 512, Replicas: 1, PreDeploy: "true",
+					Mounts: []volumes.Mount{{Volume: uuid.MustParse("01a29500-0000-7000-8000-00000000000a"), Path: "/data"}}}},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -168,7 +186,7 @@ func TestHostnameFor(t *testing.T) {
 		"Postgres DB":           "postgres-db",
 		"2FA":                   "service-2fa",
 		"日本":                    "service",
-		strings.Repeat("a", 70): strings.Repeat("a", 56),
+		strings.Repeat("a", 70): strings.Repeat("a", 52),
 	} {
 		if got := HostnameFor(name); got != want {
 			t.Errorf("HostnameFor(%q) = %q, want %q", name, got, want)

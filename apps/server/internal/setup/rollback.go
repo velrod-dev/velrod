@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"slices"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 // StartRollback queues a rollback of the cluster's setup. It returns what startRollback does, and ErrClusterNotFound
@@ -41,7 +43,8 @@ func (s *Store) StartNodeRollback(ctx context.Context, nodeID uuid.UUID) (rollba
 }
 
 // startRollback queues a rollback of the setup of the scope lock locks. It returns ErrNoRun when it has no setup of its
-// own, and scope.ErrChecking, ErrSettingUp or ErrRollingBack while a run it sees waits or runs.
+// own, a *volumes.HeldError when a node that leaves a cluster that stays up holds volumes, and scope.ErrChecking,
+// ErrSettingUp or ErrRollingBack while a run it sees waits or runs.
 func (s *Store) startRollback(ctx context.Context, lock func(pgx.Tx) (scope.Scope, scope.Busy, error)) (rollback.Rollback, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -53,6 +56,9 @@ func (s *Store) startRollback(ctx context.Context, lock func(pgx.Tx) (scope.Scop
 		return rollback.Rollback{}, err
 	}
 	if err := busy.Err(); err != nil {
+		return rollback.Rollback{}, err
+	}
+	if err := volumes.Leave(ctx, tx, sc); err != nil {
 		return rollback.Rollback{}, err
 	}
 	if err := LeaveGateway(ctx, tx, sc); err != nil {
@@ -146,6 +152,11 @@ func (s *Store) finishRollback(ctx context.Context, job *river.Job[RollbackArgs]
 		if _, err := tx.Exec(ctx, `WITH g AS (DELETE FROM gateways WHERE cluster_id = $1 AND $2::uuid IS NULL),
 			c AS (DELETE FROM cluster_certificates WHERE cluster_id = $1 AND $2::uuid IS NULL)
 			DELETE FROM gateway_nodes WHERE node_id = $2`, sc.Args()...); err != nil {
+			return err
+		}
+		// What its services kept went with it too, but for a connected one's, which stays up
+		if err := volumes.Emptied(ctx, tx, `v.environment_id IN (SELECT id FROM environments WHERE cluster_id = $1) AND $2::uuid IS NULL
+			AND NOT EXISTS (SELECT 1 FROM nodes WHERE cluster_id = $1 AND connected)`, sc.Args()...); err != nil {
 			return err
 		}
 	}
@@ -273,7 +284,15 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 		return w.retryOrFail(ctx, job, err)
 	}
 
-	// What a node has left: changes to undo, or in a connected cluster, which stays up, leaving it, which a worker
+	// The folders of volumes go with the cluster, but for a connected one's, which stays up
+	var held map[uuid.UUID][]volumes.Volume
+	if !c.Connected {
+		if held, err = volumes.OnNodes(ctx, w.store.pool, c.ID); err != nil {
+			return w.retryOrFail(ctx, job, err)
+		}
+	}
+
+	// What a node has left: changes to undo, volumes, or in a connected cluster, which stays up, leaving it, which a worker
 	// whose changes are all undone may not have finished, as when deleting its Node failed. The nodes a connected
 	// cluster came with never leave it, whatever upgrades changed on them.
 	pending := func(n nodes.Node) bool {
@@ -281,7 +300,7 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 			_, reached := undo[n.ID]
 			return reached && !n.Connected
 		}
-		return len(undo[n.ID]) > 0
+		return len(undo[n.ID]) > 0 || len(held[n.ID]) > 0
 	}
 	var names []string
 	for _, n := range c.Nodes {
@@ -294,7 +313,9 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 	} else {
 		log(uuid.Nil, runlog.Info, fmt.Sprintf("Rolling setup back on %s.", prose.JoinAnd(names)))
 	}
-	rollBack := func(n nodes.Node) (bool, error) { return w.rollBackNode(ctx, n, signer, known[n.ID], undo[n.ID], log) }
+	rollBack := func(n nodes.Node) (bool, error) {
+		return w.rollBackNode(ctx, n, signer, known[n.ID], undo[n.ID], held[n.ID], log)
+	}
 	if c.Connected {
 		// A connected cluster stays up: what Velrod put in it for public traffic goes first, then each node leaves it as
 		// kubeadm removes one, through its control plane, listed first
@@ -371,8 +392,9 @@ func (w *RollbackWorker) work(ctx context.Context, job *river.Job[RollbackArgs])
 const drainTimeout = 5 * time.Minute
 
 // rollBackNode undoes the node's changes, newest first, dropping each from the record once it's undone, until one
-// fails. It reports whether they all were, and an error only when it couldn't record it.
-func (w *RollbackWorker) rollBackNode(ctx context.Context, n nodes.Node, signer ssh.Signer, known ssh.PublicKey, changes []recorded,
+// fails, then deletes the folders of the volumes it held. It reports whether it all was, and an error only when it couldn't
+// record it.
+func (w *RollbackWorker) rollBackNode(ctx context.Context, n nodes.Node, signer ssh.Signer, known ssh.PublicKey, changes []recorded, held []volumes.Volume,
 	log runlog.Logger) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
 	defer cancel()
@@ -406,6 +428,22 @@ func (w *RollbackWorker) rollBackNode(ctx context.Context, n nodes.Node, signer 
 			}
 		}
 		changes = changes[len(batch):]
+	}
+	if len(held) > 0 {
+		names := make([]string, len(held))
+		for i, v := range held {
+			names[i] = v.Name
+		}
+		nodeLog(runlog.Info, fmt.Sprintf("Deleting the %s kept here, with everything in %s: %s.", prose.Agree(len(held), "volume", "volumes"), prose.Agree(len(held), "it", "them"), prose.JoinAnd(names)))
+		if err := conn.change(ctx, "rm -rf --one-file-system "+volumes.Folders+" && rmdir --ignore-fail-on-non-empty "+path.Dir(volumes.Folders), ""); err != nil {
+			nodeLog(runlog.Error, prose.Sentence(err))
+			return false, nil
+		}
+		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := volumes.Emptied(record, w.store.pool, `v.node_id = $1`, n.ID); err != nil {
+			return false, err
+		}
 	}
 	nodeLog(runlog.Success, "Rolled back: the node is as it was before setup.")
 	return true, nil

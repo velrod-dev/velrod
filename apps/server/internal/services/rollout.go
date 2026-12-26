@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -30,9 +29,8 @@ const (
 	unreadableFor = time.Minute
 	// lookTimeout bounds each look at the cluster, so one it never answers holds up neither cancelling nor the next look
 	lookTimeout = 20 * time.Second
-	// stalledFor is how long a rollout may get no further before Velrod gives up on it, past the Deployment's own progress
-	// deadline of 10 minutes, which ends it first while Kubernetes keeps time
-	stalledFor = 12 * time.Minute
+	// slowAfter is how long a replica that may take much longer starts before the log says why Velrod waits
+	slowAfter = 5 * time.Minute
 	// crashLines is how much of what a crashed replica printed last the log shows
 	crashLines = 10
 )
@@ -135,15 +133,20 @@ type podWatch struct {
 	namespace string
 	// memory is the most its container may use, in MiB
 	memory int
+	// holder is the one node that can run it, as its volumes are on its disk, empty when any may
+	holder string
 	log    logf
-	// unschedulable is when each Pod first couldn't be placed
+	// unschedulable is when each Pod first couldn't be placed, by podKey
 	unschedulable map[string]time.Time
 	// before is how often each container had restarted before the wait, by restartsKey: how it stopped then says nothing
 	// of the release
 	before map[string]int32
 }
 
-func restartsKey(p *corev1.Pod, c corev1.ContainerStatus) string { return p.Name + "/" + c.Name }
+// podKey tells a Pod from the next, which a StatefulSet gives the same name.
+func podKey(p *corev1.Pod) string { return string(p.UID) + "/" + p.Name }
+
+func restartsKey(p *corev1.Pod, c corev1.ContainerStatus) string { return podKey(p) + "/" + c.Name }
 
 // restartsBefore reads how often each container of the service's replicas has restarted, for a podWatch.
 func restartsBefore(ctx context.Context, c kubernetes.Interface, t target) (map[string]int32, error) {
@@ -180,9 +183,10 @@ type rollout struct {
 	// What the log said already of each replica, and of them all
 	said     map[string]string
 	progress string
-	// How far it got at most, and when it last got further
+	// How far it got at most, and when it last got further, and whether the log said why it may take a while
 	furthest int
 	moved    time.Time
+	slow     bool
 }
 
 // wait follows the rollout until it's done, a replica fails it, or ctx ends.
@@ -197,8 +201,16 @@ func (r *rollout) check(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if stalled := r.now().Sub(r.moved); !r.moved.IsZero() && stalled >= stalledFor {
-		return false, &failure{fmt.Sprintf("It got no further for %d minutes, so Velrod stopped waiting for it.", int(stalled.Minutes()))}
+	if stalled := r.now().Sub(r.moved); !r.moved.IsZero() {
+		start, stall := r.runsAs.patience()
+		if stalled >= stall {
+			return false, &failure{fmt.Sprintf("It got no further for %d minutes, so Velrod stopped waiting for it.", int(stalled.Minutes()))}
+		}
+		if stalled >= slowAfter && start > slowAfter && !r.slow {
+			r.slow = true
+			r.log(runlog.Warning, "It still isn't ready. It may be going through its data, as a database does after it was cut off, "+
+				"so Velrod gives it %d minutes in all. If it never will be, cancel the deploy.", int(start.Minutes()))
+		}
 	}
 	if !w.settled {
 		return false, nil
@@ -213,7 +225,17 @@ func (r *rollout) check(ctx context.Context) (bool, error) {
 	ready := 0
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		if p.Annotations[releaseAnnotation] != strconv.Itoa(r.number) || p.DeletionTimestamp != nil {
+		if of := releaseOf(p); of != r.number {
+			deleted, err := unstick(ctx, r.clients, r.runsAs, p)
+			if err != nil {
+				return false, err
+			}
+			if deleted {
+				r.log(runlog.Info, "%s of v%d isn't ready, so Velrod stopped it for v%d to start.", p.Name, of, r.number)
+			}
+			continue
+		}
+		if p.DeletionTimestamp != nil {
 			continue
 		}
 		if err := r.follow(ctx, p); err != nil {
@@ -271,13 +293,16 @@ func (r *rollout) follow(ctx context.Context, p *corev1.Pod) error {
 func (w *podWatch) fails(ctx context.Context, p *corev1.Pod) (string, bool) {
 	for _, c := range p.Status.Conditions {
 		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable {
-			since, seen := w.unschedulable[p.Name]
+			since, seen := w.unschedulable[podKey(p)]
 			if !seen {
 				if w.unschedulable == nil {
 					w.unschedulable = map[string]time.Time{}
 				}
-				w.unschedulable[p.Name] = w.now()
+				w.unschedulable[podKey(p)] = w.now()
 			} else if w.now().Sub(since) >= unschedulableFor {
+				if w.holder != "" {
+					return fmt.Sprintf("Only %s can run it, as its data is there, and it can't now: %s", w.holder, prose.EndSentence(c.Message)), true
+				}
 				return "No node can take it: " + prose.EndSentence(c.Message), true
 			}
 		}

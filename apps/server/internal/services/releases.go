@@ -118,7 +118,8 @@ func (s *Store) DeployProject(ctx context.Context, projectID uuid.UUID, only []u
 }
 
 // Redeploy queues a release of the service of an earlier one's settings, variables and login, pinned again to the
-// image it had, as when rolling back, and returns it. ErrReleaseNotFound is an unknown release.
+// image it had, as when rolling back, and returns it. ErrReleaseNotFound is an unknown release, and ErrVolumeGone one with a
+// volume the service doesn't have any more.
 func (s *Store) Redeploy(ctx context.Context, releaseID uuid.UUID) (Release, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -174,6 +175,15 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 		var err error
 		if vars, login, err = s.openRelease(*redeployOf, sealedVars, sealedLogin); err != nil {
 			return Release{}, err
+		}
+		var mounts Settings
+		if err := json.Unmarshal(settings, &mounts); err != nil {
+			return Release{}, err
+		}
+		if whole, err := has(ctx, tx, serviceID, mounts); err != nil {
+			return Release{}, err
+		} else if !whole {
+			return Release{}, ErrVolumeGone
 		}
 	}
 	plainVars, _ := json.Marshal(vars)

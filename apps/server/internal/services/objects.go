@@ -79,12 +79,12 @@ func apply(ctx context.Context, c kubernetes.Interface, o objects, log logf) (ma
 	return nodePorts, w, nil
 }
 
-// prune deletes the service's objects these objects don't name, as a port's or the variables' that a release before
-// had. Its Deployment is the same one throughout, and a finished pre-deploy command's Job goes on its own an hour
-// after, so Logs keeps its output that long. Unless the Deployment is these objects', it still reads the Secrets of
-// another release, which stay.
+// prune deletes the service's objects these objects don't name, as a port's or the variables' that a release before had, or
+// the other kind of workload, once it gained or lost its volumes. A finished pre-deploy command's Job goes on its own an
+// hour after, so Logs keeps its output that long. Unless these objects were applied, what runs is another release's, which
+// stays with the Secrets it reads.
 func prune(ctx context.Context, c kubernetes.Interface, t target, o objects, applied bool) error {
-	keep := map[string]bool{}
+	keep := map[string]bool{o.runsAs.kind() + "/" + o.name: true}
 	for _, s := range o.secrets {
 		keep["Secret/"+*s.Name] = true
 	}
@@ -98,11 +98,13 @@ func prune(ctx context.Context, c kubernetes.Interface, t target, o objects, app
 		keep["PodDisruptionBudget/"+*b.Name] = true
 	}
 	return deleteObjects(ctx, c, t, func(kind, name string) bool {
-		return kind != "Deployment" && kind != "Job" && (applied || kind != "Secret") && !keep[kind+"/"+name]
+		others := kind == "Deployment" || kind == "StatefulSet" || kind == "Secret"
+		return kind != "Job" && (applied || !others) && !keep[kind+"/"+name]
 	})
 }
 
-// deleteAll deletes every object Velrod made for the service, its Deployment first, so its replicas stop.
+// deleteAll deletes every object Velrod made for the service, its workload first, so its replicas stop. Its volumes aren't
+// among them: those go only when someone asks for just that.
 func deleteAll(ctx context.Context, c kubernetes.Interface, t target) error {
 	return deleteObjects(ctx, c, t, func(string, string) bool { return true })
 }
@@ -110,7 +112,7 @@ func deleteAll(ctx context.Context, c kubernetes.Interface, t target) error {
 // deleteObjects deletes the service's objects that drop says to, of each kind Velrod makes for it, with the Pods of
 // those that have any.
 func deleteObjects(ctx context.Context, c kubernetes.Interface, t target, drop func(kind, name string) bool) error {
-	deployments, jobs := c.AppsV1().Deployments(t.namespace), c.BatchV1().Jobs(t.namespace)
+	deployments, statefulSets, jobs := c.AppsV1().Deployments(t.namespace), c.AppsV1().StatefulSets(t.namespace), c.BatchV1().Jobs(t.namespace)
 	secrets, services := c.CoreV1().Secrets(t.namespace), c.CoreV1().Services(t.namespace)
 	policies, budgets := c.NetworkingV1().NetworkPolicies(t.namespace), c.PolicyV1().PodDisruptionBudgets(t.namespace)
 	kinds := []struct {
@@ -119,6 +121,7 @@ func deleteObjects(ctx context.Context, c kubernetes.Interface, t target, drop f
 		delete func(context.Context, string, metav1.DeleteOptions) error
 	}{
 		{"Deployment", listed(deployments.List), deployments.Delete},
+		{"StatefulSet", listed(statefulSets.List), statefulSets.Delete},
 		{"Job", listed(jobs.List), jobs.Delete},
 		{"Secret", listed(secrets.List), secrets.Delete},
 		{"Service", listed(services.List), services.Delete},

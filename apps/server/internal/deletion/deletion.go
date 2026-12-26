@@ -17,6 +17,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/setup"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 var (
@@ -53,8 +54,8 @@ func (s *Store) Delete(ctx context.Context, clusterID uuid.UUID, rollBack bool) 
 // undoes what setup changed and deletes its Node, then the rollback of its checks, undoing the fixes they ran on it,
 // and returns the first; the node goes once they're done. With nothing to roll back, it removes the node now, and
 // returns no rollback. Other nodes' runs go on beside it. It returns ErrControlPlane for a control plane, which goes
-// only with its cluster, ErrNodeNotFound for an unknown node, and scope.ErrChecking, ErrSettingUp or ErrRollingBack
-// while something waits or runs on the node or its whole cluster.
+// only with its cluster, ErrNodeNotFound for an unknown node, a *volumes.HeldError for one that holds volumes, and
+// scope.ErrChecking, ErrSettingUp or ErrRollingBack while something waits or runs on the node or its whole cluster.
 func (s *Store) DeleteNode(ctx context.Context, nodeID uuid.UUID, rollBack bool) (*rollback.Rollback, error) {
 	var role nodes.Role
 	err := s.pool.QueryRow(ctx, `SELECT role FROM nodes WHERE id = $1`, nodeID).Scan(&role)
@@ -83,6 +84,12 @@ func (s *Store) delete(ctx context.Context, rollBack bool, lock func(pgx.Tx) (sc
 	}
 	if err := busy.Err(); err != nil {
 		return nil, err
+	}
+	// Without a rollback, a cluster runs on, with every node it has
+	if sc.Node != nil || rollBack {
+		if err := volumes.Leave(ctx, tx, sc); err != nil {
+			return nil, err
+		}
 	}
 	if err := setup.LeaveGateway(ctx, tx, sc); err != nil {
 		return nil, err

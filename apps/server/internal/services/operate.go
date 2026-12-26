@@ -42,7 +42,7 @@ const (
 )
 
 // Restart replaces each of the service's replicas with a new one, of the same release, as a deploy rolls them out: the
-// old keep serving until the new are ready.
+// old keep serving until the new are ready, but for one with volumes, which stops first.
 func (d *Deployer) Restart(ctx context.Context, id uuid.UUID) (Service, error) {
 	return d.operate(ctx, id, func(svc Service) error {
 		if svc.Stopped || svc.Live.Settings.Replicas == 0 {
@@ -50,7 +50,7 @@ func (d *Deployer) Restart(ctx context.Context, id uuid.UUID) (Service, error) {
 		}
 		return nil
 	}, func(ctx context.Context, c kubernetes.Interface, svc Service) (bool, Event, error) {
-		err := restart(ctx, c, svc.Live.Settings.runsAs(), svc.Environment.Namespace, svc.Hostname, d.now())
+		err := restart(ctx, c, svc.Live.Settings.runsAs(), svc.Environment.Namespace, svc.Hostname, svc.ID, d.now())
 		return svc.Stopped, Event{Kind: EventRestarted, Message: "Restarted its replicas.", Release: svc.Live.Number}, err
 	})
 }

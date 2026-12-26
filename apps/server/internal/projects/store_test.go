@@ -3,6 +3,7 @@ package projects
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,6 +23,8 @@ import (
 type fakePreparer struct {
 	prepareErr, deleteErr        error
 	prepared, deleted, discarded []string
+	// emptied are the environments whose volumes were deleted, each once its namespace was
+	emptied []uuid.UUID
 	// opening is what logging in does
 	opening func(context.Context) error
 }
@@ -43,6 +46,11 @@ func (f *fakePreparer) Prepare(_ context.Context, _ Project, env Environment) er
 func (f *fakePreparer) Delete(_ context.Context, _ clusters.Cluster, env Environment) error {
 	f.deleted = append(f.deleted, env.Namespace)
 	return f.deleteErr
+}
+
+func (f *fakePreparer) RemoveOf(_ context.Context, _ clusters.Cluster, environment uuid.UUID) error {
+	f.emptied = append(f.emptied, environment)
+	return nil
 }
 
 func (f *fakePreparer) Discard(ctx context.Context, _ clusters.Cluster, env Environment) error {
@@ -81,7 +89,7 @@ func newStore(t *testing.T) (*Store, *fakePreparer, *pgxpool.Pool, context.Conte
 	}
 	ns := &fakePreparer{}
 	ctx := actor.With(t.Context(), databasetest.Requester(t, pool, "Ada"))
-	return NewStore(pool, inserter, clusters.NewStore(pool), ns), ns, pool, ctx
+	return NewStore(pool, inserter, clusters.NewStore(pool), ns, ns), ns, pool, ctx
 }
 
 // Making a project takes one connection of the pool's, as projects made at once that each waited for another could take
@@ -98,7 +106,7 @@ func TestCreateTakesOneConnection(t *testing.T) {
 	defer one.Close()
 	// As logging in reads the host keys and Velrod's own
 	ns.opening = func(ctx context.Context) error { return one.Ping(ctx) }
-	store = NewStore(one, store.jobs, clusters.NewStore(one), ns)
+	store = NewStore(one, store.jobs, clusters.NewStore(one), ns, ns)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if _, err := store.Create(ctx, New{Name: "Shop", ClusterID: lab.ID}); err != nil {
@@ -294,8 +302,14 @@ func TestDelete(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE setup_runs SET status = 'done'`); err != nil {
 		t.Fatal(err)
 	}
+	if len(ns.emptied) != 0 {
+		t.Error("its volumes went before its namespace")
+	}
 	if err := work(p.ID); err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(ns.emptied, []uuid.UUID{p.Environment.ID}) {
+		t.Errorf("volumes deleted of %v", ns.emptied)
 	}
 	if _, err := store.Get(ctx, p.ID); !errors.Is(err, ErrNotFound) || len(ns.deleted) != 2 {
 		t.Errorf("after its namespace went: %v, deleted %v", err, ns.deleted)

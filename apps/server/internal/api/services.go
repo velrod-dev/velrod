@@ -15,6 +15,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
 	"github.com/velrod-dev/velrod/apps/server/internal/services"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 // ServiceStore keeps projects' services, their variables and their releases, and queues their deploys.
@@ -25,7 +26,10 @@ type ServiceStore interface {
 	Get(ctx context.Context, id uuid.UUID) (services.Service, error)
 	Update(ctx context.Context, id uuid.UUID, c services.Change) (services.Service, error)
 	SetLayout(ctx context.Context, projectID uuid.UUID, placements []services.Placement) error
-	Delete(ctx context.Context, id uuid.UUID) (services.Service, error)
+	Delete(ctx context.Context, id uuid.UUID, withVolumes bool) (services.Service, error)
+	AddVolume(ctx context.Context, id uuid.UUID, n volumes.New) (services.Service, error)
+	Mount(ctx context.Context, id, volume uuid.UUID, path string) (services.Service, error)
+	Unmount(ctx context.Context, id, volume uuid.UUID) (services.Service, error)
 	Variables(ctx context.Context, id uuid.UUID) (map[string]string, error)
 	SetVariables(ctx context.Context, id uuid.UUID, items []services.Variable) (map[string]string, error)
 	LoginFor(ctx context.Context, id uuid.UUID, image string) (*images.Login, error)
@@ -75,7 +79,7 @@ func (s *server) CreateService(ctx context.Context, req CreateServiceRequestObje
 	b := req.Body
 	svc, err := s.Services.Create(ctx, req.ProjectID, services.New{
 		Name: b.Name, Settings: fromAPISettings(b.Settings), Login: fromAPILogin(b.Login),
-		Variables: valueOr(b.Variables, nil), Deploy: valueOr(b.Deploy, true),
+		Variables: valueOr(b.Variables, nil), Volumes: fromAPINewVolumes(b.Volumes), Deploy: valueOr(b.Deploy, true),
 	})
 	if p, ok := invalidProblem("Invalid service", err); ok {
 		return CreateService400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
@@ -176,9 +180,9 @@ func (s *server) UpdateService(ctx context.Context, req UpdateServiceRequestObje
 	return UpdateService200JSONResponse(toAPIService(svc)), nil
 }
 
-// DeleteService queues the deletion of the service's objects, after which it goes.
+// DeleteService queues the deletion of the service's objects, after which it goes, and its volumes after it when asked to.
 func (s *server) DeleteService(ctx context.Context, req DeleteServiceRequestObject) (DeleteServiceResponseObject, error) {
-	svc, err := s.Services.Delete(ctx, req.ServiceID)
+	svc, err := s.Services.Delete(ctx, req.ServiceID, valueOr(req.Params.Volumes, KeepVolumes) == DeleteVolumes)
 	if errors.Is(err, services.ErrNotFound) {
 		return DeleteService404ApplicationProblemPlusJSONResponse{serviceNotFound()}, nil
 	}
@@ -269,6 +273,9 @@ func (s *server) CreateRelease(ctx context.Context, req CreateReleaseRequestObje
 		return CreateRelease400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
 	case errors.Is(err, services.ErrNotFound):
 		return CreateRelease404ApplicationProblemPlusJSONResponse{serviceNotFound()}, nil
+	case errors.Is(err, services.ErrVolumeGone):
+		return CreateRelease409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, "Its volume is gone",
+			"The release mounts a volume that was deleted since, so it can't run as it did."))}, nil
 	case errors.Is(err, services.ErrDeleting):
 		return CreateRelease409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
 	case err != nil:
@@ -390,6 +397,7 @@ func serviceDeleting() ConflictApplicationProblemPlusJSONResponse {
 		problem(http.StatusConflict, "Being deleted", "The service or its project is being deleted, so it can't change."))
 }
 
+// fromAPISettings leaves mounts out, which change on their own.
 func fromAPISettings(s ServiceSettings) services.Settings {
 	ports := make([]services.Port, len(s.Ports))
 	for i, p := range s.Ports {
@@ -405,7 +413,7 @@ func toAPISettings(s services.Settings) ServiceSettings {
 		ports[i] = ServicePort{Number: p.Number, OnNodes: p.OnNodes}
 	}
 	return ServiceSettings{Image: s.Image, Ports: ports, Health: s.Health, CPU: s.CPU, Memory: s.Memory, Replicas: s.Replicas,
-		PreDeploy: omitEmpty(s.PreDeploy)}
+		PreDeploy: omitEmpty(s.PreDeploy), Mounts: toAPIMounts(s.Mounts)}
 }
 
 func fromAPILogin(l *RegistryLogin) *images.Login {
@@ -429,6 +437,7 @@ func toAPIService(svc services.Service) Service {
 		Position:  ServicePosition{X: svc.Position.X, Y: svc.Position.Y},
 		CreatedAt: svc.CreatedAt, CreatedBy: requestedBy(svc.CreatedBy), Deleting: svc.Deleting, Problem: omitEmpty(svc.Problem),
 		Settings: toAPISettings(svc.Settings), Login: svc.Login, Staged: svc.Staged, Stopped: svc.Stopped, Domains: toAPIDomains(svc.Domains),
+		Volumes: toAPIVolumes(svc.Volumes),
 	}
 	if svc.Live != nil {
 		live := toAPIRelease(*svc.Live)

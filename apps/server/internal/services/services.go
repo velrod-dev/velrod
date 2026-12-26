@@ -20,6 +20,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 // Settings are how a service runs, as its draft has them and each of its releases keeps them.
@@ -39,6 +40,9 @@ type Settings struct {
 	// PreDeploy is a command each deploy runs once, with the image and variables it deploys, before any replica of
 	// it starts, such as a database's migrations; a deploy whose command fails goes no further. Empty runs none
 	PreDeploy string `json:"preDeploy,omitempty"`
+	// Mounts are where its volumes are in its one replica. They change on their own, never with the rest, so settings saved
+	// from before one was added don't take it away
+	Mounts []volumes.Mount `json:"mounts,omitempty"`
 }
 
 // Port is a port the service listens on, which its other services reach at its hostname.
@@ -84,6 +88,8 @@ type Service struct {
 	Status *Status
 	// Domains are the names visitors reach it at, in the order they were added
 	Domains []domains.Domain
+	// Volumes are its volumes, by name, those it doesn't mount any more among them
+	Volumes []volumes.Volume
 }
 
 // New is a service as submitted, before it's checked and stored.
@@ -92,6 +98,8 @@ type New struct {
 	Settings  Settings
 	Login     *images.Login
 	Variables map[string]string
+	// Volumes are those it gets, new or kept from a service that was deleted
+	Volumes []volumes.New
 	// Deploy is whether to deploy it at once
 	Deploy bool
 }
@@ -210,8 +218,9 @@ var variableKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // never another service's.
 const nodesSuffix = "--nodes"
 
-// maxHostname leaves room for nodesSuffix, as Services' names are DNS labels too, of 63 characters at most
-const maxHostname = 63 - len(nodesSuffix)
+// maxHostname leaves room for nodesSuffix, as Services' names are DNS labels too, of 63 characters at most, and for the
+// hyphen and hash a StatefulSet adds to its name for a label of its Pods
+const maxHostname = 63 - max(len(nodesSuffix), 11)
 
 // HostnameFor is the hostname a service named name gets: the name as a DNS label that starts with a letter.
 func HostnameFor(name string) string {
@@ -267,6 +276,10 @@ func (s Settings) normalize(prefix string, errs *validation.Errors) Settings {
 	}
 	if s.Ports == nil {
 		s.Ports = []Port{}
+	}
+	volumes.CheckMounts(s.Mounts, prefix+"mounts", errs)
+	if len(s.Mounts) > 0 && s.Replicas > 1 {
+		errs.Add(prefix+"replicas", "can be 1 at most with a volume, which one replica at a time writes to")
 	}
 	return s
 }

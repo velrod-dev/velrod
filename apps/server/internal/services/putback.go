@@ -70,7 +70,7 @@ func (d *Deployer) putBack(ctx context.Context, id uuid.UUID, since, asked time.
 			err = errors.Join(err, d.namespaces.Discard(ctx, cl, r.env))
 		}
 	}
-	if err != nil {
+	if err := errors.Join(err, d.volumes.Undone(ctx, cl, since)); err != nil {
 		return err
 	}
 	return d.store.undone(ctx, id, since, asked)

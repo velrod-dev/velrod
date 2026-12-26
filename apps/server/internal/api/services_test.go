@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/services"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 type fakeServices struct {
@@ -38,6 +40,9 @@ type fakeServices struct {
 	layoutFor  uuid.UUID
 	cancelled  uuid.UUID
 	events     []services.Event
+	// volume is what was last asked of its volumes, and withVolumes whether they were to go with it
+	volume      volumes.New
+	withVolumes bool
 }
 
 func (f *fakeServices) Create(_ context.Context, projectID uuid.UUID, n services.New) (services.Service, error) {
@@ -74,7 +79,26 @@ func (f *fakeServices) SetLayout(_ context.Context, projectID uuid.UUID, placeme
 	return f.err
 }
 
-func (f *fakeServices) Delete(ctx context.Context, id uuid.UUID) (services.Service, error) {
+func (f *fakeServices) AddVolume(ctx context.Context, id uuid.UUID, n volumes.New) (services.Service, error) {
+	f.volume = n
+	s, err := f.Get(ctx, id)
+	return s, cmp.Or(f.err, err)
+}
+
+func (f *fakeServices) Mount(ctx context.Context, id, volume uuid.UUID, path string) (services.Service, error) {
+	f.volume = volumes.New{Kept: &volume, Path: path}
+	s, err := f.Get(ctx, id)
+	return s, cmp.Or(f.err, err)
+}
+
+func (f *fakeServices) Unmount(ctx context.Context, id, volume uuid.UUID) (services.Service, error) {
+	f.volume = volumes.New{Kept: &volume}
+	s, err := f.Get(ctx, id)
+	return s, cmp.Or(f.err, err)
+}
+
+func (f *fakeServices) Delete(ctx context.Context, id uuid.UUID, withVolumes bool) (services.Service, error) {
+	f.withVolumes = withVolumes
 	s, err := f.Get(ctx, id)
 	s.Deleting = true
 	return s, err

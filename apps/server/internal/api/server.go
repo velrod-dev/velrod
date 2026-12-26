@@ -23,6 +23,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/deletion"
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/precheck"
+	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
 	"github.com/velrod-dev/velrod/apps/server/internal/rollback"
 	"github.com/velrod-dev/velrod/apps/server/internal/runlog"
@@ -31,6 +32,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/sshkeys"
 	"github.com/velrod-dev/velrod/apps/server/internal/users"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 const (
@@ -188,6 +190,8 @@ type Stores struct {
 	Metrics      MetricsStore
 	Projects     ProjectStore
 	Services     ServiceStore
+	Volumes      VolumeStore
+	VolumeKeeper VolumeKeeper
 	Images       ImageReader
 	AppLogs      AppLogTailer
 	Operator     ServiceOperator
@@ -549,6 +553,10 @@ func NewHandler(stores Stores, dashboard http.Handler, hosts []string) http.Hand
 // clusterBusy is the conflict any operation that would change a cluster has with what's going on there, unless it says more
 // of its own. It's empty for other errors.
 func clusterBusy(err error) (title, detail string) {
+	if held, ok := errors.AsType[*volumes.HeldError](err); ok {
+		return "Holds volumes", fmt.Sprintf("%s %s on its disk, and would go with it. Delete %s first, under Settings in %s project, once no service uses %[3]s.", prose.JoinAnd(held.Volumes),
+			prose.Agree(len(held.Volumes), "is", "are"), prose.Agree(len(held.Volumes), "it", "them"), prose.Agree(len(held.Volumes), "its", "their"))
+	}
 	switch {
 	case errors.Is(err, scope.ErrChecking):
 		return "Checking", "Nodes of the cluster are being checked. Try again once that's over."

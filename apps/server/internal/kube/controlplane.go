@@ -61,26 +61,36 @@ func (c *ControlPlanes) LogIn(ctx context.Context, cl clusters.Cluster) (*remote
 	if !ok {
 		return nil, &LoginError{"The cluster has no control plane in Velrod to reach it through."}
 	}
+	return c.logIn(ctx, cl, cp, cp.Name+", the control plane")
+}
+
+// LogInTo is LogIn to one of the cluster's nodes, for what only that has.
+func (c *ControlPlanes) LogInTo(ctx context.Context, cl clusters.Cluster, n nodes.Node) (*remote.RootLogin, error) {
+	return c.logIn(ctx, cl, n, n.Name)
+}
+
+// logIn logs in to the node, which an error calls called.
+func (c *ControlPlanes) logIn(ctx context.Context, cl clusters.Cluster, n nodes.Node, called string) (*remote.RootLogin, error) {
 	hostKeys, err := c.hostKeys(ctx, cl.ID)
 	if err != nil {
 		return nil, fmt.Errorf("read the cluster's host keys: %w", err)
 	}
-	if hostKeys[cp.ID] == nil {
-		return nil, &LoginError{fmt.Sprintf("Velrod has no host key recorded for %s, its control plane, so it can't be sure it's the right server.", cp.Name)}
+	if hostKeys[n.ID] == nil {
+		return nil, &LoginError{fmt.Sprintf("Velrod has no host key recorded for %s, so it can't be sure it's the right server.", called)}
 	}
 	signer, err := c.keys.Signer(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read Velrod's SSH key: %w", err)
 	}
-	t := remote.Target{Address: cp.Address, Port: cp.SSHPort, User: cp.SSHUser}
-	login, err := c.dial(ctx, t, signer, hostKeys[cp.ID])
+	t := remote.Target{Address: n.Address, Port: n.SSHPort, User: n.SSHUser}
+	login, err := c.dial(ctx, t, signer, hostKeys[n.ID])
 	if err != nil {
-		return nil, &LoginError{fmt.Sprintf("Velrod couldn't log in to %s, the control plane: %s", cp.Name, precheck.LoginProblem(t, err))}
+		return nil, &LoginError{fmt.Sprintf("Velrod couldn't log in to %s: %s", called, precheck.LoginProblem(t, err))}
 	}
 	root, err := remote.NewRootLogin(ctx, login, t.User)
 	if err != nil {
 		login.Close()
-		return nil, &LoginError{fmt.Sprintf("Velrod couldn't run commands as root on %s, the control plane: %s.", cp.Name, err)}
+		return nil, &LoginError{fmt.Sprintf("Velrod couldn't run commands as root on %s: %s.", called, err)}
 	}
 	return root, nil
 }

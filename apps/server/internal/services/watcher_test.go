@@ -92,13 +92,13 @@ func TestWatchReconciles(t *testing.T) {
 		return svc.Status
 	}
 	cw := &clusterWatch{w: w, cluster: env.ClusterID, pending: map[uuid.UUID]uuid.UUID{}}
-	none := func(labels.Selector) ([]*appsv1.Deployment, error) { return nil, nil }
+	none := func(labels.Selector) ([]workload, error) { return nil, nil }
 	noPods := func(labels.Selector) ([]*corev1.Pod, error) { return nil, nil }
 
 	if err := cw.queueAll(ctx); err != nil || len(cw.pending) != 2 {
 		t.Fatalf("queued %v, %v", cw.pending, err)
 	}
-	cw.flush(ctx, func(labels.Selector) ([]*appsv1.Deployment, error) { return nil, errors.New("not yet") }, noPods)
+	cw.flush(ctx, func(labels.Selector) ([]workload, error) { return nil, errors.New("not yet") }, noPods)
 	if len(cw.pending) != 2 {
 		t.Errorf("after a flush that failed, %d wait", len(cw.pending))
 	}
@@ -133,8 +133,8 @@ func TestWatchReconciles(t *testing.T) {
 		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1, FinishedAt: metav1.NewTime(now)}}})
 	for range 2 {
 		cw.queue(uuid.New(), env.ID)
-		cw.flush(ctx, func(labels.Selector) ([]*appsv1.Deployment, error) {
-			return []*appsv1.Deployment{deploymentAt(1, appsv1.DeploymentStatus{Replicas: 1})}, nil
+		cw.flush(ctx, func(labels.Selector) ([]workload, error) {
+			return []workload{{want: 1, replicas: 1}}, nil
 		}, func(labels.Selector) ([]*corev1.Pod, error) { return []*corev1.Pod{crashed}, nil })
 	}
 	if len(cw.pending) != 0 {

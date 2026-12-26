@@ -1,6 +1,7 @@
 package services
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -46,6 +47,18 @@ type target struct {
 	userNamespaces bool
 	// archs are the architectures the Pods may run on, when the image isn't built for every node's; nil means any
 	archs []string
+	// claims are the claims of the service's volumes, by volume
+	claims map[uuid.UUID]string
+	// holder is the node its volumes are on the disk of, empty while they're on none
+	holder string
+}
+
+// only is the one node that can run a release with the settings, as what it mounts is there, empty when any may.
+func (t target) only(s Settings) string {
+	if len(s.Mounts) == 0 {
+		return ""
+	}
+	return t.holder
 }
 
 // led is the service as its domains know it.
@@ -55,8 +68,13 @@ func (t target) led() domains.Service {
 
 // targetOf is where the service runs, before anything's read of its cluster.
 func targetOf(svc Service) target {
-	return target{cluster: svc.Environment.ClusterID, project: svc.ProjectID, environment: svc.Environment.ID, service: svc.ID, namespace: svc.Environment.Namespace,
-		hostname: svc.Hostname}
+	t := target{cluster: svc.Environment.ClusterID, project: svc.ProjectID, environment: svc.Environment.ID, service: svc.ID, namespace: svc.Environment.Namespace,
+		hostname: svc.Hostname, claims: map[uuid.UUID]string{}}
+	for _, v := range svc.Volumes {
+		t.claims[v.ID] = v.Claim
+		t.holder = cmp.Or(t.holder, v.NodeName)
+	}
+	return t
 }
 
 // spec is what a release renders from: its number and settings, its image pinned to its digest with the user it runs
@@ -81,10 +99,11 @@ type objects struct {
 	services []*corev1ac.ServiceApplyConfiguration
 	policies []*networkingv1ac.NetworkPolicyApplyConfiguration
 	// name is the workload's, and runsAs its kind, whose own object is the one of these there is
-	name       string
-	runsAs     workloadKind
-	deployment *appsv1ac.DeploymentApplyConfiguration
-	budgets    []*policyv1ac.PodDisruptionBudgetApplyConfiguration
+	name        string
+	runsAs      workloadKind
+	deployment  *appsv1ac.DeploymentApplyConfiguration
+	statefulSet *appsv1ac.StatefulSetApplyConfiguration
+	budgets     []*policyv1ac.PodDisruptionBudgetApplyConfiguration
 	// job runs the pre-deploy command, after the Secrets and before the rest; nil without one
 	job *batchv1ac.JobApplyConfiguration
 }
@@ -111,7 +130,8 @@ func (t target) selector() map[string]string {
 // memory limit and no CPU limit, rollouts that keep the old replicas until the new are ready, health checks, a pause
 // before stopping so traffic drains first, the Pod in its own user namespace with seccomp, no API token and no
 // variables of other Services, replicas spread across nodes with a budget, and variables in an immutable Secret named
-// by its content, so a change of them rolls out like any other.
+// by its content, so a change of them rolls out like any other. One with volumes runs as a StatefulSet instead, whose one
+// replica stops before the next starts.
 func render(t target, r spec) objects {
 	s := r.settings
 	o := objects{name: t.hostname, runsAs: s.runsAs()}
@@ -128,6 +148,7 @@ func render(t target, r spec) objects {
 		pull = *secret.Name
 	}
 	pod, container := podFor(t, r, t.hostname, env, pull)
+	mount(t, r, pod, container)
 	if s.PreDeploy != "" {
 		o.job = preDeployJob(t, r, env, pull)
 	}
@@ -138,7 +159,7 @@ func render(t target, r spec) objects {
 			container.WithPorts(corev1ac.ContainerPort().WithName(portName(p)).WithContainerPort(int32(p.Number)).WithProtocol(corev1.ProtocolTCP))
 		}
 
-		// Checks on the first port: of its HTTP path when it has one, else that it takes connections. Startup has five
+		// Checks on the first port: of its HTTP path when it has one, else that it takes connections. Startup has a few
 		// minutes to pass, then readiness gates traffic; nothing restarts a replica that fails one
 		first := intstr.FromInt32(int32(s.Ports[0].Number))
 		check := func() *corev1ac.ProbeApplyConfiguration {
@@ -147,11 +168,15 @@ func render(t target, r spec) objects {
 			}
 			return corev1ac.Probe().WithTCPSocket(corev1ac.TCPSocketAction().WithPort(first))
 		}
+		start, _ := o.runsAs.patience()
 		container.
-			WithStartupProbe(check().WithPeriodSeconds(5).WithTimeoutSeconds(3).WithFailureThreshold(60)).
-			WithReadinessProbe(check().WithPeriodSeconds(5).WithTimeoutSeconds(3).WithFailureThreshold(3)).
-			// Endpoints stop sending it traffic before it's told to stop
-			WithLifecycle(corev1ac.Lifecycle().WithPreStop(corev1ac.LifecycleHandler().WithSleep(corev1ac.SleepAction().WithSeconds(5))))
+			WithStartupProbe(check().WithPeriodSeconds(5).WithTimeoutSeconds(3).WithFailureThreshold(int32(start / (5 * time.Second)))).
+			WithReadinessProbe(check().WithPeriodSeconds(5).WithTimeoutSeconds(3).WithFailureThreshold(3))
+		if len(s.Mounts) == 0 {
+			// Endpoints stop sending it traffic before it's told to stop. With volumes nothing else could take it, so a pause
+			// would only keep the next replica waiting
+			container.WithLifecycle(corev1ac.Lifecycle().WithPreStop(corev1ac.LifecycleHandler().WithSleep(corev1ac.SleepAction().WithSeconds(5))))
+		}
 	}
 
 	if s.Replicas >= 2 {
@@ -174,6 +199,18 @@ func render(t target, r spec) objects {
 	if tag := tagOf(r.image); tag != "" && len(validation.IsValidLabelValue(tag)) == 0 {
 		podLabels["app.kubernetes.io/version"] = tag
 	}
+	template := corev1ac.PodTemplateSpec().WithLabels(podLabels).WithAnnotations(release).WithSpec(pod.WithContainers(container))
+	if len(s.Mounts) > 0 {
+		o.statefulSet = appsv1ac.StatefulSet(t.hostname, t.namespace).WithLabels(t.labels()).WithAnnotations(release).
+			WithSpec(appsv1ac.StatefulSetSpec().
+				WithReplicas(replicas).
+				WithServiceName(t.hostname).
+				WithRevisionHistoryLimit(3).
+				WithMinReadySeconds(5).
+				WithSelector(metav1ac.LabelSelector().WithMatchLabels(t.selector())).
+				WithTemplate(template))
+		return o
+	}
 	o.deployment = appsv1ac.Deployment(t.hostname, t.namespace).WithLabels(t.labels()).WithAnnotations(release).
 		WithSpec(appsv1ac.DeploymentSpec().
 			WithReplicas(replicas).
@@ -185,9 +222,29 @@ func render(t target, r spec) objects {
 					WithMaxSurge(intstr.FromString("25%")).
 					WithMaxUnavailable(intstr.FromInt32(0)))).
 			WithSelector(metav1ac.LabelSelector().WithMatchLabels(t.selector())).
-			WithTemplate(corev1ac.PodTemplateSpec().WithLabels(podLabels).WithAnnotations(release).
-				WithSpec(pod.WithContainers(container))))
+			WithTemplate(template))
 	return o
+}
+
+// sharedGroup owns volumes an image that doesn't run as root writes to, as its processes are in it too. It's of no meaning on
+// the node
+const sharedGroup = 1000
+
+// mount mounts the release's volumes in its replica, which gets longer to stop, as one with data may have much to write.
+func mount(t target, r spec, pod *corev1ac.PodSpecApplyConfiguration, container *corev1ac.ContainerApplyConfiguration) {
+	if len(r.settings.Mounts) == 0 {
+		return
+	}
+	pod.WithTerminationGracePeriodSeconds(120)
+	if !(images.Image{User: r.user}).Root() {
+		pod.SecurityContext.WithFSGroup(sharedGroup).WithFSGroupChangePolicy(corev1.FSGroupChangeOnRootMismatch)
+	}
+	for i, m := range r.settings.Mounts {
+		name := "volume-" + strconv.Itoa(i+1)
+		pod.WithVolumes(corev1ac.Volume().WithName(name).
+			WithPersistentVolumeClaim(corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(t.claims[m.Volume])))
+		container.WithVolumeMounts(corev1ac.VolumeMount().WithName(name).WithMountPath(m.Path))
+	}
 }
 
 // reach is how the ports are reached: a Service for the project's own Pods, and for those open on every node, another

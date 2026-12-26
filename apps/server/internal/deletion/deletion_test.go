@@ -193,6 +193,38 @@ func TestDeleteNode(t *testing.T) {
 		t.Errorf("the control plane: err = %v, want ErrControlPlane", err)
 	}
 
+	t.Run("one that holds volumes", func(t *testing.T) {
+		c := createCluster(t, pool, "keeps")
+		w := worker(t, c, "w1")
+		setUp(t, c, c.Nodes[0].ID, w)
+		exec(t, `WITH p AS (INSERT INTO projects (name) VALUES ('Shop') RETURNING id),
+				e AS (INSERT INTO environments (project_id, name, cluster_id, namespace) SELECT id, 'production', $1, 'shop' FROM p RETURNING id)
+			INSERT INTO volumes (environment_id, name, claim, node_id) SELECT id, 'Files data', 'files-1', $2 FROM e`, c.ID, w)
+		for _, rollBack := range []bool{false, true} {
+			if _, err := store.DeleteNode(ctx, w, rollBack); err == nil || err.Error() != "Files data is on the disk of a node that would leave" {
+				t.Errorf("rolled back first %v: err = %v", rollBack, err)
+			}
+		}
+		// The whole cluster takes its volumes with it
+		if _, err := store.Delete(ctx, c.ID, true); err != nil {
+			t.Errorf("its cluster: %v", err)
+		}
+	})
+	t.Run("a connected cluster's, that Velrod joined and holds volumes", func(t *testing.T) {
+		c := createCluster(t, pool, "found")
+		exec(t, `UPDATE nodes SET connected = true WHERE cluster_id = $1`, c.ID)
+		w := worker(t, c, "w1")
+		setUp(t, c, w)
+		exec(t, `INSERT INTO volumes (environment_id, name, claim, node_id) SELECT id, 'Late data', 'late-1', $1 FROM environments LIMIT 1`, w)
+		if _, err := store.Delete(ctx, c.ID, true); err == nil || err.Error() != "Late data is on the disk of a node that would leave" {
+			t.Errorf("rolled back: err = %v", err)
+		}
+		// From Velrod only, the cluster runs on with all it has
+		if _, err := store.Delete(ctx, c.ID, false); err != nil {
+			t.Errorf("from Velrod only: %v", err)
+		}
+	})
+
 	t.Run("from Velrod only", func(t *testing.T) {
 		c := createCluster(t, pool, "forget")
 		w := worker(t, c, "w1")

@@ -19,6 +19,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/nodes"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/remote"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
 // UpgradeMode is how an upgrade takes the workers, once the control plane is upgraded.
@@ -130,6 +131,10 @@ func (u *Upgrades) Plan(ctx context.Context, clusterID uuid.UUID) (UpgradePlan, 
 	if err != nil {
 		return UpgradePlan{}, err
 	}
+	tied, err := volumes.Tied(ctx, u.store.pool, c.ID)
+	if err != nil {
+		return UpgradePlan{}, err
+	}
 	signer, known, err := u.credentials(ctx, c.ID)
 	if err != nil {
 		return UpgradePlan{}, err
@@ -140,6 +145,11 @@ func (u *Upgrades) Plan(ctx context.Context, clusterID uuid.UUID) (UpgradePlan, 
 	if p.Target != "" && outdated {
 		p.Warnings = append(p.Warnings, UpgradeWarning{Message: "Public traffic comes in through an Envoy Gateway and cert-manager from an older Velrod. " +
 			"Update them first, under Public traffic, so they support the release you upgrade to."})
+	}
+	if p.Target != "" && len(tied) > 0 {
+		p.Warnings = append(p.Warnings, UpgradeWarning{Mode: UpgradeOneAtATime, Message: fmt.Sprintf("%s %s data in a volume, which one replica "+
+			"at a time can use, so %s while the node it's on is upgraded.",
+			prose.JoinAnd(tied), prose.Agree(len(tied), "keeps its", "keep their"), prose.Agree(len(tied), "it stops", "each stops"))})
 	}
 	return p, err
 }

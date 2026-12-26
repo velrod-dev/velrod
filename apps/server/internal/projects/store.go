@@ -55,11 +55,18 @@ type Store struct {
 	jobs       *river.Client[pgx.Tx]
 	clusters   ClusterGetter
 	namespaces Preparer
+	volumes    Volumes
 }
 
-// NewStore returns a Store backed by pool, which queues deletions with jobs and makes namespaces with namespaces.
-func NewStore(pool *pgxpool.Pool, jobs *river.Client[pgx.Tx], clusters ClusterGetter, namespaces Preparer) *Store {
-	return &Store{pool: pool, jobs: jobs, clusters: clusters, namespaces: namespaces}
+// Volumes deletes every volume of an environment, with everything in them, as *volumes.Keeper does.
+type Volumes interface {
+	RemoveOf(ctx context.Context, cl clusters.Cluster, environment uuid.UUID) error
+}
+
+// NewStore returns a Store backed by pool, which queues deletions with jobs, makes namespaces with namespaces, and deletes
+// projects' volumes with volumes.
+func NewStore(pool *pgxpool.Pool, jobs *river.Client[pgx.Tx], clusters ClusterGetter, namespaces Preparer, volumes Volumes) *Store {
+	return &Store{pool: pool, jobs: jobs, clusters: clusters, namespaces: namespaces, volumes: volumes}
 }
 
 // projectColumns read a project with its production environment, and when the person in $1 last visited it.
@@ -225,8 +232,8 @@ func (s *Store) Visit(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-// Delete queues the deletion of the project's namespace, with everything in it, after which the project goes, and
-// returns the project as it's being deleted, or ErrNotFound. Asked again while it's under way, it changes nothing.
+// Delete queues the deletion of the project's namespace and volumes, with everything in them, after which the project goes,
+// and returns the project as it's being deleted, or ErrNotFound. Asked again while it's under way, it changes nothing.
 func (s *Store) Delete(ctx context.Context, id uuid.UUID) (Project, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

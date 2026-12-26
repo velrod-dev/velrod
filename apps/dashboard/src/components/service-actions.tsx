@@ -23,6 +23,7 @@ import { DeleteServiceDialog } from '@/components/delete-service'
 import { useCancelDeploy, useDeployRelease } from '@/hooks/use-deploys'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { privateAddress, releaseOver, replicasText, stopped, type ProjectSearch, type ServiceTab } from '@/lib/services'
+import { mountsVolumes } from '@/lib/volumes'
 
 // One thing a menu or a row of buttons does; a group of them reads together, between separators
 export type Action = { label: string; icon: LucideIcon; run: () => void; destructive?: boolean; keepOpen?: boolean }
@@ -138,7 +139,7 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
           void report(
             s,
             restart.mutateAsync({ serviceId: s.id }),
-            `Restarting ${s.name}: new replicas take over as each is ready.`,
+            mountsVolumes(s) ? `Restarting ${s.name}, which stops it for a few seconds.` : `Restarting ${s.name}: new replicas take over as each is ready.`,
             `Couldn't restart ${s.name}`,
           ),
       },

@@ -1,4 +1,4 @@
-import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router'
 import { Trash2Icon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
@@ -8,11 +8,14 @@ import { FormErrors, TextField } from '@/components/form-field'
 import { Notice } from '@/components/notice'
 import { Deploy } from '@/components/operate'
 import { ProjectEnvironment } from '@/components/project-environment'
+import { ProjectVolumes } from '@/components/project-volumes'
 import { StateBadge } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { projectQuery, projectState } from '@/lib/projects'
+import { servicesQuery } from '@/lib/services'
 import { nodesQuery } from '@/lib/metrics'
+import { volumeNames, volumesQuery } from '@/lib/volumes'
 
 // The project's settings, and where it runs, which anyone can read; its name, description and deletion, for people who
 // may deploy
@@ -22,6 +25,8 @@ export const Route = createFileRoute('/_signed-in/projects/$projectId/settings')
     await Promise.all([
       queryClient.query(getGetClusterSuspenseQueryOptions(project.environment.clusterId)),
       queryClient.query(nodesQuery()),
+      queryClient.query(servicesQuery(projectId)),
+      queryClient.query(volumesQuery()),
     ])
   },
   head: () => ({ meta: [{ title: 'Settings | Velrod' }] }),
@@ -49,6 +54,7 @@ function ProjectSettings() {
         </Deploy>
       )}
       <ProjectEnvironment project={project} />
+      <ProjectVolumes project={project} />
       {state ? null : (
         <Deploy>
           <DeleteProject project={project} />
@@ -140,6 +146,8 @@ function DeleteProject({ project }: { project: Project }) {
   const navigate = useNavigate()
   const remove = useDeleteProject()
   const env = project.environment
+  const { data: held = [] } = useQuery({ ...volumesQuery(), select: (list) => list.filter((v) => v.projectId === project.id && v.made) })
+  const data = held.length > 0 ? ` The data in its ${held.length === 1 ? 'volume' : 'volumes'} goes too: ${volumeNames(held)}.` : ''
   return (
     <section aria-labelledby="delete-heading" className="flex flex-col items-start gap-3 rounded-lg border border-destructive/40 p-4">
       <h3 id="delete-heading" className="text-sm font-medium">
@@ -157,7 +165,7 @@ function DeleteProject({ project }: { project: Project }) {
           </>
         }
         title={`Delete ${project.name}?`}
-        intro={`Velrod deletes the namespace ${env.namespace} on ${env.clusterName}, with everything running in it, then the project. It can't be undone.`}
+        intro={`Velrod deletes the namespace ${env.namespace} on ${env.clusterName}, with everything running in it, then the project.${data} It can't be undone.`}
         confirm={`Delete ${project.name}`}
         pendingLabel="Deleting…"
         destructive

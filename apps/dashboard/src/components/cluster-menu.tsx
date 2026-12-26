@@ -10,6 +10,7 @@ import { nameList } from '@/lib/format'
 import { validForm } from '@/lib/forms'
 import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 import { projectsQuery } from '@/lib/projects'
+import { volumeNames, volumesQuery } from '@/lib/volumes'
 
 type How = 'roll-back' | 'forget'
 
@@ -80,13 +81,14 @@ function ItsProjects({ cluster }: { cluster: Cluster }) {
     ...projectsQuery(),
     select: (projects) => projects.filter((p) => p.environment.clusterId === cluster.id).map((p) => p.name),
   })
+  const { data: held = [] } = useQuery({ ...volumesQuery(), select: (list) => list.filter((v) => v.clusterId === cluster.id && v.made) })
   if (names.length === 0) return null
   return (
     <p className="mb-4 text-pretty">
       Velrod forgets {names.length === 1 ? 'its project' : 'its projects'}, {nameList(names)}, with it.{' '}
       {cluster.connected
         ? 'Their apps keep running on the cluster.'
-        : 'Their apps keep running unless the nodes are rolled back, which takes the cluster down with them.'}
+        : `Their apps keep running unless the nodes are rolled back, which takes the cluster down with them${held.length > 0 ? `, and deletes the data in their volumes: ${volumeNames(held)}` : ''}.`}
     </p>
   )
 }

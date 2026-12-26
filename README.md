@@ -8,7 +8,7 @@
 
 </div>
 
-**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, upgrades them, rolls any of it back, shows how each cluster, node and workload is doing, and deploys apps from their images into projects, at your own domains over HTTPS, for the people you invite, each with a role.
+**Velrod** is a self-hosted platform for creating and managing Kubernetes clusters on your own servers. Describe a cluster in the web dashboard, with its control plane, its workers and how they're networked, and Velrod sets it up with kubeadm over SSH on apt-based Linux, such as Debian and Ubuntu. Velrod is in early development: today it checks and fixes nodes, sets clusters up with kubeadm and Flannel or Cilium, connects clusters kubeadm made without it, joins more workers to them later, upgrades them, rolls any of it back, shows how each cluster, node and workload is doing, and deploys apps from their images into projects, with volumes for their data, at your own domains over HTTPS, for the people you invite, each with a role.
 
 ## Features
 
@@ -25,11 +25,12 @@
 - **Deleting clusters**: Remove a cluster from Velrod only, or roll its nodes back first.
 - **Projects**: Each a namespace of its own on a cluster, with Pod Security, resource defaults, network isolation and an admission policy in place, its services and how many run on its card, and the ones you opened last on the Overview.
 - **Services from an image**: Name an image and Velrod reads it from its registry as you type, with a login for a private one, then deploys it pinned to its digest. You never write YAML: Velrod renders the Deployment with health checks, rollouts that keep every replica serving, resource limits, a disruption budget and, where the nodes can, a user namespace for root in the container. Ports are reached by name in the project, or on every node's address.
+- **Volumes**: Keep what a service writes across its releases, in a folder on a node's disk, with nothing to install in the cluster, or on a disk of one of the cluster's storage classes. Velrod offers one when an image says it keeps data, puts it on the node with the most room or the one you pick, and shows how much it holds. The data stays when the service is deleted, for another to take, and when an upgrade is rolled back; only you delete it, and a node that holds some can't be removed by accident.
 - **Releases with automatic rollback**: Each deploy is a numbered release with a live log. A replica that crashes, runs out of memory, can't pull its image or can't be placed fails the deploy with the reason in plain words, and the release before goes back on while its replicas keep running. Any earlier release can be deployed again with its exact image, and a deploy on its way can be cancelled, going back to what ran before.
 - **Project canvas**: Each project opens to a canvas of its services in a window of its own, with a rail to its Observability, Logs and Settings. Cards show each service's state, replicas, domains, image, address and latest release; drag them, or move them with the arrow keys or from a card's menu, and where they sit is saved for everyone. Right-click the canvas to add a service, or a card for its releases, metrics, logs, variables, settings, a redeploy, restarting, stopping or starting it, cancelling its deploy or deleting it.
 - **Logs**: What every service's replicas print, live, read from their containers through the cluster's API, with what a crashed replica printed before it stopped and its pre-deploy command's output, to filter by service and text; each service's panel shows its own.
 - **Observability**: Each service's CPU and memory against what it asks for and its limit, the network traffic it receives and sends, and what it holds on disk, over the last hour to 30 days, with its replicas and restarts.
-- **Operating services**: Restart a service's replicas without dropping a request, stop it and start it again, and give it a pre-deploy command, such as its migrations, that each deploy runs with its image and variables before any new replica starts, and that stops the deploy when it fails. Each service's Activity says who did what, how each deploy ended, and which replicas crashed or ran out of memory, with how each last stopped.
+- **Operating services**: Restart a service's replicas without dropping a request (one with a volume stops for a few seconds), stop it and start it again, and give it a pre-deploy command, such as its migrations, that each deploy runs with its image and variables before any new replica starts, and that stops the deploy when it fails. Each service's Activity says who did what, how each deploy ended, and which replicas crashed or ran out of memory, with how each last stopped.
 - **Staged changes**: Settings and variables, pasted as a .env file, change a service's draft, and Deploy changes ships every service's changes together.
 - **Clusters**: Each cluster with what it runs and its capacity, its nodes by name with how each is, and Velrod's latest run on it, linking to that run's log.
 - **Nodes**: Every node of every cluster in one table, to search, filter and sort by how each is and what it uses now, each with its own page; workers joining a set-up cluster are checked, fixed and set up on their own, at its exact Kubernetes release; any worker can be removed, rolled back first or left as it is.
@@ -156,6 +157,11 @@ To build the image yourself, run `docker buildx build -t velrod .` in this repos
 <div align="center">
   <h3> Domains </h3>
   <img src="./.github/images/domains.png" alt="A service's panel beside the canvas: its three domains, each ready with a link, the port it leads to and a certificate from Let's Encrypt, and the service cards with their domains" width="100%"/>
+</div>
+
+<div align="center">
+  <h3> Volumes </h3>
+  <img src="./.github/images/volumes.png" alt="A Postgres service's panel beside the canvas: its volume, mounted at /var/lib/postgresql, with the 91 MiB it holds on worker-1's disk, and its card on the canvas with the same" width="100%"/>
 </div>
 
 <div align="center">

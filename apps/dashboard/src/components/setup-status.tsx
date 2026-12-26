@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleCheckIcon, CircleDashedIcon, CircleXIcon, ClockIcon, LoaderCircleIcon } from 'lucide-react'
 import { Fragment, useEffect, useRef, type ReactNode } from 'react'
 import { useStartSetup, useStartSetupRollback, type Cluster, type Rollback, type SetupRun, type SetupStage } from '@/api/api.gen'
@@ -17,6 +17,7 @@ import { latestRollbackQuery } from '@/lib/rollbacks'
 import { latestSetupQuery, runtimeSteps } from '@/lib/setups'
 import { noError } from '@/lib/states'
 import { cn } from '@/lib/utils'
+import { volumeNames, volumesQuery } from '@/lib/volumes'
 
 // The kubeconfig kubeadm init writes for the cluster's admin, which only root can read
 const adminConf = '/etc/kubernetes/admin.conf'
@@ -446,6 +447,7 @@ function StartSetup({
 function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label: ReactNode; onStarted: () => void }) {
   const queryClient = useQueryClient()
   const start = useStartSetupRollback()
+  const { data: held = [] } = useQuery({ ...volumesQuery(), select: (list) => list.filter((v) => v.clusterId === cluster.id && v.made) })
   // Workers only checked so far, which no setup reached, have nothing to undo
   const nodes = plural(cluster.nodes.filter((n) => !checkedOnly.has(n.status)).length, 'node', 'nodes')
 
@@ -476,6 +478,11 @@ function RollBackSetup({ cluster, label, onStarted }: { cluster: Cluster; label:
         }}
       >
         <ul className="flex list-disc flex-col gap-1 ps-5">
+          {held.length > 0 ? (
+            <li>
+              <strong className="font-medium">Deletes the data its services keep in volumes</strong>, which nothing brings back: {volumeNames(held)}.
+            </li>
+          ) : null}
           <li>
             Deletes the Pod network from the cluster, if setup installed one, then resets the control plane and the
             workers with kubeadm reset, where setup created or joined them, and removes what that leaves: the iptables rules

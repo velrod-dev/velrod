@@ -3,6 +3,9 @@ import { cn } from '@/lib/utils'
 // Focus as the dashboard draws it: a solid ring, and an outline in a forced-colors theme, which drops the ring
 export const focusRing = 'outline-none focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring'
 
+// A NativeSelect among a form's text inputs, as tall as they are
+export const fieldSelect = 'w-full [&>select]:h-9 pointer-coarse:[&>select]:h-12'
+
 // A link among other text, underlined; or, where its place says it's a link, as heading a row, underlined on hover
 export const textLink = (inline = false) => cn('rounded-sm underline-offset-4', focusRing, inline ? 'underline' : 'hover:underline')
 

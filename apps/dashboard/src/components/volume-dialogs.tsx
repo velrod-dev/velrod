@@ -1,4 +1,5 @@
-import { useId, useState, type ReactNode, type Ref } from 'react'
+import { useId, useState, type Ref } from 'react'
+import { flushSync } from 'react-dom'
 import {
   useAddVolume,
   useDeleteVolume,
@@ -9,6 +10,7 @@ import {
   type Volume,
 } from '@/api/api.gen'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
+import { DeleteByName } from '@/components/delete-by-name'
 import { TextField } from '@/components/form-field'
 import { Deploy } from '@/components/operate'
 import { VolumeFields } from '@/components/volume-fields'
@@ -37,8 +39,11 @@ export function AddVolume({ service, onAdded }: { service: Service; onAdded: () 
         formId={`${id}-form`}
         onOpen={() => {
           form.reset()
-          setPath('')
-          setOpened((n) => n + 1)
+          // At once, as the dialog opens on the first of them
+          flushSync(() => {
+            setPath('')
+            setOpened((n) => n + 1)
+          })
         }}
         onConfirm={() => form.submit((values) => add.mutateAsync({ serviceId: service.id, data: newVolumeOf(values) }))}
         onDone={onAdded}
@@ -154,44 +159,18 @@ export function GrowVolume({ ref, volume: v, onDone }: VolumeDialog) {
 /** The dialog that deletes a volume with everything in it, once its name is typed, as nothing brings it back. */
 export function DeleteVolume({ ref, volume: v, onDone }: VolumeDialog) {
   const remove = useDeleteVolume()
-  const form = useApiForm({ name: 'The name' })
-  const id = useId()
-  const [typed, setTyped] = useState('')
-  const held: ReactNode = v.usedBytes === undefined ? 'everything in it' : `the ${formatBytes(v.usedBytes)} in it`
+  const held = v.usedBytes === undefined ? 'everything in it' : `the ${formatBytes(v.usedBytes)} in it`
   return (
-    <ConfirmDialog
+    <DeleteByName
       ref={ref}
+      name={v.name}
       title={`Delete ${v.name}?`}
-      intro={
-        <>
-          Velrod deletes the volume {whereIs(v)}, with {held}. Nothing brings it back.
-        </>
-      }
+      intro={`Velrod deletes the volume ${whereIs(v)}, with ${held}. Nothing brings it back.`}
       confirm="Delete volume"
       pendingLabel="Deleting…"
-      destructive
       errorTitle="It wasn't deleted."
-      formId={`${id}-form`}
-      onOpen={() => {
-        form.reset()
-        setTyped('')
-      }}
-      onConfirm={() => form.submit(() => remove.mutateAsync({ volumeId: v.id }))}
+      onConfirm={() => remove.mutateAsync({ volumeId: v.id })}
       onDone={onDone}
-    >
-      <form id={`${id}-form`} ref={form.formRef} aria-label={`Delete ${v.name}`} onSubmit={(e) => e.preventDefault()}>
-        <TextField
-          id={`${id}-name`}
-          name="name"
-          label={`Type ${v.name} to delete it`}
-          {...identifierInput}
-          constraintMessage={`Type ${v.name}, as it's written.`}
-          problem={typed.trim() === v.name || typed === '' ? undefined : `Type ${v.name}, as it's written.`}
-          value={typed}
-          onChange={(e) => setTyped(e.currentTarget.value)}
-        />
-        <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
-      </form>
-    </ConfirmDialog>
+    />
   )
 }

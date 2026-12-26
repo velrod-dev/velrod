@@ -16,12 +16,13 @@ const icons: Record<Tone, ReactNode> = {
 // A tone's icon, which never says it alone, so it's hidden
 export const ToneIcon = ({ tone }: { tone: Tone }) => icons[tone]
 
-// A state as its icon and its word or two
-export function StateBadge({ state }: { state: State }) {
+// A state as its icon and its word or two. In a place with room for one line, what doesn't fit is cut short, so that has to
+// be said whole somewhere else too
+export function StateBadge({ state, oneLine = false }: { state: State; oneLine?: boolean }) {
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span title={oneLine ? state.label : undefined} className={cn('inline-flex items-center gap-1.5', oneLine && 'max-w-full')}>
       {icons[state.tone]}
-      {state.label}
+      <span className={oneLine ? 'truncate' : undefined}>{state.label}</span>
     </span>
   )
 }

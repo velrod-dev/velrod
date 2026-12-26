@@ -261,6 +261,72 @@
   }
 }
 
+/* scroll-shadow-y shows that there's more to scroll to between fixed edges, such as a dialog's header and footer: a shadow
+   at each edge with more beyond it. A fade would leave a form's fields there hard to read. */
+@utility scroll-shadow-y {
+  --scroll-shadow: rgb(0 0 0 / 0.18);
+  container-type: scroll-state;
+
+  @variant dark {
+    --scroll-shadow: rgb(0 0 0 / 0.6);
+  }
+
+  &::before,
+  &::after {
+    content: '';
+    display: block;
+    position: sticky;
+    z-index: 1;
+    flex-shrink: 0;
+    block-size: 0.75rem;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 150ms ease-out;
+  }
+  &::before {
+    inset-block-start: 0;
+    margin-block-end: -0.75rem;
+    background: radial-gradient(farthest-side at 50% 0, var(--scroll-shadow), transparent);
+  }
+  &::after {
+    inset-block-end: 0;
+    margin-block-start: -0.75rem;
+    background: radial-gradient(farthest-side at 50% 100%, var(--scroll-shadow), transparent);
+  }
+
+  @container scroll-state(scrollable: block-start) {
+    &::before {
+      opacity: 1;
+    }
+  }
+  @container scroll-state(scrollable: block-end) {
+    &::after {
+      opacity: 1;
+    }
+  }
+
+  @supports not (container-type: scroll-state) {
+    &::before,
+    &::after {
+      animation: scroll-shadow-show linear both;
+      animation-timeline: scroll();
+    }
+    &::before {
+      animation-range: 0 2rem;
+    }
+    &::after {
+      animation-direction: reverse;
+      animation-range: calc(100% - 2rem) 100%;
+    }
+  }
+}
+
+@keyframes scroll-shadow-show {
+  to {
+    opacity: 1;
+  }
+}
+
 /* React Flow's attribution, which stays, at the dashboard's contrast for small text */
 @layer components {
   .react-flow__attribution {

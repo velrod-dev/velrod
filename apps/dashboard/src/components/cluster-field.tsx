@@ -4,6 +4,8 @@ import { FieldErrorText } from '@/components/form-field'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { cniLabels, nodeSummary, runtimeLabels } from '@/lib/clusters'
+import { fieldSelect } from '@/lib/styles'
+import { cn } from '@/lib/utils'
 
 // Up to this many clusters show as cards, so each one's details are visible; past it a select takes less room
 const maxClusterCards = 5
@@ -78,7 +80,7 @@ function ClusterSelect({
         defaultValue={defaultValue ?? ''}
         aria-describedby={`${id}-hint`}
         data-error={`${id}-error`}
-        className="peer w-full [&>select]:h-9 pointer-coarse:[&>select]:h-12"
+        className={cn('peer', fieldSelect)}
         onInput={() => onEdit('clusterId')}
         onInvalid={(e) => {
           if (!e.currentTarget.validity.customError) e.currentTarget.setCustomValidity(message)

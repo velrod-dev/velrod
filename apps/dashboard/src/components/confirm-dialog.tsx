@@ -9,7 +9,7 @@ export type ConfirmDialogHandle = { open: () => void }
 // A modal's box, for every dialog that asks or tells something over the page. In the top layer it still inherits from
 // where it sits, like a table cell's alignment and no wrapping.
 export const modalClass =
-  'm-auto max-h-[min(40rem,calc(100dvh-2rem))] w-[min(34rem,calc(100%-2rem))] flex-col rounded-xl bg-popover text-start text-sm whitespace-normal text-popover-foreground ring-1 ring-foreground/10 border border-transparent backdrop:bg-black/50 open:flex'
+  'm-auto max-h-[min(52rem,calc(100dvh-2rem))] w-[min(34rem,calc(100%-2rem))] flex-col rounded-xl bg-popover text-start text-sm whitespace-normal text-popover-foreground ring-1 ring-foreground/10 border border-transparent backdrop:bg-black/50 open:flex'
 
 // A footer button, whose label can name something long, so it wraps inside the dialog rather than running past it
 const footerButton = 'h-auto min-h-8 max-w-full py-1.5 whitespace-normal aria-disabled:opacity-50'
@@ -113,7 +113,7 @@ export function ConfirmDialog<T>({
         className={modalClass}
       >
         {/* On a screen too short for more, as when zoomed in, the header scrolls with the body rather than leave it a slit */}
-        <div className="flex min-h-0 flex-1 flex-col [@media(max-height:28rem)]:overflow-y-auto [@media(max-height:28rem)]:overscroll-contain">
+        <div className="scroll-shadow-y flex min-h-0 flex-1 flex-col [@media(max-height:28rem)]:overflow-y-auto [@media(max-height:28rem)]:overscroll-contain">
           {/* With no body, the footer's border alone divides it */}
           <header className={cn('flex shrink-0 flex-col gap-1 px-5 py-4', children && 'border-b')}>
             <h1 id={titleId} className="text-base font-medium">
@@ -124,9 +124,9 @@ export function ConfirmDialog<T>({
           {children ? (
             <div
               onSubmit={formId ? start : undefined}
-              className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-5 py-4 [@media(max-height:28rem)]:flex-none [@media(max-height:28rem)]:overflow-visible"
+              className="scroll-shadow-y min-h-0 flex-1 overflow-y-auto overscroll-contain [@media(max-height:28rem)]:flex-none [@media(max-height:28rem)]:overflow-visible"
             >
-              {children}
+              <div className="flex flex-col gap-3 px-5 py-4">{children}</div>
             </div>
           ) : null}
         </div>

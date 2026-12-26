@@ -67,7 +67,7 @@ export function ServiceDomains({ project, service }: { project: Project; service
           ))}
         </ul>
       ) : null}
-      <Hint project={project} service={service} gateway={gateway.data} failed={gateway.isError} />
+      <Hint project={project} service={service} gateway={gateway.data} failed={gateway.isError} canAdd={canDeploy} />
       {domains.some((d) => d.certificate === 'private') && gateway.data?.authority ? (
         <Authority clusterName={clusterName} certificate={gateway.data.authority} />
       ) : null}
@@ -89,7 +89,19 @@ function useChanges(domains: Domain[]) {
 const takesTraffic = (gateway: Gateway) => gateway.installed && gateway.nodes.length > 0
 
 // What to do for visitors to reach the service, while there's something
-function Hint({ project, service, gateway, failed }: { project: Project; service: Service; gateway?: Gateway; failed: boolean }) {
+function Hint({
+  project,
+  service,
+  gateway,
+  failed,
+  canAdd,
+}: {
+  project: Project
+  service: Service
+  gateway?: Gateway
+  failed: boolean
+  canAdd: boolean
+}) {
   const { clusterId, clusterName } = project.environment
   const count = service.domains.length
   let text: ReactNode
@@ -110,7 +122,7 @@ function Hint({ project, service, gateway, failed }: { project: Project; service
   } else if (count > 0) {
     return null
   } else if (service.settings.ports.length > 0) {
-    text = 'None: only the project reaches it. Add a domain for visitors to reach it over HTTPS.'
+    text = `None: only the project reaches it.${canAdd ? ' Add a domain for visitors to reach it over HTTPS.' : ''}`
   } else {
     text = 'None. It listens on no port, so there is nothing for visitors to reach.'
   }

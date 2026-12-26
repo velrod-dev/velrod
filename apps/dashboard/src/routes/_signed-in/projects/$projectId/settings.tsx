@@ -3,7 +3,7 @@ import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router'
 import { Trash2Icon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { getGetClusterSuspenseQueryOptions, getListProjectsQueryKey, useDeleteProject, useUpdateProject, type Project } from '@/api/api.gen'
-import { ConfirmDialog } from '@/components/confirm-dialog'
+import { DeleteByName } from '@/components/delete-by-name'
 import { FormErrors, TextField } from '@/components/form-field'
 import { Notice } from '@/components/notice'
 import { Deploy } from '@/components/operate'
@@ -157,7 +157,9 @@ function DeleteProject({ project }: { project: Project }) {
         Velrod deletes its namespace, <span className="font-mono text-xs">{env.namespace}</span>, on {env.clusterName},
         with everything running in it, then the project.
       </p>
-      <ConfirmDialog
+      <DeleteByName
+        name={project.name}
+        asksName={held.length > 0}
         label={
           <>
             <Trash2Icon aria-hidden="true" />
@@ -168,7 +170,6 @@ function DeleteProject({ project }: { project: Project }) {
         intro={`Velrod deletes the namespace ${env.namespace} on ${env.clusterName}, with everything running in it, then the project.${data} It can't be undone.`}
         confirm={`Delete ${project.name}`}
         pendingLabel="Deleting…"
-        destructive
         errorTitle={`Velrod didn't delete ${project.name}.`}
         onConfirm={() => remove.mutateAsync({ projectId: project.id })}
         onDone={() => {

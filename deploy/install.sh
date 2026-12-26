@@ -4,7 +4,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/velrod-dev/velrod/main/deploy/install.sh | sudo bash
 #
-# Pass options after `bash -s --`, like `sudo bash -s -- --version 0.10.0`. --help lists them.
+# Pass options after `bash -s --`, like `sudo bash -s -- --version 0.11.0`. --help lists them.
 
 set -euo pipefail
 shopt -s inherit_errexit

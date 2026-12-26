@@ -80,8 +80,8 @@ func (m Mounts) With(volume uuid.UUID, path string) (_ Mounts, problem string) {
 		out[i].Path = path
 		return out, ""
 	}
-	if len(out) == maxMounts {
-		return m, fmt.Sprintf("is one more than the %d volumes a service can have", maxMounts)
+	if len(out) == maxVolumes {
+		return m, tooMany
 	}
 	return append(out, Mount{Volume: volume, Path: path}), ""
 }
@@ -113,12 +113,15 @@ type New struct {
 }
 
 const (
-	// maxMounts is how many volumes a service mounts at most
-	maxMounts = 5
-	maxPath   = 256
-	maxClass  = 253
-	maxSize   = 65_536
+	// maxVolumes is how many volumes a service has at most, those it doesn't mount now too
+	maxVolumes = 5
+	maxPath    = 256
+	maxClass   = 253
+	maxSize    = 65_536
 )
+
+// tooMany is what's wrong with one more, as the end of a sentence about its path.
+var tooMany = fmt.Sprintf("is one more than the %d volumes a service can have", maxVolumes)
 
 // foldersPath is where volumes' folders are on their nodes, each named by its volume's ID, in a folder of Velrod's.
 const (

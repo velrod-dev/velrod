@@ -256,6 +256,33 @@ func TestOneNode(t *testing.T) {
 	}
 }
 
+// A new volume goes where one its service doesn't mount now is, however little room is left, or it could never mount both
+func TestFollowsUnmounted(t *testing.T) {
+	l := newLab(t)
+	if _, err := l.add(t, l.taker, New{Path: "/data", Node: l.node("w-1")}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := l.add(t, l.taker, New{Path: "/more"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.ensure(t, m.Volume); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := l.store.Get(t.Context(), m.Volume); v.NodeName != "w-1" {
+		t.Errorf("on %q, while w-2 has more room", v.NodeName)
+	}
+	// Five is the most it has, mounted or not
+	for _, path := range []string{"/3", "/4", "/5"} {
+		if _, err := l.add(t, l.taker, New{Path: path}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := l.add(t, l.taker, New{Path: "/6"}); err == nil || !strings.Contains(err.Error(), "is one more than the 5 volumes a service can have") {
+		t.Errorf("a sixth: %v", err)
+	}
+}
+
 // A StorageClass's disk needs no node, and once Velrod knows it, is written again as it was
 func TestDisks(t *testing.T) {
 	l := newLab(t)
@@ -266,11 +293,30 @@ func TestDisks(t *testing.T) {
 	if _, err := l.ensure(t, m.Volume); err != nil || len(l.ran) != 1 || !strings.Contains(l.ran[0], "storage: 10Gi") || !strings.Contains(l.ran[0], "storageClassName: fast") || strings.Contains(l.ran[0], "=== volume\napi") {
 		t.Fatalf("first: %v, ran %q", err, l.ran)
 	}
+	// Until the class makes it, there's nothing to keep, and once it has, Velrod can't tell what was lost if the claim is
+	if kept, err := l.keeper.Keep(t.Context(), l, []uuid.UUID{m.Volume}); kept || err != nil {
+		t.Errorf("before there's a disk: kept %v, %v", kept, err)
+	}
+	if _, err := l.ensure(t, m.Volume); err != nil || !strings.Contains(l.ran[0], `made'\'' <<`) {
+		t.Errorf("made before: %v, ran %q", err, l.ran)
+	}
 	v, _ := l.store.Get(t.Context(), m.Volume)
+	l.says["=== lost"] = remote.Output{Stdout: []byte("=== lost\n" + v.Claim + "\n")}
+	if _, err := l.ensure(t, m.Volume); err == nil || !strings.HasPrefix(err.Error(), "The cluster lost the disk of Files data before Velrod knew which it was.") {
+		t.Errorf("with its claim lost: %v", err)
+	}
+	delete(l.says, "=== lost")
 	pv, _ := json.Marshal(map[string]any{"metadata": map[string]any{"name": "pvc-9", "uid": "x"}, "spec": map[string]any{"csi": map[string]any{"driver": "fast", "volumeHandle": "vol-9"},
 		"claimRef": map[string]any{"namespace": v.Namespace, "name": v.Claim, "uid": "y"}}})
 	summary := fmt.Sprintf(`{"pods": [{"volume": [{"name": "tmp", "usedBytes": 1}, {"pvcRef": {"name": %q, "namespace": %q}, "usedBytes": 2048, "capacityBytes": 4096}]}]}`, v.Claim, v.Namespace)
 	l.says["=== disk"] = remote.Output{Stdout: []byte("=== disk " + v.ID.String() + "\n" + string(pv) + "\n=== node w-1\n" + summary + "\n=== node w-2\n")}
+	if kept, err := l.keeper.Keep(t.Context(), l, []uuid.UUID{m.Volume}); !kept || err != nil {
+		t.Errorf("once there is: kept %v, %v", kept, err)
+	}
+	l.ran = nil
+	if kept, err := l.keeper.Keep(t.Context(), l, []uuid.UUID{m.Volume}); !kept || err != nil || len(l.ran) != 0 {
+		t.Errorf("kept already: %v, %v, ran %q", kept, err, l.ran)
+	}
 	if err := l.keeper.Look(t.Context(), l.cl); err != nil {
 		t.Fatal(err)
 	}
@@ -292,6 +338,13 @@ func TestDisks(t *testing.T) {
 	delete(l.says, "patch pvc")
 	if v, err := l.keeper.Grow(t.Context(), getter, m.Volume, 20); err != nil || v.SizeGiB != 20 {
 		t.Errorf("grown: %+v, %v", v, err)
+	}
+	// A request that was overtaken by a larger one says so last
+	if err := l.store.grown(t.Context(), m.Volume, 15); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := l.store.Get(t.Context(), m.Volume); v.SizeGiB != 20 {
+		t.Errorf("back to %d GiB", v.SizeGiB)
 	}
 }
 

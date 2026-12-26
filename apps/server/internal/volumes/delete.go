@@ -138,7 +138,7 @@ func (k *Keeper) unclaim(ctx context.Context, cl clusters.Cluster, v Volume) err
 		return err
 	}
 	defer root.Close()
-	script := kube.Prelude + "id=" + v.ID.String() + "\nnamespace=" + remote.Quote(v.Namespace) + "\nclaim=" + remote.Quote(v.Claim) + "\n" + removeScript
+	script := kube.Prelude + "id=" + v.ID.String() + "\nfolder=" + persistentVolume(v.ID) + "\nnamespace=" + remote.Quote(v.Namespace) + "\nclaim=" + remote.Quote(v.Claim) + "\n" + removeScript
 	if _, err := asRoot(ctx, root, script, ""); err != nil {
 		return explain(err, "Velrod couldn't delete its claim in the cluster")
 	}

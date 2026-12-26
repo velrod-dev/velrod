@@ -179,6 +179,10 @@ type rollout struct {
 	// one before may listen elsewhere, and go as the last of these come. Led is whether it has
 	lead func(ctx context.Context) error
 	led  bool
+	// keep has the disks its volumes came as outlive their claims, and reports whether there's one for each yet. Kept is
+	// whether there is, before which it isn't live, as what it writes could be lost
+	keep func(ctx context.Context) (bool, error)
+	kept bool
 
 	// What the log said already of each replica, and of them all
 	said     map[string]string
@@ -200,6 +204,11 @@ func (r *rollout) check(ctx context.Context) (bool, error) {
 	w, err := r.runsAs.get(ctx, r.clients, r.namespace, r.hostname)
 	if err != nil {
 		return false, err
+	}
+	if !r.kept {
+		if r.kept, err = r.keep(ctx); err != nil {
+			return false, fmt.Errorf("keep the disks its volumes are on: %w", err)
+		}
 	}
 	if stalled := r.now().Sub(r.moved); !r.moved.IsZero() {
 		start, stall := r.runsAs.patience()
@@ -246,7 +255,7 @@ func (r *rollout) check(ctx context.Context) (bool, error) {
 		}
 	}
 	// As kubectl rollout status has it: every replica updated and available, and none of an older template left
-	done := w.updated >= w.want && w.replicas <= w.updated && w.available >= w.updated
+	done := w.updated >= w.want && w.replicas <= w.updated && w.available >= w.updated && (r.kept || w.want == 0)
 	if !r.led && (done || 2*ready >= w.want) {
 		if err := r.lead(ctx); err != nil {
 			return false, fmt.Errorf("send its domains' visitors to v%d: %w", r.number, err)

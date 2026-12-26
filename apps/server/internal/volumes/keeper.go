@@ -113,6 +113,13 @@ func (k *Keeper) settle(ctx context.Context, clients kubernetes.Interface, cl cl
 	if err != nil {
 		return "", err
 	}
+	where := func(v Volume) (*Spot, error) {
+		i := slices.IndexFunc(list, func(s Spot) bool { return s.Node.ID == *v.NodeID })
+		if i < 0 {
+			return nil, &Error{fmt.Sprintf("Its volume %s is on %s, which the cluster has no Node of now.", v.Name, v.NodeName)}
+		}
+		return &list[i], nil
+	}
 	var at *Spot
 	var unplaced []uuid.UUID
 	for _, v := range folders {
@@ -123,11 +130,19 @@ func (k *Keeper) settle(ctx context.Context, clients kubernetes.Interface, cl cl
 		if at != nil && at.Node.ID != *v.NodeID {
 			return "", &Error{fmt.Sprintf("Its volumes are on %s and %s, so no node has them all.", at.Node.Name, v.NodeName)}
 		}
-		i := slices.IndexFunc(list, func(s Spot) bool { return s.Node.ID == *v.NodeID })
-		if i < 0 {
-			return "", &Error{fmt.Sprintf("Its volume %s is on %s, which the cluster has no Node of now.", v.Name, v.NodeName)}
+		if at, err = where(*v); err != nil {
+			return "", err
 		}
-		at = &list[i]
+	}
+	if at == nil {
+		// Where one it doesn't mount now is, or it could never mount them all
+		home, err := k.store.home(ctx, unplaced[0])
+		if err == nil && home != nil {
+			at, err = where(*home)
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	// The replica that runs now would stop, and none start in its place
 	if at != nil && at.away != "" {
@@ -202,7 +217,16 @@ func (k *Keeper) makeClaims(ctx context.Context, plane Root, list []Volume, labe
 	if err != nil {
 		return explain(err, "Velrod couldn't make its volume in the cluster")
 	}
-	if claim, leaving := remote.Sections(out)["leaving"]; leaving {
+	said := remote.Sections(out)
+	if claim, lost := said["lost"]; lost {
+		for _, v := range list {
+			if v.Claim == strings.TrimSpace(claim) {
+				return &Error{fmt.Sprintf("The cluster lost the disk of %s before Velrod knew which it was. Velrod won't start the service on an empty one "+
+					"in its place. Take the volume off the service, and add another.", v.Name)}
+			}
+		}
+	}
+	if claim, leaving := said["leaving"]; leaving {
 		return &Error{fmt.Sprintf("Someone deleted its volume's claim, %s, which goes once nothing uses it. Its data stays. Stop the service, then deploy it again.",
 			strings.TrimSpace(claim))}
 	}

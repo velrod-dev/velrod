@@ -5,10 +5,10 @@ import type { ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { Notice } from '@/components/notice'
 import { RowMenu } from '@/components/row-menu'
 import { AddVolume, DeleteVolume, GrowVolume, MountVolume, UnmountVolume } from '@/components/volume-dialogs'
+import { VolumeItem } from '@/components/volume-item'
 import { useAllowed } from '@/hooks/use-allowed'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
-import { ago } from '@/lib/format'
-import { holds, mountsOf, mountsVolumes, volumeOptionsQuery, whereIs } from '@/lib/volumes'
+import { mountsOf, mountsVolumes, volumeOptionsQuery } from '@/lib/volumes'
 
 const maxVolumes = 5
 
@@ -101,30 +101,29 @@ function VolumeRow({
   const mounts = mountsOf(s, v)
   const path = mounts.draft
   return (
-    <li className="flex items-start gap-2 border-b px-3 py-3 text-sm last:border-b-0">
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="font-medium wrap-anywhere">{v.name}</span>
-        <p className="text-pretty wrap-anywhere">{mountText(v, mounts)}</p>
-        <p className="text-pretty wrap-anywhere text-muted-foreground">
-          {v.usedBytes === undefined ? `${holds(v)}, ${whereIs(v)}.` : `${holds(v)}, ${whereIs(v)}${v.readAt ? `, read ${ago(v.readAt)}` : ''}.`}
-        </p>
-        {v.problem ? <p className="text-pretty wrap-anywhere">{v.problem}</p> : null}
-      </div>
-      {canChange && !v.deleting ? (
-        <RowMenu
-          name={v.name}
-          items={[
-            { label: path ? 'Change folder…' : 'Mount again…', dialogRef: mountRef },
-            ...(grows ? [{ label: 'Make larger…', dialogRef: growRef }] : []),
-            ...(path ? [{ label: 'Take off…', dialogRef: unmountRef }] : []),
-            ...(mounts.used ? [] : [{ label: 'Delete…', dialogRef: deleteRef, destructive: true }]),
-          ]}
-        />
-      ) : null}
-      <MountVolume ref={mountRef} volume={v} service={s} path={path} onDone={() => onChanged(path ? `Changed where ${v.name} is mounted.` : `Mounted ${v.name} again.`)} />
-      <UnmountVolume ref={unmountRef} volume={v} service={s} onDone={() => onChanged(`Took ${v.name} off ${s.name}.`)} />
-      <GrowVolume ref={growRef} volume={v} onDone={() => onChanged(`${v.name} is larger.`)} />
-      <DeleteVolume ref={deleteRef} volume={v} onDone={onDeleted} />
-    </li>
+    <VolumeItem
+      volume={v}
+      menu={
+        <>
+          {canChange && !v.deleting ? (
+            <RowMenu
+              name={v.name}
+              items={[
+                { label: path ? 'Change folder…' : 'Mount again…', dialogRef: mountRef },
+                ...(grows ? [{ label: 'Make larger…', dialogRef: growRef }] : []),
+                ...(path ? [{ label: 'Take off…', dialogRef: unmountRef }] : []),
+                ...(mounts.used ? [] : [{ label: 'Delete…', dialogRef: deleteRef, destructive: true }]),
+              ]}
+            />
+          ) : null}
+          <MountVolume ref={mountRef} volume={v} service={s} path={path} onDone={() => onChanged(path ? `Changed where ${v.name} is mounted.` : `Mounted ${v.name} again.`)} />
+          <UnmountVolume ref={unmountRef} volume={v} service={s} onDone={() => onChanged(`Took ${v.name} off ${s.name}.`)} />
+          <GrowVolume ref={growRef} volume={v} onDone={() => onChanged(`${v.name} is larger.`)} />
+          <DeleteVolume ref={deleteRef} volume={v} onDone={onDeleted} />
+        </>
+      }
+    >
+      {mountText(v, mounts)}
+    </VolumeItem>
   )
 }

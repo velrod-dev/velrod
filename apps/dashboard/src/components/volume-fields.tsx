@@ -8,7 +8,8 @@ import { identifierInput } from '@/lib/forms'
 import { fieldSelect } from '@/lib/styles'
 import { nodeOption, volumeOptionsQuery, volumesQuery, whereIs, type VolumePlace } from '@/lib/volumes'
 
-type FormField = (name: string) => { serverError?: string; onEdit?: (name: string) => void }
+// What useApiForm gives a form's fields, by name
+export type FormField = (name: string) => { serverError?: string; onEdit?: (name: string) => void }
 
 /**
  * What a new volume is: the folder it's mounted at, and where its data goes. A node's disk is the usual place, so the

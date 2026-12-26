@@ -256,6 +256,48 @@ func TestOneNode(t *testing.T) {
 	}
 }
 
+// Keeping disks one after another, a cluster that's slow to answer gets further with each try
+func TestKeepGoesOn(t *testing.T) {
+	l := newLab(t)
+	var ids []uuid.UUID
+	for _, path := range []string{"/a", "/b", "/c"} {
+		m, err := l.add(t, l.taker, New{Path: path, Class: "fast", SizeGiB: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, m.Volume)
+	}
+	if _, err := l.ensure(t, ids...); err != nil {
+		t.Fatal(err)
+	}
+	disk := func(id uuid.UUID) remote.Output {
+		return remote.Output{Stdout: []byte("=== disk " + id.String() + "\n" + `{"metadata": {"name": "pvc-` + id.String()[30:] + `"}}` + "\n")}
+	}
+	slow := remote.Output{ExitCode: 1, Stderr: []byte("Unable to connect to the server: net/http: request canceled")}
+	try := func(answers map[int]remote.Output) (bool, error, int) {
+		for i, id := range ids {
+			l.says["ids="+id.String()] = slow
+			if out, ok := answers[i]; ok {
+				l.says["ids="+id.String()] = out
+			}
+		}
+		l.ran = nil
+		kept, err := l.keeper.Keep(t.Context(), l, ids)
+		return kept, err, len(l.ran)
+	}
+	if kept, err, _ := try(nil); kept || err == nil {
+		t.Errorf("when none answers: %v, %v", kept, err)
+	}
+	// Whichever it asks for first is kept, and the time that then runs out is no failure
+	all := map[int]remote.Output{0: disk(ids[0]), 1: disk(ids[1]), 2: disk(ids[2])}
+	if kept, err, ran := try(map[int]remote.Output{0: all[0]}); kept || err != nil || ran != 2 {
+		t.Errorf("after one: %v, %v, asked %d times", kept, err, ran)
+	}
+	if kept, err, ran := try(all); !kept || err != nil || ran != 2 {
+		t.Errorf("the rest: %v, %v, asked %d times", kept, err, ran)
+	}
+}
+
 // A new volume goes where one its service doesn't mount now is, however little room is left, or it could never mount both
 func TestFollowsUnmounted(t *testing.T) {
 	l := newLab(t)

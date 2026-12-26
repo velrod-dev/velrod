@@ -64,6 +64,13 @@ test("keeps a service's data through deploys, and once it's deleted, for another
   await files.getByRole('button', { name: 'Delete Files…' }).click()
   const asking = page.getByRole('dialog', { name: 'Delete Files?' })
   await expect(asking.getByRole('radio', { name: 'Keep it' })).toBeChecked()
+  // Taking its data too asks for its name
+  await asking.getByRole('radio', { name: 'Delete it too' }).check()
+  const itsName = asking.getByRole('textbox', { name: 'Type "Files" to delete it' })
+  await asking.getByRole('button', { name: 'Delete Files' }).click()
+  await expect(itsName).toHaveAccessibleDescription(/Type "Files"/)
+  await asking.getByRole('radio', { name: 'Keep it' }).check()
+  await expect(itsName).toBeHidden()
   await confirm(page, 'Delete Files?', 'Delete Files')
   await expect(card(page, 'Files')).toBeHidden(clusterTime)
   await page.getByRole('navigation', { name: 'Project' }).getByRole('link', { name: 'Settings' }).click()

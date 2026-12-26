@@ -1,13 +1,17 @@
-import { useId, useRef, type ReactNode, type Ref } from 'react'
+import { useId, useState, type ReactNode, type Ref } from 'react'
 import { useDeleteService, type Service } from '@/api/api.gen'
 import { ChoiceGroup } from '@/components/choice-group'
-import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
+import type { ConfirmDialogHandle } from '@/components/confirm-dialog'
+import { DeleteByName } from '@/components/delete-by-name'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { volumeNames } from '@/lib/volumes'
 
+// What becomes of its volumes
+type Volumes = 'keep' | 'delete'
+
 /**
  * Asks before deleting a service for good, from a button of its own when it's given a label, or else through ref. One with
- * data in volumes keeps it in the project, unless it's chosen to go too.
+ * data in volumes keeps it in the project, unless it's chosen to go too, which asks for the service's name.
  */
 export function DeleteServiceDialog({
   ref,
@@ -22,54 +26,50 @@ export function DeleteServiceDialog({
 }) {
   const refresh = useRefreshServices(s.projectId)
   const remove = useDeleteService()
-  const formRef = useRef<HTMLFormElement>(null)
   const id = useId()
+  const [volumes, setVolumes] = useState<Volumes>('keep')
   const held = s.volumes.filter((v) => v.made)
   const several = held.length > 1
   return (
-    <ConfirmDialog
+    <DeleteByName
       ref={ref}
       label={label}
+      name={s.name}
+      asksName={held.length > 0 && volumes === 'delete'}
       title={`Delete ${s.name}?`}
       intro={`Its replicas stop at once, and the project's other services can no longer reach ${s.hostname}. Its settings, variables and releases go too. It can't be undone.`}
       confirm={`Delete ${s.name}`}
       pendingLabel="Deleting…"
-      destructive
       errorTitle={`Velrod didn't delete ${s.name}.`}
-      formId={held.length > 0 ? `${id}-form` : undefined}
-      onOpen={() => formRef.current?.reset()}
-      onConfirm={() => {
-        const volumes = formRef.current && (new FormData(formRef.current).get('volumes') as 'keep' | 'delete')
-        return remove.mutateAsync({ serviceId: s.id, params: volumes ? { volumes } : undefined })
-      }}
+      onOpen={() => setVolumes('keep')}
+      onConfirm={() => remove.mutateAsync({ serviceId: s.id, params: { volumes } })}
       onDone={() => {
         refresh(s.id)
         onDeleted()
       }}
     >
       {held.length > 0 ? (
-        <form id={`${id}-form`} ref={formRef} aria-label={`Delete ${s.name}`} onSubmit={(e) => e.preventDefault()}>
-          <ChoiceGroup<'keep' | 'delete'>
-            id={`${id}-volumes`}
-            name="volumes"
-            legend={several ? 'Its volumes' : 'Its volume'}
-            hint={volumeNames(held)}
-            defaultValue="keep"
-            choices={[
-              {
-                value: 'keep',
-                label: several ? 'Keep them' : 'Keep it',
-                description: `Another service of the project can take ${several ? 'them' : 'it'}. The project's Settings list ${several ? 'them' : 'it'} meanwhile.`,
-              },
-              {
-                value: 'delete',
-                label: several ? 'Delete them too' : 'Delete it too',
-                description: `With everything in ${several ? 'them' : 'it'}. Nothing brings that back.`,
-              },
-            ]}
-          />
-        </form>
+        <ChoiceGroup<Volumes>
+          id={`${id}-volumes`}
+          name="volumes"
+          legend={several ? 'Its volumes' : 'Its volume'}
+          hint={volumeNames(held)}
+          defaultValue="keep"
+          onChoose={setVolumes}
+          choices={[
+            {
+              value: 'keep',
+              label: several ? 'Keep them' : 'Keep it',
+              description: `Another service of the project can take ${several ? 'them' : 'it'}. The project's Settings list ${several ? 'them' : 'it'} meanwhile.`,
+            },
+            {
+              value: 'delete',
+              label: several ? 'Delete them too' : 'Delete it too',
+              description: `With everything in ${several ? 'them' : 'it'}. Nothing brings that back.`,
+            },
+          ]}
+        />
       ) : null}
-    </ConfirmDialog>
+    </DeleteByName>
   )
 }

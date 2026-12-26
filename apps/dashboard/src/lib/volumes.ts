@@ -70,6 +70,9 @@ export function nodeOption(n: VolumeNode) {
 // Where a new volume goes: a folder on a node's disk, a storage class's disk, or one the project kept
 export type VolumePlace = 'node' | 'class' | 'kept'
 
+// The one volume a new service's form gives it, as the API names its fields
+export const newServiceVolume = 'volumes[0].'
+
 // The volume a form's fields, named with the prefix, ask for
 export function newVolumeOf(values: FormData, prefix = ''): NewVolume {
   const text = (name: string) => String(values.get(prefix + name) ?? '').trim()

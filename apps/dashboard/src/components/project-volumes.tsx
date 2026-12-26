@@ -6,11 +6,12 @@ import type { ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { Notice } from '@/components/notice'
 import { RowMenu } from '@/components/row-menu'
 import { DeleteVolume } from '@/components/volume-dialogs'
+import { VolumeItem } from '@/components/volume-item'
 import { useAllowed } from '@/hooks/use-allowed'
 import { useLiveUpdates } from '@/lib/metrics'
 import { servicesQuery } from '@/lib/services'
 import { textLink } from '@/lib/styles'
-import { holds, mountsOf, volumesQuery, whereIs } from '@/lib/volumes'
+import { mountsOf, volumesQuery } from '@/lib/volumes'
 
 /** The project's volumes: which service each is of, or that it was kept from one that's gone, which here is where it's deleted. */
 export function ProjectVolumes({ project }: { project: Project }) {
@@ -64,33 +65,30 @@ function VolumeRow({ volume: v, service: s, canDelete, onDeleted }: { volume: Vo
   const deleteRef = useRef<ConfirmDialogHandle>(null)
   const used = s && mountsOf(s, v).used
   return (
-    <li className="flex items-start gap-2 border-b px-3 py-3 text-sm last:border-b-0">
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="font-medium wrap-anywhere">{v.name}</span>
-        <p className="text-pretty wrap-anywhere">
-          {v.deleting ? (
-            'Being deleted.'
-          ) : s ? (
-            <>
-              {used ? 'Used by' : 'Not used now, but still of'}{' '}
-              <Link to="/projects/$projectId" params={{ projectId: v.projectId }} search={{ service: s.id }} className={textLink(true)}>
-                {s.name}
-              </Link>
-              .
-            </>
-          ) : (
-            `Kept from a service that was deleted.${canDelete ? ' Another can take it, as you add a volume to it.' : ''}`
-          )}
-        </p>
-        <p className="text-pretty wrap-anywhere text-muted-foreground">
-          {holds(v)}, {whereIs(v)}.
-        </p>
-        {v.problem ? <p className="text-pretty wrap-anywhere">{v.problem}</p> : null}
-      </div>
-      {canDelete && !v.deleting && !used ? (
-        <RowMenu name={v.name} items={[{ label: 'Delete…', dialogRef: deleteRef, destructive: true }]} />
-      ) : null}
-      <DeleteVolume ref={deleteRef} volume={v} onDone={onDeleted} />
-    </li>
+    <VolumeItem
+      volume={v}
+      menu={
+        <>
+          {canDelete && !v.deleting && !used ? (
+            <RowMenu name={v.name} items={[{ label: 'Delete…', dialogRef: deleteRef, destructive: true }]} />
+          ) : null}
+          <DeleteVolume ref={deleteRef} volume={v} onDone={onDeleted} />
+        </>
+      }
+    >
+      {v.deleting ? (
+        'Being deleted.'
+      ) : s ? (
+        <>
+          {used ? 'Used by' : 'Not used now, but still of'}{' '}
+          <Link to="/projects/$projectId" params={{ projectId: v.projectId }} search={{ service: s.id }} className={textLink(true)}>
+            {s.name}
+          </Link>
+          .
+        </>
+      ) : (
+        `Kept from a service that was deleted.${canDelete ? ' Another can take it, as you add a volume to it.' : ''}`
+      )}
+    </VolumeItem>
   )
 }

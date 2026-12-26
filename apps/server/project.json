@@ -1,6 +1,9 @@
 {
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "name": "@velrod/server",
+  "namedInputs": {
+    "goSource": ["{projectRoot}/**/*", "{workspaceRoot}/go.work", "{workspaceRoot}/go.work.sum"]
+  },
   "targets": {
     "db": {
       "command": "docker compose -f compose.dev.yaml up -d --wait",
@@ -47,7 +50,7 @@
     },
     "build": {
       "dependsOn": ["generate", "embed-dashboard"],
-      "inputs": ["goSource", "^goSource", "{projectRoot}/internal/web/dashboard/**/*"]
+      "inputs": ["goSource", "^goSource", { "dependentTasksOutputFiles": "apps/dashboard/dist/**/*", "transitive": true }]
     },
     "generate": {
       "inputs": [

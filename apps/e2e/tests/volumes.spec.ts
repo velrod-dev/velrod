@@ -1,8 +1,5 @@
 import type { Page } from '@playwright/test'
-import { card, clusterTime, confirm, expect, panel, podinfo, test } from './velrod.ts'
-
-// Where the open service's panel says its port is open on the nodes
-const address = (page: Page) => page.getByRole('region', { name: 'Open on every node' }).getByRole('link').first().getAttribute('href')
+import { address, card, clusterTime, confirm, expect, panel, podinfo, test } from './velrod.ts'
 
 // Has podinfo keep something in its folder, and returns what it keeps it as
 async function store(page: Page, text: string) {

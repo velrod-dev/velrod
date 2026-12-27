@@ -37,6 +37,7 @@ import {
 import { FormErrors } from '@/components/form-field'
 import { useServiceActions, type Action } from '@/components/service-actions'
 import { ServiceIcon } from '@/components/service-icon'
+import { LinkAnchors, UsesLine } from '@/components/service-links'
 import { StateBadge, ToneIcon } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -50,11 +51,11 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
-import { canvasExtent, cardHeight, cardWidth, grid, moved, snap, type Direction } from '@/lib/canvas'
+import { canvasExtent, cardHeight, cardWidth, grid, linksOf, moved, snap, type Direction } from '@/lib/canvas'
 import { plural } from '@/lib/clusters'
 import { useColorScheme } from '@/lib/color-scheme'
 import { domainState, domainUrl } from '@/lib/domains'
-import { formatBytes } from '@/lib/format'
+import { formatBytes, nameList } from '@/lib/format'
 import type { Tone } from '@/lib/states'
 import { privateAddress, releaseSummary, runningSettings, serviceState, shortImage, stopped, type ProjectSearch } from '@/lib/services'
 import { focusRing, textLink } from '@/lib/styles'
@@ -63,11 +64,12 @@ import { whereIs } from '@/lib/volumes'
 
 type ServiceNode = Node<{ service: Service }, 'service'>
 
-// What every card shares: which service is open, whether cards move, and each one's actions
-type Canvas = { projectId: string; open?: string; canMove: boolean; actionsFor: (s: Service) => Action[][] }
+// What every card shares: the project's services, which one is open, whether cards move, and each one's actions
+type Canvas = { projectId: string; services: Service[]; open?: string; canMove: boolean; actionsFor: (s: Service) => Action[][] }
 const CanvasContext = createContext<Canvas | null>(null)
 
 const nodeTypes = { service: ServiceCard }
+const linkTypes = { uses: UsesLine }
 
 // Positions reach the server this long after the last move, so a run of arrow keys saves once
 const saveAfter = 400
@@ -264,9 +266,13 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
   }
 
   const targetService = services.find((s) => s.id === target)
+  const links = linksOf(
+    nodes.map((n) => ({ id: n.id, position: n.position, uses: n.data.service.uses })),
+    open,
+  )
 
   return (
-    <CanvasContext value={{ projectId, open, canMove, actionsFor }}>
+    <CanvasContext value={{ projectId, services, open, canMove, actionsFor }}>
       {/* Focusable from script: what moves focus after deploying changes or deleting a service lands here */}
       <section
         id="services-heading"
@@ -282,6 +288,8 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
             <ReactFlow<ServiceNode>
               nodes={nodes}
               nodeTypes={nodeTypes}
+              edges={links}
+              edgeTypes={linkTypes}
               onNodesChange={onNodesChange}
               onNodeClick={onNodeClick}
               forceColorMode={scheme}
@@ -461,6 +469,7 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
         canvas.canMove && 'cursor-grab in-[.dragging]:cursor-grabbing in-[.dragging]:shadow-lg',
       )}
     >
+      <LinkAnchors />
       <span aria-hidden="true" className={cn('absolute inset-y-0 start-0 w-1 forced-colors:bg-[CanvasText]', toneBand[state.tone])} />
       <header className="flex min-w-0 items-center gap-2">
         <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-muted">
@@ -499,6 +508,14 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
         </dd>
         <dt className="text-muted-foreground">Address</dt>
         <dd className="truncate font-mono">{address ?? <span className="font-sans text-muted-foreground">No ports</span>}</dd>
+        {s.uses.length > 0 || s.variablesProblem ? (
+          <>
+            <dt className="text-muted-foreground">Uses</dt>
+            <dd className="flex min-w-0 items-center gap-1">
+              <CardUses service={s} services={canvas.services} />
+            </dd>
+          </>
+        ) : null}
         <dt className="text-muted-foreground">Latest</dt>
         <dd className="truncate">{s.latest ? releaseSummary(s.latest) : <span className="text-muted-foreground">No release yet</span>}</dd>
       </dl>
@@ -540,6 +557,26 @@ function CardDomain({ domains }: { domains: Domain[] }) {
         </span>
       ) : null}
     </>
+  )
+}
+
+// The services its variables refer to, which the lines from the card lead to, or that one of them isn't there any more
+function CardUses({ service: s, services }: { service: Service; services: Service[] }) {
+  if (s.variablesProblem) {
+    return (
+      <>
+        <ToneIcon tone="warning" />
+        <span className="min-w-0 truncate" title={s.variablesProblem}>
+          Something missing
+        </span>
+      </>
+    )
+  }
+  const names = nameList(services.filter((o) => s.uses.includes(o.id)).map((o) => o.name))
+  return (
+    <span className="min-w-0 truncate" title={names}>
+      {names}
+    </span>
   )
 }
 

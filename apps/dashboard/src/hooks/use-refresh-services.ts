@@ -5,6 +5,7 @@ import {
   getListReleasesQueryKey,
   getListServiceEventsQueryKey,
   getListServicesQueryKey,
+  getListSharedVariablesQueryKey,
   getListVariablesQueryKey,
   getListVolumesQueryKey,
 } from '@/api/api.gen'
@@ -16,7 +17,12 @@ import {
 export function useRefreshServices(projectId: string) {
   const queryClient = useQueryClient()
   return (serviceId?: string) => {
-    const keys: (readonly string[])[] = [getListServicesQueryKey(projectId), getListAllServicesQueryKey(), getListVolumesQueryKey()]
+    const keys: (readonly string[])[] = [
+      getListServicesQueryKey(projectId),
+      getListAllServicesQueryKey(),
+      getListVolumesQueryKey(),
+      getListSharedVariablesQueryKey(projectId),
+    ]
     if (serviceId) {
       keys.push(
         getGetServiceQueryKey(serviceId),

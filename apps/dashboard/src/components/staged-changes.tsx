@@ -27,6 +27,9 @@ export function StagedChanges({
   const names = nameList(staged.map((s) => s.name))
   // Those that run on a volume already, or give one up: with a first one, the new replica starts beside the old
   const stops = staged.filter((s) => s.live?.settings.mounts?.length && s.settings.mounts?.length).map((s) => s.name)
+  // Why, for those nobody changed, by the reason, as many may use one that did
+  const reasons = new Map<string, string[]>()
+  for (const s of staged) if (s.stagedReason) reasons.set(s.stagedReason, [...(reasons.get(s.stagedReason) ?? []), s.name])
   const title =
     staged.length === 1 ? `${names} has changes that aren't deployed` : `${staged.length} services have changes that aren't deployed`
 
@@ -53,6 +56,11 @@ export function StagedChanges({
           <h2 id="staged-heading" className="text-sm font-medium text-pretty">
             {title}
           </h2>
+          {[...reasons].map(([reason, users]) => (
+            <p key={reason} className="text-sm text-pretty wrap-anywhere text-muted-foreground">
+              {staged.length === 1 ? reason : `${nameList(users)}: ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`}
+            </p>
+          ))}
           <p className="text-sm text-pretty text-muted-foreground">
             {staged.length === 1 ? "Its replicas get them once they're deployed." : `${names}. Their replicas get them once they're deployed.`}
             {stops.length > 0 ? ` Deploying stops ${nameList(stops)} for a few seconds, as one replica at a time can use a volume.` : null}

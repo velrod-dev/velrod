@@ -6,7 +6,6 @@ import { CheckboxField, TextAreaField, TextField } from '@/components/form-field
 import { Button } from '@/components/ui/button'
 import { nameList } from '@/lib/format'
 import { identifierInput } from '@/lib/forms'
-import { parseEnv } from '@/lib/env'
 import { cn } from '@/lib/utils'
 import type { RegistryLoginInput, useImageInspection } from '@/hooks/use-image-inspection'
 import { portFields, portRow, type SettingsDraft } from '@/lib/service-draft'
@@ -319,6 +318,24 @@ export function RunFields({
         />
       </div>
       <TextAreaField
+        id={`${id}-start`}
+        name="settings.start"
+        label="Start command"
+        hint="Runs in each replica in place of the image's own command, as after the image in docker run. $NAME puts in one of its variables. For more of a shell, such as &&, put sh -c '…' around it."
+        optional
+        message={errors['settings.start']}
+        rows={1}
+        maxLength={4096}
+        {...identifierInput}
+        className="min-h-9 pointer-coarse:min-h-12"
+        placeholder="node server.js --port $PORT"
+        value={draft.start}
+        onChange={(e) => {
+          onChange({ start: e.currentTarget.value })
+          onEdit?.('settings.start')
+        }}
+      />
+      <TextAreaField
         id={`${id}-pre-deploy`}
         name="settings.preDeploy"
         label="Pre-deploy command"
@@ -406,41 +423,5 @@ export function LoginFields({
         </div>
       </Fold>
     </div>
-  )
-}
-
-/**
- * Variables as a .env file: one KEY=value a line, as you'd paste it. Lines it can't read show below it once it's
- * been left, and hold the form back.
- */
-export function EnvField({
-  id,
-  value,
-  onChange,
-  hint,
-  rows = 6,
-  serverError,
-}: {
-  id: string
-  value: string
-  onChange: (text: string) => void
-  hint: ReactNode
-  rows?: number
-  serverError?: string
-}) {
-  return (
-    <TextAreaField
-      id={id}
-      name="variables"
-      label="Variables"
-      hint={hint}
-      message={serverError ?? parseEnv(value).errors.join(' ')}
-      rows={rows}
-      {...identifierInput}
-      className="min-h-24"
-      placeholder={'DATABASE_URL=postgres://db:5432/shop\nLOG_LEVEL=info'}
-      value={value}
-      onChange={(e) => onChange(e.currentTarget.value)}
-    />
   )
 }

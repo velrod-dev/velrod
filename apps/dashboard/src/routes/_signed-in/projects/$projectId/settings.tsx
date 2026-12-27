@@ -8,6 +8,7 @@ import { FormErrors, TextField } from '@/components/form-field'
 import { Notice } from '@/components/notice'
 import { Deploy } from '@/components/operate'
 import { ProjectEnvironment } from '@/components/project-environment'
+import { ProjectVariables } from '@/components/project-variables'
 import { ProjectVolumes } from '@/components/project-volumes'
 import { StateBadge } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
@@ -15,6 +16,7 @@ import { useApiForm } from '@/hooks/use-api-form'
 import { projectQuery, projectState } from '@/lib/projects'
 import { servicesQuery } from '@/lib/services'
 import { nodesQuery } from '@/lib/metrics'
+import { sharedVariablesQuery } from '@/lib/variables'
 import { volumeNames, volumesQuery } from '@/lib/volumes'
 
 // The project's settings, and where it runs, which anyone can read; its name, description and deletion, for people who
@@ -27,6 +29,7 @@ export const Route = createFileRoute('/_signed-in/projects/$projectId/settings')
       queryClient.query(nodesQuery()),
       queryClient.query(servicesQuery(projectId)),
       queryClient.query(volumesQuery()),
+      queryClient.query(sharedVariablesQuery(projectId)),
     ])
   },
   head: () => ({ meta: [{ title: 'Settings | Velrod' }] }),
@@ -54,6 +57,7 @@ function ProjectSettings() {
         </Deploy>
       )}
       <ProjectEnvironment project={project} />
+      <ProjectVariables project={project} />
       <ProjectVolumes project={project} />
       {state ? null : (
         <Deploy>

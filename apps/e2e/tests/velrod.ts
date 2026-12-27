@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test as base, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test'
-import type { ClusterList, NewProject, NewService, Project, Service, ServiceSettings } from '../../dashboard/src/api/api.gen'
+import type { ClusterList, NewProject, NewService, Project, Service, ServiceList, ServiceSettings } from '../../dashboard/src/api/api.gen'
 
 export { expect }
 
@@ -35,8 +35,11 @@ function api(request: APIRequestContext) {
     cluster: async () => (await call<ClusterList>('GET', '/clusters')).items[0],
     addProject: (project: NewProject) => call<Project>('POST', '/projects', project),
     deleteProject: (id: string) => call<void>('DELETE', `/projects/${id}`),
+    services: async (project: Project) => (await call<ServiceList>('GET', `/projects/${project.id}/services`)).items,
     /** A service that asks for no replicas, so there's nothing to wait for but its card. */
     addIdleService: (project: Project, name: string) => addService(project, { name, settings: { ...settings, replicas: 0 } }),
+    /** podinfo, not deployed yet. */
+    addDraft: (project: Project, name: string, variables?: Record<string, string>) => addService(project, { name, settings, variables, deploy: false }),
     /** podinfo, once it runs, answering with message. */
     addRunningService: async (project: Project, name: string, message: string) => {
       const service = await addService(project, { name, settings, variables: { PODINFO_UI_MESSAGE: message } })
@@ -92,6 +95,9 @@ export const card = (page: Page, name: string) =>
 
 /** The panel docked beside the canvas. */
 export const panel = (page: Page, title: string) => page.getByRole('complementary', { name: title, exact: true })
+
+/** Where the open service's panel says its port is open on the nodes. */
+export const address = (page: Page) => page.getByRole('region', { name: 'Open on every node' }).getByRole('link').first().getAttribute('href')
 
 /** Confirms a dialog, which closes once what it asks for has started, and stays to say why when it hasn't. */
 export async function confirm(page: Page, title: string, button: string) {

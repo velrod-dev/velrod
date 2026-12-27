@@ -3,9 +3,10 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useCreateService, type Project } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { DockedPanel } from '@/components/docked-panel'
+import { EnvField } from '@/components/env-field'
 import { FormErrors, TextField } from '@/components/form-field'
 import { NewServiceVolume } from '@/components/new-service-volume'
-import { EnvField, ImageField, LoginFields, PortsField, RunFields } from '@/components/service-fields'
+import { ImageField, LoginFields, PortsField, RunFields } from '@/components/service-fields'
 import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useImageInspection, useLoginFold, useRegistryLogin } from '@/hooks/use-image-inspection'
@@ -13,6 +14,7 @@ import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { parseEnv } from '@/lib/env'
 import { newDraft, portFields, portLabels, portRow, settingsLabels, settingsOf, type SettingsDraft } from '@/lib/service-draft'
 import { hostnameFor, type ProjectSearch } from '@/lib/services'
+import { reference } from '@/lib/variables'
 import { newServiceVolume, newVolumeOf, volumeLabels } from '@/lib/volumes'
 
 /**
@@ -176,7 +178,14 @@ export function AddServicePanel({ project }: { project: Project }) {
             id="service-variables"
             value={env}
             onChange={setEnv}
-            hint="Optional. One KEY=value a line, as in a .env file, which you can paste here. Velrod keeps them encrypted."
+            hint={
+              <>
+                Optional. One KEY=value a line, as in a .env file, which you can paste here. Velrod keeps them encrypted.{' '}
+                <span className="font-mono text-xs wrap-anywhere">{reference('DATABASE_URL', 'postgres')}</span> takes in another
+                service's.
+              </>
+            }
+            refers={{ projectId: project.id }}
           />
           {/* Secondary first, so the primary action sits at the end of the row, as in dialogs */}
           <div className="flex flex-wrap gap-2">

@@ -94,9 +94,9 @@ func TestCreate(t *testing.T) {
 	if n := jobsQueued(t, pool, DeployArgs{}.Kind()); n != 1 {
 		t.Errorf("%d deploys queued", n)
 	}
-	vars, login, err := store.releaseSecrets(ctx, svc.Latest.ID)
-	if err != nil || vars["MODE"] != "live" || login == nil || login.Password != "s3cret" {
-		t.Errorf("the release holds %v, %+v, %v", vars, login, err)
+	has, err := store.releaseSecrets(ctx, pool, []uuid.UUID{svc.Latest.ID})
+	if r := has[svc.Latest.ID]; err != nil || r.variables["MODE"] != "live" || r.login == nil || r.login.Password != "s3cret" {
+		t.Errorf("the release holds %+v, %v", r, err)
 	}
 
 	// A name taken in any case, or one making the same hostname, clashes; another project may have it
@@ -587,7 +587,7 @@ func TestLayout(t *testing.T) {
 		}
 		placed = append(placed, svc)
 	}
-	want := []Position{{X: 320, Y: 0}, {X: 640, Y: 0}, {X: 0, Y: 224}}
+	want := []Position{{X: 352, Y: 0}, {X: 704, Y: 0}, {X: 0, Y: 256}}
 	for i, svc := range placed {
 		if svc.Position != want[i] {
 			t.Errorf("%s at %+v, want %+v", svc.Name, svc.Position, want[i])
@@ -620,7 +620,7 @@ func TestLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fifth.Position != (Position{X: 640, Y: 224}) {
+	if fifth.Position != (Position{X: 704, Y: 256}) {
 		t.Errorf("fifth at %+v", fifth.Position)
 	}
 	if err := store.SetLayout(ctx, shop, nil); err != nil {

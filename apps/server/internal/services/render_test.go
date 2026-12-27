@@ -71,7 +71,7 @@ func TestRender(t *testing.T) {
 			spec: spec{number: 13, image: "ghcr.io/acme/api:1.29@sha256:" + strings.Repeat("b", 64), user: "1000:1000",
 				variables: map[string]string{"DATABASE_URL": "postgres://db:5432/shop", "LOG_LEVEL": "info"},
 				settings: Settings{Image: "ghcr.io/acme/api:1.29", Ports: []Port{{Number: 8080}}, Health: "/healthz", CPU: 250, Memory: 512, Replicas: 2,
-					PreDeploy: `npm run migrate -- --lock "$(hostname).$$"`}},
+					PreDeploy: `npm run migrate -- --lock "$(hostname).$$"`, Start: `node server.js --level "$LOG_LEVEL" --prefix '$x'`}},
 		},
 		// Open on every node, from a private registry, as a named user, on the architectures its image is built for
 		"open": {
@@ -179,6 +179,7 @@ func TestHostnameFor(t *testing.T) {
 	for name, want := range map[string]string{
 		"Web":                   "web",
 		"Postgres DB":           "postgres-db",
+		"Shared":                "service-shared",
 		"2FA":                   "service-2fa",
 		"日本":                    "service",
 		strings.Repeat("a", 70): strings.Repeat("a", 52),

@@ -24,12 +24,13 @@ type Placement struct {
 	Position  Position
 }
 
-// The canvas' grid and card sizes, which placement and the dashboard share: cards are 18 by 12 rem, with a 32 px gap.
+// The canvas' grid and card sizes, which placement and the dashboard share: cards are 18 by 12 rem, with a gap of 64 px that
+// the lines between them show in.
 const (
 	layoutGrid   = 16
 	cardWidth    = 288
 	cardHeight   = 192
-	cardGap      = 32
+	cardGap      = 64
 	layoutCols   = 3
 	minLayoutPos = -1_000_000
 	maxLayoutPos = 1_000_000

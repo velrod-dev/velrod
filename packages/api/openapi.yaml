@@ -2253,7 +2253,8 @@ paths:
       summary: Deploy a project's changes
       description: >-
         Queues a release of each of the project's services whose draft has changes not deployed,
-        or of those named, of what their drafts have now.
+        or of those named, of what their drafts have now. Each waits for the services its
+        variables refer to that are on their way too, unless those refer back to it.
       requestBody:
         required: true
         content:
@@ -2275,6 +2276,84 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /api/v1/projects/{projectId}/variables:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    get:
+      operationId: listSharedVariables
+      tags: [services]
+      summary: List a project's shared variables
+      description: >-
+        The names of the project's own variables, without their values. Its services' variables
+        refer to them, as ${{shared.LOG_LEVEL}}.
+      responses:
+        '200':
+          description: The variables.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VariableList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: setSharedVariables
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Set a project's shared variables
+      description: >-
+        Makes the project's own variables the ones given: one given without a value keeps the
+        value it has, and one not given goes. They can't refer to others. A service whose
+        variables refer to one that changes has changes to deploy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VariableList'
+      responses:
+        '200':
+          description: The variables, without their values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VariableList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/projects/{projectId}/variables/reveal:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    post:
+      operationId: revealSharedVariables
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Read a project's shared variables with their values
+      responses:
+        '200':
+          description: The variables with their values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VariableList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/services:
     get:
@@ -2837,7 +2916,11 @@ paths:
       description: >-
         Makes the service's variables the ones given, in its draft: one given without a value
         keeps the value it has, and one not given goes. They reach its replicas once the draft is
-        deployed.
+        deployed. A value can take in others': ${{postgres.DATABASE_URL}} is the variable of the
+        project's service with that hostname, ${{shared.LOG_LEVEL}} one of the project's own, and
+        ${{TOKEN}} another of the service's. Velrod has VELROD_HOST, VELROD_PORT and VELROD_DOMAIN
+        for each service. A release fills them in as its deploy begins. 400 when one leads to no
+        value.
       requestBody:
         required: true
         content:
@@ -5210,7 +5293,7 @@ components:
       description: >-
         One image with its settings, running in its project's environment: its draft, which a
         deploy copies into a release, with its releases and replicas.
-      required: [id, projectId, name, hostname, position, createdAt, deleting, settings, login, staged, stopped, domains, volumes]
+      required: [id, projectId, name, hostname, position, createdAt, deleting, settings, login, staged, uses, stopped, domains, volumes]
       properties:
         id:
           type: string
@@ -5249,7 +5332,24 @@ components:
           type: boolean
           description: >-
             Whether its draft has changes not deployed: settings, variables or login that differ
-            from its live release's, or no live release.
+            from its live release's, or no live release. Variables differ too when those they refer
+            to do.
+        stagedReason:
+          type: string
+          description: What changed, when that's only in what its variables refer to.
+          examples: [What DATABASE_URL takes from Postgres has changed.]
+        uses:
+          type: array
+          description: The project's other services its draft's variables refer to, by hostname.
+          items:
+            type: string
+            format: uuid
+        variablesProblem:
+          type: string
+          description: >-
+            Why its draft's variables can't be filled in, as when one refers to a service that was
+            deleted since. Until that's fixed, its deploys fail.
+          examples: ["DATABASE_URL refers to postgres.DATABASE_URL, but the project has no service at postgres."]
         stopped:
           type: boolean
           description: >-
@@ -5448,6 +5548,15 @@ components:
             runs none. It runs without the service's volumes.
           maxLength: 4096
           examples: [npm run migrate]
+        start:
+          type: string
+          description: >-
+            What each replica runs in place of the image's own command, as after the image in
+            docker run: the image's entrypoint still comes first. It's split into words, with
+            quotes as in a shell, and $NAME is the service's variable. For anything else a shell
+            does, start it with sh -c. Absent or empty runs the image's.
+          maxLength: 4096
+          examples: ["redis-server --requirepass $REDIS_PASSWORD"]
         mounts:
           type: array
           readOnly: true
@@ -5746,6 +5855,14 @@ components:
         value:
           type: string
           description: Its value, absent where it isn't revealed, or, when setting them, kept as it is.
+        references:
+          type: array
+          readOnly: true
+          description: >-
+            The variables its value takes in, as postgres.DATABASE_URL, shared.LOG_LEVEL, or TOKEN
+            for another of the service's own; absent without any.
+          items:
+            type: string
 
     ProjectDeploy:
       type: object

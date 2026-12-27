@@ -1416,6 +1416,11 @@ export interface ServiceSettings {
      */
   preDeploy?: string;
   /**
+     * What each replica runs in place of the image's own command, as after the image in docker run: the image's entrypoint still comes first. It's split into words, with quotes as in a shell, and $NAME is the service's variable. For anything else a shell does, start it with sh -c. Absent or empty runs the image's.
+     * @maxLength 4096
+     */
+  start?: string;
+  /**
      * Where its volumes are in its one replica, absent without any. Settings sent with others leave them as they are: they change through the service's volumes alone.
      * @maxItems 5
      */
@@ -1568,8 +1573,14 @@ export interface Service {
   settings: ServiceSettings;
   /** Whether its image is read and pulled with a registry login, which the API never gives out. */
   login: boolean;
-  /** Whether its draft has changes not deployed: settings, variables or login that differ from its live release's, or no live release. */
+  /** Whether its draft has changes not deployed: settings, variables or login that differ from its live release's, or no live release. Variables differ too when those they refer to do. */
   staged: boolean;
+  /** What changed, when that's only in what its variables refer to. */
+  stagedReason?: string;
+  /** The project's other services its draft's variables refer to, by hostname. */
+  uses: string[];
+  /** Why its draft's variables can't be filled in, as when one refers to a service that was deleted since. Until that's fixed, its deploys fail. */
+  variablesProblem?: string;
   /** Whether someone stopped it, so none of its replicas run until it's started or deployed again. */
   stopped: boolean;
   live?: Release;
@@ -1778,6 +1789,8 @@ export interface Variable {
   key: string;
   /** Its value, absent where it isn't revealed, or, when setting them, kept as it is. */
   value?: string;
+  /** The variables its value takes in, as postgres.DATABASE_URL, shared.LOG_LEVEL, or TOKEN for another of the service's own; absent without any. */
+  readonly references?: readonly string[];
 }
 
 export interface VariableList {
@@ -14661,7 +14674,7 @@ export const getDeployProjectUrl = (projectId: string,) => {
 }
 
 /**
- * Queues a release of each of the project's services whose draft has changes not deployed, or of those named, of what their drafts have now.
+ * Queues a release of each of the project's services whose draft has changes not deployed, or of those named, of what their drafts have now. Each waits for the services its variables refer to that are on their way too, unless those refer back to it.
  * @summary Deploy a project's changes
  */
 export const deployProject = async (projectId: string,
@@ -14715,7 +14728,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DeployProjectMutationVariables = {projectId: string;data: ProjectDeploy}
 
     /**
- * Queues a release of each of the project's services whose draft has changes not deployed, or of those named, of what their drafts have now.
+ * Queues a release of each of the project's services whose draft has changes not deployed, or of those named, of what their drafts have now. Each waits for the services its variables refer to that are on their way too, unless those refer back to it.
  * @summary Deploy a project's changes
  */
 export const useDeployProject = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
@@ -14727,6 +14740,428 @@ export const useDeployProject = <TError = ErrorType<UnauthorizedResponse | Forbi
         TContext
       > => {
       return useMutation(getDeployProjectMutationOptions(options), queryClient);
+    }
+
+export type listSharedVariablesResponse200 = {
+  data: VariableList
+  status: 200
+}
+
+export type listSharedVariablesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listSharedVariablesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type listSharedVariablesResponseSuccess = (listSharedVariablesResponse200) & {
+  headers: Headers;
+};
+export type listSharedVariablesResponseError = (listSharedVariablesResponse401 | listSharedVariablesResponse404) & {
+  headers: Headers;
+};
+
+export type listSharedVariablesResponse = (listSharedVariablesResponseSuccess | listSharedVariablesResponseError)
+
+export const getListSharedVariablesUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}/variables`
+}
+
+/**
+ * The names of the project's own variables, without their values. Its services' variables refer to them, as ${{shared.LOG_LEVEL}}.
+ * @summary List a project's shared variables
+ */
+export const listSharedVariables = async (projectId: string, options?: Parameters<typeof apiFetch>[1]): Promise<listSharedVariablesResponse> => {
+
+  return apiFetch<listSharedVariablesResponse>(getListSharedVariablesUrl(projectId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListSharedVariablesQueryKey = (projectId: string,) => {
+    return [
+    `/api/v1/projects/${projectId}/variables`
+    ] as const;
+    }
+
+
+export const getListSharedVariablesQueryOptions = <TData = Awaited<ReturnType<typeof listSharedVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSharedVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListSharedVariablesQueryKey(projectId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listSharedVariables>>> = ({ signal }) => listSharedVariables(projectId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: projectId !== null && projectId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listSharedVariables>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListSharedVariablesQueryResult = NonNullable<Awaited<ReturnType<typeof listSharedVariables>>>
+export type ListSharedVariablesQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The names of the project's own variables, without their values. Its services' variables refer to them, as ${{shared.LOG_LEVEL}}.
+ * @summary List a project's shared variables
+ */
+export function useListSharedVariables<TData = Awaited<ReturnType<typeof listSharedVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSharedVariables>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listSharedVariables>>,
+          TError,
+          Awaited<ReturnType<typeof listSharedVariables>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The names of the project's own variables, without their values. Its services' variables refer to them, as ${{shared.LOG_LEVEL}}.
+ * @summary List a project's shared variables
+ */
+export function useListSharedVariables<TData = Awaited<ReturnType<typeof listSharedVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSharedVariables>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listSharedVariables>>,
+          TError,
+          Awaited<ReturnType<typeof listSharedVariables>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The names of the project's own variables, without their values. Its services' variables refer to them, as ${{shared.LOG_LEVEL}}.
+ * @summary List a project's shared variables
+ */
+export function useListSharedVariables<TData = Awaited<ReturnType<typeof listSharedVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSharedVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The names of the project's own variables, without their values. Its services' variables refer to them, as ${{shared.LOG_LEVEL}}.
+ * @summary List a project's shared variables
+ */
+export function useListSharedVariables<TData = Awaited<ReturnType<typeof listSharedVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSharedVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListSharedVariablesQueryOptions(projectId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListSharedVariablesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listSharedVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listSharedVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListSharedVariablesQueryKey(projectId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listSharedVariables>>> = ({ signal }) => listSharedVariables(projectId, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listSharedVariables>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListSharedVariablesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listSharedVariables>>>
+export type ListSharedVariablesSuspenseQueryError = ErrorType<UnauthorizedResponse | NotFoundResponse>
+
+
+/**
+ * The names of the project's own variables, without their values. Its services' variables refer to them, as ${{shared.LOG_LEVEL}}.
+ * @summary List a project's shared variables
+ */
+export function useListSharedVariablesSuspense<TData = Awaited<ReturnType<typeof listSharedVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listSharedVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The names of the project's own variables, without their values. Its services' variables refer to them, as ${{shared.LOG_LEVEL}}.
+ * @summary List a project's shared variables
+ */
+export function useListSharedVariablesSuspense<TData = Awaited<ReturnType<typeof listSharedVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listSharedVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The names of the project's own variables, without their values. Its services' variables refer to them, as ${{shared.LOG_LEVEL}}.
+ * @summary List a project's shared variables
+ */
+export function useListSharedVariablesSuspense<TData = Awaited<ReturnType<typeof listSharedVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listSharedVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * The names of the project's own variables, without their values. Its services' variables refer to them, as ${{shared.LOG_LEVEL}}.
+ * @summary List a project's shared variables
+ */
+export function useListSharedVariablesSuspense<TData = Awaited<ReturnType<typeof listSharedVariables>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
+ projectId: string, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listSharedVariables>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListSharedVariablesSuspenseQueryOptions(projectId,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export type setSharedVariablesResponse200 = {
+  data: VariableList
+  status: 200
+}
+
+export type setSharedVariablesResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type setSharedVariablesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type setSharedVariablesResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type setSharedVariablesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type setSharedVariablesResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type setSharedVariablesResponseSuccess = (setSharedVariablesResponse200) & {
+  headers: Headers;
+};
+export type setSharedVariablesResponseError = (setSharedVariablesResponse400 | setSharedVariablesResponse401 | setSharedVariablesResponse403 | setSharedVariablesResponse404 | setSharedVariablesResponse409) & {
+  headers: Headers;
+};
+
+export type setSharedVariablesResponse = (setSharedVariablesResponseSuccess | setSharedVariablesResponseError)
+
+export const getSetSharedVariablesUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}/variables`
+}
+
+/**
+ * Makes the project's own variables the ones given: one given without a value keeps the value it has, and one not given goes. They can't refer to others. A service whose variables refer to one that changes has changes to deploy.
+ * @summary Set a project's shared variables
+ */
+export const setSharedVariables = async (projectId: string,
+    variableList: NonReadonly<VariableList>, options?: Parameters<typeof apiFetch>[1]): Promise<setSharedVariablesResponse> => {
+
+  return apiFetch<setSharedVariablesResponse>(getSetSharedVariablesUrl(projectId),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(variableList)
+  }
+);}
+
+
+
+
+
+export const getSetSharedVariablesMutationKey = () => ['setSharedVariables'] as const;
+
+export const getSetSharedVariablesMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setSharedVariables>>, TError,SetSharedVariablesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof setSharedVariables>>, TError,SetSharedVariablesMutationVariables, TContext> => {
+
+const mutationKey = getSetSharedVariablesMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof setSharedVariables>>, SetSharedVariablesMutationVariables> = (props) => {
+          const {projectId,data} = props ?? {};
+
+          return  setSharedVariables(projectId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SetSharedVariablesMutationResult = NonNullable<Awaited<ReturnType<typeof setSharedVariables>>>
+    export type SetSharedVariablesMutationBody = NonReadonly<VariableList>
+    export type SetSharedVariablesMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type SetSharedVariablesMutationVariables = {projectId: string;data: NonReadonly<VariableList>}
+
+    /**
+ * Makes the project's own variables the ones given: one given without a value keeps the value it has, and one not given goes. They can't refer to others. A service whose variables refer to one that changes has changes to deploy.
+ * @summary Set a project's shared variables
+ */
+export const useSetSharedVariables = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setSharedVariables>>, TError,SetSharedVariablesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof setSharedVariables>>,
+        TError,
+        SetSharedVariablesMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSetSharedVariablesMutationOptions(options), queryClient);
+    }
+
+export type revealSharedVariablesResponse200 = {
+  data: VariableList
+  status: 200
+}
+
+export type revealSharedVariablesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type revealSharedVariablesResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type revealSharedVariablesResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type revealSharedVariablesResponseSuccess = (revealSharedVariablesResponse200) & {
+  headers: Headers;
+};
+export type revealSharedVariablesResponseError = (revealSharedVariablesResponse401 | revealSharedVariablesResponse403 | revealSharedVariablesResponse404) & {
+  headers: Headers;
+};
+
+export type revealSharedVariablesResponse = (revealSharedVariablesResponseSuccess | revealSharedVariablesResponseError)
+
+export const getRevealSharedVariablesUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}/variables/reveal`
+}
+
+/**
+ * @summary Read a project's shared variables with their values
+ */
+export const revealSharedVariables = async (projectId: string, options?: Parameters<typeof apiFetch>[1]): Promise<revealSharedVariablesResponse> => {
+
+  return apiFetch<revealSharedVariablesResponse>(getRevealSharedVariablesUrl(projectId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getRevealSharedVariablesMutationKey = () => ['revealSharedVariables'] as const;
+
+export const getRevealSharedVariablesMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revealSharedVariables>>, TError,RevealSharedVariablesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof revealSharedVariables>>, TError,RevealSharedVariablesMutationVariables, TContext> => {
+
+const mutationKey = getRevealSharedVariablesMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof revealSharedVariables>>, RevealSharedVariablesMutationVariables> = (props) => {
+          const {projectId} = props ?? {};
+
+          return  revealSharedVariables(projectId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RevealSharedVariablesMutationResult = NonNullable<Awaited<ReturnType<typeof revealSharedVariables>>>
+
+    export type RevealSharedVariablesMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+    export type RevealSharedVariablesMutationVariables = {projectId: string}
+
+    /** @summary Read a project's shared variables with their values */
+export const useRevealSharedVariables = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revealSharedVariables>>, TError,RevealSharedVariablesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof revealSharedVariables>>,
+        TError,
+        RevealSharedVariablesMutationVariables,
+        TContext
+      > => {
+      return useMutation(getRevealSharedVariablesMutationOptions(options), queryClient);
     }
 
 export type listAllServicesResponse200 = {
@@ -17547,11 +17982,11 @@ export const getSetVariablesUrl = (serviceId: string,) => {
 }
 
 /**
- * Makes the service's variables the ones given, in its draft: one given without a value keeps the value it has, and one not given goes. They reach its replicas once the draft is deployed.
+ * Makes the service's variables the ones given, in its draft: one given without a value keeps the value it has, and one not given goes. They reach its replicas once the draft is deployed. A value can take in others': ${{postgres.DATABASE_URL}} is the variable of the project's service with that hostname, ${{shared.LOG_LEVEL}} one of the project's own, and ${{TOKEN}} another of the service's. Velrod has VELROD_HOST, VELROD_PORT and VELROD_DOMAIN for each service. A release fills them in as its deploy begins. 400 when one leads to no value.
  * @summary Set a service's variables
  */
 export const setVariables = async (serviceId: string,
-    variableList: VariableList, options?: Parameters<typeof apiFetch>[1]): Promise<setVariablesResponse> => {
+    variableList: NonReadonly<VariableList>, options?: Parameters<typeof apiFetch>[1]): Promise<setVariablesResponse> => {
 
   return apiFetch<setVariablesResponse>(getSetVariablesUrl(serviceId),
   {
@@ -17596,12 +18031,12 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
   return  { mutationFn, ...mutationOptions }}
 
     export type SetVariablesMutationResult = NonNullable<Awaited<ReturnType<typeof setVariables>>>
-    export type SetVariablesMutationBody = VariableList
+    export type SetVariablesMutationBody = NonReadonly<VariableList>
     export type SetVariablesMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
-    export type SetVariablesMutationVariables = {serviceId: string;data: VariableList}
+    export type SetVariablesMutationVariables = {serviceId: string;data: NonReadonly<VariableList>}
 
     /**
- * Makes the service's variables the ones given, in its draft: one given without a value keeps the value it has, and one not given goes. They reach its replicas once the draft is deployed.
+ * Makes the service's variables the ones given, in its draft: one given without a value keeps the value it has, and one not given goes. They reach its replicas once the draft is deployed. A value can take in others': ${{postgres.DATABASE_URL}} is the variable of the project's service with that hostname, ${{shared.LOG_LEVEL}} one of the project's own, and ${{TOKEN}} another of the service's. Velrod has VELROD_HOST, VELROD_PORT and VELROD_DOMAIN for each service. A release fills them in as its deploy begins. 400 when one leads to no value.
  * @summary Set a service's variables
  */
 export const useSetVariables = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,

@@ -40,6 +40,9 @@ type Settings struct {
 	// PreDeploy is a command each deploy runs once, with the image and variables it deploys, before any replica of
 	// it starts, such as a database's migrations; a deploy whose command fails goes no further. Empty runs none
 	PreDeploy string `json:"preDeploy,omitempty"`
+	// Start is what each replica runs in place of the image's own command, as after the image in docker run, so the image's
+	// entrypoint still comes first. Empty runs the image's
+	Start string `json:"start,omitempty"`
 	// Mounts are where its volumes are in its one replica. They change on their own, never with the rest, so settings saved
 	// from before one was added don't take it away
 	Mounts volumes.Mounts `json:"mounts,omitempty"`
@@ -82,8 +85,14 @@ type Service struct {
 	Latest *Release
 	// Stopped is whether someone stopped it, so none of its replicas run until it's started or deployed again
 	Stopped bool
-	// Staged is whether its draft differs from its live release, in its settings, variables or login
-	Staged bool
+	// Staged is whether its draft differs from its live release, in its settings, variables or login, and StagedReason says so
+	// when that's only in what its variables refer to
+	Staged       bool
+	StagedReason string
+	// Uses are the services its draft's variables refer to, by hostname, and VariablesProblem why they can't be filled in, so
+	// it can't deploy, empty when they can
+	Uses             []uuid.UUID
+	VariablesProblem string
 	// Status is what Velrod last read of its Deployment and Pods, nil until it has
 	Status *Status
 	// Domains are the names visitors reach it at, in the order they were added
@@ -199,7 +208,7 @@ const (
 	maxImageLength = 512
 	maxPorts       = 10
 	maxHealthPath  = 256
-	maxPreDeploy   = 4096
+	maxCommand     = 4096
 	minCPU         = 10
 	maxCPU         = 64_000
 	minMemory      = 16
@@ -222,10 +231,11 @@ const nodesSuffix = "--nodes"
 // hyphen and hash a StatefulSet adds to its name for a label of its Pods
 const maxHostname = 63 - max(len(nodesSuffix), 11)
 
-// HostnameFor is the hostname a service named name gets: the name as a DNS label that starts with a letter.
+// HostnameFor is the hostname a service named name gets: the name as a DNS label that starts with a letter, and that
+// references don't have for the project's own variables.
 func HostnameFor(name string) string {
 	label := projects.Slug(name)
-	if label == "" || label[0] >= '0' && label[0] <= '9' {
+	if label == "" || label[0] >= '0' && label[0] <= '9' || label == shared {
 		label = strings.TrimSuffix("service-"+label, "-")
 	}
 	return strings.TrimRight(label[:min(len(label), maxHostname)], "-")
@@ -239,7 +249,7 @@ func checkName(name string, errs *validation.Errors) {
 
 // normalize trims and checks the settings, reporting each problem under prefix, such as "settings.".
 func (s Settings) normalize(prefix string, errs *validation.Errors) Settings {
-	s.Image, s.Health, s.PreDeploy = strings.TrimSpace(s.Image), strings.TrimSpace(s.Health), strings.TrimSpace(s.PreDeploy)
+	s.Image, s.Health, s.PreDeploy, s.Start = strings.TrimSpace(s.Image), strings.TrimSpace(s.Health), strings.TrimSpace(s.PreDeploy), strings.TrimSpace(s.Start)
 	if s.Image == "" || len(s.Image) > maxImageLength || strings.ContainsFunc(s.Image, unicode.IsSpace) {
 		errs.Add(prefix+"image", "must be an image, such as nginx:1.29 or ghcr.io/acme/api:2.1")
 	}
@@ -262,8 +272,13 @@ func (s Settings) normalize(prefix string, errs *validation.Errors) Settings {
 	if s.Health != "" && len(s.Ports) == 0 {
 		errs.Add(prefix+"health", "needs a port to check it on")
 	}
-	if len(s.PreDeploy) > maxPreDeploy || strings.ContainsRune(s.PreDeploy, 0) {
-		errs.Add(prefix+"preDeploy", fmt.Sprintf("can have at most %d characters", maxPreDeploy))
+	if len(s.PreDeploy) > maxCommand || strings.ContainsRune(s.PreDeploy, 0) {
+		errs.Add(prefix+"preDeploy", fmt.Sprintf("can have at most %d characters", maxCommand))
+	}
+	if len(s.Start) > maxCommand || strings.ContainsRune(s.Start, 0) {
+		errs.Add(prefix+"start", fmt.Sprintf("can have at most %d characters", maxCommand))
+	} else if _, err := startArgs(s.Start); err != nil {
+		errs.Add(prefix+"start", err.Error())
 	}
 	if s.CPU < minCPU || s.CPU > maxCPU {
 		errs.Add(prefix+"cpu", fmt.Sprintf("must be between %d and %d millicores", minCPU, maxCPU))

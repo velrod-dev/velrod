@@ -32,6 +32,8 @@ type ServiceStore interface {
 	Unmount(ctx context.Context, id, volume uuid.UUID) (services.Service, error)
 	Variables(ctx context.Context, id uuid.UUID) (map[string]string, error)
 	SetVariables(ctx context.Context, id uuid.UUID, items []services.Variable) (map[string]string, error)
+	SharedVariables(ctx context.Context, projectID uuid.UUID) (map[string]string, error)
+	SetSharedVariables(ctx context.Context, projectID uuid.UUID, items []services.Variable) (map[string]string, error)
 	LoginFor(ctx context.Context, id uuid.UUID, image string) (*images.Login, error)
 	DeployProject(ctx context.Context, projectID uuid.UUID, only []uuid.UUID) ([]services.Release, error)
 	Deploy(ctx context.Context, ids []uuid.UUID) ([]services.Release, error)
@@ -190,51 +192,6 @@ func (s *server) DeleteService(ctx context.Context, req DeleteServiceRequestObje
 		return nil, err
 	}
 	return DeleteService202JSONResponse(toAPIService(svc)), nil
-}
-
-// ListVariables returns the names of the service's variables, without their values.
-func (s *server) ListVariables(ctx context.Context, req ListVariablesRequestObject) (ListVariablesResponseObject, error) {
-	vars, err := s.Services.Variables(ctx, req.ServiceID)
-	if errors.Is(err, services.ErrNotFound) {
-		return ListVariables404ApplicationProblemPlusJSONResponse{serviceNotFound()}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return ListVariables200JSONResponse{Items: toAPIVariables(vars, false)}, nil
-}
-
-// SetVariables makes the service's variables, in its draft, the ones given.
-func (s *server) SetVariables(ctx context.Context, req SetVariablesRequestObject) (SetVariablesResponseObject, error) {
-	items := make([]services.Variable, len(req.Body.Items))
-	for i, v := range req.Body.Items {
-		items[i] = services.Variable{Key: v.Key, Value: v.Value}
-	}
-	vars, err := s.Services.SetVariables(ctx, req.ServiceID, items)
-	if p, ok := invalidProblem("Invalid variables", err); ok {
-		return SetVariables400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
-	}
-	switch {
-	case errors.Is(err, services.ErrNotFound):
-		return SetVariables404ApplicationProblemPlusJSONResponse{serviceNotFound()}, nil
-	case errors.Is(err, services.ErrDeleting):
-		return SetVariables409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
-	case err != nil:
-		return nil, err
-	}
-	return SetVariables200JSONResponse{Items: toAPIVariables(vars, false)}, nil
-}
-
-// RevealVariables returns the service's variables with their values, for those who may deploy it.
-func (s *server) RevealVariables(ctx context.Context, req RevealVariablesRequestObject) (RevealVariablesResponseObject, error) {
-	vars, err := s.Services.Variables(ctx, req.ServiceID)
-	if errors.Is(err, services.ErrNotFound) {
-		return RevealVariables404ApplicationProblemPlusJSONResponse{serviceNotFound()}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return RevealVariables200JSONResponse{Items: toAPIVariables(vars, true)}, nil
 }
 
 // ListReleases returns the service's latest releases, newest first.
@@ -404,7 +361,7 @@ func fromAPISettings(s ServiceSettings) services.Settings {
 		ports[i] = services.Port{Number: p.Number, OnNodes: p.OnNodes}
 	}
 	return services.Settings{Image: s.Image, Ports: ports, Health: s.Health, CPU: s.CPU, Memory: s.Memory, Replicas: s.Replicas,
-		PreDeploy: valueOr(s.PreDeploy, "")}
+		PreDeploy: valueOr(s.PreDeploy, ""), Start: valueOr(s.Start, "")}
 }
 
 func toAPISettings(s services.Settings) ServiceSettings {
@@ -413,7 +370,7 @@ func toAPISettings(s services.Settings) ServiceSettings {
 		ports[i] = ServicePort{Number: p.Number, OnNodes: p.OnNodes}
 	}
 	return ServiceSettings{Image: s.Image, Ports: ports, Health: s.Health, CPU: s.CPU, Memory: s.Memory, Replicas: s.Replicas,
-		PreDeploy: omitEmpty(s.PreDeploy), Mounts: toAPIMounts(s.Mounts)}
+		PreDeploy: omitEmpty(s.PreDeploy), Start: omitEmpty(s.Start), Mounts: toAPIMounts(s.Mounts)}
 }
 
 func fromAPILogin(l *RegistryLogin) *images.Login {
@@ -436,7 +393,8 @@ func toAPIService(svc services.Service) Service {
 		ID: svc.ID, ProjectID: svc.ProjectID, Name: svc.Name, Hostname: svc.Hostname,
 		Position:  ServicePosition{X: svc.Position.X, Y: svc.Position.Y},
 		CreatedAt: svc.CreatedAt, CreatedBy: requestedBy(svc.CreatedBy), Deleting: svc.Deleting, Problem: omitEmpty(svc.Problem),
-		Settings: toAPISettings(svc.Settings), Login: svc.Login, Staged: svc.Staged, Stopped: svc.Stopped, Domains: toAPIDomains(svc.Domains),
+		Settings: toAPISettings(svc.Settings), Login: svc.Login, Staged: svc.Staged, StagedReason: omitEmpty(svc.StagedReason),
+		Uses: orEmpty(svc.Uses), VariablesProblem: omitEmpty(svc.VariablesProblem), Stopped: svc.Stopped, Domains: toAPIDomains(svc.Domains),
 		Volumes: toAPIVolumes(svc.Volumes),
 	}
 	if svc.Live != nil {
@@ -485,19 +443,6 @@ func toAPIRelease(r services.Release) Release {
 			ports = append(ports, NodePort{Port: port, NodePort: r.NodePorts[port]})
 		}
 		out.NodePorts = &ports
-	}
-	return out
-}
-
-func toAPIVariables(vars map[string]string, reveal bool) []Variable {
-	out := make([]Variable, 0, len(vars))
-	for _, key := range slices.Sorted(maps.Keys(vars)) {
-		v := Variable{Key: key}
-		if reveal {
-			value := vars[key]
-			v.Value = &value
-		}
-		out = append(out, v)
 	}
 	return out
 }

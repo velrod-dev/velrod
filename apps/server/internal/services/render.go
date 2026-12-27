@@ -145,6 +145,10 @@ func render(t target, r spec) objects {
 	}
 	pod, container := podFor(t, r, t.hostname, env, pull)
 	mount(t, r, pod, container)
+	// In place of the image's command, but after its entrypoint, which may set things up first, or give up root. What's
+	// invalid was never saved
+	args, _ := startArgs(s.Start)
+	container.WithArgs(args...)
 	if s.PreDeploy != "" {
 		o.job = preDeployJob(t, r, env, pull)
 	}

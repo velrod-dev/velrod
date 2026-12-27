@@ -34,6 +34,10 @@ type run struct {
 	resumed bool
 	// preDeploy is how far earlier tries got with its pre-deploy command
 	preDeploy preDeployed
+	// problem is why its variables can't be filled in, which ends it, nil when they are
+	problem *failure
+	// absent are the services its variables refer to that have nothing deployed, by name
+	absent []string
 }
 
 // preDeployed is how far earlier tries at a release got with its pre-deploy command.
@@ -70,18 +74,18 @@ func (d deployed) spec() spec {
 
 // begin starts deploying the release, once no other of its service deploys, or carries on with one an earlier try began,
 // even one that went back to waiting for its cluster since. It returns errBusy while another deploys, scope's errors while
-// the cluster is upgraded or rolled back, and errGone for a release that's over already, or that a newer one supersedes,
-// which it marks so.
+// the cluster is upgraded or rolled back, an *awaiting while services its variables refer to deploy, and errGone for a
+// release that's over already, or that a newer one supersedes, which it marks so. Its variables are filled in from then on.
 func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var serviceID, envID, clusterID uuid.UUID
+	var projectID, serviceID, envID, clusterID uuid.UUID
 	var number int
-	err = tx.QueryRow(ctx, `SELECT r.service_id, r.environment_id, e.cluster_id, r.number
-		FROM releases r JOIN environments e ON e.id = r.environment_id WHERE r.id = $1`, id).Scan(&serviceID, &envID, &clusterID, &number)
+	err = tx.QueryRow(ctx, `SELECT e.project_id, r.service_id, r.environment_id, e.cluster_id, r.number
+		FROM releases r JOIN environments e ON e.id = r.environment_id WHERE r.id = $1`, id).Scan(&projectID, &serviceID, &envID, &clusterID, &number)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errGone
 	}
@@ -151,6 +155,9 @@ func (s *Store) begin(ctx context.Context, id uuid.UUID) (*run, error) {
 	case deploying:
 		return nil, errBusy
 	}
+	if err := s.fillIn(ctx, tx, r, projectID, id); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(ctx, `UPDATE releases SET status = 'deploying', started_at = coalesce(started_at, now()) WHERE id = $1`, id); err != nil {
 		return nil, err
 	}
@@ -181,8 +188,8 @@ func (s *Store) opened(ctx context.Context, id uuid.UUID) (deployed, error) {
 	if err != nil {
 		return deployed{}, err
 	}
-	vars, login, err := s.releaseSecrets(ctx, id)
-	return deployed{release: release, variables: vars, login: login}, err
+	has, err := s.releaseSecrets(ctx, s.pool, []uuid.UUID{id})
+	return deployed{release: release, variables: has[id].variables, login: has[id].login}, err
 }
 
 // pin records what the deploy read of the release's image, so a later try at it, and each redeploy, runs the same one.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -51,6 +52,9 @@ func NewStore(pool *pgxpool.Pool, jobs *river.Client[pgx.Tx], box *secrets.Box) 
 // The labels secrets are sealed under, so one can't stand in for another
 func variableLabel(serviceID uuid.UUID, key string) string {
 	return "service-variable:" + serviceID.String() + ":" + key
+}
+func sharedLabel(environmentID uuid.UUID, key string) string {
+	return "project-variable:" + environmentID.String() + ":" + key
 }
 func loginLabel(serviceID uuid.UUID) string { return "service-login:" + serviceID.String() }
 func releaseLabel(releaseID uuid.UUID, what string) string {
@@ -118,18 +122,10 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 			return Service{}, err
 		}
 	}
-	var envID, clusterID uuid.UUID
-	var deleting bool
 	// Creates in a project take turns, so two never pick the same free spot
-	err = tx.QueryRow(ctx, `SELECT e.id, e.cluster_id, p.deleting FROM projects p JOIN environments e ON e.project_id = p.id AND e.name = $2
-		WHERE p.id = $1 FOR NO KEY UPDATE OF p`, projectID, projects.Production).Scan(&envID, &clusterID, &deleting)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return Service{}, ErrProjectNotFound
-	case err != nil:
+	envID, clusterID, err := lockProject(ctx, tx, projectID)
+	if err != nil {
 		return Service{}, err
-	case deleting:
-		return Service{}, ErrDeleting
 	}
 	rows, _ := tx.Query(ctx, `SELECT canvas_x, canvas_y FROM services WHERE project_id = $1`, projectID)
 	occupied, err := pgx.CollectRows(rows, scanPosition)
@@ -164,6 +160,9 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 		return Service{}, err
 	}
 	if err := s.writeVariables(ctx, tx, id, envID, n.Variables); err != nil {
+		return Service{}, err
+	}
+	if err := s.checkReferences(ctx, tx, id, n.Variables); err != nil {
 		return Service{}, err
 	}
 	if n.Deploy {
@@ -251,78 +250,69 @@ func (s *Store) read(ctx context.Context, q querier, where string, args ...any) 
 	return out, nil
 }
 
-// markStaged sets whether each draft differs from what's deployed: its release on the way, or else its live one, in
-// its settings, its variables or its login. A service with neither has everything to deploy. It reads every draft's
-// variables, and every such release's secrets, in a query each.
+// markStaged sets whether each draft differs from what's deployed, its release on the way, or else its live one, in its
+// settings, its login, or its variables, as they were written or in what those they refer to come to. A service with neither
+// has everything to deploy. It sets which services each refers to as well. It reads the variables of every draft of their
+// projects, and every such release's secrets, in a query each.
 func (s *Store) markStaged(ctx context.Context, q querier, drafts []draft) error {
-	base := map[uuid.UUID]*Release{}
-	var ids, releaseIDs []uuid.UUID
-	for i := range drafts {
-		d := &drafts[i]
-		b := d.Live
-		if d.Latest != nil && !d.Latest.Status.Done() {
-			b = d.Latest
+	var projectIDs, releaseIDs []uuid.UUID
+	for _, d := range drafts {
+		if !slices.Contains(projectIDs, d.ProjectID) {
+			projectIDs = append(projectIDs, d.ProjectID)
 		}
-		switch {
-		case b == nil:
-			d.Staged = true
-		case !reflect.DeepEqual(d.Settings, b.Settings):
-			d.Staged = true
-		default:
-			base[d.ID] = b
-			ids, releaseIDs = append(ids, d.ID), append(releaseIDs, b.ID)
+		if r := standing(d.Live, d.Latest); r != nil {
+			releaseIDs = append(releaseIDs, r.ID)
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	vars, err := s.draftVariables(ctx, q, ids)
+	lookups, err := s.lookups(ctx, q, projectIDs)
 	if err != nil {
 		return err
 	}
-	type secrets struct {
-		vars  map[string]string
-		login *images.Login
-	}
-	deployed := map[uuid.UUID]secrets{}
-	rows, _ := q.Query(ctx, `SELECT id, variables, login FROM releases WHERE id = ANY($1)`, releaseIDs)
-	var id uuid.UUID
-	var sealedVars, sealedLogin []byte
-	if _, err := pgx.ForEachRow(rows, []any{&id, &sealedVars, &sealedLogin}, func() error {
-		v, l, err := s.openRelease(id, sealedVars, sealedLogin)
-		deployed[id] = secrets{v, l}
-		return err
-	}); err != nil {
+	deployed, err := s.releaseSecrets(ctx, q, releaseIDs)
+	if err != nil {
 		return err
 	}
 	for i := range drafts {
 		d := &drafts[i]
-		b, ok := base[d.ID]
-		if !ok {
+		l := lookups[d.ProjectID]
+		var errs validation.Errors
+		now := l.variablesOf(d.Hostname, &errs)
+		d.VariablesProblem = unfilled(errs)
+		for _, u := range l.used(d.Hostname) {
+			d.Uses = append(d.Uses, u.id)
+		}
+		r := standing(d.Live, d.Latest)
+		if r == nil {
+			d.Staged = true
 			continue
 		}
 		login, err := s.openLogin(d.ID, d.login)
 		if err != nil {
 			return err
 		}
-		was := deployed[b.ID]
-		d.Staged = !maps.Equal(vars[d.ID], was.vars) || !reflect.DeepEqual(login, was.login)
+		was, written := deployed[r.ID], l.services[d.Hostname].variables
+		switch {
+		case !reflect.DeepEqual(d.Settings, r.Settings), !maps.Equal(written, was.written), !reflect.DeepEqual(login, was.login):
+			d.Staged = true
+		case was.variables != nil && d.VariablesProblem == "" && !maps.Equal(now, was.variables):
+			d.Staged, d.StagedReason = true, l.changed(d.Hostname, now, was)
+		}
 	}
 	return nil
 }
 
-// draftVariables reads the services' draft variables, by service; one without any has none listed.
+// draftVariables reads the variables of the services' drafts, by service, as they were written.
 func (s *Store) draftVariables(ctx context.Context, q querier, ids []uuid.UUID) (map[uuid.UUID]map[string]string, error) {
 	rows, _ := q.Query(ctx, `SELECT service_id, key, value FROM service_variables WHERE service_id = ANY($1)`, ids)
-	out := map[uuid.UUID]map[string]string{}
+	out := make(map[uuid.UUID]map[string]string, len(ids))
+	for _, id := range ids {
+		out[id] = map[string]string{}
+	}
 	var id uuid.UUID
 	var key string
 	var sealed []byte
 	_, err := pgx.ForEachRow(rows, []any{&id, &key, &sealed}, func() error {
 		plain, err := s.box.Open(sealed, variableLabel(id, key))
-		if out[id] == nil {
-			out[id] = map[string]string{}
-		}
 		out[id][key] = string(plain)
 		return err
 	})
@@ -419,6 +409,21 @@ func (s *Store) LoginFor(ctx context.Context, id uuid.UUID, image string) (*imag
 	return s.openLogin(id, sealed)
 }
 
+// lockProject locks the project's row in tx for a change to what it holds, and returns its production environment and that
+// one's cluster, or ErrProjectNotFound or ErrDeleting when it can't change.
+func lockProject(ctx context.Context, tx pgx.Tx, id uuid.UUID) (environment, cluster uuid.UUID, err error) {
+	var deleting bool
+	err = tx.QueryRow(ctx, `SELECT e.id, e.cluster_id, p.deleting FROM projects p JOIN environments e ON e.project_id = p.id AND e.name = $2
+		WHERE p.id = $1 FOR NO KEY UPDATE OF p`, id, projects.Production).Scan(&environment, &cluster, &deleting)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		err = ErrProjectNotFound
+	case err == nil && deleting:
+		err = ErrDeleting
+	}
+	return environment, cluster, err
+}
+
 // lockService locks the service's row in tx for a change, returning ErrNotFound or ErrDeleting when it can't change.
 func (s *Store) lockService(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	var deleting bool
@@ -439,22 +444,27 @@ func (s *Store) sealLogin(serviceID uuid.UUID, login *images.Login) []byte {
 	if login == nil {
 		return nil
 	}
-	plain, _ := json.Marshal(login)
-	return s.box.Seal(plain, loginLabel(serviceID))
+	return s.sealAs(login, loginLabel(serviceID))
 }
 
-func (s *Store) openLogin(serviceID uuid.UUID, sealed []byte) (*images.Login, error) {
-	return openLoginAs(s.box, sealed, loginLabel(serviceID))
+func (s *Store) openLogin(serviceID uuid.UUID, sealed []byte) (login *images.Login, err error) {
+	return login, s.openAs(sealed, loginLabel(serviceID), &login)
 }
 
-func openLoginAs(box *secrets.Box, sealed []byte, label string) (*images.Login, error) {
+// sealAs seals the value, as JSON, under the label.
+func (s *Store) sealAs(v any, label string) []byte {
+	plain, _ := json.Marshal(v)
+	return s.box.Seal(plain, label)
+}
+
+// openAs opens what sealAs sealed under the label into v, which stays as it is when nothing was.
+func (s *Store) openAs(sealed []byte, label string, v any) error {
 	if sealed == nil {
-		return nil, nil
+		return nil
 	}
-	plain, err := box.Open(sealed, label)
+	plain, err := s.box.Open(sealed, label)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var login images.Login
-	return &login, json.Unmarshal(plain, &login)
+	return json.Unmarshal(plain, v)
 }

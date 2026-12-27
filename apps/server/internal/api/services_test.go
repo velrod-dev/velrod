@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -112,6 +113,18 @@ func (f *fakeServices) Variables(ctx context.Context, id uuid.UUID) (map[string]
 func (f *fakeServices) SetVariables(_ context.Context, _ uuid.UUID, items []services.Variable) (map[string]string, error) {
 	f.setVars = items
 	return f.vars, f.err
+}
+
+func (f *fakeServices) SharedVariables(_ context.Context, projectID uuid.UUID) (map[string]string, error) {
+	if projectID != testProject.ID {
+		return nil, services.ErrProjectNotFound
+	}
+	return f.vars, f.err
+}
+
+func (f *fakeServices) SetSharedVariables(ctx context.Context, projectID uuid.UUID, items []services.Variable) (map[string]string, error) {
+	f.setVars = items
+	return f.SharedVariables(ctx, projectID)
 }
 
 func (f *fakeServices) LoginFor(_ context.Context, id uuid.UUID, _ string) (*images.Login, error) {
@@ -335,35 +348,56 @@ func TestUpdateProjectLayout(t *testing.T) {
 }
 
 func TestVariables(t *testing.T) {
-	store := &fakeServices{list: []services.Service{testService}, vars: map[string]string{"TOKEN": "t0k3n", "MODE": "live"}}
-	h := handler(Stores{Services: store})
-	path := "/api/v1/services/" + testService.ID.String() + "/variables"
+	// A service's, and the project's own, which are read and set the same way
+	for of, path := range map[string]string{"service": "/api/v1/services/%s/variables", "project": "/api/v1/projects/%s/variables"} {
+		t.Run(of, func(t *testing.T) {
+			store := &fakeServices{list: []services.Service{testService},
+				vars: map[string]string{"TOKEN": "t0k3n", "MODE": "live", "URL": "${{db.URL}}?${{TOKEN}}&${{db.URL}}"}}
+			h := handler(Stores{Services: store})
+			known, unknown := fmt.Sprintf(path, testService.ID), fmt.Sprintf(path, uuid.New())
+			if of == "project" {
+				known = fmt.Sprintf(path, testProject.ID)
+			}
 
-	read := func(rec *httptest.ResponseRecorder) []Variable {
-		var list VariableList
-		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
-			t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
-		}
-		return list.Items
-	}
-	rec := do(t, h, http.MethodGet, path, "")
-	if items := read(rec); len(items) != 2 || items[0].Key != "MODE" || items[0].Value != nil || items[1].Value != nil {
-		t.Errorf("listed %+v, want names only, by name", items)
-	}
-	rec = do(t, h, http.MethodPost, path+"/reveal", "")
-	if items := read(rec); len(items) != 2 || *items[1].Value != "t0k3n" {
-		t.Errorf("revealed %+v", items)
-	}
-	// A variable sent without a value keeps the one it has
-	rec = do(t, h, http.MethodPut, path, `{"items":[{"key":"TOKEN"},{"key":"MODE","value":"test"}]}`)
-	if got := store.setVars; rec.Code != http.StatusOK || len(got) != 2 || got[0].Value != nil || *got[1].Value != "test" {
-		t.Errorf("set: status %d, store got %+v", rec.Code, got)
-	}
-	if items := read(rec); items[0].Value != nil {
-		t.Errorf("setting them gave back values: %+v", items)
-	}
-	if rec := do(t, h, http.MethodGet, "/api/v1/services/"+uuid.NewString()+"/variables", ""); rec.Code != http.StatusNotFound {
-		t.Errorf("an unknown service's variables: status %d", rec.Code)
+			read := func(rec *httptest.ResponseRecorder) []Variable {
+				var list VariableList
+				if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+					t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
+				}
+				return list.Items
+			}
+			rec := do(t, h, http.MethodGet, known, "")
+			items := read(rec)
+			if len(items) != 3 || items[0].Key != "MODE" || slices.ContainsFunc(items, func(v Variable) bool { return v.Value != nil }) {
+				t.Fatalf("listed %+v, want names only, by name", items)
+			}
+			// What one refers to is no secret, as its value may be
+			if refs := items[2].References; items[0].References != nil || refs == nil || !slices.Equal(*refs, []string{"db.URL", "TOKEN"}) {
+				t.Errorf("listed as referring to %v and %v", items[0].References, refs)
+			}
+			rec = do(t, h, http.MethodPost, known+"/reveal", "")
+			if items := read(rec); len(items) != 3 || *items[1].Value != "t0k3n" {
+				t.Errorf("revealed %+v", items)
+			}
+			// A variable sent without a value keeps the one it has
+			rec = do(t, h, http.MethodPut, known, `{"items":[{"key":"TOKEN"},{"key":"MODE","value":"test"}]}`)
+			if got := store.setVars; rec.Code != http.StatusOK || len(got) != 2 || got[0].Value != nil || *got[1].Value != "test" {
+				t.Errorf("set: status %d, store got %+v", rec.Code, got)
+			}
+			if items := read(rec); items[0].Value != nil {
+				t.Errorf("setting them gave back values: %+v", items)
+			}
+			if rec := do(t, h, http.MethodGet, unknown, ""); rec.Code != http.StatusNotFound {
+				t.Errorf("of an unknown one: status %d", rec.Code)
+			}
+			for err, want := range map[error]int{services.ErrDeleting: http.StatusConflict,
+				&validation.Error{Fields: []validation.FieldError{{Field: "variables.MODE", Message: "refers to itself"}}}: http.StatusBadRequest} {
+				store.err = err
+				if rec := do(t, h, http.MethodPut, known, `{"items":[]}`); rec.Code != want {
+					t.Errorf("%v: status %d, want %d", err, rec.Code, want)
+				}
+			}
+		})
 	}
 }
 

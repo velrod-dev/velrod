@@ -151,6 +151,9 @@ func (d *Deployer) deploy(ctx context.Context, id uuid.UUID) error {
 		return river.JobSnooze(retry)
 	}
 	r, err := d.store.begin(ctx, id)
+	if first, ok := errors.AsType[*awaiting](err); ok {
+		return waitFor(prose.JoinAnd(first.services)+" to deploy, which its variables refer to.", busyRetry)
+	}
 	switch {
 	case errors.Is(err, errGone):
 		return nil
@@ -231,6 +234,9 @@ func (r *run) intro(log logf) {
 	default:
 		log(runlog.Info, "Deploying v%d of %s.", rel.Number, r.service.Name)
 	}
+	if len(r.absent) > 0 {
+		log(runlog.Warning, "Its variables refer to %s, which %s nothing live, so nothing may answer there.", prose.JoinAnd(r.absent), prose.Agree(len(r.absent), "has", "have"))
+	}
 }
 
 // reach gets to where the release runs: it makes sure of its project's namespace, connects to the cluster, and reads what
@@ -273,6 +279,9 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 			log(runlog.Error, "%s", reasonOf(err, deployFailed))
 		}
 		return o
+	}
+	if r.problem != nil {
+		return fail(r.problem)
 	}
 	conn, archs, userNamespaces, cl, err := d.reach(ctx, r)
 	if err != nil {

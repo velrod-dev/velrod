@@ -180,12 +180,13 @@ export function AddServicePanel({ project }: { project: Project }) {
             onChange={setEnv}
             hint={
               <>
-                Optional. One KEY=value a line, as in a .env file, which you can paste here. Velrod keeps them encrypted.{' '}
-                <span className="font-mono text-xs wrap-anywhere">{reference('DATABASE_URL', 'postgres')}</span> takes in another
-                service's.
+                Optional. One KEY=value a line, as in a .env file, which you can paste here. Velrod keeps them encrypted. A value
+                can use another service's variable, as{' '}
+                <span className="font-mono text-xs wrap-anywhere">{reference('DATABASE_URL', 'postgres')}</span>.
               </>
             }
             refers={{ projectId: project.id }}
+            {...form.field('variables')}
           />
           {/* Secondary first, so the primary action sits at the end of the row, as in dialogs */}
           <div className="flex flex-wrap gap-2">

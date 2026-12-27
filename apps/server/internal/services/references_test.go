@@ -27,7 +27,8 @@ func TestFill(t *testing.T) {
 		"api": service("API", 0, "api.example.com", nil),
 		"loop": service("Loop", 0, "", map[string]string{
 			"SELF": "${{SELF}}", "A": "${{loop.B}}", "B": "${{A}}", "OUT": "${{A}}"}),
-		"velrod": service("Velrod", 80, "", map[string]string{"VELROD_HOST": "its own"}),
+		"web-app": service("Web app", 80, "", nil),
+		"velrod":  service("Velrod", 80, "", map[string]string{"VELROD_HOST": "its own"}),
 	}}
 	// A release's are values already, whatever they look like
 	filled := service("Filled", 0, "", map[string]string{"RAW": "${{x.Y}}"})
@@ -62,7 +63,11 @@ func TestFill(t *testing.T) {
 		"${{postgres.LOST}}":      "refers to postgres.LOST, which refers to gone.X, but the project has no service at gone",
 		"${{loop.SELF}}":          "refers to loop.SELF, which refers to itself",
 		"${{loop.OUT}}":           "refers to loop.OUT, which refers to A, which refers to loop.B, which refers to A, which leads back to it",
-		"${{Postgres.URL}}":       "has a ${{ that doesn't refer to a variable",
+		"${{Postgres.URL}}":       "refers to Postgres.URL, but references to Postgres start with its address, postgres",
+		"${{Web app.URL}}":        "refers to Web app.URL, but references to Web app start with its address, web-app",
+		"${{Nothing.URL}}":        "refers to Nothing.URL, but the project has no service at Nothing",
+		"${{.URL}}":               "has a ${{ that doesn't refer to a variable",
+		"${{a b}}":                "has a ${{ that doesn't refer to a variable",
 		"${{postgres.URL}":        "has a ${{ that doesn't refer to a variable",
 		"${{}}":                   "has a ${{ that doesn't refer to a variable",
 	} {

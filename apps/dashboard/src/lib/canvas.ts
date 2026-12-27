@@ -4,7 +4,7 @@ import type { ServicePosition } from '@/api/api.gen'
 // The canvas' grid, and its cards' size and spacing, which the server places new services by
 export const grid = 16
 export const cardWidth = 288
-export const cardHeight = 192
+export const cardHeight = 208
 // How far Move in a card's menu goes, as Shift with an arrow key does
 export const moveStep = grid * 4
 // How far a card may go, as the server keeps positions

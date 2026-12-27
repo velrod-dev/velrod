@@ -587,7 +587,7 @@ func TestLayout(t *testing.T) {
 		}
 		placed = append(placed, svc)
 	}
-	want := []Position{{X: 352, Y: 0}, {X: 704, Y: 0}, {X: 0, Y: 256}}
+	want := []Position{{X: 352, Y: 0}, {X: 704, Y: 0}, {X: 0, Y: 272}}
 	for i, svc := range placed {
 		if svc.Position != want[i] {
 			t.Errorf("%s at %+v, want %+v", svc.Name, svc.Position, want[i])
@@ -620,7 +620,7 @@ func TestLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fifth.Position != (Position{X: 704, Y: 256}) {
+	if fifth.Position != (Position{X: 704, Y: 272}) {
 		t.Errorf("fifth at %+v", fifth.Position)
 	}
 	if err := store.SetLayout(ctx, shop, nil); err != nil {

@@ -42,8 +42,8 @@ func (r reference) String() string {
 
 const referenceStart, referenceEnd = "${{", "}}"
 
-// What's between them
-var referencePattern = regexp.MustCompile(`^\s*(?:([a-z][a-z0-9-]*)\.)?([A-Za-z_][A-Za-z0-9_]*)\s*$`)
+// What's between them. Any name can stand for the service, so one that isn't its hostname is told what that is
+var referencePattern = regexp.MustCompile(`^\s*(?:([^.\s][^.]*)\.)?([A-Za-z_][A-Za-z0-9_]*)\s*$`)
 
 // replaceReferences is the value with what with gives for each reference in place of it. An error continues the variable's
 // name, as every one about a variable does.
@@ -173,6 +173,9 @@ func (l *lookup) value(r reference, within []reference) (string, error) {
 		return "", errors.New("which isn't one of the project's shared variables")
 	}
 	s, ok := l.services[r.from]
+	if named := l.services[HostnameFor(r.from)]; !ok && named.name != "" && !named.deleting {
+		return "", fmt.Errorf("but references to %s start with its address, %s", named.name, named.hostname)
+	}
 	if !ok || s.deleting {
 		return "", fmt.Errorf("but the project has no service at %s", r.from)
 	}

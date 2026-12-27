@@ -462,7 +462,7 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
       className={cn(
         // Only the card itself is picked up and moved with keys, not whichever of its controls has focus
         'nokey',
-        'relative flex size-full flex-col gap-2 overflow-hidden rounded-xl border bg-card py-4 ps-5 pe-3 text-sm text-card-foreground shadow-sm',
+        'relative flex size-full flex-col gap-2 overflow-hidden rounded-xl border bg-card py-3 ps-5 pe-3 text-sm text-card-foreground shadow-sm',
         // Picked up to move, and open in the panel, each marked apart from color alone
         'in-[.selected]:border-dashed in-[.selected]:border-foreground',
         isOpen && 'ring-2 ring-foreground',
@@ -572,10 +572,10 @@ function CardUses({ service: s, services }: { service: Service; services: Servic
       </>
     )
   }
-  const names = nameList(services.filter((o) => s.uses.includes(o.id)).map((o) => o.name))
+  const names = services.filter((o) => s.uses.includes(o.id)).map((o) => o.name)
   return (
-    <span className="min-w-0 truncate" title={names}>
-      {names}
+    <span className="min-w-0 truncate" title={names.join('\n')}>
+      {nameList(names)}
     </span>
   )
 }

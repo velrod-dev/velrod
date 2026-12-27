@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import {
   BanIcon,
   CirclePlayIcon,
@@ -31,7 +32,7 @@ import { TableHead, TableRow } from '@/components/ui/table'
 import { useAllowed } from '@/hooks/use-allowed'
 import { ago, dayFormat, finishedFormat } from '@/lib/format'
 import { useLiveUpdates } from '@/lib/metrics'
-import { privateAddress, runningSettings, serviceEventsQuery, serviceState, shortImage, stopped } from '@/lib/services'
+import { privateAddress, runningSettings, serviceEventsQuery, servicesQuery, serviceState, shortImage, stopped, usersOf } from '@/lib/services'
 import { textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
 
@@ -41,6 +42,7 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
   const address = privateAddress(s)
   const live = s.live
   const settings = runningSettings(s)
+  const { data: services = [] } = useQuery(servicesQuery(project.id))
   const facts: { term: string; value: ReactNode }[] = [
     {
       term: 'Address in the project',
@@ -53,6 +55,9 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
         <span className="text-muted-foreground">None: it listens on no port</span>
       ),
     },
+    // As the lines on the canvas have it, by name however many there are
+    ...linked('Uses', services.filter((o) => s.uses.includes(o.id))),
+    ...linked('Used by', usersOf(s, services)),
     {
       term: 'Image',
       value: live?.image ? (
@@ -99,7 +104,7 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
       <Operations project={project} service={s} />
       {state.detail ? <p className="text-sm text-pretty">{state.detail}</p> : null}
       {s.staged && s.live ? (
-        <p className="text-sm text-pretty text-muted-foreground">
+        <p className="text-sm text-pretty wrap-anywhere text-muted-foreground">
           {s.stagedReason ?? "Its settings have changes that aren't deployed."} Until it's deployed, what runs is v{s.live.number}'s.
         </p>
       ) : null}
@@ -163,6 +168,27 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
     </div>
   )
 }
+
+// A fact that names services, each a link to it, or none without any
+const linked = (term: string, services: Service[]) =>
+  services.length === 0
+    ? []
+    : [
+        {
+          term,
+          value: (
+            <ul className="flex flex-col gap-1">
+              {services.map((o) => (
+                <li key={o.id}>
+                  <Link to="/projects/$projectId" params={{ projectId: o.projectId }} search={{ service: o.id }} className={cn(textLink(true), 'wrap-anywhere')}>
+                    {o.name}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ),
+        },
+      ]
 
 // What runs of the service: restarting, stopping or starting it, or cancelling its deploy, for those who may deploy
 function Operations({ project, service }: { project: Project; service: Service }) {

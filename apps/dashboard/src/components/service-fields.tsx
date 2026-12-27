@@ -321,7 +321,7 @@ export function RunFields({
         id={`${id}-start`}
         name="settings.start"
         label="Start command"
-        hint="Runs in each replica in place of the image's own command, as after the image in docker run. $NAME puts in one of its variables. For more of a shell, such as &&, put sh -c '…' around it."
+        hint="Runs in each replica in place of the image's own command, as after the image in docker run. $NAME is one of its variables. For more of a shell, such as &&, put sh -c '…' around it."
         optional
         message={errors['settings.start']}
         rows={1}

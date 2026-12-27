@@ -66,10 +66,11 @@ export function VariableSet({
       ) : (
         <ul aria-label="Variables" className="flex flex-col rounded-lg border text-sm">
           {variables.map((v) => (
-            <li key={v.key} className="flex items-center justify-between gap-4 border-b px-3 py-2 last:border-b-0">
+            // What it refers to goes below its name before either breaks
+            <li key={v.key} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5 border-b px-3 py-2 last:border-b-0">
               <span className="min-w-0 font-mono text-xs wrap-anywhere">{v.key}</span>
               {v.references ? (
-                <span className="min-w-0 text-end text-xs text-muted-foreground">
+                <span className="min-w-0 text-xs text-muted-foreground">
                   from <span className="font-mono wrap-anywhere">{v.references.join(', ')}</span>
                 </span>
               ) : (
@@ -116,7 +117,7 @@ function VariablesEditor({ save, next, initial, onDone, ...field }: Editing & { 
   return (
     <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-4">
       <FormErrors title="Couldn't save the variables" errors={form.errors} />
-      <EnvField {...field} value={text} onChange={setText} rows={10} />
+      <EnvField {...field} value={text} onChange={setText} rows={10} {...form.field('variables')} />
       {/* Secondary first, so the primary action sits at the end of the row, as in dialogs */}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={() => onDone('')}>

@@ -1,6 +1,5 @@
 import { BaseEdge, Handle, Position, type EdgeProps } from '@xyflow/react'
 import type { ServiceLink } from '@/lib/canvas'
-import { cn } from '@/lib/utils'
 
 /** The line from a service's card to one it uses. */
 export function UsesLine({ markerEnd, data }: EdgeProps<ServiceLink>) {
@@ -11,7 +10,6 @@ export function UsesLine({ markerEnd, data }: EdgeProps<ServiceLink>) {
       markerEnd={markerEnd}
       interactionWidth={0}
       style={{ stroke: 'var(--muted-foreground)', strokeWidth: data.open ? 2.5 : 1.5 }}
-      className={cn(!data.open && 'opacity-80')}
     />
   )
 }

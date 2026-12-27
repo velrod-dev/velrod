@@ -148,35 +148,37 @@ func (s *Store) Redeploy(ctx context.Context, releaseID uuid.UUID) (Release, err
 func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redeployOf *uuid.UUID) (Release, error) {
 	id := uuid.Must(uuid.NewV7())
 	var envID uuid.UUID
-	var settings, sealedLogin []byte
-	var vars map[string]string
-	var login *images.Login
+	var settings []byte
+	var has releaseSecrets
 	var image string
 	var platforms []string
 	var imageUser *string
 	if redeployOf == nil {
+		var sealedLogin []byte
 		if err := tx.QueryRow(ctx, `SELECT environment_id, settings, login FROM service_settings WHERE service_id = $1`, serviceID).
 			Scan(&envID, &settings, &sealedLogin); err != nil {
 			return Release{}, err
 		}
-		var err error
-		if vars, err = s.variablesIn(ctx, tx, serviceID); err != nil {
+		vars, err := s.draftVariables(ctx, tx, []uuid.UUID{serviceID})
+		if err != nil {
 			return Release{}, err
 		}
-		if login, err = s.openLogin(serviceID, sealedLogin); err != nil {
+		if has.login, err = s.openLogin(serviceID, sealedLogin); err != nil {
 			return Release{}, err
+		}
+		if has.written = vars[serviceID]; !refer(has.written) {
+			has.variables = has.written
 		}
 	} else {
-		var sealedVars []byte
-		if err := tx.QueryRow(ctx, `SELECT environment_id, settings, variables, login, coalesce(image, ''), platforms, image_user
-			FROM releases WHERE id = $1`, *redeployOf).
-			Scan(&envID, &settings, &sealedVars, &sealedLogin, &image, &platforms, &imageUser); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT environment_id, settings, coalesce(image, ''), platforms, image_user FROM releases WHERE id = $1`, *redeployOf).
+			Scan(&envID, &settings, &image, &platforms, &imageUser); err != nil {
 			return Release{}, err
 		}
-		var err error
-		if vars, login, err = s.openRelease(*redeployOf, sealedVars, sealedLogin); err != nil {
+		of, err := s.releaseSecrets(ctx, tx, []uuid.UUID{*redeployOf})
+		if err != nil {
 			return Release{}, err
 		}
+		has = of[*redeployOf]
 		var was Settings
 		if err := json.Unmarshal(settings, &was); err != nil {
 			return Release{}, err
@@ -187,18 +189,22 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 			return Release{}, ErrVolumeGone
 		}
 	}
-	plainVars, _ := json.Marshal(vars)
-	var loginSealed []byte
-	if login != nil {
-		plain, _ := json.Marshal(login)
-		loginSealed = s.box.Seal(plain, releaseLabel(id, "login"))
+	var variables, written, login []byte
+	if has.variables != nil {
+		variables = s.sealAs(has.variables, releaseLabel(id, "variables"))
+	}
+	if refer(has.written) {
+		written = s.sealAs(draftVariables{has.written, has.taken}, releaseLabel(id, "draft-variables"))
+	}
+	if has.login != nil {
+		login = s.sealAs(has.login, releaseLabel(id, "login"))
 	}
 	by := actor.From(ctx)
-	_, err := tx.Exec(ctx, `INSERT INTO releases (id, service_id, environment_id, number, settings, variables, login, image, platforms, image_user,
-			redeploy_of, requested_by, requested_by_name)
-		SELECT $1, $2, $3, coalesce(max(number), 0) + 1, $4, $5, $6, NULLIF($7, ''), $8, $9, $10, $11, NULLIF($12, '')
+	_, err := tx.Exec(ctx, `INSERT INTO releases (id, service_id, environment_id, number, settings, variables, draft_variables, login, image, platforms,
+			image_user, redeploy_of, requested_by, requested_by_name)
+		SELECT $1, $2, $3, coalesce(max(number), 0) + 1, $4, $5, $6, $7, NULLIF($8, ''), $9, $10, $11, $12, NULLIF($13, '')
 		FROM releases WHERE service_id = $2 AND environment_id = $3`,
-		id, serviceID, envID, settings, s.box.Seal(plainVars, releaseLabel(id, "variables")), loginSealed, image, platforms, imageUser, redeployOf, by.ID, by.Name)
+		id, serviceID, envID, settings, variables, written, login, image, platforms, imageUser, redeployOf, by.ID, by.Name)
 	if err != nil {
 		return Release{}, err
 	}
@@ -222,43 +228,52 @@ func (s *Store) enqueue(ctx context.Context, tx pgx.Tx, args river.JobArgs) (err
 	return err
 }
 
-// variablesIn is the service's draft variables, read in tx.
-func (s *Store) variablesIn(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID) (map[string]string, error) {
-	rows, _ := tx.Query(ctx, `SELECT key, value FROM service_variables WHERE service_id = $1`, serviceID)
-	vars := map[string]string{}
-	var key string
-	var sealed []byte
-	_, err := pgx.ForEachRow(rows, []any{&key, &sealed}, func() error {
-		plain, err := s.box.Open(sealed, variableLabel(serviceID, key))
-		vars[key] = string(plain)
-		return err
+// releaseSecrets are what a release keeps sealed.
+type releaseSecrets struct {
+	// variables are what its replicas get. When any refers to another, they're nil until its deploy begins
+	variables map[string]string
+	// written are its variables as the draft had them, references and all, and taken what each reference in them to something
+	// outside the service came to, once they're filled in
+	written map[string]string
+	taken   map[string]string
+	login   *images.Login
+}
+
+// draftVariables is how written and taken are sealed.
+type draftVariables struct {
+	Variables map[string]string `json:"variables"`
+	Taken     map[string]string `json:"taken,omitempty"`
+}
+
+// releaseSecrets opens what the releases keep sealed, by release.
+func (s *Store) releaseSecrets(ctx context.Context, q querier, ids []uuid.UUID) (map[uuid.UUID]releaseSecrets, error) {
+	rows, _ := q.Query(ctx, `SELECT id, variables, draft_variables, login FROM releases WHERE id = ANY($1)`, ids)
+	out := make(map[uuid.UUID]releaseSecrets, len(ids))
+	var id uuid.UUID
+	var variables, written, login []byte
+	_, err := pgx.ForEachRow(rows, []any{&id, &variables, &written, &login}, func() error {
+		var has releaseSecrets
+		var draft draftVariables
+		if err := errors.Join(s.openAs(variables, releaseLabel(id, "variables"), &has.variables),
+			s.openAs(written, releaseLabel(id, "draft-variables"), &draft),
+			s.openAs(login, releaseLabel(id, "login"), &has.login)); err != nil {
+			return err
+		}
+		if has.written, has.taken = draft.Variables, draft.Taken; written == nil {
+			has.written = has.variables
+		}
+		out[id] = has
+		return nil
 	})
-	return vars, err
+	return out, err
 }
 
-// openRelease opens a release's sealed variables and login.
-func (s *Store) openRelease(id uuid.UUID, sealedVars, sealedLogin []byte) (map[string]string, *images.Login, error) {
-	vars := map[string]string{}
-	if sealedVars != nil {
-		plain, err := s.box.Open(sealedVars, releaseLabel(id, "variables"))
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := json.Unmarshal(plain, &vars); err != nil {
-			return nil, nil, err
-		}
+// standing is the release a service goes by: the one on its way, or else its live one, nil with neither.
+func standing(live, latest *Release) *Release {
+	if latest != nil && !latest.Status.Done() {
+		return latest
 	}
-	login, err := openLoginAs(s.box, sealedLogin, releaseLabel(id, "login"))
-	return vars, login, err
-}
-
-// releaseSecrets is the release's variables and login.
-func (s *Store) releaseSecrets(ctx context.Context, id uuid.UUID) (map[string]string, *images.Login, error) {
-	var sealedVars, sealedLogin []byte
-	if err := s.pool.QueryRow(ctx, `SELECT variables, login FROM releases WHERE id = $1`, id).Scan(&sealedVars, &sealedLogin); err != nil {
-		return nil, nil, err
-	}
-	return s.openRelease(id, sealedVars, sealedLogin)
+	return live
 }
 
 // currentReleases are the services' live releases, and their latest, by service: the newest on its way, or else the

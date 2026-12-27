@@ -3,10 +3,14 @@ package services
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/projects"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
@@ -26,17 +30,12 @@ func (s *Store) Variables(ctx context.Context, id uuid.UUID) (map[string]string,
 		return nil, ErrNotFound
 	}
 	all, err := s.draftVariables(ctx, s.pool, []uuid.UUID{id})
-	if err != nil {
-		return nil, err
-	}
-	if all[id] == nil {
-		return map[string]string{}, nil
-	}
-	return all[id], nil
+	return all[id], err
 }
 
 // SetVariables makes the service's variables the ones given, in its draft: each without a value keeps the one it has,
-// and each not given goes. Invalid input returns a *validation.Error, and a service being deleted ErrDeleting.
+// and each not given goes. Invalid input, such as a reference to what isn't there, returns a *validation.Error, and a service
+// being deleted ErrDeleting.
 func (s *Store) SetVariables(ctx context.Context, id uuid.UUID, items []Variable) (map[string]string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -47,26 +46,12 @@ func (s *Store) SetVariables(ctx context.Context, id uuid.UUID, items []Variable
 	if err := s.lockService(ctx, tx, id); err != nil {
 		return nil, err
 	}
-	current, err := s.variablesIn(ctx, tx, id)
+	current, err := s.draftVariables(ctx, tx, []uuid.UUID{id})
 	if err != nil {
 		return nil, err
 	}
-	next := make(map[string]string, len(items))
 	var errs validation.Errors
-	for _, v := range items {
-		_, twice := next[v.Key]
-		switch value, had := current[v.Key]; {
-		case twice:
-			errs.Add("variables."+v.Key, "is listed twice")
-		case v.Value != nil:
-			next[v.Key] = *v.Value
-		case had:
-			next[v.Key] = value
-		default:
-			errs.Add("variables."+v.Key, "is new, so it needs a value")
-		}
-	}
-	checkVariables(next, &errs)
+	next := merged(current[id], items, &errs)
 	if err := errs.Err(); err != nil {
 		return nil, err
 	}
@@ -80,10 +65,103 @@ func (s *Store) SetVariables(ctx context.Context, id uuid.UUID, items []Variable
 	if err := s.writeVariables(ctx, tx, id, envID, next); err != nil {
 		return nil, err
 	}
+	if err := s.checkReferences(ctx, tx, id, next); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(ctx, `UPDATE service_settings SET updated_at = now() WHERE service_id = $1`, id); err != nil {
 		return nil, err
 	}
 	return next, tx.Commit(ctx)
+}
+
+// merged are the variables that items make of the current ones, checked: each without a value keeps the one it has.
+func merged(current map[string]string, items []Variable, errs *validation.Errors) map[string]string {
+	next := make(map[string]string, len(items))
+	for _, v := range items {
+		_, twice := next[v.Key]
+		switch value, had := current[v.Key]; {
+		case twice:
+			errs.Add("variables."+v.Key, "is listed twice")
+		case v.Value != nil:
+			next[v.Key] = *v.Value
+		case had:
+			next[v.Key] = value
+		default:
+			errs.Add("variables."+v.Key, "is new, so it needs a value")
+		}
+	}
+	checkVariables(next, errs)
+	return next
+}
+
+// SharedVariables returns the project's own variables, which its services' refer to, or ErrProjectNotFound.
+func (s *Store) SharedVariables(ctx context.Context, projectID uuid.UUID) (map[string]string, error) {
+	all, err := s.sharedVariables(ctx, s.pool, []uuid.UUID{projectID})
+	if err == nil && all[projectID] == nil {
+		err = ErrProjectNotFound
+	}
+	return all[projectID], err
+}
+
+// SetSharedVariables makes the project's own variables the ones given, as SetVariables does a service's. They refer to no
+// others, and a service whose variables refer to one gets its new value with its next deploy.
+func (s *Store) SetSharedVariables(ctx context.Context, projectID uuid.UUID, items []Variable) (map[string]string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	envID, _, err := lockProject(ctx, tx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	current, err := s.sharedVariables(ctx, tx, []uuid.UUID{projectID})
+	if err != nil {
+		return nil, err
+	}
+	var errs validation.Errors
+	next := merged(current[projectID], items, &errs)
+	for _, key := range slices.Sorted(maps.Keys(next)) {
+		if strings.Contains(next[key], referenceStart) {
+			errs.Add("variables."+key, "can't refer to another variable, as services' variables refer to it")
+		}
+	}
+	if err := errs.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM project_variables WHERE environment_id = $1`, envID); err != nil {
+		return nil, err
+	}
+	rows := make([][]any, 0, len(next))
+	for k, v := range next {
+		rows = append(rows, []any{envID, k, s.box.Seal([]byte(v), sharedLabel(envID, k))})
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"project_variables"}, []string{"environment_id", "key", "value"}, pgx.CopyFromRows(rows)); err != nil {
+		return nil, fmt.Errorf("store the project's variables: %w", err)
+	}
+	return next, tx.Commit(ctx)
+}
+
+// sharedVariables reads the projects' own variables, by project, with none listed for a project that doesn't exist.
+func (s *Store) sharedVariables(ctx context.Context, q querier, projectIDs []uuid.UUID) (map[uuid.UUID]map[string]string, error) {
+	rows, _ := q.Query(ctx, `SELECT e.project_id, e.id, v.key, v.value FROM environments e LEFT JOIN project_variables v ON v.environment_id = e.id
+		WHERE e.project_id = ANY($1) AND e.name = $2`, projectIDs, projects.Production)
+	out := map[uuid.UUID]map[string]string{}
+	var project, env uuid.UUID
+	var key *string
+	var sealed []byte
+	_, err := pgx.ForEachRow(rows, []any{&project, &env, &key, &sealed}, func() error {
+		if out[project] == nil {
+			out[project] = map[string]string{}
+		}
+		if key == nil {
+			return nil
+		}
+		plain, err := s.box.Open(sealed, sharedLabel(env, *key))
+		out[project][*key] = string(plain)
+		return err
+	})
+	return out, err
 }
 
 // writeVariables stores the variables, sealed, in tx.

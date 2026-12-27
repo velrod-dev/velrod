@@ -140,7 +140,14 @@ spec:
     spec:
       automountServiceAccountToken: false
       containers:
-      - envFrom:
+      - args:
+        - node
+        - server.js
+        - --level
+        - $(LOG_LEVEL)
+        - --prefix
+        - $$x
+        envFrom:
         - secretRef:
             name: api-env-bc4e88bc
         image: ghcr.io/acme/api:1.29@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb

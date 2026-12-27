@@ -1,9 +1,14 @@
 import { useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ApiError } from '@/api/fetch'
+import { plural } from '@/lib/clusters'
 
 // "Address" + "is already used" reads as a sentence; a message that ends in its own punctuation keeps it
 const sentence = (label: string, message: string) => `${label} ${message}${/[.?!]$/.test(message) ? '' : '.'}`
+
+// What's wrong with one field, as few can be read at once
+const inBrief = (messages: string[]) =>
+  [...messages.slice(0, 3), ...(messages.length > 3 ? [`${plural(messages.length - 3, 'more has', 'more have')} something to fix.`] : [])].join(' ')
 
 type TextControl = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
 const isTextControl = (el: unknown): el is TextControl =>
@@ -36,25 +41,26 @@ export function useServerErrors(labels: Record<string, string>) {
     const fieldErrors = (err instanceof ApiError ? err.problem?.errors : undefined) ?? []
     if (fieldErrors.length === 0) return [err.message]
 
-    const placed = new Map<TextControl, string>()
-    const messages: Record<string, string> = {}
+    const placed = new Map<TextControl, string[]>()
     const unplaced: string[] = []
     for (const { field, message } of fieldErrors) {
-      const label = labels[field]
-      const control = root.querySelector(`[name="${CSS.escape(field)}"]`)
+      // A variable is known by its own name, and is on the field that has them all
+      const variable = /^variables\.(.+)$/.exec(field)?.[1]
+      const label = variable ?? labels[field]
+      const control = root.querySelector(`[name="${CSS.escape(variable ? 'variables' : field)}"]`)
       if (label && isTextControl(control)) {
-        messages[field] = sentence(label, message)
-        placed.set(control, messages[field])
+        placed.set(control, [...(placed.get(control) ?? []), sentence(label, message)])
       } else {
-        // A variable is known by its own name
-        unplaced.push(sentence(label ?? field.replace(/^variables\./, ''), message))
+        unplaced.push(sentence(label ?? field, message))
       }
     }
     if (placed.size === 0) return unplaced
+    const said = new Map([...placed].map(([control, all]) => [control, inBrief(all)]))
+    const messages = Object.fromEntries([...said].map(([control, message]) => [control.name, message]))
 
     // Render the messages first, so they are in place when focus reaches the field
     flushSync(() => setErrors(messages))
-    for (const [control, message] of placed) {
+    for (const [control, message] of said) {
       control.setCustomValidity(message)
       // A field in a closed disclosure can't take focus or show its error
       const details = control.closest('details')
@@ -66,6 +72,8 @@ export function useServerErrors(labels: Record<string, string>) {
     reveal?.(first)
     // A blocked submit marks the form's fields as interacted with, so their inline errors show, and focuses the first
     first.form?.requestSubmit()
+    // Below a field taller than the window, its message would be out of sight
+    document.getElementById(first.dataset.error ?? '')?.scrollIntoView({ block: 'nearest' })
     return unplaced
   }
 

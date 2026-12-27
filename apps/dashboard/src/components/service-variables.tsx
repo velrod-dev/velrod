@@ -25,9 +25,8 @@ export function ServiceVariables({ service }: { service: Service }) {
         next="They reach its replicas once it's deployed."
         hint={
           <>
-            One KEY=value a line, as in a .env file, which you can paste over these. A variable left out goes.{' '}
-            <span className="font-mono text-xs wrap-anywhere">{reference('DATABASE_URL', 'postgres')}</span> takes in another
-            service's.
+            One KEY=value a line, as in a .env file, which you can paste over these. A variable left out goes. A value can use
+            another service's variable, as <span className="font-mono text-xs wrap-anywhere">{reference('DATABASE_URL', 'postgres')}</span>.
           </>
         }
         refers={{ projectId: service.projectId, service }}

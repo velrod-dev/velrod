@@ -32,6 +32,8 @@ export function EnvField({
   hint,
   rows = 6,
   refers,
+  serverError,
+  onEdit,
 }: {
   id: string
   value: string
@@ -39,6 +41,8 @@ export function EnvField({
   hint: ReactNode
   rows?: number
   refers?: Refers
+  serverError?: string
+  onEdit?: (name: string) => void
 }) {
   // Where the caret was as the field was left, which opening the menu does
   const caret = useRef<[number, number]>(undefined)
@@ -61,13 +65,16 @@ export function EnvField({
         name="variables"
         label="Variables"
         hint={hint}
-        message={errors.join(' ')}
+        message={serverError ?? errors.join(' ')}
         rows={rows}
         {...identifierInput}
         className="min-h-24"
         placeholder={'DATABASE_URL=postgres://db:5432/shop\nLOG_LEVEL=info'}
         value={value}
-        onChange={(e) => onChange(e.currentTarget.value)}
+        onChange={(e) => {
+          onChange(e.currentTarget.value)
+          onEdit?.('variables')
+        }}
         onBlur={(e) => {
           caret.current = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
         }}
@@ -93,7 +100,7 @@ function InsertReference({
 
   const groups: { label: string; from?: string; keys: string[] }[] = [
     ...others.map((s, i) => ({ label: s.name, from: s.hostname, keys: [...(theirs[i].data ?? []).map((v) => v.key), ...givenVariables(s)] })),
-    { label: "The project's shared variables", from: shared, keys: projects.map((v) => v.key) },
+    { label: 'Shared variables', from: shared, keys: projects.map((v) => v.key) },
     { label: 'This service', keys: [...own, ...(service ? givenVariables(service) : [])] },
   ].filter((g) => g.keys.length > 0)
   if (groups.length === 0) return null
@@ -114,7 +121,7 @@ function InsertReference({
         {groups.map(({ label, from, keys }) => (
           <DropdownMenuSub key={from ?? ''}>
             <DropdownMenuSubTrigger>
-              <span className="min-w-0 truncate">{label}</span>
+              <span className="min-w-0 wrap-anywhere">{label}</span>
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="max-w-80" finalFocus={back}>
               {[...new Set(keys)].map((key) => (

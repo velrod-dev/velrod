@@ -1,9 +1,12 @@
+import { useQuery } from '@tanstack/react-query'
 import { useId, useState, type ReactNode, type Ref } from 'react'
 import { useDeleteService, type Service } from '@/api/api.gen'
 import { ChoiceGroup } from '@/components/choice-group'
 import type { ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { DeleteByName } from '@/components/delete-by-name'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
+import { nameList } from '@/lib/format'
+import { servicesQuery, usersOf } from '@/lib/services'
 import { volumeNames } from '@/lib/volumes'
 
 // What becomes of its volumes
@@ -30,6 +33,9 @@ export function DeleteServiceDialog({
   const [volumes, setVolumes] = useState<Volumes>('keep')
   const held = s.volumes.filter((v) => v.made)
   const several = held.length > 1
+  const { data: services = [] } = useQuery(servicesQuery(s.projectId))
+  const users = usersOf(s, services).map((o) => o.name)
+  const used = users.length > 0 ? ` ${nameList(users)} can't deploy until ${users.length === 1 ? 'its' : 'their'} variables no longer refer to it.` : ''
   return (
     <DeleteByName
       ref={ref}
@@ -37,7 +43,7 @@ export function DeleteServiceDialog({
       name={s.name}
       asksName={held.length > 0 && volumes === 'delete'}
       title={`Delete ${s.name}?`}
-      intro={`Its replicas stop at once, and the project's other services can no longer reach ${s.hostname}. Its settings, variables and releases go too. It can't be undone.`}
+      intro={`Its replicas stop at once, and the project's other services can no longer reach ${s.hostname}. Its settings, variables and releases go too.${used} It can't be undone.`}
       confirm={`Delete ${s.name}`}
       pendingLabel="Deleting…"
       errorTitle={`Velrod didn't delete ${s.name}.`}

@@ -26,6 +26,7 @@ import { domainBusy } from '@/lib/domains'
 import { ago } from '@/lib/format'
 import { validateLogSearch, type LogSearch } from '@/lib/logs'
 import type { Concern, State } from '@/lib/states'
+import { shared } from '@/lib/variables'
 
 export const servicesQuery = (projectId: string) =>
   queryOptions({
@@ -242,10 +243,13 @@ export function releaseState(r: Release): State {
 // The services whose draft differs from what's deployed, which Deploy changes deploys
 export const stagedServices = (services: Service[]) => services.filter((s) => s.staged && !s.deleting)
 
+// The project's services whose variables refer to the service
+export const usersOf = (s: Service, services: Service[]) => services.filter((o) => !o.deleting && o.uses.includes(s.id))
+
 export const replicasText = (n: number) => plural(n, 'replica', 'replicas')
 
 // The hostname a service named name gets, as the server makes it: the name as a DNS label that starts with a letter,
-// short enough for what Kubernetes adds to it
+// short enough for what Kubernetes adds to it, and not what references have for the project's own variables
 export function hostnameFor(name: string) {
   let label = name
     .normalize('NFKD')
@@ -253,7 +257,7 @@ export function hostnameFor(name: string) {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-  if (label === '' || /^[0-9]/.test(label)) label = `service-${label}`.replace(/-+$/, '')
+  if (label === '' || /^[0-9]/.test(label) || label === shared) label = `service-${label}`.replace(/-+$/, '')
   return label.slice(0, 52).replace(/-+$/, '')
 }
 

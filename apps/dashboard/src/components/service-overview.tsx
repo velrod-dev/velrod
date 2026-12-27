@@ -23,6 +23,7 @@ import {
 import { Notice } from '@/components/notice'
 import { useServiceActions } from '@/components/service-actions'
 import { ServiceDomains } from '@/components/service-domains'
+import { VariablesProblem } from '@/components/service-variables'
 import { ServiceVolumes } from '@/components/service-volumes'
 import { Facts } from '@/components/status'
 import { Button } from '@/components/ui/button'
@@ -67,6 +68,14 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
       term: 'Size',
       value: `${settings.cpu} millicores, ${settings.memory} MiB`,
     },
+    ...(settings.start
+      ? [
+          {
+            term: 'Start command',
+            value: <span className="font-mono text-xs wrap-anywhere">{settings.start}</span>,
+          },
+        ]
+      : []),
     ...(settings.preDeploy
       ? [
           {
@@ -91,9 +100,10 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
       {state.detail ? <p className="text-sm text-pretty">{state.detail}</p> : null}
       {s.staged && s.live ? (
         <p className="text-sm text-pretty text-muted-foreground">
-          Its settings have changes that aren't deployed, so what runs is v{s.live.number}'s.
+          {s.stagedReason ?? "Its settings have changes that aren't deployed."} Until it's deployed, what runs is v{s.live.number}'s.
         </p>
       ) : null}
+      <VariablesProblem service={s} />
       <ServiceDomains project={project} service={s} />
       <ServiceVolumes project={project} service={s} />
       <Facts facts={facts} />

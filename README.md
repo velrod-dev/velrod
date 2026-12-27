@@ -24,6 +24,7 @@
 - Deploys from public and private images
 - Releases with automatic rollback
 - Staged settings and variables
+- Shared variables and references between services
 - Volumes
 - Custom domains with automatic HTTPS
 - Live logs

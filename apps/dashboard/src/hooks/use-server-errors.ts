@@ -5,8 +5,11 @@ import { ApiError } from '@/api/fetch'
 // "Address" + "is already used" reads as a sentence; a message that ends in its own punctuation keeps it
 const sentence = (label: string, message: string) => `${label} ${message}${/[.?!]$/.test(message) ? '' : '.'}`
 
-const isTextControl = (el: unknown): el is HTMLInputElement | HTMLSelectElement =>
-  (el instanceof HTMLInputElement && el.type !== 'radio' && el.type !== 'checkbox') || el instanceof HTMLSelectElement
+type TextControl = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+const isTextControl = (el: unknown): el is TextControl =>
+  (el instanceof HTMLInputElement && el.type !== 'radio' && el.type !== 'checkbox') ||
+  el instanceof HTMLSelectElement ||
+  el instanceof HTMLTextAreaElement
 
 /**
  * The field errors of a rejected submit, shown on the fields they name like any other invalid input. Fields are
@@ -33,7 +36,7 @@ export function useServerErrors(labels: Record<string, string>) {
     const fieldErrors = (err instanceof ApiError ? err.problem?.errors : undefined) ?? []
     if (fieldErrors.length === 0) return [err.message]
 
-    const placed = new Map<HTMLInputElement | HTMLSelectElement, string>()
+    const placed = new Map<TextControl, string>()
     const messages: Record<string, string> = {}
     const unplaced: string[] = []
     for (const { field, message } of fieldErrors) {
@@ -43,7 +46,8 @@ export function useServerErrors(labels: Record<string, string>) {
         messages[field] = sentence(label, message)
         placed.set(control, messages[field])
       } else {
-        unplaced.push(sentence(label ?? field, message))
+        // A variable is known by its own name
+        unplaced.push(sentence(label ?? field.replace(/^variables\./, ''), message))
       }
     }
     if (placed.size === 0) return unplaced

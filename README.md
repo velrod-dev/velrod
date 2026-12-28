@@ -66,8 +66,8 @@ Run it again to upgrade: it keeps your settings and backs the database up first.
 1. Put [`compose.yaml`](./deploy/compose.yaml) in a directory of its own, with a `.env` beside it that only you can read (`chmod 600 .env`):
 
    ```sh
-   # A release, like 0.11.0, or edge for the latest commit on main
-   VELROD_VERSION=0.11.0
+   # A release, like 0.12.0, or edge for the latest commit on main
+   VELROD_VERSION=0.12.0
    # Generate with: openssl rand -hex 24
    POSTGRES_PASSWORD=
    # Generate with: openssl rand -base64 32
@@ -119,7 +119,7 @@ Then set `VELROD_VERSION` in `.env` to the version in the backup's name and run 
 Each image comes with build provenance, an SBOM and a signed attestation. To check where one came from:
 
 ```sh
-gh attestation verify oci://ghcr.io/velrod-dev/velrod:0.11.0 --owner velrod-dev
+gh attestation verify oci://ghcr.io/velrod-dev/velrod:0.12.0 --owner velrod-dev
 ```
 
 To build it yourself, run `docker buildx build -t velrod .` in this repository.

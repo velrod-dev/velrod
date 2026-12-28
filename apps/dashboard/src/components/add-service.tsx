@@ -14,7 +14,6 @@ import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { parseEnv } from '@/lib/env'
 import { newDraft, portFields, portLabels, portRow, settingsLabels, settingsOf, type SettingsDraft } from '@/lib/service-draft'
 import { hostnameFor, type ProjectSearch } from '@/lib/services'
-import { reference } from '@/lib/variables'
 import { newServiceVolume, newVolumeOf, volumeLabels } from '@/lib/volumes'
 
 /**
@@ -178,13 +177,7 @@ export function AddServicePanel({ project }: { project: Project }) {
             id="service-variables"
             value={env}
             onChange={setEnv}
-            hint={
-              <>
-                Optional. One KEY=value a line, as in a .env file, which you can paste here. Velrod keeps them encrypted. A value
-                can use another service's variable, as{' '}
-                <span className="font-mono text-xs wrap-anywhere">{reference('DATABASE_URL', 'postgres')}</span>.
-              </>
-            }
+            hint="Optional. One KEY=value a line, as in a .env file, which you can paste here. Velrod keeps them encrypted."
             refers={{ projectId: project.id }}
             {...form.field('variables')}
           />

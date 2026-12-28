@@ -11,17 +11,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
-
-	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
 func TestFill(t *testing.T) {
-	service := func(name string, port int, domain string, vars map[string]string) source {
-		s := source{id: uuid.New(), name: name, hostname: HostnameFor(name), port: port, domain: domain}
-		s.asWritten(vars)
-		return s
+	service := func(name string, port int, domain string, vars map[string]string) *source {
+		return &source{name: name, hostname: HostnameFor(name), port: port, domain: domain, written: vars}
 	}
-	l := &lookup{shared: map[string]string{"LEVEL": "info"}, known: map[reference]string{}, services: map[string]source{
+	l := &lookup{shared: map[string]string{"LEVEL": "info"}, known: map[reference]string{}, services: map[string]*source{
 		"postgres": service("Postgres", 5432, "", map[string]string{
 			"PASSWORD": "p@ss", "URL": "postgres://app:${{PASSWORD}}@${{VELROD_HOST}}:${{ VELROD_PORT }}/app", "LOST": "${{gone.X}}"}),
 		"api": service("API", 0, "api.example.com", nil),
@@ -31,12 +27,8 @@ func TestFill(t *testing.T) {
 		"velrod":  service("Velrod", 80, "", map[string]string{"VELROD_HOST": "its own"}),
 	}}
 	// A release's are values already, whatever they look like
-	filled := service("Filled", 0, "", map[string]string{"RAW": "${{x.Y}}"})
-	filled.filled = true
-	l.services["filled"] = filled
-	going := service("Going", 80, "", nil)
-	going.deleting = true
-	l.services["going"] = going
+	l.services["filled"] = &source{name: "Filled", hostname: "filled", variables: map[string]string{"RAW": "${{x.Y}}"}}
+	l.services["going"] = &source{name: "Going", hostname: "going", deleting: true}
 
 	for value, want := range map[string]string{
 		"plain $x $${y} }}":                          "plain $x $${y} }}",
@@ -84,12 +76,9 @@ func TestFillStaysSmall(t *testing.T) {
 		for i := range 60 {
 			vars[fmt.Sprintf("V%d", i+1)] = strings.Repeat(fmt.Sprintf("${{V%d}}", i), 2)
 		}
-		api := source{name: "API", hostname: "api"}
-		api.asWritten(vars)
-		l := &lookup{known: map[reference]string{}, services: map[string]source{"api": api}}
-		var errs validation.Errors
-		l.variablesOf("api", &errs)
-		if (len(errs) > 0) != tooLong {
+		api := &source{name: "API", hostname: "api", written: vars}
+		l := &lookup{known: map[reference]string{}, services: map[string]*source{"api": api}}
+		if _, errs := l.variablesOf(api); (len(errs) > 0) != tooLong {
 			t.Errorf("starting with %q: %v", first, errs)
 		}
 	}
@@ -98,9 +87,16 @@ func TestFillStaysSmall(t *testing.T) {
 // Services wait for those they refer to that are on their way, but in no circle
 func TestAwaited(t *testing.T) {
 	graph := func(uses map[string][]string, idle ...string) *lookup {
-		l := &lookup{services: map[string]source{}}
-		for name, u := range uses {
-			l.services[name] = source{name: name, hostname: name, uses: u, deploying: !slices.Contains(idle, name)}
+		l := &lookup{services: map[string]*source{}}
+		for name, hosts := range uses {
+			s := &source{name: name, hostname: name, written: map[string]string{}, release: &Release{Status: ReleaseQueued}}
+			for _, host := range hosts {
+				s.written["OF_"+host] = "${{" + host + ".VELROD_HOST}}"
+			}
+			if slices.Contains(idle, name) {
+				s.release.Status = ReleaseLive
+			}
+			l.services[name] = s
 		}
 		return l
 	}
@@ -117,7 +113,7 @@ func TestAwaited(t *testing.T) {
 		"a circle through one that's live": {graph(map[string][]string{"a": {"b"}, "b": {"a"}}, "b"), map[string][]string{"a": nil}},
 	} {
 		for host, want := range c.want {
-			if got := c.l.awaited(host); !slices.Equal(got, want) {
+			if got := c.l.awaited(c.l.services[host]); !slices.Equal(got, want) {
 				t.Errorf("%s: %s waits for %v, want %v", name, host, got, want)
 			}
 		}
@@ -338,6 +334,18 @@ func TestReferencesToWhatsGone(t *testing.T) {
 	}
 }
 
+// A service can go between the read of it and that of what its project's refer to
+func TestAssessOneDeletedSince(t *testing.T) {
+	s := newShop(t)
+	drafts := []draft{{Service: s.api}}
+	if _, err := s.pool.Exec(s.ctx, `DELETE FROM services WHERE id = $1`, s.api.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.assess(s.ctx, s.pool, drafts); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestSharedVariables(t *testing.T) {
 	s := newShop(t)
 	if vars, err := s.SharedVariables(s.ctx, s.project); err != nil || vars == nil || len(vars) != 0 {
@@ -373,7 +381,7 @@ func TestSharedVariables(t *testing.T) {
 	if err := s.set(s.db, map[string]string{"PASSWORD": "two"}); err != nil {
 		t.Fatal(err)
 	}
-	s.staged(s.api, true, "What ALSO and LOG take from the project's shared variables and Postgres has changed.", "both changed")
+	s.staged(s.api, true, "What ALSO and LOG take from Postgres and the project's shared variables has changed.", "both changed")
 	if err := share(map[string]string{"LEVEL": "info"}); err != nil {
 		t.Fatal(err)
 	}

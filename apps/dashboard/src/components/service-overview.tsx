@@ -73,22 +73,8 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
       term: 'Size',
       value: `${settings.cpu} millicores, ${settings.memory} MiB`,
     },
-    ...(settings.start
-      ? [
-          {
-            term: 'Start command',
-            value: <span className="font-mono text-xs wrap-anywhere">{settings.start}</span>,
-          },
-        ]
-      : []),
-    ...(settings.preDeploy
-      ? [
-          {
-            term: 'Before each deploy',
-            value: <span className="font-mono text-xs wrap-anywhere">{settings.preDeploy}</span>,
-          },
-        ]
-      : []),
+    ...command('Start command', settings.start),
+    ...command('Before each deploy', settings.preDeploy),
     {
       term: 'Created',
       value: (
@@ -168,6 +154,10 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
     </div>
   )
 }
+
+// A fact that's a command, or none without one
+const command = (term: string, value?: string) =>
+  value ? [{ term, value: <span className="font-mono text-xs wrap-anywhere">{value}</span> }] : []
 
 // A fact that names services, each a link to it, or none without any
 const linked = (term: string, services: Service[]) =>

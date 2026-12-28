@@ -23,15 +23,20 @@ func startArgs(command string) ([]string, error) {
 	var word strings.Builder
 	// quote is the one it's inside, 0 outside any, and inWord whether a word has begun, as an empty one in quotes has
 	quote, inWord := byte(0), false
+	// put adds a character as it is
+	put := func(c byte) {
+		if c == '$' {
+			word.WriteByte('$')
+		}
+		word.WriteByte(c)
+		inWord = true
+	}
 	for i := 0; i < len(command); i++ {
 		c := command[i]
 		next := command[i+1:]
 		switch {
 		case quote == '\'' && c != '\'':
-			if c == '$' {
-				word.WriteByte('$')
-			}
-			word.WriteByte(c)
+			put(c)
 		case c == quote:
 			quote = 0
 		case quote == 0 && (c == '\'' || c == '"'):
@@ -39,24 +44,19 @@ func startArgs(command string) ([]string, error) {
 		case c == '\\' && next != "" && (quote == 0 || strings.IndexByte("\"\\$`\n", next[0]) >= 0):
 			i++
 			// At the end of a line, it goes on to the next
-			if next[0] == '\n' {
-				continue
+			if next[0] != '\n' {
+				put(next[0])
 			}
-			if next[0] == '$' {
-				word.WriteByte('$')
-			}
-			word.WriteByte(next[0])
-			inWord = true
 		case c == '`' || c == '$' && strings.HasPrefix(next, "("):
 			return nil, needsShell(command[i : i+1])
 		case c == '$':
 			if m := startVariable.FindStringSubmatch(next); m != nil {
 				word.WriteString("$(" + m[1] + m[2] + ")")
 				i += len(m[0])
+				inWord = true
 			} else {
-				word.WriteString("$$")
+				put(c)
 			}
-			inWord = true
 		case quote == 0 && strings.IndexByte(" \t\r\n", c) >= 0:
 			if inWord {
 				args = append(args, word.String())
@@ -66,8 +66,7 @@ func startArgs(command string) ([]string, error) {
 		case quote == 0 && strings.IndexByte("|&;<>()", c) >= 0:
 			return nil, needsShell(command[i : i+1])
 		default:
-			word.WriteByte(c)
-			inWord = true
+			put(c)
 		}
 	}
 	if quote != 0 {

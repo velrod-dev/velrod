@@ -194,7 +194,7 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 		variables = s.sealAs(has.variables, releaseLabel(id, "variables"))
 	}
 	if refer(has.written) {
-		written = s.sealAs(draftVariables{has.written, has.taken}, releaseLabel(id, "draft-variables"))
+		written = s.sealAs(sealedDraft{has.written, has.taken}, releaseLabel(id, "draft-variables"))
 	}
 	if has.login != nil {
 		login = s.sealAs(has.login, releaseLabel(id, "login"))
@@ -211,8 +211,7 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 	if err := s.enqueue(ctx, tx, DeployArgs{ReleaseID: id}); err != nil {
 		return Release{}, err
 	}
-	rows, _ := tx.Query(ctx, releaseColumns+` WHERE r.id = $1`, id)
-	return pgx.CollectExactlyOneRow(rows, scanRelease)
+	return release(ctx, tx, id)
 }
 
 // enqueue queues the job in tx.
@@ -239,8 +238,8 @@ type releaseSecrets struct {
 	login   *images.Login
 }
 
-// draftVariables is how written and taken are sealed.
-type draftVariables struct {
+// sealedDraft is how written and taken are sealed.
+type sealedDraft struct {
 	Variables map[string]string `json:"variables"`
 	Taken     map[string]string `json:"taken,omitempty"`
 }
@@ -253,7 +252,7 @@ func (s *Store) releaseSecrets(ctx context.Context, q querier, ids []uuid.UUID) 
 	var variables, written, login []byte
 	_, err := pgx.ForEachRow(rows, []any{&id, &variables, &written, &login}, func() error {
 		var has releaseSecrets
-		var draft draftVariables
+		var draft sealedDraft
 		if err := errors.Join(s.openAs(variables, releaseLabel(id, "variables"), &has.variables),
 			s.openAs(written, releaseLabel(id, "draft-variables"), &draft),
 			s.openAs(login, releaseLabel(id, "login"), &has.login)); err != nil {
@@ -326,10 +325,15 @@ func (s *Store) Releases(ctx context.Context, serviceID uuid.UUID, limit int) ([
 	return pgx.CollectRows(rows, scanRelease)
 }
 
+// release reads the release through q.
+func release(ctx context.Context, q querier, id uuid.UUID) (Release, error) {
+	rows, _ := q.Query(ctx, releaseColumns+` WHERE r.id = $1`, id)
+	return pgx.CollectExactlyOneRow(rows, scanRelease)
+}
+
 // Release returns the release, or ErrReleaseNotFound.
 func (s *Store) Release(ctx context.Context, id uuid.UUID) (Release, error) {
-	rows, _ := s.pool.Query(ctx, releaseColumns+` WHERE r.id = $1`, id)
-	r, err := pgx.CollectExactlyOneRow(rows, scanRelease)
+	r, err := release(ctx, s.pool, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Release{}, ErrReleaseNotFound
 	}

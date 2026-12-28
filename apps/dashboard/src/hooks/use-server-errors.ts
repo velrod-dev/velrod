@@ -41,17 +41,17 @@ export function useServerErrors(labels: Record<string, string>) {
     const fieldErrors = (err instanceof ApiError ? err.problem?.errors : undefined) ?? []
     if (fieldErrors.length === 0) return [err.message]
 
+    const named = (name: string) => root.querySelector(`[name="${CSS.escape(name)}"]`)
     const placed = new Map<TextControl, string[]>()
     const unplaced: string[] = []
     for (const { field, message } of fieldErrors) {
-      // A variable is known by its own name, and is on the field that has them all
-      const variable = /^variables\.(.+)$/.exec(field)?.[1]
-      const label = variable ?? labels[field]
-      const control = root.querySelector(`[name="${CSS.escape(variable ? 'variables' : field)}"]`)
+      // One in what a field holds, as variables.PORT is in the variables, goes on that field, by its own name
+      const [, whole, part] = /^([^.]+)\.(.+)$/.exec(field) ?? []
+      const [label, control] = field in labels || !part ? [labels[field], named(field)] : [part, named(whole)]
       if (label && isTextControl(control)) {
         placed.set(control, [...(placed.get(control) ?? []), sentence(label, message)])
       } else {
-        unplaced.push(sentence(label ?? field, message))
+        unplaced.push(sentence(labels[field] ?? field, message))
       }
     }
     if (placed.size === 0) return unplaced

@@ -162,9 +162,6 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 	if err := s.writeVariables(ctx, tx, id, envID, n.Variables); err != nil {
 		return Service{}, err
 	}
-	if err := s.checkReferences(ctx, tx, id, n.Variables); err != nil {
-		return Service{}, err
-	}
 	if n.Deploy {
 		if _, err := s.queue(ctx, tx, id, nil); err != nil {
 			return Service{}, err
@@ -240,7 +237,7 @@ func (s *Store) read(ctx context.Context, q querier, where string, args ...any) 
 		d := &drafts[i]
 		d.Live, d.Latest, d.Status, d.Domains, d.Volumes = live[d.ID], latest[d.ID], status[d.ID], names[d.ID], held[d.ID]
 	}
-	if err := s.markStaged(ctx, q, drafts); err != nil {
+	if err := s.assess(ctx, q, drafts); err != nil {
 		return nil, err
 	}
 	out := make([]Service, len(drafts))
@@ -250,11 +247,11 @@ func (s *Store) read(ctx context.Context, q querier, where string, args ...any) 
 	return out, nil
 }
 
-// markStaged sets whether each draft differs from what's deployed, its release on the way, or else its live one, in its
-// settings, its login, or its variables, as they were written or in what those they refer to come to. A service with neither
-// has everything to deploy. It sets which services each refers to as well. It reads the variables of every draft of their
-// projects, and every such release's secrets, in a query each.
-func (s *Store) markStaged(ctx context.Context, q querier, drafts []draft) error {
+// assess sets what follows from each draft: which services its variables refer to, why they can't be filled in, and whether
+// it differs from what's deployed, its release on the way, or else its live one, in its settings, its login, or its
+// variables, as they were written or in what those they refer to come to. A service with neither has everything to deploy.
+// It reads the variables of every draft of their projects, and every such release's secrets, in a query each.
+func (s *Store) assess(ctx context.Context, q querier, drafts []draft) error {
 	var projectIDs, releaseIDs []uuid.UUID
 	for _, d := range drafts {
 		if !slices.Contains(projectIDs, d.ProjectID) {
@@ -275,10 +272,14 @@ func (s *Store) markStaged(ctx context.Context, q querier, drafts []draft) error
 	for i := range drafts {
 		d := &drafts[i]
 		l := lookups[d.ProjectID]
-		var errs validation.Errors
-		now := l.variablesOf(d.Hostname, &errs)
+		own := l.services[d.Hostname]
+		if own == nil {
+			// Deleted since it was read
+			continue
+		}
+		now, errs := l.variablesOf(own)
 		d.VariablesProblem = unfilled(errs)
-		for _, u := range l.used(d.Hostname) {
+		for _, u := range l.used(own) {
 			d.Uses = append(d.Uses, u.id)
 		}
 		r := standing(d.Live, d.Latest)
@@ -290,12 +291,12 @@ func (s *Store) markStaged(ctx context.Context, q querier, drafts []draft) error
 		if err != nil {
 			return err
 		}
-		was, written := deployed[r.ID], l.services[d.Hostname].variables
-		switch {
-		case !reflect.DeepEqual(d.Settings, r.Settings), !maps.Equal(written, was.written), !reflect.DeepEqual(login, was.login):
-			d.Staged = true
-		case was.variables != nil && d.VariablesProblem == "" && !maps.Equal(now, was.variables):
-			d.Staged, d.StagedReason = true, l.changed(d.Hostname, now, was)
+		was := deployed[r.ID]
+		d.Staged = !reflect.DeepEqual(d.Settings, r.Settings) || !maps.Equal(own.written, was.written) || !reflect.DeepEqual(login, was.login)
+		// A release that waits has none filled in to compare
+		if !d.Staged && d.VariablesProblem == "" && was.variables != nil {
+			d.StagedReason = l.changed(own, now, was)
+			d.Staged = d.StagedReason != ""
 		}
 	}
 	return nil

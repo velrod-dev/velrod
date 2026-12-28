@@ -1,6 +1,6 @@
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { LinkIcon } from 'lucide-react'
-import { useRef, type ReactNode } from 'react'
+import { useRef, type RefObject } from 'react'
 import type { Service } from '@/api/api.gen'
 import { TextAreaField } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
@@ -23,7 +23,7 @@ export type Refers = { projectId: string; service?: Service }
 
 /**
  * Variables as a .env file: one KEY=value a line, as you'd paste it. Lines it can't read show below it once it's been left,
- * and hold the form back. Those that can refer to others get a menu that puts a reference where the caret was.
+ * and hold the form back. Those that can refer to others say how, with a menu that puts a reference where the caret was.
  */
 export function EnvField({
   id,
@@ -38,19 +38,20 @@ export function EnvField({
   id: string
   value: string
   onChange: (text: string) => void
-  hint: ReactNode
+  hint: string
   rows?: number
   refers?: Refers
   serverError?: string
   onEdit?: (name: string) => void
 }) {
+  const field = useRef<HTMLTextAreaElement>(null)
   // Where the caret was as the field was left, which opening the menu does
   const caret = useRef<[number, number]>(undefined)
   const { variables, errors } = parseEnv(value)
-  const field = () => document.getElementById(id) as HTMLTextAreaElement
 
   const insert = (text: string) => {
-    const el = field()
+    const el = field.current
+    if (!el) return
     const [start, end] = caret.current ?? [el.value.length, el.value.length]
     el.setRangeText(text, start, end, 'end')
     caret.current = [el.selectionStart, el.selectionEnd]
@@ -61,10 +62,20 @@ export function EnvField({
   return (
     <div className="flex flex-col gap-2">
       <TextAreaField
+        ref={field}
         id={id}
         name="variables"
         label="Variables"
-        hint={hint}
+        hint={
+          refers ? (
+            <>
+              {hint} A value can use another service's variable, as{' '}
+              <span className="font-mono text-xs wrap-anywhere">{reference('DATABASE_URL', 'postgres')}</span>.
+            </>
+          ) : (
+            hint
+          )
+        }
         message={serverError ?? errors.join(' ')}
         rows={rows}
         {...identifierInput}
@@ -91,7 +102,7 @@ function InsertReference({
   own,
   onPick,
   field,
-}: Refers & { own: string[]; onPick: (text: string) => void; field: () => HTMLElement }) {
+}: Refers & { own: string[]; onPick: (text: string) => void; field: RefObject<HTMLElement | null> }) {
   const picked = useRef(false)
   const { data: services = [] } = useQuery(servicesQuery(projectId))
   const others = services.filter((s) => s.id !== service?.id && !s.deleting && s.hostname !== shared)
@@ -105,7 +116,7 @@ function InsertReference({
   ].filter((g) => g.keys.length > 0)
   if (groups.length === 0) return null
   // Once one's picked, typing goes on after it. Both menus close then, each with its own say in where focus goes
-  const back = () => (picked.current ? field() : true)
+  const back = () => (picked.current ? field.current : true)
 
   return (
     <DropdownMenu

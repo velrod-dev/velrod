@@ -1,5 +1,5 @@
 import { BaseEdge, Handle, Position, type EdgeProps } from '@xyflow/react'
-import type { ServiceLink } from '@/lib/canvas'
+import type { ServiceLink } from '@/lib/links'
 
 /** The line from a service's card to one it uses. */
 export function UsesLine({ markerEnd, data }: EdgeProps<ServiceLink>) {

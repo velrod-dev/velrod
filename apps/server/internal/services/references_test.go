@@ -70,6 +70,27 @@ func TestFill(t *testing.T) {
 	}
 }
 
+// A service from before shared was kept for the project's own variables has them, its own, and no one else's reference
+func TestFillForOneCalledShared(t *testing.T) {
+	old := &source{name: "Shared", hostname: shared, written: map[string]string{
+		"OWN": "mine", "A": "${{OWN}} at ${{VELROD_HOST}}", "LEVEL": "${{shared.LEVEL}}"}}
+	web := &source{name: "Web", hostname: "web", written: map[string]string{"X": "${{shared.LEVEL}}"}}
+	l := &lookup{shared: map[string]string{"LEVEL": "info"}, known: map[reference]string{}, services: map[string]*source{shared: old, "web": web}}
+	want := map[string]string{"OWN": "mine", "A": "mine at shared", "LEVEL": "info"}
+	if got, errs := l.variablesOf(old); len(errs) > 0 || !maps.Equal(got, want) {
+		t.Errorf("filled in as %v, %v, want %v", got, errs, want)
+	}
+	if got, want := l.taken(old), map[string]string{"shared.LEVEL": "info"}; !maps.Equal(got, want) {
+		t.Errorf("took %v, want %v", got, want)
+	}
+	if used := l.used(web); len(used) > 0 {
+		t.Errorf("web uses %s", used[0].name)
+	}
+	if _, err := l.fill("${{shared.OWN}}", []reference{{"web", "X"}}); err == nil {
+		t.Error("another service got its variable")
+	}
+}
+
 // Values that double with each step are worked out once each, and end at the most one can have
 func TestFillStaysSmall(t *testing.T) {
 	for first, tooLong := range map[string]bool{"": false, "x": true} {

@@ -15,9 +15,9 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
-// shared is what references to the project's own variables name in place of a service, as in ${{shared.LOG_LEVEL}}. No
-// service gets it as its hostname.
-const shared = "shared"
+// shared is what references to the project's own variables name in place of a service, as in ${{shared.LOG_LEVEL}}. No new
+// service gets it as its hostname, but an older one can have it, so they go by ofProject, which no reference can spell.
+const shared, ofProject = "shared", ".shared"
 
 // The variables Velrod has for every service, for others and itself to refer to, unless it has one of that name
 const (
@@ -26,13 +26,16 @@ const (
 	domainVariable = "VELROD_DOMAIN"
 )
 
-// reference is a variable that another's value takes in, written ${{from.key}}: from is a service's hostname, shared, or
+// reference is a variable that another's value takes in, written ${{from.key}}: from is a service's hostname, ofProject, or
 // empty for the service's own.
 type reference struct{ from, key string }
 
 func (r reference) String() string {
-	if r.from == "" {
+	switch r.from {
+	case "":
 		return r.key
+	case ofProject:
+		return shared + "." + r.key
 	}
 	return r.from + "." + r.key
 }
@@ -60,7 +63,11 @@ func replaceReferences(value string, with func(reference) (string, error)) (stri
 		if !closed || m == nil {
 			return "", errors.New("has a ${{ that doesn't refer to a variable, as ${{postgres.DATABASE_URL}} does")
 		}
-		v, err := with(reference{m[1], m[2]})
+		r := reference{m[1], m[2]}
+		if r.from == shared {
+			r.from = ofProject
+		}
+		v, err := with(r)
 		if err != nil {
 			return "", err
 		}
@@ -148,7 +155,7 @@ func (l *lookup) value(r reference, within []reference) (string, error) {
 	if v, ok := l.known[r]; ok {
 		return v, nil
 	}
-	if r.from == shared {
+	if r.from == ofProject {
 		if v, ok := l.shared[r.key]; ok {
 			return v, nil
 		}
@@ -230,7 +237,7 @@ func unfilled(errs validation.Errors) string {
 func (l *lookup) used(s *source) (out []*source) {
 	for _, v := range s.written {
 		for _, r := range referencesIn(v) {
-			if u := l.services[r.from]; r.from != shared && u != nil && u != s && !u.deleting {
+			if u := l.services[r.from]; u != nil && u != s && !u.deleting {
 				out = append(out, u)
 			}
 		}

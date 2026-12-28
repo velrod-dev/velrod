@@ -42,13 +42,16 @@ const referenceStart, referenceEnd = "${{", "}}"
 // What's between them. Any name can stand for the service, so one that isn't its hostname is told what that is
 var referencePattern = regexp.MustCompile(`^\s*(?:([^.\s][^.]*)\.)?([A-Za-z_][A-Za-z0-9_]*)\s*$`)
 
-// replaceReferences is the value with what with gives for each reference in place of it. An error continues the variable's
-// name, as every one about a variable does.
+// replaceReferences is the value with what with gives for each reference in place of it, given up on once that's more than a
+// variable can have. An error continues the variable's name, as every one about a variable does.
 func replaceReferences(value string, with func(reference) (string, error)) (string, error) {
 	var out strings.Builder
 	for {
 		before, after, found := strings.Cut(value, referenceStart)
 		out.WriteString(before)
+		if out.Len() > maxValue {
+			return "", fmt.Errorf("has more than %d KiB with what it refers to", maxValue>>10)
+		}
 		if !found {
 			return out.String(), nil
 		}
@@ -179,7 +182,7 @@ func (l *lookup) value(r reference, within []reference) (string, error) {
 // fill is the value of the last of within, with every reference in it filled in.
 func (l *lookup) fill(value string, within []reference) (string, error) {
 	self := within[len(within)-1]
-	filled, err := replaceReferences(value, func(written reference) (string, error) {
+	return replaceReferences(value, func(written reference) (string, error) {
 		r := written
 		if r.from == "" {
 			r.from = self.from
@@ -193,10 +196,6 @@ func (l *lookup) fill(value string, within []reference) (string, error) {
 		}
 		return v, nil
 	})
-	if err == nil && len(filled) > maxValue {
-		return "", fmt.Errorf("has more than %d KiB with what it refers to", maxValue>>10)
-	}
-	return filled, err
 }
 
 // variablesOf are the source's variables as filled in, with an error under variables for each that can't be.

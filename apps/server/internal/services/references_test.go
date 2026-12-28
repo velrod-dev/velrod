@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -81,6 +82,23 @@ func TestFillStaysSmall(t *testing.T) {
 		if _, errs := l.variablesOf(api); (len(errs) > 0) != tooLong {
 			t.Errorf("starting with %q: %v", first, errs)
 		}
+	}
+}
+
+// One too long with what it refers to is given up on as it gets so, rather than made first
+func TestFillStopsOnceTooLong(t *testing.T) {
+	api := &source{name: "API", hostname: "api", written: map[string]string{"X": strings.Repeat("x", maxValue)}}
+	l := &lookup{known: map[reference]string{}, services: map[string]*source{"api": api}}
+	many := strings.Repeat("${{X}}", maxValue/len("${{X}}"))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := l.fill(many, []reference{{"api", "MANY"}})
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.HasPrefix(err.Error(), "has more than 32 KiB") {
+		t.Errorf("filled in with %v", err)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > 16*maxValue {
+		t.Errorf("it took %d KiB", took>>10)
 	}
 }
 
@@ -312,6 +330,29 @@ func TestReferencesAreChecked(t *testing.T) {
 	}
 	// Its own port and name are there from the start
 	s.add("Web", map[string]string{"AT": "${{VELROD_HOST}}:${{VELROD_PORT}}"})
+}
+
+// Of two saves at once that would lead to each other, one is refused, as the second of them is
+func TestReferencesSavedAtOnce(t *testing.T) {
+	s := newShop(t)
+	for i := range 20 {
+		for _, svc := range []Service{s.api, s.db} {
+			if err := s.set(svc, map[string]string{"X": "plain"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start, errs := make(chan struct{}), make(chan error)
+		for svc, value := range map[*Service]string{&s.api: "${{postgres.X}}", &s.db: "${{api.X}}"} {
+			go func() {
+				<-start
+				errs <- s.set(*svc, map[string]string{"X": value})
+			}()
+		}
+		close(start)
+		if a, b := <-errs, <-errs; (a == nil) == (b == nil) {
+			t.Fatalf("round %d: %v, %v", i+1, a, b)
+		}
+	}
 }
 
 func TestReferencesToWhatsGone(t *testing.T) {

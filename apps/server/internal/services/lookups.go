@@ -99,6 +99,10 @@ func (s *Store) checkReferences(ctx context.Context, tx pgx.Tx, id uuid.UUID, va
 	if err := tx.QueryRow(ctx, `SELECT project_id, hostname FROM services WHERE id = $1`, id).Scan(&project, &hostname); err != nil {
 		return err
 	}
+	// Checks in a project take turns, so two saves at once can't each lead to what the other had before
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('references:' || $1::text, 0))`, project); err != nil {
+		return err
+	}
 	all, err := s.lookups(ctx, tx, []uuid.UUID{project})
 	if err != nil {
 		return err

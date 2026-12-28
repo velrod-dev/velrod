@@ -65,9 +65,6 @@ func (s *Store) SetVariables(ctx context.Context, id uuid.UUID, items []Variable
 	if err := s.writeVariables(ctx, tx, id, envID, next); err != nil {
 		return nil, err
 	}
-	if err := s.checkReferences(ctx, tx, id, next); err != nil {
-		return nil, err
-	}
 	if _, err := tx.Exec(ctx, `UPDATE service_settings SET updated_at = now() WHERE service_id = $1`, id); err != nil {
 		return nil, err
 	}
@@ -164,7 +161,8 @@ func (s *Store) sharedVariables(ctx context.Context, q querier, projectIDs []uui
 	return out, err
 }
 
-// writeVariables stores the variables, sealed, in tx.
+// writeVariables stores the variables as the service's, sealed, in tx. One that refers to what isn't there returns a
+// *validation.Error.
 func (s *Store) writeVariables(ctx context.Context, tx pgx.Tx, id, envID uuid.UUID, vars map[string]string) error {
 	if len(vars) == 0 {
 		return nil
@@ -177,5 +175,5 @@ func (s *Store) writeVariables(ctx context.Context, tx pgx.Tx, id, envID uuid.UU
 	if err != nil {
 		return fmt.Errorf("store the variables: %w", err)
 	}
-	return nil
+	return s.checkReferences(ctx, tx, id, vars)
 }

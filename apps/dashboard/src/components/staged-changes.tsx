@@ -58,7 +58,7 @@ export function StagedChanges({
           </h2>
           {[...reasons].map(([reason, users]) => (
             <p key={reason} className="text-sm text-pretty wrap-anywhere text-muted-foreground">
-              {staged.length === 1 ? reason : `${nameList(users)}: ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`}
+              {staged.length === 1 ? reason : `${nameList(users)}: ${reason}`}
             </p>
           ))}
           <p className="text-sm text-pretty text-muted-foreground">

@@ -51,11 +51,12 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
-import { canvasExtent, cardHeight, cardWidth, grid, linksOf, moved, snap, type Direction } from '@/lib/canvas'
+import { canvasExtent, cardHeight, cardWidth, grid, moved, snap, type Direction } from '@/lib/canvas'
 import { plural } from '@/lib/clusters'
 import { useColorScheme } from '@/lib/color-scheme'
 import { domainState, domainUrl } from '@/lib/domains'
 import { formatBytes, nameList } from '@/lib/format'
+import { linksOf } from '@/lib/links'
 import type { Tone } from '@/lib/states'
 import { privateAddress, releaseSummary, runningSettings, serviceState, shortImage, stopped, type ProjectSearch } from '@/lib/services'
 import { focusRing, textLink } from '@/lib/styles'

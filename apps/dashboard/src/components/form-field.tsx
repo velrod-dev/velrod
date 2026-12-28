@@ -1,5 +1,5 @@
 import { CheckIcon, CircleAlertIcon, CircleCheckIcon, EyeIcon, EyeOffIcon } from 'lucide-react'
-import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -148,6 +148,7 @@ export function TextAreaField({
   message = '',
   optional = false,
   className,
+  ref: given,
   ...textareaProps
 }: {
   id: string
@@ -155,12 +156,14 @@ export function TextAreaField({
   hint: ReactNode
   message?: string
   optional?: boolean
+  ref?: RefObject<HTMLTextAreaElement | null>
 } & Omit<ComponentProps<'textarea'>, 'id' | 'ref'>) {
-  const ref = useRef<HTMLTextAreaElement>(null)
+  const own = useRef<HTMLTextAreaElement>(null)
+  const ref = given ?? own
   // Before anything can submit the value it's about; useFieldValidity keeps it through edits that leave it the same
   useLayoutEffect(() => {
     ref.current?.setCustomValidity(message)
-  }, [message])
+  }, [ref, message])
   return (
     <Field>
       <FieldLabel htmlFor={id}>

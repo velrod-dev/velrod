@@ -76,7 +76,7 @@ test("deploys services in the order their variables refer to each other, and aga
     await stock.getByRole('textbox', { name: 'Variables' }).fill('COUNT=Two crates')
     await stock.getByRole('button', { name: 'Save variables' }).click()
     const staged = page.getByRole('region', { name: "2 services have changes that aren't deployed" })
-    await expect(staged).toContainText('Front: what PODINFO_UI_MESSAGE takes from Stock has changed.')
+    await expect(staged).toContainText('Front: What PODINFO_UI_MESSAGE takes from Stock has changed.')
 
     await open('settings')
     const start = inFront.getByRole('textbox', { name: 'Start command' })

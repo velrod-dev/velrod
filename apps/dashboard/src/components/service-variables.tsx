@@ -4,7 +4,7 @@ import { revealVariables, setVariables, type Service } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { VariableSet } from '@/components/variable-set'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
-import { reference, variablesQuery } from '@/lib/variables'
+import { variablesQuery } from '@/lib/variables'
 
 /** The service's variables. Saving them changes the draft, which its replicas get once it's deployed. */
 export function ServiceVariables({ service }: { service: Service }) {
@@ -23,12 +23,7 @@ export function ServiceVariables({ service }: { service: Service }) {
           return saved
         }}
         next="They reach its replicas once it's deployed."
-        hint={
-          <>
-            One KEY=value a line, as in a .env file, which you can paste over these. A variable left out goes. A value can use
-            another service's variable, as <span className="font-mono text-xs wrap-anywhere">{reference('DATABASE_URL', 'postgres')}</span>.
-          </>
-        }
+        hint="One KEY=value a line, as in a .env file, which you can paste over these. A variable left out goes."
         refers={{ projectId: service.projectId, service }}
       />
     </div>

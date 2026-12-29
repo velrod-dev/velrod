@@ -1591,7 +1591,7 @@ export interface Volume {
   made: boolean;
   /** What it holds, as last read, which Velrod does every 10 minutes and after each deploy. */
   usedBytes?: number;
-  /** What a storage class's disk can hold. A folder shares its node's disk. */
+  /** How large the disk it's on is: its storage class's, or its node's, which it shares. Absent until Velrod has read it. */
   capacityBytes?: number;
   readAt?: string;
   createdAt: string;
@@ -18929,7 +18929,7 @@ export const getListReleasesUrl = (serviceId: string,) => {
 }
 
 /**
- * The service's releases, newest first, the latest 50.
+ * The service's releases, newest first, the latest 50. The last 10 that went live are kept: once another does, those from before them are deleted, with their logs.
  * @summary List a service's releases
  */
 export const listReleases = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<listReleasesResponse> => {
@@ -18977,7 +18977,7 @@ export type ListReleasesQueryError = ErrorType<UnauthorizedResponse | NotFoundRe
 
 
 /**
- * The service's releases, newest first, the latest 50.
+ * The service's releases, newest first, the latest 50. The last 10 that went live are kept: once another does, those from before them are deleted, with their logs.
  * @summary List a service's releases
  */
 export function useListReleases<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -18991,7 +18991,7 @@ export function useListReleases<TData = Awaited<ReturnType<typeof listReleases>>
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The service's releases, newest first, the latest 50.
+ * The service's releases, newest first, the latest 50. The last 10 that went live are kept: once another does, those from before them are deleted, with their logs.
  * @summary List a service's releases
  */
 export function useListReleases<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -19005,7 +19005,7 @@ export function useListReleases<TData = Awaited<ReturnType<typeof listReleases>>
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The service's releases, newest first, the latest 50.
+ * The service's releases, newest first, the latest 50. The last 10 that went live are kept: once another does, those from before them are deleted, with their logs.
  * @summary List a service's releases
  */
 export function useListReleases<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -19013,7 +19013,7 @@ export function useListReleases<TData = Awaited<ReturnType<typeof listReleases>>
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The service's releases, newest first, the latest 50.
+ * The service's releases, newest first, the latest 50. The last 10 that went live are kept: once another does, those from before them are deleted, with their logs.
  * @summary List a service's releases
  */
 export function useListReleases<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -19056,7 +19056,7 @@ export type ListReleasesSuspenseQueryError = ErrorType<UnauthorizedResponse | No
 
 
 /**
- * The service's releases, newest first, the latest 50.
+ * The service's releases, newest first, the latest 50. The last 10 that went live are kept: once another does, those from before them are deleted, with their logs.
  * @summary List a service's releases
  */
 export function useListReleasesSuspense<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -19064,7 +19064,7 @@ export function useListReleasesSuspense<TData = Awaited<ReturnType<typeof listRe
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The service's releases, newest first, the latest 50.
+ * The service's releases, newest first, the latest 50. The last 10 that went live are kept: once another does, those from before them are deleted, with their logs.
  * @summary List a service's releases
  */
 export function useListReleasesSuspense<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -19072,7 +19072,7 @@ export function useListReleasesSuspense<TData = Awaited<ReturnType<typeof listRe
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The service's releases, newest first, the latest 50.
+ * The service's releases, newest first, the latest 50. The last 10 that went live are kept: once another does, those from before them are deleted, with their logs.
  * @summary List a service's releases
  */
 export function useListReleasesSuspense<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(
@@ -19080,7 +19080,7 @@ export function useListReleasesSuspense<TData = Awaited<ReturnType<typeof listRe
  , queryClient?: QueryClient
   ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * The service's releases, newest first, the latest 50.
+ * The service's releases, newest first, the latest 50. The last 10 that went live are kept: once another does, those from before them are deleted, with their logs.
  * @summary List a service's releases
  */
 export function useListReleasesSuspense<TData = Awaited<ReturnType<typeof listReleases>>, TError = ErrorType<UnauthorizedResponse | NotFoundResponse>>(

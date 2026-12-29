@@ -715,6 +715,66 @@ func TestReleaseLogTakesAnyBytes(t *testing.T) {
 	}
 }
 
+// The last ten releases that went live stay to go back to, with those between them, and a deploy deletes the ones before
+func TestReleasesKept(t *testing.T) {
+	s := newShop(t)
+	s.goLive(s.db)
+	fail := func() {
+		t.Helper()
+		id := s.queue(s.api)[0]
+		s.start(id)
+		s.end(id, &failure{"It crashed."})
+	}
+	left := func(from, to int, when string) {
+		t.Helper()
+		list, err := s.Releases(s.ctx, s.api.ID, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got, want []int
+		for _, r := range list {
+			got = append(got, r.Number)
+		}
+		for n := to; n >= from; n-- {
+			want = append(want, n)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %v left, want %v", when, got, want)
+		}
+	}
+
+	fail()
+	s.goLive(s.api)
+	fail()
+	for range releasesKept - 2 {
+		s.goLive(s.api)
+	}
+	left(1, 11, "with nine that went live")
+	s.goLive(s.api)
+	left(2, 12, "with ten")
+	fail()
+	left(2, 13, "once one failed")
+
+	// What Velrod put back is one of those there already
+	back := s.queue(s.api)[0]
+	if _, err := s.pool.Exec(s.ctx, `UPDATE releases SET puts_back = true WHERE id = $1`, back); err != nil {
+		t.Fatal(err)
+	}
+	s.start(back)
+	s.end(back, nil)
+	left(2, 14, "once one was put back")
+
+	// One that waits for it stays
+	next := s.queue(s.api)[0]
+	s.start(next)
+	s.queue(s.api)
+	s.end(next, nil)
+	left(4, 16, "with eleven")
+	if list, err := s.Releases(s.ctx, s.db.ID, 100); err != nil || len(list) != 1 {
+		t.Errorf("another service has %d releases left, %v, want its one", len(list), err)
+	}
+}
+
 func TestDeleteRelease(t *testing.T) {
 	s := newShop(t)
 	kept := func(id uuid.UUID, why, when string) {

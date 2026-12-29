@@ -391,6 +391,18 @@ func (s *Store) DeleteRelease(ctx context.Context, id uuid.UUID) error {
 	})
 }
 
+// releasesKept is how many of the releases of a service that went live stay to go back to, the live one among them.
+const releasesKept = 10
+
+// deleteOld deletes the service's releases from before the last releasesKept that went live, however those ended, with their
+// logs. Velrod's own copies of one, made to put it back, count for none.
+func deleteOld(ctx context.Context, tx pgx.Tx, serviceID, envID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `DELETE FROM releases WHERE service_id = $1 AND environment_id = $2 AND status NOT IN ('queued', 'deploying', 'live')
+		AND number < (SELECT number FROM releases WHERE service_id = $1 AND environment_id = $2 AND status IN ('live', 'replaced') AND NOT puts_back
+			ORDER BY number DESC OFFSET $3 LIMIT 1)`, serviceID, envID, releasesKept-1)
+	return err
+}
+
 // Logs returns up to limit lines of the release's log, after the line with ID after.
 func (s *Store) Logs(ctx context.Context, id uuid.UUID, after int64, limit int) ([]runlog.Line, error) {
 	return ReleaseLogs.Read(ctx, s.pool, id, after, limit)

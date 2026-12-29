@@ -60,7 +60,8 @@ export function MetricChart({
     data: rows,
     // Charts of one page share their crosshair, so one time reads across all of them
     syncId: 'node-usage',
-    margin: { top: 4, right: 8, bottom: 0, left: 0 },
+    // Half of the top tick's label is above the plot
+    margin: { top: 10, right: 8, bottom: 0, left: 0 },
     title: `${title}, ${series.map((s) => s.label).join(', ')}`,
   }
   const axes = (
@@ -196,7 +197,8 @@ function Tooltip({
 }
 
 // About five evenly spaced axis ticks from zero, at round values in the unit the axis shows: base 1024 for bytes, in
-// KiB, MiB or GiB, base 1000 for the rest. With cover, the last tick reaches past max, to top an axis that fits the data.
+// KiB, MiB or GiB, base 1000 for the rest. The last is max itself, in place of a round one too close under it, or with cover,
+// a round one past it, to top an axis that fits the data.
 function niceTicks(max: number, base: 1000 | 1024, cover = false) {
   if (!(max > 0)) return [0, 1]
   let unit = 1
@@ -206,8 +208,9 @@ function niceTicks(max: number, base: 1000 | 1024, cover = false) {
   const step = ([1, 2, 2.5, 5, 10].map((m) => m * magnitude).find((s) => s >= raw) ?? raw) * unit
   const ticks: number[] = []
   for (let i = 0; i * step <= max * (1 + 1e-9); i++) ticks.push(i * step)
-  if (cover && ticks.at(-1)! < max) ticks.push(ticks.length * step)
-  return ticks
+  const room = max - ticks.at(-1)!
+  if (cover) return room > 0 ? [...ticks, ticks.length * step] : ticks
+  return [...(room < step * 0.75 ? ticks.slice(0, -1) : ticks), max]
 }
 
 // A reading with none on either side, which no line reaches, so it shows as a dot

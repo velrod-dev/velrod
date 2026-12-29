@@ -49,9 +49,9 @@ test("keeps a service's data through deploys, and once it's deleted, for another
   await expect(log).toContainText('v1 is live', clusterTime)
   await files.getByRole('link', { name: 'Volumes' }).click()
   await expect(files.getByRole('region', { name: 'Files data' })).toContainText('Mounted at /data.')
-  // What it holds is read once it's deployed, and drawn from then on, for a week at most
+  // What it holds of its node's disk is read once it's deployed, and drawn from then on, for a week at most
   const space = files.getByRole('region', { name: 'Disk space' })
-  await expect(space).toContainText(/\d\sKiB/, clusterTime)
+  await expect(space).toContainText(/\d\sKiB of [\d.,]+\s[GT]iB/, clusterTime)
   await expect(space.getByRole('figure', { name: "Files data's disk space" })).toBeVisible()
   const range = space.getByRole('combobox', { name: 'Time range' })
   await expect(range.getByRole('option')).toHaveText(['Last hour', 'Last 6 hours', 'Last 24 hours', 'Last 7 days'])
@@ -147,7 +147,7 @@ test("keeps a service's data through deploys, and once it's deleted, for another
   await expect(archives.getByText('No volumes yet.')).toBeVisible()
 })
 
-test("moves a service's data to another node", async ({ page, project, api }) => {
+test('moves a service with its data to another node', async ({ page, project, api }) => {
   // Two deploys, one of which copies it
   test.slow()
   const service = await api.addDraft(project, 'Files', undefined, [{ path: '/data' }])
@@ -164,26 +164,31 @@ test("moves a service's data to another node", async ({ page, project, api }) =>
   const from = await volume.getByRole('link', { name: /worker/ }).innerText()
   const to = from === nodes.worker ? nodes.spare : nodes.worker
 
-  // Only a node that can run it is offered, and nothing moves until it's deployed
+  // It's the service that moves, in its settings. Only a node that can run it is offered, and nothing moves until it's deployed
+  await volume.getByRole('link', { name: 'Move the service in Settings' }).click()
+  const place = files.getByRole('region', { name: 'Node' })
+  await expect(place).toBeInViewport()
+  await expect(place.getByRole('link', { name: from })).toBeVisible()
   const ask = async () => {
-    await volume.getByRole('button', { name: 'Move to another node…' }).click()
-    const asking = page.getByRole('dialog', { name: 'Move Files data to another node' })
+    await place.getByRole('button', { name: 'Move to another node…' }).click()
+    const asking = page.getByRole('dialog', { name: 'Move Files to another node' })
     const node = asking.getByRole('combobox', { name: 'Node' })
     await expect(node.getByRole('option', { name: `${nodes.controlPlane}, which takes no workloads` })).toBeDisabled()
     await expect(node.locator('option:checked')).toContainText(to)
     await asking.getByRole('button', { name: 'Save' }).click()
-    await expect(volume).toContainText(`Moves to ${to} on the next deploy.`)
+    await expect(place).toContainText(`Moves to ${to} on the next deploy.`)
+    await expect(place.getByRole('heading', { name: 'Node' })).toBeFocused()
   }
   await ask()
-  await volume.getByRole('button', { name: 'Discard…' }).click()
-  await confirm(page, 'Discard the change to Volume node?', 'Discard change')
-  await expect(volume.getByRole('button', { name: 'Move to another node…' })).toBeVisible()
+  await place.getByRole('button', { name: 'Discard…' }).click()
+  await confirm(page, 'Discard the change to Node?', 'Discard change')
+  await expect(place.getByRole('button', { name: 'Move to another node…' })).toBeVisible()
   await ask()
   const staged = page.getByRole('region', { name: '1 change to deploy' })
   await expect(staged).toContainText(`Deploying stops Files until its data is copied to ${to}.`)
   await staged.getByRole('button', { name: 'Deploy changes' }).click()
 
-  await expect(volume.getByRole('link', { name: to })).toBeVisible(clusterTime)
+  await expect(place.getByRole('link', { name: to, exact: true })).toBeVisible(clusterTime)
   await expect(card(page, 'Files')).toContainText('v2', clusterTime)
   await expect(card(page, 'Files')).toContainText('Running', clusterTime)
   await files.getByRole('link', { name: 'Overview' }).click()

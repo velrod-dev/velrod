@@ -16,7 +16,7 @@ import { useCancelDeploy, useDeployRelease } from '@/hooks/use-deploys'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { ago, finishedFormat } from '@/lib/format'
 import { useLiveUpdates } from '@/lib/metrics'
-import { releaseOver, releaseState, releasesQuery, replicasText, shortImage, stopped, type ProjectSearch } from '@/lib/services'
+import { releaseOver, releasesKept, releaseState, releasesQuery, replicasText, shortImage, stopped, type ProjectSearch } from '@/lib/services'
 import { formatCpu, formatMemory } from '@/lib/sizes'
 import { textLink } from '@/lib/styles'
 
@@ -37,24 +37,27 @@ export function ServiceReleases({ project, service }: { project: Project; servic
       {releases.length === 0 ? (
         <p className="text-sm text-muted-foreground">No releases yet. Deploying its changes makes the first.</p>
       ) : (
-        <ol ref={listRef} tabIndex={-1} aria-label="Releases" className="flex flex-col rounded-lg border outline-none">
-          {releases.map((r) => (
-            <ReleaseRow
-              key={r.id}
-              release={r}
-              service={service}
-              coming={coming}
-              only={releases.length === 1}
-              onRestart={() => restart(service)}
-              onNotice={setNotice}
-              // Its row goes, and its menu with it
-              onDeleted={() => {
-                setNotice(`Deleted v${r.number}.`)
-                listRef.current?.focus()
-              }}
-            />
-          ))}
-        </ol>
+        <>
+          <ol ref={listRef} tabIndex={-1} aria-label="Releases" className="flex flex-col rounded-lg border outline-none">
+            {releases.map((r) => (
+              <ReleaseRow
+                key={r.id}
+                release={r}
+                service={service}
+                coming={coming}
+                only={releases.length === 1}
+                onRestart={() => restart(service)}
+                onNotice={setNotice}
+                // Its row goes, and its menu with it
+                onDeleted={() => {
+                  setNotice(`Deleted v${r.number}.`)
+                  listRef.current?.focus()
+                }}
+              />
+            ))}
+          </ol>
+          <p className="text-sm text-muted-foreground">Velrod keeps the last {releasesKept} releases that went live.</p>
+        </>
       )}
     </div>
   )

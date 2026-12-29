@@ -82,6 +82,26 @@ export function mountsOf(s: Service, v: Volume) {
   return { ...paths, release: coming?.number, used: Object.values(paths).some(Boolean) }
 }
 
+// A node a service runs on, and no other, as its volumes are on that node's disk
+export type TiedNode = { id: string; name: string }
+
+// The node whose disk the volumes the service mounts are on, all on one, or none before a deploy picked it
+export function tiedNode(s: Service): TiedNode | undefined {
+  const v = s.volumes.find((o) => o.nodeId && !o.deleting && mountsOf(s, o).used)
+  return v?.nodeId ? { id: v.nodeId, name: v.nodeName ?? 'its node' } : undefined
+}
+
+// The release that's moving the service's volumes to another node, if one is and they aren't there yet
+export const comingMove = (s: Service) =>
+  s.latest?.moveTo && !releaseOver(s.latest) && s.volumes.some((v) => v.nodeName && v.nodeName !== s.latest?.moveTo) ? s.latest : undefined
+
+// Where the service is moving to, with its volumes, or will with the next deploy, as a sentence, or nothing
+export function moveText(s: Service) {
+  const coming = comingMove(s)
+  if (coming) return `Moving to ${coming.moveTo}.`
+  return s.moveTo ? `Moves to ${s.moveTo} on the next deploy.` : undefined
+}
+
 // The ID of a volume's card on its service's Volumes tab, for a link to it
 export const volumeSection = (v: Volume) => `volume-${v.id}`
 

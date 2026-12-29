@@ -65,6 +65,9 @@ export const releaseQuery = (releaseId: string) =>
     queryFn: async ({ signal }) => successData(await getRelease(releaseId, { signal })),
   })
 
+// How many of a service's releases that went live the server keeps, the live one among them
+export const releasesKept = 10
+
 // The statuses a release's deploy ends at
 export const releaseEnds: ReleaseStatus[] = ['live', 'failed', 'cancelled', 'superseded', 'replaced']
 export const releaseOver = (r: Release) => releaseEnds.includes(r.status)

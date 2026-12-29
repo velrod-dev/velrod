@@ -1,27 +1,27 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { HardDriveIcon, TriangleAlertIcon } from 'lucide-react'
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { HardDriveIcon } from 'lucide-react'
+import { useId, useRef, useState, type FormEvent } from 'react'
 import { useMountVolume, type Project, type Service, type Volume, type VolumeHistory, type VolumeOptions, type VolumeRange } from '@/api/api.gen'
 import type { ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { FormErrors, TextField } from '@/components/form-field'
 import { MetricChart } from '@/components/metric-chart'
 import { Notice } from '@/components/notice'
 import { RangePicker } from '@/components/range-picker'
+import { OnNode, Place } from '@/components/service-node'
 import { SettingsLayout, SettingsSection } from '@/components/settings-section'
 import { Button } from '@/components/ui/button'
-import { AddVolume, DeleteVolume, GrowVolume, MoveVolumes, UnmountVolume } from '@/components/volume-dialogs'
+import { AddVolume, DeleteVolume, GrowVolume, UnmountVolume } from '@/components/volume-dialogs'
 import { useAllowed } from '@/hooks/use-allowed'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
-import { useStaged } from '@/hooks/use-staged'
-import { formatBytes, nameList } from '@/lib/format'
+import { formatBytes } from '@/lib/format'
 import { identifierInput } from '@/lib/forms'
 import { rangeWords } from '@/lib/metrics'
-import { releaseOver } from '@/lib/services'
-import { nearlyFull } from '@/lib/states'
+import { nodeSection } from '@/lib/service-draft'
 import { textLink } from '@/lib/styles'
-import { historyRows, maxVolumes, mountsOf, mountsVolumes, nodeOption, volumeHistoryQuery, volumeOptionsQuery, volumeRanges, volumeSection } from '@/lib/volumes'
+import { historyRows, maxVolumes, mountsOf, mountsVolumes, moveText, tiedNode, volumeHistoryQuery, volumeOptionsQuery, volumeRanges, volumeSection } from '@/lib/volumes'
+import { cn } from '@/lib/utils'
 
 // The sections each volume has, by what follows its own ID in theirs
 const parts = { space: 'Disk space', location: 'Disk location', path: 'Mount path', remove: 'Remove volume' }
@@ -29,7 +29,7 @@ const partOf = (v: Volume, part: keyof typeof parts) => ({ id: `${volumeSection(
 
 /**
  * What the service keeps across its releases: for each volume, how much it holds over time and which disk it's on, and for
- * those who may deploy, where it's mounted, moving it and taking it off. Those are staged; deleting and growing aren't.
+ * those who may deploy, where it's mounted and taking it off. Those are staged; deleting and growing aren't.
  */
 export function ServiceVolumes({ project, service: s }: { project: Project; service: Service }) {
   const canDeploy = useAllowed('deploy') && !s.deleting && !project.deleting
@@ -48,9 +48,15 @@ export function ServiceVolumes({ project, service: s }: { project: Project; serv
     refresh(s.id)
   }
   const shown = canDeploy ? (['space', 'location', 'path', 'remove'] as const) : (['space', 'location'] as const)
+  // A lone volume's own sections are listed too, and of several, only the volumes
+  const listed = volumes.map((v) => ({
+    id: volumeSection(v),
+    title: v.name,
+    icon: HardDriveIcon,
+    sections: volumes.length === 1 ? shown.map((p) => partOf(v, p)) : undefined,
+  }))
   return (
-    // A lone volume's sections are what there is to go to, and of several, the volumes
-    <SettingsLayout sections={volumes.length === 1 ? shown.map((p) => partOf(volumes[0], p)) : volumes.map((v) => ({ id: volumeSection(v), title: v.name }))}>
+    <SettingsLayout sections={listed}>
       <Notice message={notice} />
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <p ref={introRef} tabIndex={-1} className="min-w-0 flex-1 basis-56 text-sm text-pretty text-muted-foreground outline-none">
@@ -129,7 +135,7 @@ function DiskSpace({ volume: v }: { volume: Volume }) {
     <SettingsSection
       {...partOf(v, 'space')}
       heading="h4"
-      hint="How much this volume holds over time."
+      hint="How much of its disk this volume uses."
       action={used === undefined ? null : <RangePicker value={range} ranges={volumeRanges} onChange={setRange} />}
     >
       {used === undefined ? <p className="text-sm">Not read yet.</p> : <Growth volume={v} used={used} range={range} history={history.data} />}
@@ -137,19 +143,22 @@ function DiskSpace({ volume: v }: { volume: Volume }) {
   )
 }
 
-// The line the volume's size drew over the range, over its size now and how far apart its ends are
+// The line the volume's size drew over the range, out of the whole disk it's on, over its size now and how far apart its ends are
 function Growth({ volume: v, used, range, history }: { volume: Volume; used: number; range: VolumeRange; history?: VolumeHistory }) {
   // The last range's readings still show while the new one's are on their way, and are no measure of it
   const { rows, from, step } = historyRows(used, range, history?.range === range ? history.readings : [])
   const grew = used - (rows[0].used ?? used)
   return (
     <div className="flex flex-col gap-5">
-      <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="text-2xl leading-none font-medium tabular-nums">{formatBytes(used)}</span>
-        <span className="text-sm text-muted-foreground tabular-nums">
+      <div className="flex flex-col gap-1.5 text-sm text-muted-foreground tabular-nums">
+        <p>
+          <span className="text-2xl leading-none font-medium text-foreground">{formatBytes(used)}</span>
+          {v.capacityBytes ? ` of ${formatBytes(v.capacityBytes)}` : ''}
+        </p>
+        <p>
           {grew === 0 ? 'No change' : `${grew > 0 ? '+' : '−'}${formatBytes(Math.abs(grew))}`} in the last {rangeWords[range]}
-        </span>
-      </p>
+        </p>
+      </div>
       <MetricChart
         title={`${v.name}'s disk space`}
         heading="h5"
@@ -159,107 +168,63 @@ function Growth({ volume: v, used, range, history }: { volume: Volume; used: num
         from={from}
         to={rows.at(-1)!.t + step}
         step={step}
-        // A little above the most it held, so a small volume's line isn't flat on the axis
-        scale={{ least: Math.max(1000, ...rows.map((r) => (r.used ?? 0) * 1.2)), base: 1024 }}
+        // Until its disk's size is known, a little above the most it held
+        scale={v.capacityBytes ? { max: v.capacityBytes, base: 1024 } : { least: Math.max(1000, ...rows.map((r) => (r.used ?? 0) * 1.2)), base: 1024 }}
         format={formatBytes}
       />
     </div>
   )
 }
 
-// Which node's disk, or which storage class's, the volume is on, and having it on another
+// Which node's disk, or which storage class's, the volume is on. It's on the node its service runs on, so the service is what
+// moves, in its settings
 function DiskLocation({ volume: v, service: s, options, canChange, onChanged }: VolumeProps) {
   const growRef = useRef<ConfirmDialogHandle>(null)
-  const node = options?.nodes.find((n) => n.id === v.nodeId)
-  const section = (hint: string, name: ReactNode, detail: ReactNode, change?: ReactNode) => (
-    <SettingsSection {...partOf(v, 'location')} heading="h4" hint={hint}>
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <p className="text-base font-medium wrap-anywhere">{name}</p>
-          {detail ? <p className="text-sm text-pretty text-muted-foreground tabular-nums">{detail}</p> : null}
-        </div>
-        {change}
-      </div>
-    </SettingsSection>
-  )
+  const section = { ...partOf(v, 'location'), heading: 'h4' as const }
   if (v.storageClass) {
     const grows = options?.storageClasses.some((c) => c.name === v.storageClass && c.grows)
     return (
       <>
-        {section(
-          'The storage class this volume uses.',
-          v.storageClass,
-          `${v.sizeGiB} GiB disk`,
-          canChange && grows ? (
-            <Button variant="outline" onClick={() => growRef.current?.open()}>
-              Make larger…
-            </Button>
-          ) : null,
-        )}
+        <SettingsSection
+          {...section}
+          hint={<Place name={v.storageClass} detail={`Storage class, ${v.sizeGiB} GiB disk`} />}
+          action={
+            canChange && grows ? (
+              <Button variant="outline" onClick={() => growRef.current?.open()}>
+                Make larger…
+              </Button>
+            ) : null
+          }
+        />
         <GrowVolume ref={growRef} volume={v} onDone={() => onChanged(`${v.name} is larger.`)} />
       </>
     )
   }
-  if (!v.nodeId) return section('The node that stores this volume.', 'Not placed yet', 'The first deploy picks the node with the most free space.')
-  const full = node?.sizeBytes !== undefined && node.freeBytes !== undefined && 1 - node.freeBytes / node.sizeBytes >= nearlyFull
-  return section(
-    'The node that stores this volume.',
-    <Link to="/nodes/$nodeId" params={{ nodeId: v.nodeId }} className={textLink(true)}>
-      {v.nodeName}
-    </Link>,
-    node?.freeBytes === undefined ? null : (
-      <span className="flex items-center gap-1.5">
-        {full ? <TriangleAlertIcon role="img" aria-label="Nearly full" className="size-4 shrink-0 text-warning" /> : null}
-        {formatBytes(node.freeBytes)} free{node.sizeBytes ? ` of ${formatBytes(node.sizeBytes)}` : ''}
-      </span>
-    ),
-    <Relocation volume={v} service={s} options={options} canChange={canChange} onChanged={onChanged} />,
+  if (!v.nodeId || !v.nodeName) {
+    return <SettingsSection {...section} hint={<Place name="Not placed yet" detail="The first deploy picks the node with the most free space." />} />
+  }
+  const moving = moveText(s)
+  return (
+    <SettingsSection
+      {...section}
+      hint={<OnNode node={{ id: v.nodeId, name: v.nodeName }} nodes={options?.nodes} />}
+      action={
+        moving ? (
+          <p className="text-sm text-pretty wrap-anywhere">{moving}</p>
+        ) : canChange && tiedNode(s) ? (
+          <Link
+            to="/projects/$projectId"
+            params={{ projectId: s.projectId }}
+            search={(prev) => ({ ...prev, tab: 'settings' as const })}
+            hash={nodeSection.id}
+            className={cn(textLink(true), 'text-sm')}
+          >
+            Move the service in Settings
+          </Link>
+        ) : null
+      }
+    />
   )
-}
-
-// The volume's move to another node: on its way, staged, or to ask for, unless no other node can take it
-function Relocation({ volume: v, service: s, options, canChange, onChanged }: VolumeProps) {
-  const { discard } = useStaged()
-  const { latest } = s
-  if (latest?.moveTo && latest.moveTo !== v.nodeName && !releaseOver(latest)) {
-    return (
-      <p className="text-sm text-pretty wrap-anywhere">
-        Moving to {latest.moveTo}.{' '}
-        <Link
-          to="/projects/$projectId"
-          params={{ projectId: s.projectId }}
-          search={(prev) => ({ ...prev, tab: 'logs' as const, release: latest.id })}
-          className={textLink(true)}
-        >
-          View progress
-        </Link>
-      </p>
-    )
-  }
-  if (s.moveTo) {
-    const change = s.changes.find((c) => c.what === 'node')
-    return (
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <p className="text-sm text-pretty wrap-anywhere">Moves to {s.moveTo} on the next deploy.</p>
-        {canChange && change ? (
-          <Button variant="outline" onClick={() => discard({ service: s, change })}>
-            Discard…
-          </Button>
-        ) : null}
-      </div>
-    )
-  }
-  if (!canChange || !options) return null
-  const others = options.nodes.filter((n) => n.id !== v.nodeId)
-  const why = options.problem
-    ? options.problem
-    : others.length === 0
-      ? 'There is no other node to move it to.'
-      : others.every((n) => n.problem)
-        ? `No other node can take it: ${nameList(others.map(nodeOption))}.`
-        : undefined
-  if (why) return <p className="max-w-prose text-sm text-pretty wrap-anywhere text-muted-foreground">{why}</p>
-  return <MoveVolumes service={s} volume={v} nodes={others} onDone={() => onChanged('Saved and staged. Deploy to apply it.')} />
 }
 
 // Where the service mounts the volume, which saving stages

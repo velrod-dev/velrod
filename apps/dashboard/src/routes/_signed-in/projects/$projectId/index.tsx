@@ -10,6 +10,7 @@ import { StagedBar, StagedChangesProvider } from '@/components/staged-changes'
 import { StateBadge } from '@/components/state-badge'
 import { useAllowed } from '@/hooks/use-allowed'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { useNotice } from '@/hooks/use-notice'
 import { nodesQuery, useLiveUpdates } from '@/lib/metrics'
 import { projectQuery, projectState } from '@/lib/projects'
 import { serviceBusy, servicesQuery, validateProjectSearch } from '@/lib/services'
@@ -35,7 +36,6 @@ function ProjectPage() {
   const search = Route.useSearch()
   const live = useLiveUpdates()
   const canDeploy = useAllowed('deploy')
-  const [notice, setNotice] = useState('')
   // The service added last here, which the canvas brings into view as its card lands
   const [added, setAdded] = useState<string>()
   const { data: project } = useSuspenseQuery({ ...projectQuery(projectId), ...live })
@@ -44,6 +44,7 @@ function ProjectPage() {
     ...servicesQuery(projectId),
     ...useLiveUpdates((list: Service[]) => list.some(serviceBusy)),
   })
+  const [notice, setNotice] = useNotice(services.some(serviceBusy))
   const { data: nodes } = useSuspenseQuery({
     ...nodesQuery(),
     ...live,

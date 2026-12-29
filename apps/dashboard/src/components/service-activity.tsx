@@ -12,8 +12,7 @@ import {
 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useClearServiceEvents, useDeleteServiceEvent, type Service, type ServiceEvent, type ServiceEventKind } from '@/api/api.gen'
-import { ConfirmDialog } from '@/components/confirm-dialog'
-import { FormErrors } from '@/components/form-field'
+import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { Notice } from '@/components/notice'
 import { Button } from '@/components/ui/button'
 import { useAllowed } from '@/hooks/use-allowed'
@@ -63,21 +62,21 @@ export function ServiceActivity({ service }: { service: Service }) {
     queryClient.setQueryData(query.queryKey, left)
     void queryClient.invalidateQueries({ queryKey: query.queryKey })
   }
-  const drop = (e: ServiceEvent) => {
-    if (remove.isPending || !events) return
-    const at = events.indexOf(e)
-    const next = events[at + 1] ?? events[at - 1]
-    remove.mutate(
-      { serviceId: service.id, eventId: e.id },
-      {
-        onSuccess: () => {
-          now(events.filter((o) => o !== e))
-          setNotice(`Deleted "${kinds[e.kind].title}" from the activity.`)
-          // Its button goes, so focus moves to the next one's, for deleting several in a row
-          requestAnimationFrame(() => (document.getElementById(next ? entryId(next.id) : '') ?? headingRef.current)?.focus())
-        },
-      },
-    )
+  // The entry to delete, whose dialog asks first
+  const [asked, setAsked] = useState<ServiceEvent>()
+  const deleteRef = useRef<ConfirmDialogHandle>(null)
+  const ask = (e: ServiceEvent) => {
+    setAsked(e)
+    deleteRef.current?.open()
+  }
+  const dropped = (e: ServiceEvent) => {
+    const list = events ?? []
+    const at = list.findIndex((o) => o.id === e.id)
+    const next = list[at + 1] ?? list[at - 1]
+    now(list.filter((o) => o.id !== e.id))
+    setNotice(`Deleted "${kinds[e.kind].title}" from the activity.`)
+    // Its button goes, so focus moves to the next one's, for deleting several in a row
+    requestAnimationFrame(() => (document.getElementById(next ? entryId(next.id) : '') ?? headingRef.current)?.focus())
   }
 
   const days = new Map<string, ServiceEvent[]>()
@@ -107,7 +106,17 @@ export function ServiceActivity({ service }: { service: Service }) {
         ) : null}
       </div>
       <Notice message={notice} />
-      {remove.error ? <FormErrors title="It wasn't deleted" errors={[remove.error.message]} /> : null}
+      <ConfirmDialog
+        ref={deleteRef}
+        title={asked ? `Delete "${kinds[asked.kind].title}"?` : ''}
+        intro="Deletes the entry for everyone. You can't undo this."
+        confirm="Delete entry"
+        pendingLabel="Deleting…"
+        destructive
+        errorTitle="It wasn't deleted."
+        onConfirm={() => asked && remove.mutateAsync({ serviceId: service.id, eventId: asked.id })}
+        onDone={() => asked && dropped(asked)}
+      />
       {isError ? (
         <p className="text-sm text-muted-foreground">Velrod couldn't load what happened. It tries again in a few seconds.</p>
       ) : !events ? (
@@ -120,7 +129,7 @@ export function ServiceActivity({ service }: { service: Service }) {
             <h4 className="text-xs font-medium text-muted-foreground">{day}</h4>
             <ul className="flex flex-col rounded-lg border">
               {list.map((e) => (
-                <Entry key={e.id} event={e} onDelete={canDelete ? () => drop(e) : undefined} />
+                <Entry key={e.id} event={e} onDelete={canDelete ? () => ask(e) : undefined} />
               ))}
             </ul>
           </div>
@@ -154,7 +163,7 @@ function Entry({ event: e, onDelete }: { event: ServiceEvent; onDelete?: () => v
         <Button id={entryId(e.id)} type="button" variant="ghost" size="icon-sm" className="-me-1 text-muted-foreground pointer-coarse:size-10" onClick={onDelete}>
           <XIcon aria-hidden="true" />
           <span className="sr-only">
-            Delete "{title}" at {clock.format(new Date(e.at))}
+            Delete "{title}" at {clock.format(new Date(e.at))}…
           </span>
         </Button>
       ) : null}

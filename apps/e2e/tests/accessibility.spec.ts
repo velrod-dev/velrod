@@ -41,6 +41,8 @@ for (const colorScheme of ['light', 'dark'] as const) {
         const worker = await api.addDraft(project, 'Worker', undefined, [{ path: '/data' }])
         await page.goto(`${at}?service=${worker.id}&tab=volumes`)
         await expect(page.getByRole('region', { name: 'Worker data' })).toContainText('Not placed yet')
+        // The chart library's own grey is too faint in the dark, and axe doesn't read text in an SVG
+        await expect(page.locator('.recharts-cartesian-axis-tick-value').first()).not.toHaveCSS('fill', 'rgb(102, 102, 102)')
         const tab = await new AxeBuilder({ page }).withTags(rules).analyze()
         expect.soft(tab.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`), "a volume's card").toEqual([])
         await page.goto(at)
@@ -55,3 +57,21 @@ for (const colorScheme of ['light', 'dark'] as const) {
     })
   })
 }
+
+test("what takes focus in a panel isn't behind what sticks at its edges", async ({ page, project, api }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  const service = await api.addIdleService(project, 'Web')
+  await page.goto(`/projects/${project.id}?service=${service.id}&tab=settings`)
+  await page.getByRole('button', { name: 'Delete Web…' }).focus()
+  // Up through the form, whose Save button sticks at the bottom, and back down
+  for (const key of [...Array<string>(14).fill('Shift+Tab'), ...Array<string>(14).fill('Tab')]) {
+    await page.keyboard.press(key)
+    const covered = await page.evaluate(() => {
+      const focused = document.activeElement!
+      const { left, top, width, height } = focused.getBoundingClientRect()
+      const there = document.elementFromPoint(left + width / 2, top + height / 2)
+      return focused.contains(there) || there?.contains(focused) ? '' : focused.outerHTML.slice(0, 120)
+    })
+    expect.soft(covered, key).toBe('')
+  }
+})

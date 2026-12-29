@@ -74,6 +74,7 @@ export function MetricChart({
         domain={[start, end]}
         ticks={timeTicks(interval, start, end)}
         tickFormatter={tickFormat(interval)}
+        tick={tickStyle}
         tickLine={false}
         axisLine={false}
         minTickGap={40}
@@ -85,6 +86,7 @@ export function MetricChart({
         ticks={ticks}
         interval={0}
         tickFormatter={format}
+        tick={tickStyle}
         tickLine={false}
         axisLine={false}
         width="auto"
@@ -195,6 +197,9 @@ function Tooltip({
     </div>
   )
 }
+
+// Recharts gives its labels a color of its own inline, which no class changes
+const tickStyle = { fill: 'var(--muted-foreground)' }
 
 // About five evenly spaced axis ticks from zero, at round values in the unit the axis shows: base 1024 for bytes, in
 // KiB, MiB or GiB, base 1000 for the rest. The last is max itself, in place of a round one too close under it, or with cover,

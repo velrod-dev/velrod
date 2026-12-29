@@ -53,6 +53,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
+import { useStaged } from '@/hooks/use-staged'
 import { canvasExtent, cardHeight, cardWidth, grid, heightWith, snap, volumeRow, volumeRows } from '@/lib/canvas'
 import { plural } from '@/lib/clusters'
 import { useColorScheme } from '@/lib/color-scheme'
@@ -170,6 +171,8 @@ function CanvasBody({ project, services, open, added, canDeploy, onNotice, child
   const queued = useRef(new Map<string, ServicePlacement>())
   const timer = useRef<number>(undefined)
   const actions = useServiceActions(project, canDeploy, onNotice)
+  // While something waits to be deployed, or there's nothing yet, that's what the canvas has to do first, and Add stands back
+  const { services: staged } = useStaged()
 
   // On the mutation itself, so each save is seen to: one still going as the canvas closes, and one another followed
   const save = useUpdateProjectLayout({
@@ -339,7 +342,7 @@ function CanvasBody({ project, services, open, added, canDeploy, onNotice, child
                 >
                   {additions.length > 0 ? (
                     <>
-                      <AddMenu additions={additions} size="sm" side="top" />
+                      <AddMenu additions={additions} size="sm" side="top" variant={staged.length > 0 || services.length === 0 ? 'outline' : 'default'} />
                       <Divider />
                     </>
                   ) : null}
@@ -395,10 +398,10 @@ function IconButton({ label, icon: Icon, ...props }: { label: string; icon: Luci
 }
 
 /** What a project can have, from a button, as right-clicking the canvas lists it. */
-function AddMenu({ additions, size, side }: { additions: Action[]; size?: 'sm'; side?: 'top' }) {
+function AddMenu({ additions, size, side, variant }: { additions: Action[]; size?: 'sm'; side?: 'top'; variant?: 'default' | 'outline' }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button size={size} />}>
+      <DropdownMenuTrigger render={<Button size={size} variant={variant} />}>
         <PlusIcon aria-hidden="true" />
         Add
       </DropdownMenuTrigger>

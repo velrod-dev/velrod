@@ -61,7 +61,7 @@ export function describeChange(s: Service, c: StagedChange): { label: string; fr
       return { label: c.name ?? 'Volume', from: at(deployed), to: at(s.settings) }
     }
     case 'node':
-      return { label: 'Volume node', from: s.volumes.find((v) => v.nodeName)?.nodeName, to: c.name ?? kinds[c.kind] }
+      return { label: 'Node', from: s.volumes.find((v) => v.nodeName)?.nodeName, to: c.name ?? kinds[c.kind] }
     default: {
       const [label, value] = settings[c.what]
       return { label, from: deployed && value(deployed), to: value(s.settings) }

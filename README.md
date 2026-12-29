@@ -22,10 +22,11 @@
 - Full rollback
 - Projects on a visual canvas
 - Deploys from public and private images
-- Releases with automatic rollback
 - Staged changes, reviewed and deployed together
+- Releases with automatic rollback
 - Shared variables and references between services
-- Volumes, and moving them between nodes
+- Volumes, with their disk usage over time
+- Moving a service and its data to another node
 - Custom domains with automatic HTTPS
 - Live logs
 - Cluster, node and service metrics
@@ -36,7 +37,7 @@
 
 <div align="center">
   <h3> Project canvas </h3>
-  <img src="./.github/images/project-canvas.png" alt="A commerce platform on its project's canvas: twelve running services, from the storefront and API with their domains to workers, Postgres, a cache, a queue and search, each with its replicas, image, address and latest release" width="100%"/>
+  <img src="./.github/images/project-canvas.png" alt="A commerce platform on its project's canvas, with an arrow from each service to those its variables refer to: an edge proxy leads to the storefront and admin sites, those to the catalog and API, and these and a worker to Postgres, Redis, search and an event queue, each with its volume below it" width="100%"/>
 </div>
 
 <div align="center">

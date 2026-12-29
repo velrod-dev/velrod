@@ -7,27 +7,31 @@ import { DeleteServiceDialog } from '@/components/delete-service'
 import { CheckboxField, FormErrors, TextField } from '@/components/form-field'
 import { Notice } from '@/components/notice'
 import { CommandFields, HealthField, ImageField, LoginFields, PortsField, ResourceFields } from '@/components/service-fields'
+import { ServiceNode } from '@/components/service-node'
 import { SettingsLayout, SettingsSection } from '@/components/settings-section'
 import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useImageInspection, useLoginFold, useRegistryLogin } from '@/hooks/use-image-inspection'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
-import { draftOf, portLabels, settingsLabels, settingsOf, settingsSections as sections, type SettingsDraft } from '@/lib/service-draft'
+import { draftOf, nodeSection, portLabels, settingsLabels, settingsOf, settingsSections as sections, type SettingsDraft } from '@/lib/service-draft'
 import { hostnameFor, type ProjectSearch } from '@/lib/services'
 import { largestNode } from '@/lib/sizes'
+import { tiedNode } from '@/lib/volumes'
 
 const deleting = { id: 'settings-delete', title: 'Delete' }
 
 /**
  * The service's draft, in sections: its name, where its image comes from, how it's reached, its size and commands.
  * Saving stages them: nothing that runs changes until they're deployed, with those of the project's other services. Then
- * deleting it, for good.
+ * the node its volumes tie it to, if any, and deleting it, for good.
  */
 export function ServiceSettingsForm({ project, service, nodes }: { project: Project; service: Service; nodes: NodeSummary[] }) {
   // Kept here, as the form starts afresh once what it saved comes back
   const [saved, setSaved] = useState('')
+  const refresh = useRefreshServices(project.id)
+  const node = service.deleting ? undefined : tiedNode(service)
   return (
-    <SettingsLayout sections={[...Object.values(sections), deleting]}>
+    <SettingsLayout sections={[...Object.values(sections), ...(node ? [nodeSection] : []), deleting]}>
       <Notice message={saved} />
       <SettingsForm
         key={JSON.stringify([service.name, service.settings, service.login])}
@@ -36,6 +40,16 @@ export function ServiceSettingsForm({ project, service, nodes }: { project: Proj
         nodes={nodes}
         onSaved={setSaved}
       />
+      {node ? (
+        <ServiceNode
+          service={service}
+          node={node}
+          onSaved={(message) => {
+            setSaved(message)
+            refresh(service.id)
+          }}
+        />
+      ) : null}
       <DeleteService service={service} />
     </SettingsLayout>
   )

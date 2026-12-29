@@ -79,7 +79,7 @@ export function VolumeFields({
           hint={
             options.isError
               ? "Velrod couldn't read the nodes, so the deploy picks one."
-              : (options.data?.problem ?? 'You can move it to another node later.')
+              : (options.data?.problem ?? 'You can move the service to another node later.')
           }
           {...field(`${prefix}nodeId`)}
         >

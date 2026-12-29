@@ -69,6 +69,16 @@ func (m Mounts) IDs() []uuid.UUID {
 	return ids
 }
 
+// Path is where the volume is mounted, if it is.
+func (m Mounts) Path(volume uuid.UUID) (path string, mounted bool) {
+	for _, o := range m {
+		if o.Volume == volume {
+			return o.Path, true
+		}
+	}
+	return "", false
+}
+
 // With is m with the volume mounted at path too, which CleanPath cleaned, or there instead of where it was. A problem says
 // why it can't be, as the end of a sentence about the path.
 func (m Mounts) With(volume uuid.UUID, path string) (_ Mounts, problem string) {

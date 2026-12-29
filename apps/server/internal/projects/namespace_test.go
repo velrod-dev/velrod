@@ -76,6 +76,10 @@ func (f *fakeLogin) Run(_ context.Context, cmd string, stdin io.Reader) (remote.
 	return f.out, nil
 }
 
+func (*fakeLogin) Stream(context.Context, string, io.Reader, io.Writer) (remote.Output, error) {
+	return remote.Output{}, errors.ErrUnsupported
+}
+
 func (f *fakeLogin) DialContext(context.Context, string, string) (net.Conn, error) {
 	return nil, errors.New("no connections")
 }

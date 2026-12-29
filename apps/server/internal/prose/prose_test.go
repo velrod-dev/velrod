@@ -49,3 +49,11 @@ func TestPlural(t *testing.T) {
 		t.Errorf("three: %q", got)
 	}
 }
+
+func TestBytes(t *testing.T) {
+	for n, want := range map[int64]string{0: "0 bytes", 1: "1 byte", 1023: "1023 bytes", 1024: "1 KiB", 1536 << 20: "1.5 GiB", 5 << 40: "5 TiB", 4 << 50: "4096 TiB"} {
+		if got := Bytes(n); got != want {
+			t.Errorf("Bytes(%d) = %q, want %q", n, got, want)
+		}
+	}
+}

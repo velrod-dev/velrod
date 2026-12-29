@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,6 +63,27 @@ func record(ctx context.Context, db execer, serviceID, envID uuid.UUID, e Event)
 		return err
 	}
 	_, err := db.Exec(ctx, `DELETE FROM service_events WHERE service_id = $1 AND at < $2`, serviceID, at.Add(-eventsKept))
+	return err
+}
+
+// ErrEventNotFound means the service has no event with the ID.
+var ErrEventNotFound = errors.New("the event doesn't exist")
+
+// DeleteEvent deletes one of the service's events, or returns ErrEventNotFound.
+func (s *Store) DeleteEvent(ctx context.Context, serviceID, id uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM service_events WHERE id = $1 AND service_id = $2`, id, serviceID)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrEventNotFound
+	}
+	return err
+}
+
+// ClearEvents deletes every event of the service, or returns ErrNotFound for an unknown one.
+func (s *Store) ClearEvents(ctx context.Context, serviceID uuid.UUID) error {
+	if _, err := s.Get(ctx, serviceID); err != nil {
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `DELETE FROM service_events WHERE service_id = $1`, serviceID)
 	return err
 }
 

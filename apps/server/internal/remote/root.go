@@ -13,6 +13,7 @@ import (
 // Login is a login to a node, as a *Client is; tests fake it.
 type Login interface {
 	Run(ctx context.Context, cmd string, stdin io.Reader) (Output, error)
+	Stream(ctx context.Context, cmd string, stdin io.Reader, stdout io.Writer) (Output, error)
 	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
 	Close() error
 }
@@ -35,11 +36,20 @@ func NewRootLogin(ctx context.Context, l Login, user string) (*RootLogin, error)
 
 // AsRoot runs script under bash as root, through sudo unless the login is root's, with stdin as its input.
 func (r *RootLogin) AsRoot(ctx context.Context, script string, stdin io.Reader) (Output, error) {
+	return r.Run(ctx, r.asRoot(script), stdin)
+}
+
+// StreamAsRoot is AsRoot with what the script prints written to stdout as it comes, however much that is.
+func (r *RootLogin) StreamAsRoot(ctx context.Context, script string, stdin io.Reader, stdout io.Writer) (Output, error) {
+	return r.Stream(ctx, r.asRoot(script), stdin, stdout)
+}
+
+func (r *RootLogin) asRoot(script string) string {
 	cmd := "bash -c " + Quote(script)
 	if !r.root {
 		cmd = "sudo -n " + cmd
 	}
-	return r.Run(ctx, cmd, stdin)
+	return cmd
 }
 
 // Err is why a command didn't do what it should have: the login's error, the last thing it wrote to stderr, or else

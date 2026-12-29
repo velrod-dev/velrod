@@ -76,6 +76,10 @@ type gatewayNode struct {
 
 func (n gatewayNode) Close() error { return nil }
 
+func (gatewayNode) Stream(context.Context, string, io.Reader, io.Writer) (remote.Output, error) {
+	return remote.Output{}, errors.ErrUnsupported
+}
+
 func (n gatewayNode) DialContext(context.Context, string, string) (net.Conn, error) {
 	return nil, errors.New("only commands go through here")
 }

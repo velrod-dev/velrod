@@ -112,8 +112,8 @@ func TestFree(t *testing.T) {
 		{"one whose name only starts the same", []metrics.Filesystem{root, near}, 10},
 		{"not read yet", nil, 0},
 	} {
-		if got := free(c.list); got != c.want {
-			t.Errorf("%s: %d free, want %d", c.name, got, c.want)
+		if size, got := disk(c.list); got != c.want || (size == 0) != (c.list == nil) {
+			t.Errorf("%s: %d of %d free, want %d", c.name, got, size, c.want)
 		}
 	}
 }

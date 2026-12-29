@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -14,9 +15,10 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
-// VolumeStore reads volumes, and queues their deletions.
+// VolumeStore reads volumes and what they held, and queues their deletions.
 type VolumeStore interface {
 	List(ctx context.Context) ([]volumes.Volume, error)
+	History(ctx context.Context, id uuid.UUID, r volumes.Range, now time.Time) (volumes.History, error)
 	Delete(ctx context.Context, id uuid.UUID) (volumes.Volume, error)
 }
 
@@ -33,6 +35,26 @@ func (s *server) ListVolumes(ctx context.Context, _ ListVolumesRequestObject) (L
 		return nil, err
 	}
 	return ListVolumes200JSONResponse{Items: toAPIVolumes(list)}, nil
+}
+
+// GetVolumeHistory returns what the volume held over a range, a day unless one is asked for.
+func (s *server) GetVolumeHistory(ctx context.Context, req GetVolumeHistoryRequestObject) (GetVolumeHistoryResponseObject, error) {
+	r := valueOr(req.Params.Range, VolumeDay)
+	h, err := s.Volumes.History(ctx, req.VolumeID, volumes.Range(r), time.Now())
+	switch {
+	case errors.Is(err, volumes.ErrUnknownRange):
+		return GetVolumeHistory400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(
+			problem(http.StatusBadRequest, "Unknown range", "The range is one of 1h, 6h, 24h or 7d."))}, nil
+	case errors.Is(err, volumes.ErrNotFound):
+		return GetVolumeHistory404ApplicationProblemPlusJSONResponse{volumeNotFound()}, nil
+	case err != nil:
+		return nil, err
+	}
+	out := VolumeHistory{Range: r, From: h.From, To: h.To, Step: int(h.Step / time.Second), Readings: make([]VolumeReading, len(h.Readings))}
+	for i, reading := range h.Readings {
+		out.Readings[i] = VolumeReading{Time: reading.At, UsedBytes: reading.Used}
+	}
+	return GetVolumeHistory200JSONResponse(out), nil
 }
 
 // GetVolumeOptions reads where the project's volumes can go.
@@ -56,7 +78,7 @@ func (s *server) GetVolumeOptions(ctx context.Context, req GetVolumeOptionsReque
 		return nil, err
 	}
 	for i, spot := range o.Spots {
-		out.Nodes[i] = VolumeNode{ID: spot.Node.ID, Name: spot.Node.Name, Problem: omitEmpty(spot.Problem), FreeBytes: omitEmpty(spot.Free)}
+		out.Nodes[i] = VolumeNode{ID: spot.Node.ID, Name: spot.Node.Name, Problem: omitEmpty(spot.Problem), FreeBytes: omitEmpty(spot.Free), SizeBytes: omitEmpty(spot.Size)}
 	}
 	for i, c := range o.Classes {
 		out.StorageClasses[i] = StorageClass{Name: c.Name, Default: c.Default, Grows: c.Grows}
@@ -127,6 +149,26 @@ func (s *server) UnmountVolume(ctx context.Context, req UnmountVolumeRequestObje
 	return UnmountVolume200JSONResponse(toAPIService(svc)), nil
 }
 
+// MoveVolumes has the service's next deploy move its volumes to another node.
+func (s *server) MoveVolumes(ctx context.Context, req MoveVolumesRequestObject) (MoveVolumesResponseObject, error) {
+	svc, err := s.Services.MoveVolumes(ctx, req.ServiceID, req.Body.NodeID)
+	if p, ok := invalidProblem("Invalid node", err); ok {
+		return MoveVolumes400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	switch {
+	case errors.Is(err, services.ErrNotFound):
+		return MoveVolumes404ApplicationProblemPlusJSONResponse{serviceNotFound()}, nil
+	case errors.Is(err, services.ErrDeleting):
+		return MoveVolumes409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
+	case errors.Is(err, volumes.ErrNotOnNode):
+		return MoveVolumes409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(
+			problem(http.StatusConflict, "Nothing to move", "None of the service's volumes is on a node's disk."))}, nil
+	case err != nil:
+		return nil, err
+	}
+	return MoveVolumes200JSONResponse(toAPIService(svc)), nil
+}
+
 // GrowVolume makes a storage class's disk larger.
 func (s *server) GrowVolume(ctx context.Context, req GrowVolumeRequestObject) (GrowVolumeResponseObject, error) {
 	v, err := s.VolumeKeeper.Grow(ctx, s.Clusters, req.VolumeID, req.Body.SizeGiB)
@@ -157,7 +199,7 @@ func (s *server) DeleteVolume(ctx context.Context, req DeleteVolumeRequestObject
 		return DeleteVolume404ApplicationProblemPlusJSONResponse{volumeNotFound()}, nil
 	case errors.Is(err, volumes.ErrMounted):
 		return DeleteVolume409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem(http.StatusConflict, "In use",
-			"Its service mounts it, or did when it was last deployed. Take it off the service and deploy that first, or delete the service."))}, nil
+			"Its service mounts it, or did when it was last deployed. Detach it and deploy that first, or delete the service."))}, nil
 	case err != nil:
 		return nil, err
 	}

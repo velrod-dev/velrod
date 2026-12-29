@@ -25,7 +25,8 @@ import (
 
 // Settings are how a service runs, as its draft has them and each of its releases keeps them.
 type Settings struct {
-	// Image is the image as typed, such as nginx:1.29; a deploy pins it to the digest its tag names then
+	// Image is the image as typed, such as nginx:1.29; a deploy pins it to the digest its tag names then. Only a draft that
+	// never had one may be without
 	Image string `json:"image"`
 	Ports []Port `json:"ports"`
 	// Health is the HTTP path its first port answers health checks at, such as /healthz; empty, Velrod checks that
@@ -85,9 +86,9 @@ type Service struct {
 	Latest *Release
 	// Stopped is whether someone stopped it, so none of its replicas run until it's started or deployed again
 	Stopped bool
-	// Staged is whether its draft differs from its live release, in its settings, variables or login, and StagedReason says so
-	// when that's only in what its variables refer to
+	// Staged is whether its draft has something to deploy: Changes to what's deployed, or StagedReason, when nobody changed it
 	Staged       bool
+	Changes      []StagedChange
 	StagedReason string
 	// Uses are the services its draft's variables refer to, by hostname, and VariablesProblem why they can't be filled in, so
 	// it can't deploy, empty when they can
@@ -99,6 +100,14 @@ type Service struct {
 	Domains []domains.Domain
 	// Volumes are its volumes, by name, those it doesn't mount any more among them
 	Volumes []volumes.Volume
+	// MoveTo is the node its next deploy moves those on another's disk to, nil when they stay
+	MoveTo *Destination
+}
+
+// Destination is a node a service's volumes move to.
+type Destination struct {
+	Node uuid.UUID
+	Name string
 }
 
 // New is a service as submitted, before it's checked and stored.
@@ -158,7 +167,9 @@ type Release struct {
 	RedeployOfNumber int
 	// PutsBack is whether it puts that one back, live but maybe not what the cluster runs, as it was: with no pre-deploy
 	// command run again, and stopped if the service is
-	PutsBack    bool
+	PutsBack bool
+	// MoveTo is the node it moves the service's volumes on another's disk to before it starts, nil when they stay
+	MoveTo      *Destination
 	RequestedBy actor.Actor
 	// CancelledBy is who cancelled it, once someone has
 	CancelledBy actor.Actor
@@ -247,11 +258,15 @@ func checkName(name string, errs *validation.Errors) {
 	}
 }
 
-// normalize trims and checks the settings, reporting each problem under prefix, such as "settings.".
+// needsImage is what's wrong with settings' image, as the end of a sentence about it.
+const needsImage = "must be an image, such as nginx:1.29 or ghcr.io/acme/api:2.1"
+
+// normalize trims and checks the settings, reporting each problem under prefix, such as "settings.". An empty image is the
+// caller's to refuse.
 func (s Settings) normalize(prefix string, errs *validation.Errors) Settings {
 	s.Image, s.Health, s.PreDeploy, s.Start = strings.TrimSpace(s.Image), strings.TrimSpace(s.Health), strings.TrimSpace(s.PreDeploy), strings.TrimSpace(s.Start)
-	if s.Image == "" || len(s.Image) > maxImageLength || strings.ContainsFunc(s.Image, unicode.IsSpace) {
-		errs.Add(prefix+"image", "must be an image, such as nginx:1.29 or ghcr.io/acme/api:2.1")
+	if len(s.Image) > maxImageLength || strings.ContainsFunc(s.Image, unicode.IsSpace) {
+		errs.Add(prefix+"image", needsImage)
 	}
 	if len(s.Ports) > maxPorts {
 		errs.Add(prefix+"ports", fmt.Sprintf("can have at most %d ports", maxPorts))

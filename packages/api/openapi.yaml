@@ -2254,7 +2254,8 @@ paths:
       description: >-
         Queues a release of each of the project's services whose draft has changes not deployed,
         or of those named, of what their drafts have now. Each waits for the services its
-        variables refer to that are on their way too, unless those refer back to it.
+        variables refer to that are on their way too, unless those refer back to it. One with no
+        image yet has nothing to run, so it's left out, and naming it is a conflict.
       requestBody:
         required: true
         content:
@@ -2268,6 +2269,42 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReleaseList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/projects/{projectId}/discards:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    post:
+      operationId: discardChanges
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Discard a project's changes that aren't deployed
+      description: >-
+        Puts the drafts of the project's services back as they're deployed, in the changes named,
+        or in all of them, all or none. A service that was never deployed is a change itself, and
+        goes with its variables; volumes it took from the project stay there. What a service
+        takes from another's variables, or the project's own, goes back only there.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectDiscard'
+      responses:
+        '200':
+          description: The project's services as they are now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceList'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2555,6 +2592,44 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /api/v1/services/{serviceId}/volume-node:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    put:
+      operationId: moveVolumes
+      security:
+        - session: [deploy]
+      tags: [volumes]
+      summary: Move a service's volumes to another node
+      description: >-
+        Has the service's next deploy move its volumes on a node's disk to another node's, all of them,
+        as a replica needs them on one. The deploy stops the service while it copies them, and goes back
+        to how it was when it can't. Naming the node they're on has them stay. 409 when none is on a
+        node's disk: a storage class decides itself which nodes reach its disks.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VolumeNodeChange'
+      responses:
+        '200':
+          description: The service, with its draft changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /api/v1/volumes:
     get:
       operationId: listVolumes
@@ -2632,6 +2707,33 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /api/v1/volumes/{volumeId}/history:
+    parameters:
+      - $ref: '#/components/parameters/VolumeID'
+    get:
+      operationId: getVolumeHistory
+      tags: [volumes]
+      summary: Read what a volume held over time
+      parameters:
+        - name: range
+          in: query
+          description: How far back it goes.
+          schema:
+            $ref: '#/components/schemas/VolumeRange'
+      responses:
+        '200':
+          description: The volume's history.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VolumeHistory'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/projects/{projectId}/volume-options:
     parameters:
@@ -2887,6 +2989,47 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: clearServiceEvents
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Delete everything that happened to a service
+      description: Deletes all of the service's events. Nothing else of it changes.
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/services/{serviceId}/events/{eventId}:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+      - name: eventId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      operationId: deleteServiceEvent
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Delete one thing that happened to a service
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/services/{serviceId}/variables:
     parameters:
@@ -3039,6 +3182,27 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteRelease
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Delete an earlier release
+      description: >-
+        Deletes the release with its deploy log, after which the service can't go back to it. The live
+        one stays, as does any while one is on its way, and with none live, the last that reached the
+        cluster, which Velrod cleans up by. No later release gets its number.
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/releases/{releaseId}/cancel:
     parameters:
@@ -5293,7 +5457,7 @@ components:
       description: >-
         One image with its settings, running in its project's environment: its draft, which a
         deploy copies into a release, with its releases and replicas.
-      required: [id, projectId, name, hostname, position, createdAt, deleting, settings, login, staged, uses, stopped, domains, volumes]
+      required: [id, projectId, name, hostname, position, createdAt, deleting, settings, login, staged, changes, uses, stopped, domains, volumes]
       properties:
         id:
           type: string
@@ -5334,9 +5498,18 @@ components:
             Whether its draft has changes not deployed: settings, variables or login that differ
             from its live release's, or no live release. Variables differ too when those they refer
             to do.
+        changes:
+          type: array
+          description: >-
+            What its draft changes of what's deployed, each of which can be discarded alone. Empty for
+            one that's staged for its stagedReason.
+          items:
+            $ref: '#/components/schemas/StagedChange'
         stagedReason:
           type: string
-          description: What changed, when that's only in what its variables refer to.
+          description: >-
+            Why it's staged when nobody changed it: what its variables refer to did, or no release of
+            it went live.
           examples: [What DATABASE_URL takes from Postgres has changed.]
         uses:
           type: array
@@ -5374,6 +5547,40 @@ components:
             mounts the rest.
           items:
             $ref: '#/components/schemas/Volume'
+        moveTo:
+          type: string
+          description: >-
+            The node its next deploy moves those of its volumes to that are on another's disk, absent
+            when they stay.
+          examples: [worker-2]
+
+    StagedChange:
+      type: object
+      additionalProperties: false
+      description: >-
+        One thing a service's draft has otherwise than what's deployed: its release on the way, or
+        else its live one. The service itself is one while it was never deployed, and then the
+        only one.
+      required: [id, what, kind]
+      properties:
+        id:
+          type: string
+          description: What discards it, among its service's changes.
+          examples: [image, variable.LOG_LEVEL]
+        what:
+          type: string
+          description: The setting that changed, by its name there, or what else did.
+          enum: [service, image, ports, health, cpu, memory, replicas, preDeploy, start, login, variable, volume, node]
+          x-enum-varnames: [StagedService, StagedImage, StagedPorts, StagedHealth, StagedCPU, StagedMemory, StagedReplicas, StagedPreDeploy, StagedStart, StagedLogin, StagedVariable, StagedVolume, StagedNode]
+        name:
+          type: string
+          description: The variable's name, the volume's, or that of the node its volumes move to.
+          examples: [LOG_LEVEL]
+        kind:
+          type: string
+          description: A setting is always changed. A volume is added or removed where the service mounts it, or changed to another folder.
+          enum: [added, changed, removed]
+          x-enum-varnames: [StagedAdded, StagedChanged, StagedRemoved]
 
     ServiceEventList:
       type: object
@@ -5503,7 +5710,8 @@ components:
         image:
           type: string
           description: >-
-            The image as typed; a deploy pins it to the digest its tag names then.
+            The image as typed; a deploy pins it to the digest its tag names then. A draft may start
+            with it empty, and can't deploy until it has one.
           maxLength: 512
           examples: [nginx:1.29]
         ports:
@@ -5603,7 +5811,7 @@ components:
           type: string
           format: uuid
           description: >-
-            The node whose disk it goes on, for good. Absent, its first deploy picks the one with the
+            The node whose disk it goes on. Absent, its first deploy picks the one with the
             most free disk of those with room for the service.
         storageClass:
           type: string
@@ -5622,6 +5830,16 @@ components:
       properties:
         path:
           $ref: '#/components/schemas/MountPath'
+
+    VolumeNodeChange:
+      type: object
+      additionalProperties: false
+      required: [nodeId]
+      properties:
+        nodeId:
+          type: string
+          format: uuid
+          description: A node of the service's cluster.
 
     VolumeGrowth:
       type: object
@@ -5706,6 +5924,47 @@ components:
           type: string
           description: Why Velrod's latest try at deleting it failed, while it tries again.
 
+    VolumeRange:
+      type: string
+      description: >-
+        How far back a volume's history goes: 7 days at most, which is how long Velrod keeps it. It
+        has a reading every 10 minutes, or every hour over 7 days.
+      enum: [1h, 6h, 24h, 7d]
+      x-enum-varnames: [VolumeHour, Volume6h, VolumeDay, VolumeWeek]
+      default: 24h
+
+    VolumeHistory:
+      type: object
+      required: [range, from, to, step, readings]
+      properties:
+        range:
+          $ref: '#/components/schemas/VolumeRange'
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        step:
+          type: integer
+          description: How many seconds apart its readings are at least.
+        readings:
+          type: array
+          description: Oldest first. Steps Velrod read nothing in have none.
+          items:
+            $ref: '#/components/schemas/VolumeReading'
+
+    VolumeReading:
+      type: object
+      required: [time, usedBytes]
+      properties:
+        time:
+          type: string
+          format: date-time
+        usedBytes:
+          type: integer
+          format: int64
+
     VolumeOptions:
       type: object
       required: [nodes, storageClasses]
@@ -5736,6 +5995,10 @@ components:
           type: integer
           format: int64
           description: What's free on the disk volumes would be on, absent until Velrod has read it.
+        sizeBytes:
+          type: integer
+          format: int64
+          description: How large that disk is, absent until Velrod has read it.
         problem:
           type: string
           description: Why a volume can't go there now, as the end of a sentence about the node.
@@ -5796,7 +6059,7 @@ components:
             $ref: '#/components/schemas/NewVolume'
         deploy:
           type: boolean
-          description: Whether to deploy it at once.
+          description: Whether to deploy it at once, which takes an image. Otherwise it's staged.
           default: true
 
     ServiceUpdate:
@@ -5875,6 +6138,30 @@ components:
             type: string
             format: uuid
 
+    ProjectDiscard:
+      type: object
+      additionalProperties: false
+      properties:
+        services:
+          type: array
+          description: The services whose changes to discard; absent, every one with changes.
+          items:
+            $ref: '#/components/schemas/ServiceDiscard'
+
+    ServiceDiscard:
+      type: object
+      additionalProperties: false
+      required: [serviceId]
+      properties:
+        serviceId:
+          type: string
+          format: uuid
+        changes:
+          type: array
+          description: The changes to discard, by ID, of which any that's gone already is skipped; absent, all of them.
+          items:
+            type: string
+
     NewRelease:
       type: object
       additionalProperties: false
@@ -5944,6 +6231,9 @@ components:
         redeployOf:
           type: integer
           description: The number of the release it deploys again.
+        moveTo:
+          type: string
+          description: The node it moves the service's volumes to, absent when they stay where they are.
         requestedBy:
           type: string
           description: The name of whoever deployed it, as it was then.

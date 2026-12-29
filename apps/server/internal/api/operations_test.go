@@ -117,3 +117,35 @@ func TestListServiceEvents(t *testing.T) {
 		t.Errorf("an unknown service: status %d", rec.Code)
 	}
 }
+
+func TestDeleteHistory(t *testing.T) {
+	store := &fakeServices{list: []services.Service{testService}}
+	h := handler(Stores{Services: store})
+	id := uuid.New()
+	service, release := "/api/v1/services/"+testServiceID.String()+"/events", "/api/v1/releases/"+id.String()
+
+	for _, path := range []string{service + "/" + id.String(), release} {
+		store.deleted = uuid.Nil
+		if rec := do(t, h, http.MethodDelete, path, ""); rec.Code != http.StatusNoContent || store.deleted != id {
+			t.Errorf("%s: status %d, deleted %v", path, rec.Code, store.deleted)
+		}
+	}
+	if rec := do(t, h, http.MethodDelete, service, ""); rec.Code != http.StatusNoContent {
+		t.Errorf("clearing the events: status %d", rec.Code)
+	}
+	if rec := do(t, h, http.MethodDelete, "/api/v1/services/"+uuid.NewString()+"/events", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("clearing an unknown service's: status %d", rec.Code)
+	}
+	store.err = services.ErrEventNotFound
+	if rec := do(t, h, http.MethodDelete, service+"/"+id.String(), ""); rec.Code != http.StatusNotFound {
+		t.Errorf("an unknown event: status %d", rec.Code)
+	}
+	store.err = services.ErrReleaseNotFound
+	if rec := do(t, h, http.MethodDelete, release, ""); rec.Code != http.StatusNotFound {
+		t.Errorf("an unknown release: status %d", rec.Code)
+	}
+	store.err = &services.KeptError{Reason: "v2 is live."}
+	if rec := do(t, h, http.MethodDelete, release, ""); rec.Code != http.StatusConflict || *decodeProblem(t, rec).Detail != "v2 is live." {
+		t.Errorf("one that stays: status %d, body %s", rec.Code, rec.Body.String())
+	}
+}

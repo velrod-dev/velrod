@@ -159,6 +159,10 @@ func (k *Keeper) settle(ctx context.Context, clients kubernetes.Interface, cl cl
 		at = &spot
 		log(fmt.Sprintf("Its data goes on %s, which has room for it and the most free disk of the nodes that do.", at.Node.Name))
 	}
+	// What a move left there of a volume that was lost since would pass for what's in the new one
+	if err := k.sweep(ctx, cl, `c.volume_id = ANY($1) AND c.node_id = $2`, unplaced, at.Node.ID); err != nil {
+		return "", err
+	}
 	if err := k.store.place(ctx, cl.ID, unplaced, at.Node.ID, at.Node.Name); err != nil {
 		return "", err
 	}
@@ -188,7 +192,7 @@ func (k *Keeper) makeFolders(ctx context.Context, cl clusters.Cluster, folders [
 		for _, v := range folders {
 			if v.ID.String() == strings.TrimSpace(id) {
 				return &Error{fmt.Sprintf("The folder of %s is gone from %s: %s. Velrod won't start the service on an empty one in its place. "+
-					"Put the folder back, or take the volume off the service.", v.Name, name, Folder(v.ID))}
+					"Put the folder back, or detach the volume from the service.", v.Name, name, Folder(v.ID))}
 			}
 		}
 	}
@@ -222,7 +226,7 @@ func (k *Keeper) makeClaims(ctx context.Context, plane Root, list []Volume, labe
 		for _, v := range list {
 			if v.Claim == strings.TrimSpace(claim) {
 				return &Error{fmt.Sprintf("The cluster lost the disk of %s before Velrod knew which it was. Velrod won't start the service on an empty one "+
-					"in its place. Take the volume off the service, and add another.", v.Name)}
+					"in its place. Detach the volume from the service, and add another.", v.Name)}
 			}
 		}
 	}
@@ -235,11 +239,11 @@ func (k *Keeper) makeClaims(ctx context.Context, plane Root, list []Volume, labe
 
 // onNode runs the script, which has foldersPath as $folders, as root on the cluster's node.
 func (k *Keeper) onNode(ctx context.Context, cl clusters.Cluster, node uuid.UUID, script, stdin string) (string, error) {
-	i := slices.IndexFunc(cl.Nodes, func(n nodes.Node) bool { return n.ID == node })
-	if i < 0 {
-		return "", errors.New("the node isn't in the cluster any more")
+	n, err := nodeOf(cl, node)
+	if err != nil {
+		return "", err
 	}
-	root, err := k.planes.LogInTo(ctx, cl, cl.Nodes[i])
+	root, err := k.planes.LogInTo(ctx, cl, n)
 	if err != nil {
 		return "", err
 	}
@@ -258,7 +262,8 @@ func asRoot(ctx context.Context, root *remote.RootLogin, script, stdin string) (
 
 // explain is err as an *Error that starts with failed, unless it says why already.
 func explain(err error, failed string) error {
-	if _, ok := errors.AsType[*kube.LoginError](err); ok || errors.Is(err, context.Canceled) {
+	_, refused := errors.AsType[*kube.LoginError](err)
+	if _, told := errors.AsType[*Error](err); told || refused || errors.Is(err, context.Canceled) {
 		return err
 	}
 	return &Error{failed + ": " + prose.EndSentence(err.Error())}

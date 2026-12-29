@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 
@@ -42,17 +43,21 @@ func (r ReleaseStatus) Done() bool { return r != ReleaseQueued && r != ReleaseDe
 
 const releaseColumns = `SELECT r.id, r.service_id, r.number, r.status, r.settings, coalesce(r.image, ''), coalesce(r.platforms, '{}'),
 		coalesce(r.image_user, ''), r.node_ports, coalesce(r.reason, ''), r.redeploy_of, coalesce(o.number, 0), r.requested_by,
-		coalesce(r.requested_by_name, ''), r.cancelled_by, coalesce(r.cancelled_by_name, ''), r.created_at, r.started_at, r.finished_at, r.puts_back
-	FROM releases r LEFT JOIN releases o ON o.id = r.redeploy_of`
+		coalesce(r.requested_by_name, ''), r.cancelled_by, coalesce(r.cancelled_by_name, ''), r.created_at, r.started_at, r.finished_at, r.puts_back,
+		mn.id, mn.name
+	FROM releases r LEFT JOIN releases o ON o.id = r.redeploy_of LEFT JOIN nodes mn ON mn.id = r.move_to`
 
 func scanRelease(row pgx.CollectableRow) (Release, error) {
 	var r Release
 	var settings, nodePorts []byte
+	var to *uuid.UUID
+	var toName *string
 	err := row.Scan(&r.ID, &r.ServiceID, &r.Number, &r.Status, &settings, &r.Image, &r.Platforms, &r.User, &nodePorts, &r.Reason,
-		&r.RedeployOf, &r.RedeployOfNumber, &r.RequestedBy.ID, &r.RequestedBy.Name, &r.CancelledBy.ID, &r.CancelledBy.Name, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.PutsBack)
+		&r.RedeployOf, &r.RedeployOfNumber, &r.RequestedBy.ID, &r.RequestedBy.Name, &r.CancelledBy.ID, &r.CancelledBy.Name, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.PutsBack, &to, &toName)
 	if err != nil {
 		return r, err
 	}
+	r.MoveTo = destination(to, toName)
 	if err := json.Unmarshal(settings, &r.Settings); err != nil {
 		return r, err
 	}
@@ -70,8 +75,8 @@ func scanRelease(row pgx.CollectableRow) (Release, error) {
 	return r, nil
 }
 
-// Deploy queues a release of each service, of what its draft has now, and returns them. ErrNotFound and ErrDeleting
-// are about the first service that couldn't be deployed, and none is.
+// Deploy queues a release of each service, of what its draft has now, and returns them. ErrNotFound, ErrDeleting and
+// ErrNoImage are about the first service that couldn't be deployed, and none is.
 func (s *Store) Deploy(ctx context.Context, ids []uuid.UUID) ([]Release, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -92,21 +97,15 @@ func (s *Store) Deploy(ctx context.Context, ids []uuid.UUID) ([]Release, error) 
 
 // DeployProject queues a release of each of the project's services whose draft has changes not deployed, or of each
 // one only names when it's given, and returns them. ErrProjectNotFound is an unknown project, and ErrNotFound a service
-// of only that isn't the project's.
+// of only that isn't the project's. One with no image yet is left out, unless only names it, which is ErrNoImage.
 func (s *Store) DeployProject(ctx context.Context, projectID uuid.UUID, only []uuid.UUID) ([]Release, error) {
-	var exists bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1)`, projectID).Scan(&exists); err != nil {
-		return nil, err
-	} else if !exists {
-		return nil, ErrProjectNotFound
-	}
-	list, err := s.List(ctx, projectID)
+	list, err := s.listOf(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
 	var ids []uuid.UUID
 	for _, svc := range list {
-		if only == nil && svc.Staged && !svc.Deleting || slices.Contains(only, svc.ID) {
+		if only == nil && svc.Staged && !svc.Deleting && svc.Settings.Image != "" || slices.Contains(only, svc.ID) {
 			ids = append(ids, svc.ID)
 		}
 	}
@@ -153,11 +152,19 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 	var image string
 	var platforms []string
 	var imageUser *string
+	// An earlier release runs where its volumes are now
+	var moveTo *uuid.UUID
 	if redeployOf == nil {
 		var sealedLogin []byte
-		if err := tx.QueryRow(ctx, `SELECT environment_id, settings, login FROM service_settings WHERE service_id = $1`, serviceID).
-			Scan(&envID, &settings, &sealedLogin); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT environment_id, settings, login, move_to FROM service_settings WHERE service_id = $1`, serviceID).
+			Scan(&envID, &settings, &sealedLogin, &moveTo); err != nil {
 			return Release{}, err
+		}
+		var draft Settings
+		if err := json.Unmarshal(settings, &draft); err != nil {
+			return Release{}, err
+		} else if draft.Image == "" {
+			return Release{}, ErrNoImage
 		}
 		vars, err := s.draftVariables(ctx, tx, []uuid.UUID{serviceID})
 		if err != nil {
@@ -171,7 +178,10 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 		}
 	} else {
 		if err := tx.QueryRow(ctx, `SELECT environment_id, settings, coalesce(image, ''), platforms, image_user FROM releases WHERE id = $1`, *redeployOf).
-			Scan(&envID, &settings, &image, &platforms, &imageUser); err != nil {
+			Scan(&envID, &settings, &image, &platforms, &imageUser); errors.Is(err, pgx.ErrNoRows) {
+			// Deleted since it was found
+			return Release{}, ErrReleaseNotFound
+		} else if err != nil {
 			return Release{}, err
 		}
 		of, err := s.releaseSecrets(ctx, tx, []uuid.UUID{*redeployOf})
@@ -201,10 +211,11 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 	}
 	by := actor.From(ctx)
 	_, err := tx.Exec(ctx, `INSERT INTO releases (id, service_id, environment_id, number, settings, variables, draft_variables, login, image, platforms,
-			image_user, redeploy_of, requested_by, requested_by_name)
-		SELECT $1, $2, $3, coalesce(max(number), 0) + 1, $4, $5, $6, $7, NULLIF($8, ''), $9, $10, $11, $12, NULLIF($13, '')
+			image_user, redeploy_of, requested_by, requested_by_name, move_to)
+		SELECT $1, $2, $3, greatest(max(number), (SELECT deleted_number FROM service_settings WHERE service_id = $2 AND environment_id = $3)) + 1,
+			$4, $5, $6, $7, NULLIF($8, ''), $9, $10, $11, $12, NULLIF($13, ''), $14
 		FROM releases WHERE service_id = $2 AND environment_id = $3`,
-		id, serviceID, envID, settings, variables, written, login, image, platforms, imageUser, redeployOf, by.ID, by.Name)
+		id, serviceID, envID, settings, variables, written, login, image, platforms, imageUser, redeployOf, by.ID, by.Name, moveTo)
 	if err != nil {
 		return Release{}, err
 	}
@@ -338,6 +349,46 @@ func (s *Store) Release(ctx context.Context, id uuid.UUID) (Release, error) {
 		return Release{}, ErrReleaseNotFound
 	}
 	return r, err
+}
+
+// KeptError means a release can't be deleted, with why, in a sentence.
+type KeptError struct{ Reason string }
+
+func (e *KeptError) Error() string { return e.Reason }
+
+// DeleteRelease deletes an earlier release with its log. ErrReleaseNotFound is an unknown release, and a *KeptError one that
+// stays: the live one, any while one is on its way, as that may go back or be put out of date by it, and with none live, the
+// last that reached the cluster, by which Velrod knows there's something of the service to delete there.
+func (s *Store) DeleteRelease(ctx context.Context, id uuid.UUID) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockServiceOf(ctx, tx, id); err != nil {
+			return err
+		}
+		var status ReleaseStatus
+		var number, coming int
+		var last bool
+		err := tx.QueryRow(ctx, `SELECT status, number,
+				coalesce((SELECT max(number) FROM releases o WHERE o.service_id = r.service_id AND o.environment_id = r.environment_id AND o.status IN ('queued', 'deploying')), 0),
+				applied AND NOT EXISTS (SELECT 1 FROM releases o WHERE o.service_id = r.service_id AND o.environment_id = r.environment_id
+					AND (o.status = 'live' OR o.applied AND o.number > r.number))
+			FROM releases r WHERE id = $1`, id).Scan(&status, &number, &coming, &last)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return ErrReleaseNotFound
+		case err != nil:
+			return err
+		case status == ReleaseLive:
+			return &KeptError{fmt.Sprintf("v%d is live, so it stays until another release takes its place.", number)}
+		case coming > 0:
+			return &KeptError{fmt.Sprintf("v%d is on its way. Releases can be deleted once it's over.", coming)}
+		case last:
+			return &KeptError{fmt.Sprintf("v%d is the last release that reached the cluster, which Velrod cleans up by, so it stays until another goes live.", number)}
+		}
+		_, err = tx.Exec(ctx, `WITH gone AS (DELETE FROM releases WHERE id = $1 RETURNING service_id, environment_id, number)
+			UPDATE service_settings st SET deleted_number = greatest(st.deleted_number, gone.number) FROM gone
+			WHERE st.service_id = gone.service_id AND st.environment_id = gone.environment_id`, id)
+		return err
+	})
 }
 
 // Logs returns up to limit lines of the release's log, after the line with ID after.

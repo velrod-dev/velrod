@@ -163,16 +163,18 @@ func (s *Store) failedDeleting(ctx context.Context, id uuid.UUID, problem string
 // then brought in step with, but for that it was, should rolling the cluster's upgrade back bring it back there. Its volumes
 // go next, or stay without it.
 func (s *Store) forget(ctx context.Context, clusterID, id uuid.UUID) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := domains.Soon(ctx, tx, clusterID); err != nil {
-			return err
-		}
-		if err := s.volumes.Let(ctx, tx, id); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `WITH gone AS (DELETE FROM services WHERE id = $1 RETURNING id, project_id)
-			INSERT INTO removed_workloads (cluster_id, environment_id, namespace, service_id)
-			SELECT e.cluster_id, e.id, e.namespace, gone.id FROM gone JOIN environments e USING (project_id)`, id)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return s.forgetIn(ctx, tx, clusterID, id) })
+}
+
+func (s *Store) forgetIn(ctx context.Context, tx pgx.Tx, clusterID, id uuid.UUID) error {
+	if err := domains.Soon(ctx, tx, clusterID); err != nil {
 		return err
-	})
+	}
+	if err := s.volumes.Let(ctx, tx, id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `WITH gone AS (DELETE FROM services WHERE id = $1 RETURNING id, project_id)
+		INSERT INTO removed_workloads (cluster_id, environment_id, namespace, service_id)
+		SELECT e.cluster_id, e.id, e.namespace, gone.id FROM gone JOIN environments e USING (project_id)`, id)
+	return err
 }

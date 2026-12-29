@@ -24,13 +24,14 @@ type Placement struct {
 	Position  Position
 }
 
-// The canvas' grid and card sizes, which placement and the dashboard share: cards are 18 by 13 rem, with a gap of 64 px that
-// the lines between them show in.
+// The canvas' grid and card sizes, which placement and the dashboard share: cards are 18 by 13 rem, with gaps between them that
+// the lines show in, and below them, their volumes.
 const (
 	layoutGrid   = 16
 	cardWidth    = 288
 	cardHeight   = 208
-	cardGap      = 64
+	columnGap    = 64
+	rowGap       = 96
 	layoutCols   = 3
 	minLayoutPos = -1_000_000
 	maxLayoutPos = 1_000_000
@@ -40,7 +41,7 @@ const (
 // firstFree returns the first spot in the canvas' grid that keeps clear of every service already placed: row by row,
 // three across, from the canvas' origin.
 func firstFree(occupied []Position) Position {
-	strideX, strideY := cardWidth+cardGap, cardHeight+cardGap
+	strideX, strideY := cardWidth+columnGap, cardHeight+rowGap
 	for cell := 0; ; cell++ {
 		p := Position{X: cell % layoutCols * strideX, Y: cell / layoutCols * strideY}
 		if !slices.ContainsFunc(occupied, func(o Position) bool {

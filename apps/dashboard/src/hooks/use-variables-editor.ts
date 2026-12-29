@@ -25,14 +25,19 @@ export function useVariablesEditor({
   version = '',
   reveal,
 }: { variables?: Variable[]; version?: string; reveal?: () => Promise<Variable[]> } = {}) {
-  const [rows, setRows] = useState(() => rowsOf(variables))
-  // The .env file, while they're edited as one
-  const [raw, setRaw] = useState<string>()
+  const [typed, setTyped] = useState(() => rowsOf(variables))
+  // The values the server kept back, once they're read, which stand in for those nobody has typed over
+  const [values, setValues] = useState<Map<string, string>>()
+  // Whether they're edited as one .env file, and what's typed there, which until then is what the rows say
+  const [asRaw, setAsRaw] = useState(false)
+  const [text, setText] = useState<string>()
   const [edited, setEdited] = useState(false)
   const [seen, setSeen] = useState(version)
   const reset = (to: Variable[]) => {
-    setRows(rowsOf(to))
-    setRaw(undefined)
+    setTyped(rowsOf(to))
+    setValues(undefined)
+    setAsRaw(false)
+    setText(undefined)
     setEdited(false)
   }
   if (version !== seen) {
@@ -40,22 +45,23 @@ export function useVariablesEditor({
     if (!edited) reset(variables)
   }
 
-  // The rows with every value there, those kept back read from the server
+  const withValues = (of: VariableRow[], from = values) => (from ? of.map((r) => ({ ...r, value: r.value ?? from.get(r.saved?.key ?? '') ?? '' })) : of)
+  const rows = withValues(typed)
+  const hidden = rows.some((r) => r.value === undefined)
+  // Nothing typed meanwhile is lost to it, as it only fills in what's still kept back
   const read = useMutation({
-    mutationFn: async (of: VariableRow[]) => {
-      if (!reveal || of.every((r) => r.value !== undefined)) return of
-      const values = new Map((await reveal()).map((v) => [v.key, v.value]))
-      return of.map((r) => ({ ...r, value: r.value ?? values.get(r.saved?.key ?? '') ?? '' }))
-    },
+    mutationFn: async () => (hidden && reveal ? new Map((await reveal()).map((v) => [v.key, v.value ?? ''])) : values),
+    onSuccess: setValues,
   })
 
-  const edit = (to: VariableRow[]) => {
-    setRows(to)
+  const edit = (change: (rows: VariableRow[]) => VariableRow[]) => {
+    setTyped(change)
     setEdited(true)
   }
   // Those that say anything, as a row left empty is only somewhere to type
   const filled = rows.filter((r) => r.name.trim() !== '' || r.value)
   const record = (of: VariableRow[]) => Object.fromEntries(of.map((r) => [r.name.trim(), r.value ?? '']))
+  const raw = asRaw ? (text ?? formatEnv(record(filled))) : undefined
 
   return {
     rows,
@@ -63,25 +69,26 @@ export function useVariablesEditor({
     reading: read.isPending,
     error: read.error?.message,
     // Whether some values are kept back
-    hidden: rows.some((r) => r.value === undefined),
-    show: () => read.mutate(rows, { onSuccess: setRows }),
-    change: (key: number, to: Partial<VariableRow>) => edit(rows.map((r) => (r.key === key ? { ...r, ...to } : r))),
+    hidden,
+    show: () => read.mutate(),
+    change: (key: number, to: Partial<VariableRow>) => edit((now) => now.map((r) => (r.key === key ? { ...r, ...to } : r))),
     add: () => {
       const row = variableRow()
-      edit([...rows, row])
+      edit((now) => [...now, row])
       return row
     },
-    remove: (key: number) => edit(rows.filter((r) => r.key !== key)),
+    remove: (key: number) => edit((now) => now.filter((r) => r.key !== key)),
     // Puts variables where the row was, in place of any that have their names, as when a .env file is pasted into it
     spread: (key: number, given: Record<string, string>) =>
-      edit(rows.flatMap((r) => (r.key === key ? Object.entries(given).map(([name, value]) => variableRow(name, value)) : r.name in given ? [] : [r]))),
-    toRaw: () => read.mutate(filled, { onSuccess: (all) => setRaw(formatEnv(record(all))) }),
+      edit((now) => now.flatMap((r) => (r.key === key ? Object.entries(given).map(([name, value]) => variableRow(name, value)) : r.name in given ? [] : [r]))),
+    toRaw: () => read.mutate(undefined, { onSuccess: () => setAsRaw(true) }),
     toRows: () => {
-      setRows(raw?.trim() ? Object.entries(parseEnv(raw).variables).map(([name, value]) => variableRow(name, value)) : [variableRow()])
-      setRaw(undefined)
+      if (text !== undefined) setTyped(text.trim() ? Object.entries(parseEnv(text).variables).map(([name, value]) => variableRow(name, value)) : [variableRow()])
+      setAsRaw(false)
+      setText(undefined)
     },
-    changeRaw: (text: string) => {
-      setRaw(text)
+    changeRaw: (to: string) => {
+      setText(to)
       setEdited(true)
     },
     // What each field's server message continues: a variable's own name, or while they're one field, that they are
@@ -92,7 +99,7 @@ export function useVariablesEditor({
     items: async (): Promise<Variable[]> => {
       if (raw !== undefined) return Object.entries(parseEnv(raw).variables).map(([key, value]) => ({ key, value }))
       const renamed = filled.some((r) => r.value === undefined && r.name.trim() !== r.saved?.key)
-      const all = renamed ? await read.mutateAsync(filled) : filled
+      const all = renamed ? withValues(filled, await read.mutateAsync()) : filled
       return all.map((r) => ({ key: r.name.trim(), value: r.value }))
     },
     reset,

@@ -84,6 +84,8 @@ func (k *Keeper) Ensure(ctx context.Context, clients kubernetes.Interface, root 
 	for i := range list {
 		if list[i].Class == "" {
 			folders = append(folders, &list[i])
+		} else {
+			need.disks = append(need.disks, list[i])
 		}
 	}
 	label := ""

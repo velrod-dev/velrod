@@ -76,11 +76,11 @@ func (d *Deployer) putBack(ctx context.Context, id uuid.UUID, since, asked time.
 	return d.store.undone(ctx, id, since, asked)
 }
 
-// undone records that rolling the cluster back undid whatever of its services went live, stopped or started since then,
+// undone records that rolling the cluster back undid whatever of its services went live, stopped, started or moved since then,
 // and settles each, but for those put back since asked, by an earlier try. It can bring back what a cancelled release
 // left too, of a service with nothing live.
 func (s *Store) undone(ctx context.Context, clusterID uuid.UUID, since, asked time.Time) error {
-	return s.settleEach(ctx, true, `e.cluster_id = $1 AND (r.finished_at >= $2 OR st.stopped_changed_at >= $2 OR r.id IS NULL AND EXISTS (
+	return s.settleEach(ctx, true, `e.cluster_id = $1 AND (r.finished_at >= $2 OR st.stopped_changed_at >= $2 OR st.moved_at >= $2 OR r.id IS NULL AND EXISTS (
 			SELECT 1 FROM releases a WHERE a.service_id = st.service_id AND a.environment_id = st.environment_id AND a.applied))
 		AND NOT EXISTS (SELECT 1 FROM releases n WHERE n.service_id = st.service_id AND n.environment_id = st.environment_id
 			AND n.puts_back AND n.created_at >= $3)`, clusterID, since, asked)

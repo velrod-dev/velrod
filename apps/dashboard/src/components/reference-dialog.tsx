@@ -2,6 +2,7 @@ import { Autocomplete } from '@base-ui/react/autocomplete'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { SearchIcon, XIcon } from 'lucide-react'
 import { useId, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { createPortal } from 'react-dom'
 import type { Service } from '@/api/api.gen'
 import { modalClass } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
@@ -30,7 +31,8 @@ export function ReferenceDialog({ ref, refers }: { ref: Ref<ReferenceDialogHandl
       dialogRef.current?.showModal()
     },
   }))
-  return (
+  // Outside the form whose field it's for, which Enter in the search, or closing it, would submit
+  return createPortal(
     <dialog
       ref={dialogRef}
       aria-labelledby={`${id}-title`}
@@ -46,12 +48,10 @@ export function ReferenceDialog({ ref, refers }: { ref: Ref<ReferenceDialogHandl
           </h1>
           <p className="text-pretty text-muted-foreground">The value takes in the variable you pick, and follows it when it changes.</p>
         </div>
-        <form method="dialog">
-          <Button type="submit" variant="ghost" size="icon-sm" className="-me-1.5 pointer-coarse:size-10">
-            <XIcon aria-hidden="true" />
-            <span className="sr-only">Close</span>
-          </Button>
-        </form>
+        <Button type="button" variant="ghost" size="icon-sm" className="-me-1.5 pointer-coarse:size-10" onClick={() => dialogRef.current?.close()}>
+          <XIcon aria-hidden="true" />
+          <span className="sr-only">Close</span>
+        </Button>
       </header>
       {/* Read only while it's open, as each service's variables are asked for */}
       {opened ? (
@@ -65,7 +65,8 @@ export function ReferenceDialog({ ref, refers }: { ref: Ref<ReferenceDialogHandl
           }}
         />
       ) : null}
-    </dialog>
+    </dialog>,
+    document.body,
   )
 }
 

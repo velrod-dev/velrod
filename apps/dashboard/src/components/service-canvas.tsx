@@ -21,7 +21,7 @@ import {
   PlusIcon,
   type LucideIcon,
 } from 'lucide-react'
-import { useEffect, useEffectEvent, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from 'react'
 import {
   getListServicesQueryKey,
   useUpdateProjectLayout,
@@ -50,7 +50,7 @@ import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { useStaged } from '@/hooks/use-staged'
 import { canvasExtent, cardWidth, grid, heightWith, snap, type CardNode } from '@/lib/canvas'
 import { useColorScheme } from '@/lib/color-scheme'
-import { linksOf } from '@/lib/links'
+import { linksOf, movedLinks, type Card } from '@/lib/links'
 import type { NewServiceFrom, ProjectSearch } from '@/lib/services'
 import { focusRing } from '@/lib/styles'
 import { cn } from '@/lib/utils'
@@ -92,6 +92,9 @@ function merged(prev: CardNode[], services: Service[], unsaved: Record<string, S
     return asNode(s, position, node)
   })
 }
+
+// A service's card as lines see it
+const cardOf = (s: Service, position: ServicePosition): Card => ({ id: s.id, box: { ...position, height: heightWith(s.volumes.length) }, uses: s.uses })
 
 const placement = (n: Pick<CardNode, 'id' | 'position'>): ServicePlacement => ({
   serviceId: n.id,
@@ -256,10 +259,9 @@ function CanvasBody({ project, services, open, added, canDeploy, onNotice, child
   }
 
   const targetService = services.find((s) => s.id === target)
-  const links = linksOf(
-    nodes.map((n) => ({ id: n.id, box: { ...n.position, height: heightWith(n.data.service.volumes.length) }, uses: n.data.service.uses })),
-    open,
-  )
+  // Where the cards were last put, and so every line between them, stays the same while one is dragged, which only moves its own
+  const settled = useMemo(() => linksOf(services.map((s) => cardOf(s, unsaved[s.id] ?? s.position)), open), [services, unsaved, open])
+  const links = movedLinks(settled, nodes.map((n) => cardOf(n.data.service, n.position)), new Set(nodes.filter((n) => n.dragging).map((n) => n.id)), open)
 
   return (
     <CanvasContext value={{ projectId, services, open, canMove, actionsFor: actions.of }}>

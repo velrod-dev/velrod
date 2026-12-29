@@ -241,6 +241,47 @@ func TestMoveGoesOn(t *testing.T) {
 	}
 }
 
+// A volume the service is given while its others are copied goes along, with what's in it
+func TestMoveTakesWhatsAdded(t *testing.T) {
+	m := newMoving(t)
+	ctx := t.Context()
+	m.write(t, "w-1", "rows", "1, 2, 3")
+	var kept, fresh uuid.UUID
+	if err := m.keeper.Move(ctx, m.cl, m.move, func(string) {
+		if fresh != uuid.Nil {
+			return
+		}
+		for _, id := range []*uuid.UUID{&kept, &fresh} {
+			added, err := m.add(t, m.taker, New{Path: "/more", Node: m.node("w-1")})
+			if err != nil {
+				t.Error(err)
+			}
+			*id = added.Volume
+		}
+		if _, err := m.pool.Exec(ctx, `UPDATE volumes SET made_at = now() WHERE id = $1`, kept); err != nil {
+			t.Error(err)
+		}
+		folder := filepath.Join(m.disks["w-1"], kept.String())
+		if err := errors.Join(os.Mkdir(folder, 0o755), os.WriteFile(filepath.Join(folder, "photo"), []byte("a lighthouse"), 0o644)); err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uuid.UUID{m.volume, kept, fresh} {
+		if v, err := m.store.Get(ctx, id); err != nil || v.NodeName != "w-2" {
+			t.Errorf("%s is on %q, %v", v.Name, v.NodeName, err)
+		}
+	}
+	if text, err := os.ReadFile(filepath.Join(m.disks["w-2"], kept.String(), "photo")); err != nil || string(text) != "a lighthouse" {
+		t.Errorf("what was in the added one is %q, %v", text, err)
+	}
+	var moved bool
+	if err := m.pool.QueryRow(ctx, `SELECT moved_at IS NOT NULL FROM service_settings WHERE service_id = $1`, m.taker.ID).Scan(&moved); err != nil || !moved {
+		t.Errorf("when it moved isn't known: %v", err)
+	}
+}
+
 // Whatever keeps a copy from being all there leaves the volume where it was, saying why
 func TestMoveFails(t *testing.T) {
 	m := newMoving(t)
@@ -328,6 +369,37 @@ func TestCanMove(t *testing.T) {
 	m.move.Node = *m.node("w-1")
 	if err := can(Need{}); err != nil {
 		t.Errorf("staying: %v", err)
+	}
+
+	// What stays on a disk that only w-1 reaches would keep it from starting on w-2, unless nothing mounts it
+	m.saysAt = map[string]remote.Output{"w-1": room(0, 1), "w-2": room(50<<30, 0)}
+	free := kubeNode("w-2")
+	if err := m.clients.Tracker().Update(corev1.SchemeGroupVersion.WithResource("nodes"), &free, ""); err != nil {
+		t.Fatal(err)
+	}
+	m.move.Node = *m.node("w-2")
+	cache, err := m.add(t, m.taker, New{Path: "/cache", Class: "local-path", SizeGiB: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	near := &corev1.PersistentVolume{Spec: corev1.PersistentVolumeSpec{NodeAffinity: &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{
+		{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"w-1.lan"}}}}}}}}}
+	if err := m.store.cameAs(t.Context(), cache.Volume, near); err != nil {
+		t.Fatal(err)
+	}
+	mounts := func(json string) {
+		t.Helper()
+		if _, err := m.pool.Exec(t.Context(), `UPDATE service_settings SET settings = jsonb_set(settings, '{mounts}', $2) WHERE service_id = $1`, m.taker.ID, json); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mounts(fmt.Sprintf(`[{"volume": %q, "path": "/cache"}]`, cache.Volume))
+	if err := can(Need{}); err == nil || err.Error() != "Its data can't move to w-2, which can't reach Files data 2, a disk of local-path." {
+		t.Errorf("with a disk of w-1's: %v", err)
+	}
+	mounts("[]")
+	if err := can(Need{}); err != nil {
+		t.Errorf("with one nothing mounts: %v", err)
 	}
 
 	// The real script says the same of a real folder

@@ -125,3 +125,47 @@ test("deploys services in the order their variables refer to each other, and aga
     await expect(inFront).toContainText('PODINFO_UI_MESSAGE refers to stock.COUNT, but the project has no service at stock.')
   })
 })
+
+test('what is typed in variables stays, whatever else is done with them', async ({ page, project, api }) => {
+  const web = await api.addDraft(project, 'Web', { MODE: 'prod', PLACE: 'Harbour' })
+  await page.goto(`/projects/${project.id}?service=${web.id}&tab=variables`)
+  const variables = panel(page, 'Web').getByRole('form', { name: 'Variables' })
+  const mode = variables.getByRole('textbox', { name: 'Value of MODE' })
+
+  // Neither closing the picker nor Enter in its search is for the form that it's for
+  const saves: string[] = []
+  page.on('request', (r) => r.method() === 'PUT' && saves.push(r.url()))
+  await mode.fill('half')
+  const picking = page.getByRole('dialog', { name: 'Insert a reference' })
+  for (const leave of [
+    () => picking.getByRole('button', { name: 'Close' }).click(),
+    async () => {
+      await picking.getByRole('combobox', { name: 'Search variables' }).fill('no such variable')
+      await page.keyboard.press('Enter')
+      await page.keyboard.press('Escape')
+    },
+  ]) {
+    await variables.getByRole('button', { name: 'Insert a reference in MODE' }).click()
+    await expect(picking).toBeVisible()
+    await leave()
+    await expect(picking).toBeHidden()
+  }
+  expect(saves).toEqual([])
+
+  // What's typed while the values are on their way isn't written over by them
+  let answer = () => {}
+  const asked = new Promise<void>((resolve) => (answer = resolve))
+  await page.route('**/variables/reveal', async (route) => {
+    await asked
+    await route.continue()
+  })
+  await variables.getByRole('button', { name: 'Show values' }).click()
+  await mode.fill('test')
+  await variables.getByRole('button', { name: 'Add variable' }).click()
+  await variables.getByRole('textbox', { name: 'Name of variable 3' }).fill('EXTRA')
+  answer()
+  await expect(variables.getByRole('textbox', { name: 'Value of PLACE' })).toHaveValue('Harbour')
+  await expect(mode).toHaveValue('test')
+  await variables.getByRole('button', { name: 'Raw editor' }).click()
+  await expect(variables.getByRole('textbox', { name: 'Variables, as a .env file' })).toHaveValue(/EXTRA=.*\nMODE=test\nPLACE=Harbour/)
+})

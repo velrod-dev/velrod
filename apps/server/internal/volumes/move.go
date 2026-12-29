@@ -192,15 +192,23 @@ func (k *Keeper) measure(ctx context.Context, cl clusters.Cluster, node uuid.UUI
 }
 
 // Move copies the volumes to their node, and has them be there from then on. Nothing may use them meanwhile, nor until
-// Ensure has made what the cluster knows them by anew. It goes on from where an earlier try of the same release stopped, and
-// until it's done, they are where they were. An *Error says why it couldn't.
+// Ensure has made what the cluster knows them by anew, and Add gives the service none that would be left behind. It goes on
+// from where an earlier try of the same release stopped, and until it's done, they are where they were. An *Error says why it
+// couldn't.
 func (k *Keeper) Move(ctx context.Context, cl clusters.Cluster, m Move, log func(string)) error {
 	list, err := onDisk(ctx, k.store.pool, m.Service)
 	if err != nil || len(list) == 0 || *list[0].NodeID == m.Node {
 		return err
 	}
-	source := *list[0].NodeID
-	from, err := k.side(ctx, cl, source)
+	ids := idsOf(list)
+	// What an earlier release left there isn't part of this copy
+	if err := k.sweep(ctx, cl, `c.volume_id = ANY($1) AND c.node_id = $2 AND c.release_id <> $3`, ids, m.Node, m.Release); err != nil {
+		return err
+	}
+	if err := k.store.copying(ctx, m, ids); err != nil {
+		return err
+	}
+	from, err := k.side(ctx, cl, *list[0].NodeID)
 	if err != nil {
 		return err
 	}
@@ -210,29 +218,16 @@ func (k *Keeper) Move(ctx context.Context, cl clusters.Cluster, m Move, log func
 		return err
 	}
 	defer to.root.Close()
-	// The service can be given another there while they're copied, which then goes along
-	var copied []uuid.UUID
-	for len(list) > 0 {
-		ids := idsOf(list)
-		// What an earlier release left there isn't part of this copy
-		if err := k.sweep(ctx, cl, `c.volume_id = ANY($1) AND c.node_id = $2 AND c.release_id <> $3`, ids, m.Node, m.Release); err != nil {
-			return err
+	for _, v := range list {
+		if !v.Made {
+			continue
 		}
-		if err := k.store.copying(ctx, m, ids); err != nil {
-			return err
+		if err := k.copy(ctx, from, to, m, v, log); err != nil {
+			return explain(err, fmt.Sprintf("Velrod couldn't copy %s from %s to %s", v.Name, from.name, to.name))
 		}
-		for _, v := range list {
-			if !v.Made {
-				continue
-			}
-			if err := k.copy(ctx, from, to, m, v, log); err != nil {
-				return explain(err, fmt.Sprintf("Velrod couldn't copy %s from %s to %s", v.Name, from.name, to.name))
-			}
-		}
-		copied = append(copied, ids...)
-		if list, err = k.store.moved(ctx, cl.ID, m, source, copied, to.name); err != nil {
-			return err
-		}
+	}
+	if err := k.store.moved(ctx, cl.ID, m, *list[0].NodeID, ids, to.name); err != nil {
+		return err
 	}
 	log(fmt.Sprintf("Its data is on %s now.", to.name))
 	return nil
@@ -364,10 +359,9 @@ func (s *Store) tried(ctx context.Context, m Move, v Volume, left int64, now tim
 	return nil
 }
 
-// moved records that the service's volumes on the node from are on the release's, named name, where a copy is left to delete.
-// It returns those that aren't among copied, as when the service was given another meanwhile, and with any, changes nothing.
-func (s *Store) moved(ctx context.Context, cluster uuid.UUID, m Move, from uuid.UUID, copied []uuid.UUID, name string) (left []Volume, err error) {
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+// moved records that the volumes are on the release's node, named name, in place of from, where a copy is left to delete.
+func (s *Store) moved(ctx context.Context, cluster uuid.UUID, m Move, from uuid.UUID, ids []uuid.UUID, name string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := mustStay(ctx, tx, cluster, m.Node, name); err != nil {
 			return err
 		}
@@ -375,26 +369,30 @@ func (s *Store) moved(ctx context.Context, cluster uuid.UUID, m Move, from uuid.
 			return err
 		}
 		// One that's being deleted since goes from where it was, and its copy after it
-		list, err := onDisk(ctx, tx, m.Service)
+		rows, _ := tx.Query(ctx, `UPDATE volumes SET node_id = $2 WHERE id = ANY($1) AND NOT deleting RETURNING id`, ids, m.Node)
+		there, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 		if err != nil {
-			return err
-		}
-		ids := idsOf(list)
-		if left = slices.DeleteFunc(list, func(v Volume) bool { return slices.Contains(copied, v.ID) }); len(left) > 0 {
-			return nil
-		}
-		if _, err := tx.Exec(ctx, `UPDATE volumes SET node_id = $2 WHERE id = ANY($1)`, ids, m.Node); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `WITH arrived AS (DELETE FROM volume_copies WHERE volume_id = ANY($1) AND node_id = $2)
 			INSERT INTO volume_copies (volume_id, node_id, release_id) SELECT unnest($1::uuid[]), $3, $4
-			ON CONFLICT (volume_id, node_id) DO UPDATE SET release_id = EXCLUDED.release_id`, ids, m.Node, from, m.Release); err != nil {
+			ON CONFLICT (volume_id, node_id) DO UPDATE SET release_id = EXCLUDED.release_id`, there, m.Node, from, m.Release); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE service_settings SET moved_at = now(), move_to = CASE WHEN move_to <> $2 THEN move_to END WHERE service_id = $1`, m.Service, m.Node)
 		return err
 	})
-	return left, err
+}
+
+// leaving is the name of the node that a release on its way moves the service's volumes to from home, the node they're on, empty
+// when none does. With the service's row locked, none begins to until that's let go.
+func leaving(ctx context.Context, tx pgx.Tx, service, home uuid.UUID) (to string, err error) {
+	err = tx.QueryRow(ctx, `SELECT n.name FROM releases r JOIN nodes n ON n.id = r.move_to
+		WHERE r.service_id = $1 AND r.status = 'deploying' AND r.move_to <> $2`, service, home).Scan(&to)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return to, err
 }
 
 // Sweep deletes what moving volumes left on the cluster's nodes: where they were, or a copy that was never finished. What a

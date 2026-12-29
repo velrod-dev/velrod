@@ -241,44 +241,39 @@ func TestMoveGoesOn(t *testing.T) {
 	}
 }
 
-// A volume the service is given while its others are copied goes along, with what's in it
-func TestMoveTakesWhatsAdded(t *testing.T) {
+// While its volumes move, the service is given none that would be left behind: that joined after what checked that they can
+func TestAddWhileMoving(t *testing.T) {
 	m := newMoving(t)
 	ctx := t.Context()
-	m.write(t, "w-1", "rows", "1, 2, 3")
-	var kept, fresh uuid.UUID
-	if err := m.keeper.Move(ctx, m.cl, m.move, func(string) {
-		if fresh != uuid.Nil {
-			return
-		}
-		for _, id := range []*uuid.UUID{&kept, &fresh} {
-			added, err := m.add(t, m.taker, New{Path: "/more", Node: m.node("w-1")})
-			if err != nil {
-				t.Error(err)
-			}
-			*id = added.Volume
-		}
-		if _, err := m.pool.Exec(ctx, `UPDATE volumes SET made_at = now() WHERE id = $1`, kept); err != nil {
-			t.Error(err)
-		}
-		folder := filepath.Join(m.disks["w-1"], kept.String())
-		if err := errors.Join(os.Mkdir(folder, 0o755), os.WriteFile(filepath.Join(folder, "photo"), []byte("a lighthouse"), 0o644)); err != nil {
-			t.Error(err)
-		}
-	}); err != nil {
+	other := m.service(t, "Other")
+	kept, err := m.add(t, other, New{Path: "/data", Node: m.node("w-1")})
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []uuid.UUID{m.volume, kept, fresh} {
-		if v, err := m.store.Get(ctx, id); err != nil || v.NodeName != "w-2" {
-			t.Errorf("%s is on %q, %v", v.Name, v.NodeName, err)
+	if _, err := m.pool.Exec(ctx, `UPDATE volumes SET service_id = NULL, made_at = now() WHERE id = $1`, kept.Volume); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(what string, n New, want string) {
+		t.Helper()
+		if _, err := m.add(t, m.taker, n); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", what, err, want)
 		}
 	}
-	if text, err := os.ReadFile(filepath.Join(m.disks["w-2"], kept.String(), "photo")); err != nil || string(text) != "a lighthouse" {
-		t.Errorf("what was in the added one is %q, %v", text, err)
+	// One that waits yet checks them all as it begins
+	refused("before a release moves them", New{Path: "/a", Node: m.node("w-1")}, "")
+	if _, err := m.pool.Exec(ctx, `UPDATE releases SET move_to = $2 WHERE id = $1`, m.move.Release, m.node("w-2")); err != nil {
+		t.Fatal(err)
 	}
+	refused("a kept one", New{Path: "/b", Kept: &kept.Volume}, "volumeId is on w-1, which the service's volumes are leaving for w-2")
+	refused("a new one there", New{Path: "/b", Node: m.node("w-1")}, "nodeId is one that the service's volumes are leaving for w-2")
+	refused("a new one, wherever they are once it's deployed", New{Path: "/b"}, "")
+	if err := m.run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refused("once they're there", New{Path: "/c", Node: m.node("w-2")}, "")
 	var moved bool
 	if err := m.pool.QueryRow(ctx, `SELECT moved_at IS NOT NULL FROM service_settings WHERE service_id = $1`, m.taker.ID).Scan(&moved); err != nil || !moved {
-		t.Errorf("when it moved isn't known: %v", err)
+		t.Errorf("when they moved isn't known: %v", err)
 	}
 }
 

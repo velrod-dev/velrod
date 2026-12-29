@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	storagevolume "k8s.io/component-helpers/storage/volume"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
@@ -27,6 +28,8 @@ type Need struct {
 	CPU, Memory int
 	// Runs reports whether the service's image is built for nodes of the architecture
 	Runs func(arch string) bool
+	// disks are what it mounts of StorageClasses, which may be ones that only some nodes reach
+	disks []Volume
 }
 
 // Spot is a node volumes could go on.
@@ -111,6 +114,11 @@ func whyNot(k corev1.Node, asked corev1.ResourceList, need Need) string {
 		return fmt.Sprintf("has %d of the %d millicores it needs left", max(cpu.MilliValue(), 0), need.CPU)
 	case memory.Value() < int64(need.Memory)<<20:
 		return fmt.Sprintf("has %d of the %d MiB of memory it needs left", max(memory.Value(), 0)>>20, need.Memory)
+	}
+	for _, v := range need.disks {
+		if v.disk != nil && storagevolume.CheckNodeAffinity(v.disk, k.Labels) != nil {
+			return fmt.Sprintf("can't reach %s, a disk of %s", v.Name, v.Class)
+		}
 	}
 	return ""
 }

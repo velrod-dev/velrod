@@ -145,7 +145,8 @@ function DiskSpace({ volume: v }: { volume: Volume }) {
 // The line the volume's size drew over the range, out of the whole disk it's on, over its size now and how far apart its ends are
 function Growth({ volume: v, used, range, history }: { volume: Volume; used: number; range: VolumeRange; history?: VolumeHistory }) {
   // The last range's readings still show while the new one's are on their way, and are no measure of it
-  const { rows, from, step } = historyRows(used, range, history?.range === range ? history.readings : [])
+  const known = history?.range === range ? history.readings : undefined
+  const { rows, from, step } = historyRows(used, range, known ?? [])
   const grew = used - (rows[0].used ?? used)
   return (
     <div className="flex flex-col gap-5">
@@ -154,8 +155,9 @@ function Growth({ volume: v, used, range, history }: { volume: Volume; used: num
           <span className="text-2xl leading-none font-medium text-foreground">{formatBytes(used)}</span>
           {v.capacityBytes ? ` of ${formatBytes(v.capacityBytes)}` : ''}
         </p>
-        <p>
-          {grew === 0 ? 'No change' : `${grew > 0 ? '+' : '−'}${formatBytes(Math.abs(grew))}`} in the last {rangeWords[range]}
+        {/* Only once its history says so: the line is level until then too. One that was never read has none */}
+        <p className="min-h-lh">
+          {known || !v.readAt ? `${grew === 0 ? 'No change' : `${grew > 0 ? '+' : '−'}${formatBytes(Math.abs(grew))}`} in the last ${rangeWords[range]}` : null}
         </p>
       </div>
       <MetricChart

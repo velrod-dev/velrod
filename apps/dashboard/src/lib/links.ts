@@ -38,8 +38,10 @@ const meets = (b: Box, side: Side, dx: number, dy: number): Point =>
  * pieces with square corners, as short as it can be with few corners and behind no card.
  */
 export function route(from: Box, to: Box, cards: Box[]): Point[] {
-  const xs = cards.flatMap((c) => [c.x - clear, c.x + cardWidth + clear])
-  const ys = cards.flatMap((c) => [c.y - clear, c.y + c.height + clear])
+  // The nearest lanes first, as a short way found early spares looking at the longer ones
+  const near = (at: number) => (a: number, b: number) => Math.abs(a - at) - Math.abs(b - at)
+  const xs = cards.flatMap((c) => [c.x - clear, c.x + cardWidth + clear]).sort(near((from.x + to.x + cardWidth) / 2))
+  const ys = cards.flatMap((c) => [c.y - clear, c.y + c.height + clear]).sort(near((from.y + from.height / 2 + to.y + to.height / 2) / 2))
   let best: Point[] = []
   let least = Infinity
   const consider = (points: Point[]) => {
@@ -67,8 +69,14 @@ export function route(from: Box, to: Box, cards: Box[]): Point[] {
       // Out of one and into the other, by way of a corner, or of any lane beside a card
       const out = { x: start.x + a.dx * clear, y: start.y + a.dy * clear }
       const into = { x: end.x + b.dx * clear, y: end.y + b.dy * clear }
-      for (const x of [out.x, into.x, ...xs]) consider([start, out, { x, y: out.y }, { x, y: into.y }, into, end])
-      for (const y of [out.y, into.y, ...ys]) consider([start, out, { x: out.x, y }, { x: into.x, y }, into, end])
+      const across = Math.abs(into.x - out.x) + 2 * clear
+      const down = Math.abs(into.y - out.y) + 2 * clear
+      for (const x of [out.x, into.x, ...xs]) {
+        if (Math.abs(x - out.x) + Math.abs(x - into.x) + down < least) consider([start, out, { x, y: out.y }, { x, y: into.y }, into, end])
+      }
+      for (const y of [out.y, into.y, ...ys]) {
+        if (Math.abs(y - out.y) + Math.abs(y - into.y) + across < least) consider([start, out, { x: out.x, y }, { x: into.x, y }, into, end])
+      }
     }
   }
   return best
@@ -112,24 +120,26 @@ export type ServiceLink = Edge<{ path: string; open: boolean }, 'uses'>
  * they're for the eyes alone, and never in the way of the mouse.
  */
 export function linksOf(cards: Card[], open?: string): ServiceLink[] {
-  const at = new Map(cards.map((c) => [c.id, c.box]))
-  const all = [...at.values()]
-  return cards.flatMap((c) =>
-    c.uses.flatMap((id) => {
-      const to = at.get(id)
-      if (!to) return []
-      return {
-        id: `${c.id} ${id}`,
-        type: 'uses' as const,
-        source: c.id,
-        target: id,
-        data: { path: `M${route(c.box, to, all).map((p) => `${p.x},${p.y}`).join(' L')}`, open: open === c.id || open === id },
-        markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--muted-foreground)', markerUnits: 'userSpaceOnUse', width: 22, height: 22 },
-        focusable: false,
-        selectable: false,
-        className: 'pointer-events-none',
-        domAttributes: { 'aria-hidden': true },
-      }
-    }),
-  )
+  return cards.flatMap((c) => c.uses.flatMap((id) => linkOf(cards, c.id, id, open) ?? []))
+}
+
+/** The lines, with those of the cards that move now, by their IDs, drawn anew to where they are. The rest wait until that's over. */
+export const movedLinks = (links: ServiceLink[], cards: Card[], moving: Set<string>, open?: string): ServiceLink[] =>
+  moving.size === 0 ? links : links.map((l) => (moving.has(l.source) || moving.has(l.target) ? (linkOf(cards, l.source, l.target, open) ?? l) : l))
+
+function linkOf(cards: Card[], source: string, target: string, open?: string): ServiceLink | undefined {
+  const [from, to] = [source, target].map((id) => cards.find((c) => c.id === id)?.box)
+  if (!from || !to) return undefined
+  return {
+    id: `${source} ${target}`,
+    type: 'uses',
+    source,
+    target,
+    data: { path: `M${route(from, to, cards.map((c) => c.box)).map((p) => `${p.x},${p.y}`).join(' L')}`, open: open === source || open === target },
+    markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--muted-foreground)', markerUnits: 'userSpaceOnUse', width: 22, height: 22 },
+    focusable: false,
+    selectable: false,
+    className: 'pointer-events-none',
+    domAttributes: { 'aria-hidden': true },
+  }
 }

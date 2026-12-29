@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	appsv1 "k8s.io/api/apps/v1"
@@ -104,7 +105,7 @@ func (h *held) toW2(t *testing.T) Service {
 // arrives is moves that have the volumes be on their node from then on, as the keeper's do.
 func (h *held) arrives(ctx context.Context, m volumes.Move) error {
 	_, err := h.pool.Exec(ctx, `WITH v AS (UPDATE volumes SET node_id = $2 WHERE service_id = $1)
-		UPDATE service_settings SET move_to = NULL WHERE service_id = $1`, m.Service, m.Node)
+		UPDATE service_settings SET move_to = NULL, moved_at = now() WHERE service_id = $1`, m.Service, m.Node)
 	return err
 }
 
@@ -258,6 +259,7 @@ func TestMoveGoesBack(t *testing.T) {
 	// Its replica doesn't start there: v1 runs with its data where that is now
 	h.volumes.moves, h.volumes.made = h.arrives, nil
 	h.crashes("5")
+	before := time.Now()
 	h.deploy(t, ReleaseFailed)
 	svc, _ = h.store.Get(h.ctx, h.svc.ID)
 	if svc.Live.Number != 1 || svc.Volumes[0].NodeName != "w-2" || svc.Staged || len(h.volumes.made) != 2 {
@@ -265,5 +267,18 @@ func TestMoveGoesBack(t *testing.T) {
 	}
 	if got := h.event(t); !strings.HasPrefix(got, "v5 failed: ") || !strings.HasSuffix(got, " Its data is on w-2 now.") {
 		t.Errorf("event %q", got)
+	}
+
+	// A cluster rolled back to before the move has its data on w-1 still, though what's live went so long ago
+	for _, c := range []struct {
+		since time.Time
+		want  int
+	}{{time.Now(), 5}, {before, 6}} {
+		if err := h.store.undone(h.ctx, svc.Environment.ClusterID, c.since, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := h.store.Get(h.ctx, h.svc.ID); got.Latest.Number != c.want || got.Latest.PutsBack != (c.want == 6) {
+			t.Errorf("rolled back to %s, latest is v%d, want v%d", c.since, got.Latest.Number, c.want)
+		}
 	}
 }

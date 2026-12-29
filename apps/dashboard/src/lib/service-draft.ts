@@ -21,9 +21,6 @@ export const settingsSections = {
   commands: { id: 'settings-commands', title: 'Commands' },
 }
 
-// Of a service that volumes tie to a node, which isn't one of its draft's settings
-export const nodeSection = { id: 'settings-node', title: 'Node' }
-
 let nextKey = 0
 export const portRow = (number = '', onNodes = false) => ({ key: nextKey++, number, onNodes })
 

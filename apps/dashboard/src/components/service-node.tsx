@@ -11,10 +11,9 @@ import { Picker } from '@/components/volume-fields'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useStaged } from '@/hooks/use-staged'
 import { formatBytes, nameList } from '@/lib/format'
-import { nodeSection } from '@/lib/service-draft'
 import { nearlyFull } from '@/lib/states'
 import { textLink } from '@/lib/styles'
-import { comingMove, moveText, nodeOption, volumeOptionsQuery, type TiedNode } from '@/lib/volumes'
+import { comingMove, moveText, nodeOption, nodeSection, volumeOptionsQuery, type TiedNode } from '@/lib/volumes'
 
 /** The node a service runs on because its volumes are on that node's disk, and moving it, with them, to another. */
 export function ServiceNode({ service: s, node, onSaved }: { service: Service; node: TiedNode; onSaved: (message: string) => void }) {

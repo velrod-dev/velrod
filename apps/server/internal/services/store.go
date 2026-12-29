@@ -278,9 +278,9 @@ func (s *Store) read(ctx context.Context, q querier, where string, args ...any) 
 
 // assess sets what follows from each draft: which services its variables refer to, why they can't be filled in, and whether
 // it differs from what's deployed, its release on the way, or else its live one: what it changes of that in its settings, its
-// login, its volumes' node, or its variables as they were written, and else whether what those refer to comes to something else. A service with
-// neither has everything to deploy. It reads the variables of every draft of their projects, and every such release's
-// secrets, in a query each.
+// login, its volumes' node, or its variables as they were written, and else whether what those refer to comes to something
+// else. A service with neither has everything to deploy. It reads the variables of every draft of their projects, and every
+// such release's secrets, in a query each.
 func (s *Store) assess(ctx context.Context, q querier, drafts []draft) error {
 	var projectIDs, releaseIDs []uuid.UUID
 	for _, d := range drafts {

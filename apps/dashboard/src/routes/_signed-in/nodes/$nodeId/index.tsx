@@ -41,6 +41,7 @@ import {
   useLiveUpdates,
   latestOf,
   type MetricsRow,
+  metricsRanges,
 } from '@/lib/metrics'
 import { readingStatus, type Status } from '@/lib/reading-status'
 import { conditionTitles, nearlyFull } from '@/lib/states'
@@ -326,7 +327,7 @@ function Usage({ node, health }: { node: Node; health: NodeHealth }) {
         <h2 id="usage-heading" className="text-sm font-medium">
           Usage
         </h2>
-        <RangePicker value={range} onChange={(r) => void navigate({ search: { range: r }, replace: true })} />
+        <RangePicker value={range} ranges={metricsRanges} onChange={(r) => void navigate({ search: { range: r }, replace: true })} />
       </div>
       {data ? (
         <div aria-busy={isPlaceholderData} className={cn('motion-safe:transition-opacity', isPlaceholderData && 'opacity-60')}>

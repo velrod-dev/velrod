@@ -1,11 +1,12 @@
 import { ArrowRightIcon, RocketIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useMemo, useRef, type ReactNode, type Ref } from 'react'
 import { useDeployProject, useDiscardChanges, type Project, type Service, type StagedChange } from '@/api/api.gen'
 import { ConfirmDialog, modalClass, type ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { FormErrors } from '@/components/form-field'
 import { Deploy } from '@/components/operate'
 import { ServiceIcon } from '@/components/service-icon'
 import { Button } from '@/components/ui/button'
+import { useAsking } from '@/hooks/use-asking'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { StagedContext, useStaged, type Discarding } from '@/hooks/use-staged'
 import { plural } from '@/lib/clusters'
@@ -36,19 +37,13 @@ export function StagedChangesProvider({
   const refresh = useRefreshServices(project.id)
   const { mutate, isPending, error } = useDeployProject()
   const reviewRef = useRef<HTMLDialogElement>(null)
-  const confirmRef = useRef<ConfirmDialogHandle>(null)
-  // Counted, so asking again for the same change opens the dialog again
-  const [asking, setAsking] = useState<Discarding & { n: number }>()
-  useEffect(() => {
-    if (asking) confirmRef.current?.open()
-  }, [asking])
-  const discard = useCallback((what: Discarding) => setAsking((a) => ({ ...what, n: (a?.n ?? 0) + 1 })), [])
-  const review = useCallback(() => {
+  const { ref: confirmRef, asked, ask: discard } = useAsking<Discarding>()
+  const review = () => {
     if (reviewRef.current?.open) return
     reviewRef.current?.showModal()
     // React's autoFocus doesn't write the attribute showModal() looks for
     document.getElementById('review-heading')?.focus()
-  }, [])
+  }
 
   const start = () => {
     const going = deployable(services)
@@ -75,7 +70,7 @@ export function StagedChangesProvider({
         ref={confirmRef}
         projectId={project.id}
         services={services}
-        what={asking ?? {}}
+        what={asked ?? {}}
         onDone={(message, left) => {
           onNotice(message)
           // With nothing left to review, or its row gone with the button that asked
@@ -139,13 +134,13 @@ function DiscardDialog({
 function wording(services: Service[], s?: Service, change?: StagedChange) {
   if (!s) {
     const fresh = stagedServices(services).filter(isNew)
-    const names = nameList(fresh.map((o) => o.name))
+    const [was, go, their] = fresh.length === 1 ? ['was', 'it goes', 'its'] : ['were', 'they go', 'their']
     return {
       title: 'Discard all changes?',
       intro:
         fresh.length === 0
           ? "Every service goes back to the settings and variables it was deployed with. You can't undo this."
-          : `${names} ${fresh.length === 1 ? 'was' : 'were'} never deployed, so ${fresh.length === 1 ? 'it goes' : 'they go'}, with ${fresh.length === 1 ? 'its' : 'their'} settings and variables. Any other service goes back to what it was deployed with. You can't undo this.`,
+          : `${nameList(fresh.map((o) => o.name))} ${was} never deployed, so ${go}, with ${their} settings and variables. Any other service goes back to what it was deployed with. You can't undo this.`,
       confirm: 'Discard all changes',
       done: 'Discarded all changes.',
     }

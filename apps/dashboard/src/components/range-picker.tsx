@@ -1,15 +1,15 @@
 import type { MetricsRange } from '@/api/api.gen'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { metricsRanges, rangeWords } from '@/lib/metrics'
+import { rangeWords } from '@/lib/metrics'
 
-/** How far back a page's charts go, of every range unless it's given fewer. */
+/** How far back a page's charts go, of the ranges there are for them. */
 export function RangePicker<R extends MetricsRange>({
   value,
-  ranges = metricsRanges as R[],
+  ranges,
   onChange,
 }: {
   value: R
-  ranges?: readonly R[]
+  ranges: readonly R[]
   onChange: (range: R) => void
 }) {
   return (

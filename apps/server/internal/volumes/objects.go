@@ -33,9 +33,9 @@ func (v Volume) claimCall(label string) (string, error) {
 		return corev1ac.VolumeResourceRequirements().WithRequests(corev1.ResourceList{corev1.ResourceStorage: size})
 	}
 	var bound any
-	name, state := "", ""
+	name, state, node := "", "", ""
 	if v.Class == "" {
-		name = persistentVolume(v.ID)
+		name, node = persistentVolume(v.ID), label
 		claim.WithVolumeName(name).WithResources(asks(folderSize))
 		bound = corev1ac.PersistentVolume(name).WithLabels(v.labels()).WithSpec(corev1ac.PersistentVolumeSpec().
 			WithCapacity(corev1.ResourceList{corev1.ResourceStorage: folderSize}).
@@ -68,8 +68,5 @@ func (v Volume) claimCall(label string) (string, error) {
 		}
 		manifests += "=== volume\n" + string(doc)
 	}
-	if v.Class != "" {
-		label = ""
-	}
-	return fmt.Sprintf("claim %s %s %s %s <<'VELROD'\n%sVELROD\n", remote.Quote(v.Claim), remote.Quote(name), remote.Quote(state), remote.Quote(label), manifests), nil
+	return fmt.Sprintf("claim %s %s %s %s <<'VELROD'\n%sVELROD\n", remote.Quote(v.Claim), remote.Quote(name), remote.Quote(state), remote.Quote(node), manifests), nil
 }

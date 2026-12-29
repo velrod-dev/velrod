@@ -1471,6 +1471,8 @@ export interface StagedChange {
   what: StagedChangeWhat;
   /** The variable's name, the volume's, or that of the node its volumes move to. */
   name?: string;
+  /** The volume, for a change to where one is mounted. */
+  volumeId?: string;
   /** A setting is always changed. A volume is added or removed where the service mounts it, or changed to another folder. */
   kind: StagedChangeKind;
 }

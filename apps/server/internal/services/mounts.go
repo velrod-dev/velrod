@@ -96,21 +96,13 @@ func (s *Store) MoveVolumes(ctx context.Context, id, node uuid.UUID) (Service, e
 		if err := cmp.Or(err, errs.Err()); err != nil {
 			return err
 		}
-		var move *Destination
-		if to != nil {
-			move = &Destination{Node: *to}
-		}
-		return saveMove(ctx, tx, id, move)
+		return saveMove(ctx, tx, id, to)
 	})
 }
 
 // saveMove records the node the service's draft has its volumes move to, nil for them to stay.
-func saveMove(ctx context.Context, tx pgx.Tx, id uuid.UUID, to *Destination) error {
-	var node *uuid.UUID
-	if to != nil {
-		node = &to.Node
-	}
-	_, err := tx.Exec(ctx, `UPDATE service_settings SET move_to = $2, updated_at = now() WHERE service_id = $1`, id, node)
+func saveMove(ctx context.Context, tx pgx.Tx, id uuid.UUID, to *uuid.UUID) error {
+	_, err := tx.Exec(ctx, `UPDATE service_settings SET move_to = $2, updated_at = now() WHERE service_id = $1`, id, to)
 	return err
 }
 
@@ -141,17 +133,19 @@ func letGo(ctx context.Context, c kubernetes.Interface, t target, mounts volumes
 	}, "%s, of the service that had its volume before, still hasn't stopped. Two at once could damage what's in it.")
 }
 
-// moveVolumes stops whatever uses the service's volumes on a node's disk, moves them to the node the release has them go to,
-// and makes them ready for its replica there. Someone who cancels it, or its service's deletion, ends it part way, with the
+// moveVolumes does the move, if any: it stops whatever uses the service's volumes on a node's disk, moves them, and makes them
+// ready for its replica where they are then. Someone who cancels it, or its service's deletion, ends it part way, with the
 // volumes where they were.
-func (d *Deployer) moveVolumes(ctx context.Context, conn *kube.Conn, cl clusters.Cluster, t target, m volumes.Move, rel Release, log logf, stop func() error) error {
+func (d *Deployer) moveVolumes(ctx context.Context, conn *kube.Conn, cl clusters.Cluster, t target, rel Release, move *volumes.Move, log logf, w waiter) error {
+	if move == nil {
+		return nil
+	}
 	claims := map[string]bool{}
 	for _, v := range t.volumes {
 		if v.NodeID != nil {
 			claims[v.Claim] = true
 		}
 	}
-	w := d.waiter(stop)
 	log(runlog.Info, "Moving its data to %s.", rel.MoveTo.Name)
 	if err := w.until(ctx, func(ctx context.Context) (bool, error) {
 		err := scale(ctx, conn.Clients, statefulSets{}, t.namespace, t.hostname, 0)
@@ -167,24 +161,9 @@ func (d *Deployer) moveVolumes(ctx context.Context, conn *kube.Conn, cl clusters
 	}, "%s still hasn't stopped, so what it writes could be missing from the copy."); err != nil {
 		return err
 	}
-	moving, end := context.WithCancelCause(ctx)
-	defer end(nil)
-	go func() {
-		for {
-			select {
-			case <-moving.Done():
-				return
-			case <-time.After(d.poll):
-				if err := stop(); err != nil {
-					end(err)
-				}
-			}
-		}
-	}()
-	if err := d.volumes.Move(moving, cl, m, func(line string) { log(runlog.Info, "%s", line) }); err != nil {
-		if c, ok := errors.AsType[*cancelled](context.Cause(moving)); ok {
-			return c
-		}
+	if err := w.during(ctx, func(ctx context.Context) error {
+		return d.volumes.Move(ctx, cl, *move, func(line string) { log(runlog.Info, "%s", line) })
+	}); err != nil {
 		return err
 	}
 	return d.makeVolumes(ctx, conn, cl, t, rel, log)

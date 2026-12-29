@@ -91,6 +91,9 @@ export function tiedNode(s: Service): TiedNode | undefined {
   return v?.nodeId ? { id: v.nodeId, name: v.nodeName ?? 'its node' } : undefined
 }
 
+// Where a service's settings have that node, to move the service to another
+export const nodeSection = { id: 'settings-node', title: 'Node' }
+
 // The release that's moving the service's volumes to another node, if one is and they aren't there yet
 export const comingMove = (s: Service) =>
   s.latest?.moveTo && !releaseOver(s.latest) && s.volumes.some((v) => v.nodeName && v.nodeName !== s.latest?.moveTo) ? s.latest : undefined

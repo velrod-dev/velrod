@@ -16,7 +16,7 @@ import { ServiceVolumes } from '@/components/service-volumes'
 import { StagedLine } from '@/components/staged-changes'
 import { StateBadge } from '@/components/state-badge'
 import { useAllowed } from '@/hooks/use-allowed'
-import { useLiveUpdates, workloadMetricsQuery } from '@/lib/metrics'
+import { metricsRanges, useLiveUpdates, workloadMetricsQuery } from '@/lib/metrics'
 import { serviceState, type ProjectSearch, type ServiceTab } from '@/lib/services'
 
 // What closing the panel drops from the URL: everything about the service it showed
@@ -102,7 +102,7 @@ function ServiceMetrics({ project, service }: { project: Project; service: Servi
   const metrics = useQuery({ ...workloadMetricsQuery(project.environment.clusterId, range), ...useLiveUpdates() })
   return (
     <div className="@container flex flex-col gap-4 px-4 py-3">
-      <RangePicker value={range} onChange={setRange} />
+      <RangePicker value={range} ranges={metricsRanges} onChange={setRange} />
       {metrics.isError ? (
         <p className="text-sm text-muted-foreground">Velrod couldn't load the readings. It tries again in a few seconds.</p>
       ) : null}

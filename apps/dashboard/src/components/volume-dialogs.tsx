@@ -4,23 +4,27 @@ import {
   useAddVolume,
   useDeleteVolume,
   useGrowVolume,
-  useMountVolume,
+  useMoveVolumes,
   useUnmountVolume,
   type Service,
   type Volume,
+  type VolumeNode,
 } from '@/api/api.gen'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { DeleteByName } from '@/components/delete-by-name'
 import { TextField } from '@/components/form-field'
 import { Deploy } from '@/components/operate'
-import { VolumeFields } from '@/components/volume-fields'
+import { NativeSelectOption } from '@/components/ui/native-select'
+import { Picker, VolumeFields } from '@/components/volume-fields'
 import { useApiForm } from '@/hooks/use-api-form'
 import { formatBytes } from '@/lib/format'
-import { identifierInput } from '@/lib/forms'
-import { newVolumeOf, volumeLabels, whereIs } from '@/lib/volumes'
+import { newVolumeOf, nodeOption, volumeLabels } from '@/lib/volumes'
 
-/** The button that gives a service a volume, and the dialog that asks where it's mounted and where its data goes. */
-export function AddVolume({ service, onAdded }: { service: Service; onAdded: () => void }) {
+/**
+ * The dialog that gives a service a volume, asking where it's mounted and where its data goes, with a button that opens it
+ * unless ref does.
+ */
+export function AddVolume({ ref, service, onAdded }: { ref?: Ref<ConfirmDialogHandle>; service: Service; onAdded: () => void }) {
   const add = useAddVolume()
   const form = useApiForm(volumeLabels())
   const id = useId()
@@ -30,9 +34,10 @@ export function AddVolume({ service, onAdded }: { service: Service; onAdded: () 
   return (
     <Deploy>
       <ConfirmDialog
-        label="Add volume"
+        ref={ref}
+        label={ref ? undefined : 'Add volume'}
         title={`Add a volume to ${service.name}`}
-        intro={`What it writes there outlives its releases.${service.settings.replicas > 1 ? ' It runs one replica from then on, as one at a time can use a volume.' : ''} It gets the volume when its changes are deployed.`}
+        intro={`What it writes there is kept across deploys.${service.settings.replicas > 1 ? ' It then runs one replica at most.' : ''}`}
         confirm="Add volume"
         pendingLabel="Adding…"
         errorTitle="It wasn't added."
@@ -60,56 +65,77 @@ export function AddVolume({ service, onAdded }: { service: Service; onAdded: () 
 
 type VolumeDialog = { ref: Ref<ConfirmDialogHandle>; volume: Volume; onDone: () => void }
 
-/** The dialog that changes where a service mounts one of its volumes, or mounts one it took off again. */
-export function MountVolume({ ref, volume: v, service, path, onDone }: VolumeDialog & { service: Service; path?: string }) {
-  const mount = useMountVolume()
-  const form = useApiForm({ path: 'The folder' })
+/**
+ * The button and dialog that have a service's volumes move from the node they're on to another. All of them do, as a replica
+ * needs them on one. onDone gets the name of the node.
+ */
+export function MoveVolumes({
+  service: s,
+  volume: v,
+  nodes,
+  onDone,
+}: {
+  service: Service
+  volume: Volume
+  // The cluster's other nodes, one of which can take them at least
+  nodes: VolumeNode[]
+  onDone: (to: string) => void
+}) {
+  const move = useMoveVolumes()
+  const form = useApiForm({ nodeId: 'The node' })
   const id = useId()
+  const going = s.volumes.filter((o) => o.nodeId && !o.deleting)
+  const holds = going.reduce((sum, o) => sum + (o.usedBytes ?? 0), 0)
+  const roomiest = nodes.filter((n) => !n.problem).reduce((a, b) => ((b.freeBytes ?? 0) > (a.freeBytes ?? 0) ? b : a))
+  const several = going.length > 1
   return (
     <ConfirmDialog
-      ref={ref}
-      title={path ? `Change where ${v.name} is` : `Mount ${v.name} again`}
-      intro={`${service.name} finds it there when its changes are deployed. What's in it stays as it is.`}
-      confirm={path ? 'Change folder' : 'Mount volume'}
+      label="Move to another node…"
+      title={`Move ${several ? `${s.name}'s volumes` : v.name} to another node`}
+      intro={
+        going.some((o) => o.made)
+          ? `The next deploy stops ${s.name} while ${several ? `its ${going.length} volumes` : 'the volume'}${holds > 0 ? ` (${formatBytes(holds)})` : ''} ${several ? 'are' : 'is'} copied, then starts it on the new node. If the copy fails, it stays where it is.`
+          : `${several ? 'They are' : 'It is'} empty, so nothing is copied.`
+      }
+      confirm="Save"
       pendingLabel="Saving…"
       errorTitle="It didn't change."
       formId={`${id}-form`}
       onOpen={form.reset}
       onConfirm={() =>
-        form.submit((values) => mount.mutateAsync({ serviceId: service.id, volumeId: v.id, data: { path: String(values.get('path')).trim() } }))
+        form.submit(async (values) => {
+          const nodeId = String(values.get('nodeId'))
+          await move.mutateAsync({ serviceId: s.id, data: { nodeId } })
+          return nodes.find((n) => n.id === nodeId)?.name ?? 'the other node'
+        })
       }
       onDone={onDone}
     >
-      <form id={`${id}-form`} ref={form.formRef} aria-label={`Where ${v.name} is mounted`} onSubmit={(e) => e.preventDefault()}>
-        <TextField
-          id={`${id}-path`}
-          name="path"
-          label="Folder in the container"
-          maxLength={256}
-          pattern="/.*[^\/].*"
-          {...identifierInput}
-          className="font-mono"
-          defaultValue={path}
-          constraintMessage="Enter a folder's full path, such as /data."
-          {...form.field('path')}
-        />
+      <form id={`${id}-form`} ref={form.formRef} aria-label={`The node ${s.name}'s volumes move to`} onSubmit={(e) => e.preventDefault()}>
+        <Picker id={`${id}-node`} name="nodeId" label="Node" hint={`${s.name} runs on the node you pick.`} defaultValue={roomiest.id} {...form.field('nodeId')}>
+          {nodes.map((n) => (
+            <NativeSelectOption key={n.id} value={n.id} disabled={!!n.problem}>
+              {nodeOption(n)}
+            </NativeSelectOption>
+          ))}
+        </Picker>
         <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
       </form>
     </ConfirmDialog>
   )
 }
 
-/** The dialog that takes a volume off its service, which keeps it. */
+/** The dialog that detaches a volume from its service, which keeps it. */
 export function UnmountVolume({ ref, volume: v, service, onDone }: VolumeDialog & { service: Service }) {
   const unmount = useUnmountVolume()
   return (
     <ConfirmDialog
       ref={ref}
-      title={`Take ${v.name} off ${service.name}?`}
-      intro={`${service.name} starts without it, and what's in it, once its changes are deployed. The volume stays, so you can mount it again.`}
-      confirm="Take it off"
-      pendingLabel="Taking it off…"
-      errorTitle="It's still on."
+      title={`Detach ${v.name} from ${service.name}?`}
+      intro="Its data is kept, and you can mount it again."
+      confirm="Detach"
+      pendingLabel="Detaching…"
+      errorTitle="It's still attached."
       onConfirm={() => unmount.mutateAsync({ serviceId: service.id, volumeId: v.id })}
       onDone={onDone}
     />
@@ -126,7 +152,7 @@ export function GrowVolume({ ref, volume: v, onDone }: VolumeDialog) {
     <ConfirmDialog
       ref={ref}
       title={`Make ${v.name} larger`}
-      intro="It grows at once, with no deploy, where its storage class can. A disk never shrinks again."
+      intro="It grows right away. A disk can't shrink."
       confirm="Make it larger"
       pendingLabel="Growing…"
       errorTitle="It didn't grow."
@@ -140,7 +166,7 @@ export function GrowVolume({ ref, volume: v, onDone }: VolumeDialog) {
           id={`${id}-size`}
           name="sizeGiB"
           label="Size, in GiB"
-          hint={`It has ${size} GiB now.`}
+          hint={`${size} GiB now.`}
           type="number"
           inputMode="numeric"
           min={size + 1}
@@ -165,7 +191,7 @@ export function DeleteVolume({ ref, volume: v, onDone }: VolumeDialog) {
       ref={ref}
       name={v.name}
       title={`Delete ${v.name}?`}
-      intro={`Velrod deletes the volume ${whereIs(v)}, with ${held}. Nothing brings it back.`}
+      intro={`This deletes ${held}. You can't undo it.`}
       confirm="Delete volume"
       pendingLabel="Deleting…"
       errorTitle="It wasn't deleted."

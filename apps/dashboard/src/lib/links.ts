@@ -1,72 +1,109 @@
 import { MarkerType, type Edge } from '@xyflow/react'
 import type { ServicePosition } from '@/api/api.gen'
-import { cardHeight, cardWidth } from '@/lib/canvas'
+import { cardWidth } from '@/lib/canvas'
 
-// A card as lines see it: where it is, and which others its service uses
-export type Card = { id: string; position: ServicePosition; uses: string[] }
+// A card as lines see it: where it is, and how tall with its volumes
+export type Box = ServicePosition & { height: number }
+// With which others its service uses
+export type Card = { id: string; box: Box; uses: string[] }
 
-// The sides of a card, by where on it lines meet them and which way they leave
+type Point = ServicePosition
+
+// The sides of a card, by the way out of each
 const sides = [
-  { x: cardWidth, y: cardHeight / 2, dx: 1, dy: 0 },
-  { x: 0, y: cardHeight / 2, dx: -1, dy: 0 },
-  { x: cardWidth / 2, y: cardHeight, dx: 0, dy: 1 },
-  { x: cardWidth / 2, y: 0, dx: 0, dy: -1 },
+  { dx: 1, dy: 0 },
+  { dx: -1, dy: 0 },
+  { dx: 0, dy: 1 },
+  { dx: 0, dy: -1 },
 ]
-// Lines leave a side this far to one side of its middle, and arrive as far to the other, so two never pass for one
-const apart = 14
+type Side = (typeof sides)[number]
 
-// How far lines go straight out of a side before they turn, as a share of the way: a little, or enough to get around a card
-const bends = [0.2, 0.4]
+// How far lines keep from cards they go around, which is half the gap new cards are placed with
+const clear = 32
+// Lines that go one way meet a side this far to one side of its middle, and those that go the other as far to the other, so
+// one that arrives never passes for one that leaves
+const apart = 14
+// As much longer as a line may be to save a corner, and to pass behind no card, where it would read as that card's
+const cornerCost = 48
+const hiddenCost = 100_000
+
+// Where a line that goes the way (dx, dy) meets a card's side
+const meets = (b: Box, side: Side, dx: number, dy: number): Point =>
+  side.dx !== 0
+    ? { x: b.x + (side.dx > 0 ? cardWidth : 0), y: b.y + b.height / 2 - apart * dx }
+    : { x: b.x + cardWidth / 2 + apart * dy, y: b.y + (side.dy > 0 ? b.height : 0) }
 
 /**
- * A curve from one card to another, as an SVG path: of those between any side of each, the shortest of those that pass
- * behind the fewest cards, as one that does reads as that card's.
+ * A line from one card to another, as the corners of an SVG path: straight where they face each other, or else straight
+ * pieces with square corners, as short as it can be with few corners and behind no card.
  */
-export function route(from: ServicePosition, to: ServicePosition, cards: ServicePosition[]) {
-  const ways = sides
-    .flatMap((a) =>
-      sides.map((b) => {
-        const start = { x: from.x + a.x - apart * Math.abs(a.dy), y: from.y + a.y - apart * Math.abs(a.dx) }
-        const end = { x: to.x + b.x + apart * Math.abs(b.dy), y: to.y + b.y + apart * Math.abs(b.dx) }
-        return { a, b, start, end, straight: Math.hypot(end.x - start.x, end.y - start.y) }
-      }),
-    )
-    .toSorted((p, q) => p.straight - q.straight)
-  let best: Curve = [from, from, to, to]
+export function route(from: Box, to: Box, cards: Box[]): Point[] {
+  const xs = cards.flatMap((c) => [c.x - clear, c.x + cardWidth + clear])
+  const ys = cards.flatMap((c) => [c.y - clear, c.y + c.height + clear])
+  let best: Point[] = []
   let least = Infinity
-  for (const { a, b, start, end, straight } of ways) {
-    // No curve is shorter than straight, so none of the rest is either
-    if (straight >= least) break
-    for (const bend of bends) {
-      const reach = Math.max(32, straight * bend)
-      const curve: Curve = [start, { x: start.x + a.dx * reach, y: start.y + a.dy * reach }, { x: end.x + b.dx * reach, y: end.y + b.dy * reach }, end]
-      const costs = cost(curve, cards, least)
-      if (costs < least) [best, least] = [curve, costs]
+  const consider = (points: Point[]) => {
+    const line = corners(points)
+    if (!line) return
+    let costs = (line.length - 2) * cornerCost
+    for (let i = 1; i < line.length; i++) costs += Math.abs(line[i].x - line[i - 1].x) + Math.abs(line[i].y - line[i - 1].y)
+    if (costs >= least) return
+    for (let i = 1; i < line.length; i++) costs += hiddenCost * cards.filter((c) => crosses(line[i - 1], line[i], c)).length
+    if (costs < least) [best, least] = [line, costs]
+  }
+
+  for (const a of sides) {
+    for (const b of sides) {
+      const start = meets(from, a, a.dx, a.dy)
+      const end = meets(to, b, -b.dx, -b.dy)
+      const facing = a.dx === -b.dx && a.dy === -b.dy
+      if (facing) {
+        const straight = level(from, to, start, end, a)
+        if (straight) consider(straight)
+        // One jog halfway, however little room there is between them
+        const half = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 }
+        consider(a.dx !== 0 ? [start, { x: half.x, y: start.y }, { x: half.x, y: end.y }, end] : [start, { x: start.x, y: half.y }, { x: end.x, y: half.y }, end])
+      }
+      // Out of one and into the other, by way of a corner, or of any lane beside a card
+      const out = { x: start.x + a.dx * clear, y: start.y + a.dy * clear }
+      const into = { x: end.x + b.dx * clear, y: end.y + b.dy * clear }
+      for (const x of [out.x, into.x, ...xs]) consider([start, out, { x, y: out.y }, { x, y: into.y }, into, end])
+      for (const y of [out.y, into.y, ...ys]) consider([start, out, { x: out.x, y }, { x: into.x, y }, into, end])
     }
   }
-  return best.map(({ x, y }, i) => `${['M', ' C', ' ', ' '][i]}${x},${y}`).join('')
+  return best
 }
 
-// A cubic Bézier curve's two ends, with its two control points between them
-type Curve = [ServicePosition, ServicePosition, ServicePosition, ServicePosition]
-
-// A curve's length, with far more on top for each step of it that a card hides. It's worked out no further than most, as
-// moving a card asks for every line's again
-function cost([a, b, c, d]: Curve, cards: ServicePosition[], most: number) {
-  const steps = 24
-  let total = 0
-  let last = a
-  for (let i = 1; i <= steps && total < most; i++) {
-    const t = i / steps
-    const on = (axis: 'x' | 'y') =>
-      (1 - t) ** 3 * a[axis] + 3 * (1 - t) ** 2 * t * b[axis] + 3 * (1 - t) * t ** 2 * c[axis] + t ** 3 * d[axis]
-    const at = { x: on('x'), y: on('y') }
-    const hidden = i < steps && cards.some((k) => at.x > k.x && at.x < k.x + cardWidth && at.y > k.y && at.y < k.y + cardHeight)
-    total += Math.hypot(at.x - last.x, at.y - last.y) + (hidden ? 10_000 : 0)
-    last = at
+// One straight line between two sides that face each other, where the cards overlap enough for both to have it well off
+// their corners
+function level(from: Box, to: Box, start: Point, end: Point, a: Side): Point[] | undefined {
+  const inset = 24
+  if (a.dx !== 0) {
+    const y = Math.min(Math.max((start.y + end.y) / 2, Math.max(from.y, to.y) + inset), Math.min(from.y + from.height, to.y + to.height) - inset)
+    return y >= Math.max(from.y, to.y) + inset ? [{ x: start.x, y }, { x: end.x, y }] : undefined
   }
-  return total
+  const x = Math.min(Math.max((start.x + end.x) / 2, Math.max(from.x, to.x) + inset), Math.min(from.x, to.x) + cardWidth - inset)
+  return x >= Math.max(from.x, to.x) + inset ? [{ x, y: start.y }, { x, y: end.y }] : undefined
 }
+
+// The points a line turns at, with its ends, or none for one that turns back on itself
+function corners(points: Point[]) {
+  const line: Point[] = []
+  for (const p of points) {
+    const [before, last] = line.slice(-2).length === 2 ? line.slice(-2) : [undefined, line.at(-1)]
+    if (last && last.x === p.x && last.y === p.y) continue
+    if (before && last && ((before.x === last.x && last.x === p.x) || (before.y === last.y && last.y === p.y))) {
+      if ((last.x - before.x) * (p.x - last.x) < 0 || (last.y - before.y) * (p.y - last.y) < 0) return undefined
+      line.pop()
+    }
+    line.push(p)
+  }
+  return line
+}
+
+// Whether a card hides some of the piece between two points
+const crosses = (p: Point, q: Point, c: Box) =>
+  Math.max(p.x, q.x) > c.x && Math.min(p.x, q.x) < c.x + cardWidth && Math.max(p.y, q.y) > c.y && Math.min(p.y, q.y) < c.y + c.height
 
 export type ServiceLink = Edge<{ path: string; open: boolean }, 'uses'>
 
@@ -75,7 +112,7 @@ export type ServiceLink = Edge<{ path: string; open: boolean }, 'uses'>
  * they're for the eyes alone, and never in the way of the mouse.
  */
 export function linksOf(cards: Card[], open?: string): ServiceLink[] {
-  const at = new Map(cards.map((c) => [c.id, c.position]))
+  const at = new Map(cards.map((c) => [c.id, c.box]))
   const all = [...at.values()]
   return cards.flatMap((c) =>
     c.uses.flatMap((id) => {
@@ -86,7 +123,7 @@ export function linksOf(cards: Card[], open?: string): ServiceLink[] {
         type: 'uses' as const,
         source: c.id,
         target: id,
-        data: { path: route(c.position, to, all), open: open === c.id || open === id },
+        data: { path: `M${route(c.box, to, all).map((p) => `${p.x},${p.y}`).join(' L')}`, open: open === c.id || open === id },
         markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--muted-foreground)', markerUnits: 'userSpaceOnUse', width: 22, height: 22 },
         focusable: false,
         selectable: false,

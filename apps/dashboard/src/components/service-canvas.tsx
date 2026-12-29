@@ -7,17 +7,19 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useViewportStore,
   type Node,
   type NodeChangeset,
   type NodeProps,
 } from '@xyflow/react'
 import {
-  ArrowDownIcon,
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  ArrowUpIcon,
+  BoxIcon,
+  ContainerIcon,
+  DatabaseIcon,
   EllipsisIcon,
+  FolderGit2Icon,
   HardDriveIcon,
+  LayoutTemplateIcon,
   MaximizeIcon,
   MinusIcon,
   PlusIcon,
@@ -32,12 +34,12 @@ import {
   type Service,
   type ServicePlacement,
   type ServicePosition,
-  type Volume,
 } from '@/api/api.gen'
 import { FormErrors } from '@/components/form-field'
 import { useServiceActions, type Action } from '@/components/service-actions'
 import { ServiceIcon } from '@/components/service-icon'
 import { LinkAnchors, UsesLine } from '@/components/service-links'
+import { StagedMark } from '@/components/staged-changes'
 import { StateBadge, ToneIcon } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -51,17 +53,26 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
-import { canvasExtent, cardHeight, cardWidth, grid, moved, snap, type Direction } from '@/lib/canvas'
+import { canvasExtent, cardHeight, cardWidth, grid, heightWith, snap, volumeRow, volumeRows } from '@/lib/canvas'
 import { plural } from '@/lib/clusters'
 import { useColorScheme } from '@/lib/color-scheme'
 import { domainState, domainUrl } from '@/lib/domains'
-import { formatBytes, nameList } from '@/lib/format'
+import { nameList } from '@/lib/format'
 import { linksOf } from '@/lib/links'
 import type { Tone } from '@/lib/states'
-import { privateAddress, releaseSummary, runningSettings, serviceState, shortImage, stopped, type ProjectSearch } from '@/lib/services'
+import {
+  privateAddress,
+  releaseSummary,
+  runningSettings,
+  serviceState,
+  shortImage,
+  stopped,
+  type NewServiceFrom,
+  type ProjectSearch,
+} from '@/lib/services'
 import { focusRing, textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
-import { whereIs } from '@/lib/volumes'
+import { heldBy, volumeSection, whereIs } from '@/lib/volumes'
 
 type ServiceNode = Node<{ service: Service }, 'service'>
 
@@ -74,7 +85,8 @@ const linkTypes = { uses: UsesLine }
 
 // Positions reach the server this long after the last move, so a run of arrow keys saves once
 const saveAfter = 400
-const fitOptions = { maxZoom: 1, padding: 0.2 }
+// Clear of what floats over the canvas: the changes to deploy above, and its tools below
+const fitOptions = { maxZoom: 1, padding: { top: '136px', bottom: '88px', x: '32px' } } as const
 
 // How the canvas opens: with every card in view, or on a phone, where they'd be too small to read, with the first of
 // them at a size that reads and the edge of the next beside it
@@ -91,7 +103,7 @@ const asNode = (s: Service, position: ServicePosition, prev?: ServiceNode): Serv
   position,
   data: { service: s },
   width: cardWidth,
-  height: cardHeight,
+  height: heightWith(s.volumes.length),
   ariaLabel: s.name,
   className: cn('rounded-xl', focusRing),
 })
@@ -111,17 +123,12 @@ const placement = (n: Pick<ServiceNode, 'id' | 'position'>): ServicePlacement =>
   position: { x: snap(n.position.x), y: snap(n.position.y) },
 })
 
-const moves: { d: Direction; label: string; icon: LucideIcon }[] = [
-  { d: 'left', label: 'Move left', icon: ArrowLeftIcon },
-  { d: 'right', label: 'Move right', icon: ArrowRightIcon },
-  { d: 'up', label: 'Move up', icon: ArrowUpIcon },
-  { d: 'down', label: 'Move down', icon: ArrowDownIcon },
-]
-
 type CanvasProps = {
   project: Project
   services: Service[]
   open?: string
+  // One just added here, to bring into view
+  added?: string
   canDeploy: boolean
   onNotice: (message: string) => void
   // What floats over the top of the canvas, such as staged changes and notices
@@ -129,9 +136,9 @@ type CanvasProps = {
 }
 
 /**
- * The project's home: its services as cards on a canvas that pans and zooms, filling the space. Right-click the canvas
- * to add a service, or a card for what its service can do, which its ⋯ button also opens for a
- * keyboard. People who may deploy drag cards, which snap to the grid, or move them with the arrow keys once picked with
+ * The project's home: its services as cards on a canvas that pans and zooms, filling the space, each with its volumes hanging
+ * below it. Right-click the canvas to add to the project, as Add does, or a card for what its service can do, which its ⋯
+ * button also opens for a keyboard. People who may deploy drag cards, which snap to the grid, or move them with the arrow keys once picked with
  * Enter; positions save for everyone. A card's name opens it in the panel beside the canvas.
  */
 export function ServiceCanvas(props: CanvasProps) {
@@ -144,7 +151,7 @@ export function ServiceCanvas(props: CanvasProps) {
   )
 }
 
-function CanvasBody({ project, services, open, canDeploy, onNotice, children }: CanvasProps) {
+function CanvasBody({ project, services, open, added, canDeploy, onNotice, children }: CanvasProps) {
   const projectId = project.id
   const canMove = canDeploy && !project.deleting
   const queryClient = useQueryClient()
@@ -157,7 +164,6 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
   // Positions sent or about to be, kept over what the server last said until it says them back
   const [unsaved, setUnsaved] = useState<Record<string, ServicePosition>>({})
   const [seen, setSeen] = useState(services)
-  const [announcement, setAnnouncement] = useState('')
   const [failed, setFailed] = useState('')
   // What the context menu is for: a card's service, or the canvas when none
   const [target, setTarget] = useState<string>()
@@ -216,13 +222,6 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
     timer.current = window.setTimeout(flush, saveAfter)
   }
 
-  const place = (to: ServicePlacement[]) => {
-    const known = to.filter((p) => nodes.some((n) => n.id === p.serviceId))
-    const byId = new Map(known.map((p) => [p.serviceId, p.position]))
-    setNodes((prev) => prev.map((n) => ({ ...n, position: byId.get(n.id) ?? n.position })))
-    queue(known)
-  }
-
   const onNodesChange = (changes: NodeChangeset<ServiceNode>) => {
     setNodes((prev) => changes.applyTo(prev))
     // A drag's end, or an arrow key's step, which has no dragging flag; not each step of a drag
@@ -230,31 +229,44 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
     if (settled.length > 0) queue(settled.map((c) => placement({ id: c.id, position: c.position! })))
   }
 
-  const move = (s: Service, d: Direction) => {
-    const node = nodes.find((n) => n.id === s.id)
-    if (!node) return
-    place([placement({ id: s.id, position: moved(node.position, d) })])
-    setAnnouncement(`Moved ${s.name} ${d}.`)
-  }
-
-  const actionsFor = (s: Service): Action[][] => [
-    ...actions.of(s),
-    canMove && !s.deleting ? moves.map(({ d, label, icon }) => ({ label, icon, run: () => move(s, d), keepOpen: true })) : [],
-    ...actions.removal(s),
-  ]
-
-  const add = () =>
+  const add = (from: NewServiceFrom) => () =>
     void navigate({
       to: '/projects/$projectId',
       params: { projectId },
-      search: (prev: ProjectSearch) => ({ ...prev, service: undefined, tab: undefined, release: undefined, add: 'image' as const }),
+      search: (prev: ProjectSearch) => ({ ...prev, service: undefined, tab: undefined, release: undefined, add: from }),
     })
-  const canAdd = canDeploy && !project.deleting
+  const toCome = { run: () => {}, unavailable: 'Not yet available' }
+  // What a project can have, by where it comes from, those still to come among them
+  const additions: Action[] =
+    canDeploy && !project.deleting
+      ? [
+          { label: 'Image', icon: ContainerIcon, run: add('image') },
+          { label: 'Empty service', icon: BoxIcon, run: add('empty') },
+          { label: 'GitHub repository', icon: FolderGit2Icon, ...toCome },
+          { label: 'Database', icon: DatabaseIcon, ...toCome },
+          { label: 'Template', icon: LayoutTemplateIcon, ...toCome },
+        ]
+      : []
+  const view: Action[] = [{ label: 'Fit every card in view', icon: MaximizeIcon, run: () => void flow.fitView(fitOptions) }]
 
-  const canvasActions: Action[][] = [
-    canAdd ? [{ label: 'Add a service from an image', icon: PlusIcon, run: add }] : [],
-    [{ label: 'Fit every card in view', icon: MaximizeIcon, run: () => void flow.fitView(fitOptions) }],
-  ]
+  // The open service's card comes to the middle of what the panel leaves of the canvas, at a size that reads, as it opens and
+  // as that room changes
+  const width = useViewportStore((s) => s.width)
+  const placed = nodes.some((n) => n.id === open)
+  useEffect(() => {
+    if (!open || !placed || !width) return
+    const zoom = Math.min(1, Math.max(flow.getZoom(), 0.75))
+    const smooth = window.matchMedia('(prefers-reduced-motion: no-preference)').matches
+    void flow.fitView({ ...fitOptions, nodes: [{ id: open }], minZoom: zoom, maxZoom: zoom, duration: smooth ? 250 : 0 })
+  }, [open, placed, width, flow])
+
+  // A card that lands out of sight comes into view with the rest, once the panel it was added in has made room
+  const landed = nodes.some((n) => n.id === added)
+  useEffect(() => {
+    if (!landed) return
+    const timer = window.setTimeout(() => void flow.fitView(fitOptions), 100)
+    return () => window.clearTimeout(timer)
+  }, [added, landed, flow])
 
   const onNodeClick = (event: MouseEvent, node: ServiceNode) => {
     // The card's own controls do what they say; anywhere else on it opens it
@@ -268,12 +280,12 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
 
   const targetService = services.find((s) => s.id === target)
   const links = linksOf(
-    nodes.map((n) => ({ id: n.id, position: n.position, uses: n.data.service.uses })),
+    nodes.map((n) => ({ id: n.id, box: { ...n.position, height: heightWith(n.data.service.volumes.length) }, uses: n.data.service.uses })),
     open,
   )
 
   return (
-    <CanvasContext value={{ projectId, services, open, canMove, actionsFor }}>
+    <CanvasContext value={{ projectId, services, open, canMove, actionsFor: actions.of }}>
       {/* Focusable from script: what moves focus after deploying changes or deleting a service lands here */}
       <section
         id="services-heading"
@@ -315,22 +327,22 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
               }}
             >
               <Background variant={BackgroundVariant.Lines} gap={grid * 4} color="var(--border)" />
-              <Panel position="top-center" className="flex max-w-[calc(100%-2rem)] flex-col items-center gap-2">
+              {/* As wide as the canvas, for what's in it to fill, and out of the mouse's way around that */}
+              <Panel position="top-center" className="pointer-events-none flex w-[calc(100%-2rem)] flex-col items-center gap-2 *:pointer-events-auto">
                 {children}
               </Panel>
-              <Panel position="bottom-center" className="max-w-[calc(100%-2rem)]">
+              <Panel position="bottom-center" className="w-max max-w-[calc(100%-2rem)]">
                 <div
                   role="toolbar"
                   aria-label="Canvas"
                   className="flex flex-wrap items-center justify-center gap-1 rounded-xl border bg-background p-1 shadow-lg forced-colors:border-[CanvasText]"
                 >
-                  {canAdd ? (
-                    <Button size="sm" onClick={add}>
-                      <PlusIcon aria-hidden="true" />
-                      Add service
-                    </Button>
+                  {additions.length > 0 ? (
+                    <>
+                      <AddMenu additions={additions} size="sm" side="top" />
+                      <Divider />
+                    </>
                   ) : null}
-                  {canAdd ? <Divider /> : null}
                   <IconButton label="Zoom out" icon={MinusIcon} onClick={() => void flow.zoomOut()} />
                   <IconButton label="Zoom in" icon={PlusIcon} onClick={() => void flow.zoomIn()} />
                   <IconButton label="Fit every card in view" icon={MaximizeIcon} onClick={() => void flow.fitView(fitOptions)} />
@@ -343,16 +355,23 @@ function CanvasBody({ project, services, open, canDeploy, onNotice, children }: 
               // Named by the service it's for, which a label does only inside a group
               <DropdownMenuGroup>
                 <DropdownMenuLabel>{targetService.name}</DropdownMenuLabel>
-                <MenuItems groups={actionsFor(targetService)} />
+                <MenuItems groups={actions.of(targetService)} />
               </DropdownMenuGroup>
             ) : (
-              <MenuItems groups={canvasActions} />
+              <>
+                {additions.length > 0 ? (
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>Add to {project.name}</DropdownMenuLabel>
+                    <MenuItems groups={[additions]} />
+                  </DropdownMenuGroup>
+                ) : null}
+                {additions.length > 0 ? <DropdownMenuSeparator /> : null}
+                <MenuItems groups={[view]} />
+              </>
             )}
           </ContextMenuContent>
         </ContextMenu>
-        {services.length === 0 ? <NoServices project={project} onAdd={canAdd ? add : undefined} /> : null}
-        {/* Present from the start, so what it says later is announced */}
-        <Announcer message={announcement} />
+        {services.length === 0 ? <NoServices project={project} additions={additions} /> : null}
         {failed ? (
           <div className="absolute inset-x-4 bottom-20 mx-auto max-w-md rounded-lg bg-background shadow-md">
             <FormErrors title="Couldn't save where the cards are" errors={[failed]} />
@@ -375,14 +394,29 @@ function IconButton({ label, icon: Icon, ...props }: { label: string; icon: Luci
   )
 }
 
-// A menu's groups of actions, between separators; Move stays open, so a card can move several steps
+/** What a project can have, from a button, as right-clicking the canvas lists it. */
+function AddMenu({ additions, size, side }: { additions: Action[]; size?: 'sm'; side?: 'top' }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button size={size} />}>
+        <PlusIcon aria-hidden="true" />
+        Add
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side={side} className="w-max min-w-52">
+        <MenuItems groups={[additions]} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+// A menu's groups of actions, between separators
 function MenuItems({ groups }: { groups: Action[][] }) {
   return groups
     .filter((g) => g.length > 0)
     .flatMap((group, i) => [
       ...(i > 0 ? [<DropdownMenuSeparator key={`separator-${i}`} />] : []),
-      ...group.map(({ label, icon: Icon, run, destructive, keepOpen }) => (
-        <DropdownMenuItem key={label} variant={destructive ? 'destructive' : 'default'} closeOnClick={!keepOpen} onClick={run}>
+      ...group.map(({ label, icon: Icon, run, destructive, unavailable }) => (
+        <DropdownMenuItem key={label} variant={destructive ? 'destructive' : 'default'} unavailable={unavailable} onClick={run}>
           <Icon aria-hidden="true" />
           {label}
         </DropdownMenuItem>
@@ -391,7 +425,7 @@ function MenuItems({ groups }: { groups: Action[][] }) {
 }
 
 // No services yet: what they are, and how to add one, over the empty canvas
-function NoServices({ project, onAdd }: { project: Project; onAdd?: () => void }) {
+function NoServices({ project, additions }: { project: Project; additions: Action[] }) {
   return (
     <div className="pointer-events-none absolute inset-0 grid place-items-center p-4">
       <div className="pointer-events-auto flex max-w-sm flex-col items-center gap-3 rounded-xl border bg-background p-6 text-center shadow-sm">
@@ -399,13 +433,11 @@ function NoServices({ project, onAdd }: { project: Project; onAdd?: () => void }
         <p className="text-sm text-pretty text-muted-foreground">
           A service runs an image, such as nginx or your own app's, in {project.name}'s namespace on{' '}
           {project.environment.clusterName}, where the project's other services reach it by name.
+          {additions.length > 0 ? ' Add as many as you need, then deploy them together.' : ''}
         </p>
-        {onAdd ? (
+        {additions.length > 0 ? (
           <>
-            <Button onClick={onAdd}>
-              <PlusIcon aria-hidden="true" />
-              Add service
-            </Button>
+            <AddMenu additions={additions} />
             <p className="text-xs text-muted-foreground">Or right-click the canvas.</p>
           </>
         ) : null}
@@ -414,18 +446,9 @@ function NoServices({ project, onAdd }: { project: Project; onAdd?: () => void }
   )
 }
 
-// A polite live region that's empty until it has something to say
-function Announcer({ message }: { message: string }) {
-  const ref = useRef<HTMLParagraphElement>(null)
-  useEffect(() => {
-    if (ref.current) ref.current.textContent = message
-  }, [message])
-  return <p ref={ref} role="status" className="sr-only" />
-}
-
 // Keeps a card in view as focus reaches something on it. Where it is comes from the flow, not the page: the browser
 // scrolls what gets focus into view itself, which the flow then undoes
-function useFollowFocus(position: ServicePosition) {
+function useFollowFocus(position: ServicePosition, height: number) {
   const { setCenter, getViewport } = useReactFlow()
   return (event: FocusEvent<HTMLElement>) => {
     const pane = event.currentTarget.closest('.react-flow')
@@ -433,8 +456,8 @@ function useFollowFocus(position: ServicePosition) {
     const { x, y, zoom } = getViewport()
     const left = position.x * zoom + x
     const top = position.y * zoom + y
-    const inView = left >= 0 && top >= 0 && left + cardWidth * zoom <= pane.clientWidth && top + cardHeight * zoom <= pane.clientHeight
-    if (!inView) void setCenter(position.x + cardWidth / 2, position.y + cardHeight / 2, { zoom })
+    const inView = left >= 0 && top >= 0 && left + cardWidth * zoom <= pane.clientWidth && top + height * zoom <= pane.clientHeight
+    if (!inView) void setCenter(position.x + cardWidth / 2, position.y + height / 2, { zoom })
   }
 }
 
@@ -447,7 +470,7 @@ const toneBand: Record<Tone, string> = {
   idle: 'bg-border',
 }
 
-// A service's card: its tone down its side, its icon, name and menu, then how it runs
+// A service's card: its tone down its side, its icon, name and menu, then how it runs, with its volumes below it
 function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<ServiceNode>) {
   const canvas = use(CanvasContext)!
   const s = data.service
@@ -455,72 +478,76 @@ function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: NodeProps<S
   const address = privateAddress(s)
   const { image } = runningSettings(s)
   const isOpen = canvas.open === s.id
-  const follow = useFollowFocus({ x: positionAbsoluteX, y: positionAbsoluteY })
+  const follow = useFollowFocus({ x: positionAbsoluteX, y: positionAbsoluteY }, heightWith(s.volumes.length))
 
   return (
-    <article
-      onFocus={follow}
-      className={cn(
-        // Only the card itself is picked up and moved with keys, not whichever of its controls has focus
-        'nokey',
-        'relative flex size-full flex-col gap-2 overflow-hidden rounded-xl border bg-card py-3 ps-5 pe-3 text-sm text-card-foreground shadow-sm',
-        // Picked up to move, and open in the panel, each marked apart from color alone
-        'in-[.selected]:border-dashed in-[.selected]:border-foreground',
-        isOpen && 'ring-2 ring-foreground',
-        canvas.canMove && 'cursor-grab in-[.dragging]:cursor-grabbing in-[.dragging]:shadow-lg',
-      )}
-    >
-      <LinkAnchors />
-      <span aria-hidden="true" className={cn('absolute inset-y-0 start-0 w-1 forced-colors:bg-[CanvasText]', toneBand[state.tone])} />
-      <header className="flex min-w-0 items-center gap-2">
-        <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-muted">
-          <ServiceIcon service={s} className="size-4 text-muted-foreground" />
-        </span>
-        <Link
-          to="/projects/$projectId"
-          params={{ projectId: canvas.projectId }}
-          search={(prev: ProjectSearch) => ({ ...prev, add: undefined, service: s.id, tab: undefined, release: undefined })}
-          data-service-link={s.id}
-          aria-current={isOpen ? 'true' : undefined}
-          draggable={false}
-          className={cn(textLink(), 'min-w-0 truncate font-medium aria-[current]:underline')}
-        >
-          {s.name}
-        </Link>
-        <CardMenu service={s} />
-      </header>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <StateBadge state={state} oneLine />
-        {s.status && s.live && !stopped(s) ? <Replicas ready={s.status.ready} desired={s.status.desired} /> : null}
-        {s.volumes.length > 0 ? <CardVolumes volumes={s.volumes} /> : null}
-      </div>
-      <dl className="mt-auto grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
-        {s.domains.length > 0 ? (
-          <>
-            <dt className="text-muted-foreground">{s.domains.length === 1 ? 'Domain' : 'Domains'}</dt>
-            <dd className="flex min-w-0 gap-1">
-              <CardDomain domains={s.domains} />
-            </dd>
-          </>
-        ) : null}
-        <dt className="text-muted-foreground">Image</dt>
-        <dd className="truncate font-mono" title={image}>
-          {shortImage(image)}
-        </dd>
-        <dt className="text-muted-foreground">Address</dt>
-        <dd className="truncate font-mono">{address ?? <span className="font-sans text-muted-foreground">No ports</span>}</dd>
-        {s.uses.length > 0 || s.variablesProblem ? (
-          <>
-            <dt className="text-muted-foreground">Uses</dt>
-            <dd className="flex min-w-0 items-center gap-1">
-              <CardUses service={s} services={canvas.services} />
-            </dd>
-          </>
-        ) : null}
-        <dt className="text-muted-foreground">Latest</dt>
-        <dd className="truncate">{s.latest ? releaseSummary(s.latest) : <span className="text-muted-foreground">No release yet</span>}</dd>
-      </dl>
-    </article>
+    // Only the card itself is picked up and moved with keys, not whichever of its controls has focus
+    <div onFocus={follow} className="nokey relative size-full">
+      <article
+        className={cn(
+          'relative z-10 flex flex-col gap-2 overflow-hidden rounded-xl border bg-card py-3 ps-5 pe-3 text-sm text-card-foreground shadow-sm',
+          // Picked up to move, and open in the panel, each marked apart from color alone
+          'in-[.selected]:border-dashed in-[.selected]:border-foreground',
+          isOpen && 'ring-2 ring-foreground',
+          canvas.canMove && 'cursor-grab in-[.dragging]:cursor-grabbing in-[.dragging]:shadow-lg',
+        )}
+        style={{ height: cardHeight }}
+      >
+        <LinkAnchors />
+        <span aria-hidden="true" className={cn('absolute inset-y-0 start-0 w-1 forced-colors:bg-[CanvasText]', toneBand[state.tone])} />
+        <header className="flex min-w-0 items-center gap-2">
+          <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-muted">
+            <ServiceIcon service={s} className="size-4 text-muted-foreground" />
+          </span>
+          <Link
+            to="/projects/$projectId"
+            params={{ projectId: canvas.projectId }}
+            search={(prev: ProjectSearch) => ({ ...prev, add: undefined, service: s.id, tab: undefined, release: undefined })}
+            data-service-link={s.id}
+            aria-current={isOpen ? 'true' : undefined}
+            draggable={false}
+            className={cn(textLink(), 'min-w-0 truncate font-medium aria-[current]:underline')}
+          >
+            {s.name}
+          </Link>
+          <CardMenu service={s} />
+        </header>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <StateBadge state={state} oneLine className="gap-2 [&>svg]:mx-1.5" />
+          {s.status && s.live && !stopped(s) ? <Replicas ready={s.status.ready} desired={s.status.desired} /> : null}
+          <span className="ms-auto flex">
+            <StagedMark service={s} />
+          </span>
+        </div>
+        <dl className="mt-auto grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
+          {s.domains.length > 0 ? (
+            <>
+              <dt className="text-muted-foreground">{s.domains.length === 1 ? 'Domain' : 'Domains'}</dt>
+              <dd className="flex min-w-0 gap-1">
+                <CardDomain domains={s.domains} />
+              </dd>
+            </>
+          ) : null}
+          <dt className="text-muted-foreground">Image</dt>
+          <dd className="truncate font-mono" title={image}>
+            {shortImage(image) || <span className="font-sans text-muted-foreground">None yet</span>}
+          </dd>
+          <dt className="text-muted-foreground">Address</dt>
+          <dd className="truncate font-mono">{address ?? <span className="font-sans text-muted-foreground">No ports</span>}</dd>
+          {s.uses.length > 0 || s.variablesProblem ? (
+            <>
+              <dt className="text-muted-foreground">Uses</dt>
+              <dd className="flex min-w-0 items-center gap-1">
+                <CardUses service={s} services={canvas.services} />
+              </dd>
+            </>
+          ) : null}
+          <dt className="text-muted-foreground">Latest</dt>
+          <dd className="truncate">{s.latest ? releaseSummary(s.latest) : <span className="text-muted-foreground">No release yet</span>}</dd>
+        </dl>
+      </article>
+      {s.volumes.length > 0 ? <CardVolumes service={s} /> : null}
+    </div>
   )
 }
 
@@ -581,21 +608,40 @@ function CardUses({ service: s, services }: { service: Service; services: Servic
   )
 }
 
-// That the service keeps data, with how much once it's read
-function CardVolumes({ volumes }: { volumes: Volume[] }) {
-  const used = volumes.reduce((sum, v) => sum + (v.usedBytes ?? 0), 0)
+// The service's volumes, hanging below its card, each with what it holds, and a link to its card on the Volumes tab. Of more than fit,
+// the last row says how many more there are
+function CardVolumes({ service: s }: { service: Service }) {
+  const { projectId } = use(CanvasContext)!
+  const rows = volumeRows(s.volumes.length)
+  const shown = s.volumes.length > rows ? s.volumes.slice(0, rows - 1) : s.volumes
+  const more = s.volumes.slice(shown.length)
+  const row = (key: string, section: string, title: string, name: ReactNode, held?: string) => (
+    <li key={key} className="border-b last:border-b-0" style={{ height: volumeRow }}>
+      <Link
+        to="/projects/$projectId"
+        params={{ projectId }}
+        search={(prev: ProjectSearch) => ({ ...prev, add: undefined, service: s.id, tab: 'volumes' as const, release: undefined })}
+        hash={section}
+        draggable={false}
+        title={title}
+        className={cn(focusRing, 'group flex h-full items-center gap-1.5 rounded-sm px-2.5 focus-visible:ring-inset')}
+      >
+        <HardDriveIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate group-hover:underline">{name}</span>
+        <span className="sr-only">, of {s.name}</span>
+        {held ? <span className="ms-auto shrink-0 text-muted-foreground tabular-nums">{held}</span> : null}
+      </Link>
+    </li>
+  )
   return (
-    <span className="inline-flex items-center gap-1 tabular-nums" title={volumes.map((v) => `${v.name}, ${whereIs(v)}`).join('\n')}>
-      <HardDriveIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-      {used > 0 ? (
-        <span>
-          {formatBytes(used)}
-          <span className="sr-only"> in {plural(volumes.length, 'volume', 'volumes')}</span>
-        </span>
-      ) : (
-        plural(volumes.length, 'volume', 'volumes')
-      )}
-    </span>
+    <ul
+      aria-label={`${s.name}'s volumes`}
+      className="mx-3 overflow-hidden rounded-b-lg border border-t-0 bg-table-header text-xs text-foreground"
+      style={{ height: rows * volumeRow }}
+    >
+      {shown.map((v) => row(v.id, volumeSection(v), `${v.name}, ${whereIs(v)}`, v.name, heldBy(s, v)))}
+      {more.length > 0 ? row('more', volumeSection(more[0]), more.map((v) => v.name).join('\n'), plural(more.length, 'more volume', 'more volumes')) : null}
+    </ul>
   )
 }
 

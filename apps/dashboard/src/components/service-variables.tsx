@@ -6,7 +6,7 @@ import { VariableSet } from '@/components/variable-set'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { variablesQuery } from '@/lib/variables'
 
-/** The service's variables. Saving them changes the draft, which its replicas get once it's deployed. */
+/** The service's variables. Saving them stages them, for its replicas to get once they're deployed. */
 export function ServiceVariables({ service }: { service: Service }) {
   const { data: variables } = useSuspenseQuery(variablesQuery(service.id))
   const refresh = useRefreshServices(service.projectId)
@@ -14,16 +14,16 @@ export function ServiceVariables({ service }: { service: Service }) {
     <div className="flex flex-col gap-4 px-4 py-4">
       <VariablesProblem service={service} />
       <VariableSet
-        id="service-variables"
         variables={variables}
+        // Discarding a value changes neither its name nor what it refers to
+        version={JSON.stringify(service.changes.filter((c) => c.what === 'variable'))}
         reveal={async () => successData(await revealVariables(service.id)).items}
         save={async (items) => {
           const saved = successData(await setVariables(service.id, { items })).items
           refresh(service.id)
           return saved
         }}
-        next="They reach its replicas once it's deployed."
-        hint="One KEY=value a line, as in a .env file, which you can paste over these. A variable left out goes."
+        done="Saved and staged. Deploy to apply it."
         refers={{ projectId: service.projectId, service }}
       />
     </div>

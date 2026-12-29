@@ -23,9 +23,9 @@
 - Projects on a visual canvas
 - Deploys from public and private images
 - Releases with automatic rollback
-- Staged settings and variables
+- Staged changes, reviewed and deployed together
 - Shared variables and references between services
-- Volumes
+- Volumes, and moving them between nodes
 - Custom domains with automatic HTTPS
 - Live logs
 - Cluster, node and service metrics

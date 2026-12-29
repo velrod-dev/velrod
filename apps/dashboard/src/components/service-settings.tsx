@@ -1,35 +1,57 @@
 import { useNavigate } from '@tanstack/react-router'
 import { Trash2Icon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
-import { useUpdateService, type Project, type Service } from '@/api/api.gen'
+import { useUpdateService, type NodeSummary, type Project, type Service } from '@/api/api.gen'
+import { successData } from '@/api/fetch'
 import { DeleteServiceDialog } from '@/components/delete-service'
 import { CheckboxField, FormErrors, TextField } from '@/components/form-field'
 import { Notice } from '@/components/notice'
-import { ImageField, LoginFields, PortsField, RunFields } from '@/components/service-fields'
+import { CommandFields, HealthField, ImageField, LoginFields, PortsField, ResourceFields } from '@/components/service-fields'
+import { SettingsLayout, SettingsSection } from '@/components/settings-section'
 import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useImageInspection, useLoginFold, useRegistryLogin } from '@/hooks/use-image-inspection'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
-import { draftOf, portLabels, settingsLabels, settingsOf, type SettingsDraft } from '@/lib/service-draft'
+import { draftOf, portLabels, settingsLabels, settingsOf, settingsSections as sections, type SettingsDraft } from '@/lib/service-draft'
 import { hostnameFor, type ProjectSearch } from '@/lib/services'
+import { largestNode } from '@/lib/sizes'
+
+const deleting = { id: 'settings-delete', title: 'Delete' }
 
 /**
- * The service's draft: its name, image and login, ports, health check and size. Saving changes nothing that runs
- * until it's deployed, so changes across several services can go out together. Then deleting it, for good.
+ * The service's draft, in sections: its name, where its image comes from, how it's reached, its size and commands.
+ * Saving stages them: nothing that runs changes until they're deployed, with those of the project's other services. Then
+ * deleting it, for good.
  */
-export function ServiceSettingsForm({ project, service }: { project: Project; service: Service }) {
+export function ServiceSettingsForm({ project, service, nodes }: { project: Project; service: Service; nodes: NodeSummary[] }) {
   // Kept here, as the form starts afresh once what it saved comes back
   const [saved, setSaved] = useState('')
   return (
-    <div className="flex flex-col gap-8 px-4 py-4">
+    <SettingsLayout sections={[...Object.values(sections), deleting]}>
       <Notice message={saved} />
-      <SettingsForm key={JSON.stringify([service.name, service.settings, service.login])} project={project} service={service} onSaved={setSaved} />
+      <SettingsForm
+        key={JSON.stringify([service.name, service.settings, service.login])}
+        project={project}
+        service={service}
+        nodes={nodes}
+        onSaved={setSaved}
+      />
       <DeleteService service={service} />
-    </div>
+    </SettingsLayout>
   )
 }
 
-function SettingsForm({ project, service, onSaved }: { project: Project; service: Service; onSaved: (message: string) => void }) {
+function SettingsForm({
+  project,
+  service,
+  nodes,
+  onSaved,
+}: {
+  project: Project
+  service: Service
+  nodes: NodeSummary[]
+  onSaved: (message: string) => void
+}) {
   const refresh = useRefreshServices(project.id)
   const update = useUpdateService()
   const [name, setName] = useState(service.name)
@@ -59,9 +81,9 @@ function SettingsForm({ project, service, onSaved }: { project: Project; service
         },
       },
       {
-        onSuccess: () => {
+        onSuccess: (res) => {
           refresh(service.id)
-          onSaved('Saved. Deploy the changes for its replicas to get them.')
+          onSaved(successData(res).staged ? 'Saved and staged. Deploy to apply it.' : 'Saved. There is nothing to deploy.')
         },
         onError: form.fail,
       },
@@ -70,67 +92,83 @@ function SettingsForm({ project, service, onSaved }: { project: Project; service
 
   const clear = form.field('name').onEdit
   const renamed = name.trim() !== '' && name.trim() !== service.name
+  const fields = {
+    id: 'settings',
+    draft,
+    onChange: (change: Partial<SettingsDraft>) => setDraft((d) => ({ ...d, ...change })),
+    errors: Object.fromEntries(Object.keys(settingsLabels).map((k) => [k, form.field(k).serverError])),
+    onEdit: clear,
+  }
   return (
-    <form ref={form.formRef} onSubmit={submit} className="flex flex-col gap-6">
+    <form ref={form.formRef} aria-label={`${service.name}'s settings`} onSubmit={submit} className="flex flex-col gap-6">
       <FormErrors title="Couldn't save the settings" errors={form.errors} />
-      <TextField
-        id="settings-name"
-        name="name"
-        label="Name"
-        hint={
-          renamed ? (
-            <>
-              Its address in the project stays <span className="font-mono text-xs">{service.hostname}</span>, not{' '}
-              <span className="font-mono text-xs">{hostnameFor(name)}</span>, so nothing that reaches it breaks.
-            </>
-          ) : (
-            "What it's called in the project."
-          )
-        }
-        maxLength={63}
-        autoComplete="off"
-        constraintMessage="Enter a name of up to 63 characters."
-        value={name}
-        onChange={(e) => setName(e.currentTarget.value)}
-        {...form.field('name')}
-      />
-      <ImageField
-        id="settings-image"
-        value={draft.image}
-        onChange={(image) => setDraft((d) => ({ ...d, image }))}
-        inspection={inspection}
-        {...form.field('settings.image')}
-      />
-      <div className="flex flex-col gap-3">
-        <LoginFields id="settings-login" open={loginOpen} onOpenChange={setLoginOpen} login={login} saved={service.login} />
-        {service.login && !newLogin ? (
-          <CheckboxField
-            id="settings-remove-login"
-            name="removeLogin"
-            label="Remove the saved login"
-            hint="For an image that's public now."
-            checked={removeLogin}
-            onChange={setRemoveLogin}
-          />
-        ) : null}
+      <SettingsSection {...sections.general}>
+        <TextField
+          id="settings-name"
+          name="name"
+          label="Name"
+          hint={
+            renamed ? (
+              <>
+                Its address in the project stays <span className="font-mono text-xs">{service.hostname}</span>, not{' '}
+                <span className="font-mono text-xs">{hostnameFor(name)}</span>, so nothing that reaches it breaks.
+              </>
+            ) : (
+              "A new name shows right away, with no deploy."
+            )
+          }
+          maxLength={63}
+          autoComplete="off"
+          constraintMessage="Enter a name of up to 63 characters."
+          value={name}
+          onChange={(e) => setName(e.currentTarget.value)}
+          {...form.field('name')}
+        />
+      </SettingsSection>
+      <SettingsSection {...sections.source} hint="The image it runs.">
+        <ImageField
+          id="settings-image"
+          value={draft.image}
+          onChange={(image) => setDraft((d) => ({ ...d, image }))}
+          inspection={inspection}
+          optional={service.settings.image === ''}
+          {...form.field('settings.image')}
+        />
+        <div className="flex flex-col gap-3">
+          <LoginFields id="settings-login" open={loginOpen} onOpenChange={setLoginOpen} login={login} saved={service.login} />
+          {service.login && !newLogin ? (
+            <CheckboxField
+              id="settings-remove-login"
+              name="removeLogin"
+              label="Remove the saved login"
+              hint="For an image that's public now."
+              checked={removeLogin}
+              onChange={setRemoveLogin}
+            />
+          ) : null}
+        </div>
+      </SettingsSection>
+      <SettingsSection {...sections.network} hint="Its ports and health check.">
+        <PortsField
+          ports={draft.ports}
+          onChange={(ports) => setDraft((d) => ({ ...d, ports }))}
+          errors={Object.fromEntries(draft.ports.map((_, i) => [`settings.ports[${i}].number`, form.field(`settings.ports[${i}].number`).serverError]))}
+          onEdit={clear}
+        />
+        <HealthField {...fields} />
+      </SettingsSection>
+      <SettingsSection {...sections.resources} hint="The size and number of its replicas.">
+        <ResourceFields {...fields} single={(service.settings.mounts ?? []).length > 0} node={largestNode(nodes)} />
+      </SettingsSection>
+      <SettingsSection {...sections.commands} hint="What runs at start, and before each deploy.">
+        <CommandFields {...fields} />
+      </SettingsSection>
+      {/* In reach wherever the form is scrolled to */}
+      <div className="sticky bottom-0 z-10 -mx-4 border-t bg-background px-4 py-3 @2xl:mx-0 @2xl:px-0">
+        <Button type="submit" aria-disabled={update.isPending} className="aria-disabled:opacity-50">
+          {update.isPending ? 'Saving…' : 'Save'}
+        </Button>
       </div>
-      <PortsField
-        ports={draft.ports}
-        onChange={(ports) => setDraft((d) => ({ ...d, ports }))}
-        errors={Object.fromEntries(draft.ports.map((_, i) => [`settings.ports[${i}].number`, form.field(`settings.ports[${i}].number`).serverError]))}
-        onEdit={clear}
-      />
-      <RunFields
-        id="settings"
-        draft={draft}
-        single={(service.settings.mounts ?? []).length > 0}
-        onChange={(change) => setDraft((d) => ({ ...d, ...change }))}
-        errors={Object.fromEntries(Object.keys(settingsLabels).map((k) => [k, form.field(k).serverError]))}
-        onEdit={clear}
-      />
-      <Button type="submit" aria-disabled={update.isPending} className="self-start aria-disabled:opacity-50">
-        {update.isPending ? 'Saving…' : 'Save settings'}
-      </Button>
       <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
     </form>
   )
@@ -140,31 +178,29 @@ function SettingsForm({ project, service, onSaved }: { project: Project; service
 function DeleteService({ service }: { service: Service }) {
   const navigate = useNavigate()
   return (
-    <section aria-labelledby="delete-service-heading" className="flex flex-col items-start gap-3 border-t pt-6">
-      <h3 id="delete-service-heading" className="text-sm font-medium">
-        Delete the service
-      </h3>
-      <p className="text-sm text-pretty text-muted-foreground">
-        Its replicas stop, and Velrod deletes everything it made for it on the cluster, then the service with its
-        releases.
-      </p>
-      <DeleteServiceDialog
-        service={service}
-        label={
-          <>
-            <Trash2Icon aria-hidden="true" />
-            Delete {service.name}…
-          </>
-        }
-        // Back to the canvas, which shows it going. The panel and its button go, so focus moves there too
-        onDeleted={() =>
-          void navigate({
-            to: '/projects/$projectId',
-            params: { projectId: service.projectId },
-            search: (prev: ProjectSearch) => ({ ...prev, service: undefined, tab: undefined, release: undefined }),
-          }).then(() => document.getElementById('services-heading')?.focus())
-        }
-      />
-    </section>
+    <SettingsSection
+      {...deleting}
+      hint="Deletes the service and its releases right away."
+    >
+      <div>
+        <DeleteServiceDialog
+          service={service}
+          label={
+            <>
+              <Trash2Icon aria-hidden="true" />
+              Delete {service.name}…
+            </>
+          }
+          // Back to the canvas, which shows it going. The panel and its button go, so focus moves there too
+          onDeleted={() =>
+            void navigate({
+              to: '/projects/$projectId',
+              params: { projectId: service.projectId },
+              search: (prev: ProjectSearch) => ({ ...prev, service: undefined, tab: undefined, release: undefined }),
+            }).then(() => document.getElementById('services-heading')?.focus())
+          }
+        />
+      </div>
+    </SettingsSection>
   )
 }

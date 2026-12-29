@@ -34,7 +34,8 @@ import { cpuUsage, diskUsage, memoryUsage } from '@/lib/usage'
 import { textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
 
-// The home page: what needs attention, then every cluster at a glance, each opening to its nodes
+// The home page: how everything is and what needs attention, the projects you opened lately, then every cluster at a glance,
+// each opening to its nodes
 export const Route = createFileRoute('/_signed-in/')({
   staticData: { title: 'Overview' },
   head: () => ({ meta: [{ title: 'Overview | Velrod' }] }),
@@ -60,8 +61,8 @@ function Overview() {
   const list = worstFirst([...concerns(views), ...serviceConcerns(services, projects, overview.clusters)])
   return (
     <div className="flex flex-col gap-6">
-      {projects.length > 0 ? <RecentProjects projects={projects} services={services} /> : <FirstProject ready={overview.clusters.some((c) => c.setUp && !c.deleting)} />}
       <Status views={views} concerns={list} />
+      {projects.length > 0 ? <RecentProjects projects={projects} services={services} /> : <FirstProject ready={overview.clusters.some((c) => c.setUp && !c.deleting)} />}
       <Clusters overview={overview} views={views} concerns={list} />
     </div>
   )

@@ -17,8 +17,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
       const at = `/projects/${project.id}`
       for (const path of [
         '/', '/projects', '/projects/new', '/clusters', `/clusters/${cluster.id}`, `/clusters/${cluster.id}/operations`,
-        '/clusters/connect', '/nodes', '/users', '/users/invite', at, `${at}?add=image`, `${at}?service=${service.id}`,
-        `${at}?service=${service.id}&tab=settings`, `${at}/observability`, `${at}/logs`, `${at}/settings`,
+        '/clusters/connect', '/nodes', '/users', '/users/invite', at, `${at}?add=image`, `${at}?add=empty&tab=variables`, `${at}?service=${service.id}`,
+        `${at}?service=${service.id}&tab=settings`, `${at}?service=${service.id}&tab=releases`, `${at}?service=${service.id}&tab=metrics`,
+        `${at}?service=${service.id}&tab=logs`, `${at}?service=${service.id}&tab=variables`,
+        `${at}?service=${service.id}&tab=volumes`, `${at}/observability`, `${at}/logs`, `${at}/settings`,
       ]) {
         await test.step(path, async () => {
           await page.goto(path)
@@ -28,6 +30,28 @@ for (const colorScheme of ['light', 'dark'] as const) {
           expect.soft(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`), path).toEqual([])
         })
       }
+      await test.step('picking a reference', async () => {
+        await page.goto(`${at}?service=${service.id}&tab=variables`)
+        await page.getByRole('button', { name: 'Insert a reference in variable 1' }).click()
+        await expect(page.getByRole('dialog', { name: 'Insert a reference' }).getByRole('option').first()).toBeVisible()
+        const { violations } = await new AxeBuilder({ page }).withTags(rules).analyze()
+        expect.soft(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([])
+      })
+      await test.step('the changes to deploy', async () => {
+        const worker = await api.addDraft(project, 'Worker', undefined, [{ path: '/data' }])
+        await page.goto(`${at}?service=${worker.id}&tab=volumes`)
+        await expect(page.getByRole('region', { name: 'Worker data' })).toContainText('Not placed yet')
+        const tab = await new AxeBuilder({ page }).withTags(rules).analyze()
+        expect.soft(tab.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`), "a volume's card").toEqual([])
+        await page.goto(at)
+        await expect(page.getByRole('link', { name: 'Worker data' })).toBeVisible()
+        const canvas = await new AxeBuilder({ page }).withTags(rules).analyze()
+        expect.soft(canvas.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`), 'a volume').toEqual([])
+        await page.getByRole('button', { name: 'Review' }).click()
+        await expect(page.getByRole('dialog', { name: '1 change to deploy' })).toBeVisible()
+        const { violations } = await new AxeBuilder({ page }).withTags(rules).analyze()
+        expect.soft(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([])
+      })
     })
   })
 }

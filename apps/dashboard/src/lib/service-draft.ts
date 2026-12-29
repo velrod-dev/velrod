@@ -12,6 +12,15 @@ export type SettingsDraft = {
   preDeploy: string
 }
 
+// The sections a service's settings are in, the same while it's added as once it's there
+export const settingsSections = {
+  general: { id: 'settings-general', title: 'General' },
+  source: { id: 'settings-source', title: 'Source' },
+  network: { id: 'settings-network', title: 'Networking' },
+  resources: { id: 'settings-resources', title: 'Resources' },
+  commands: { id: 'settings-commands', title: 'Commands' },
+}
+
 let nextKey = 0
 export const portRow = (number = '', onNodes = false) => ({ key: nextKey++, number, onNodes })
 

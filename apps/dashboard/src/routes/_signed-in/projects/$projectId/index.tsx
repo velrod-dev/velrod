@@ -6,7 +6,7 @@ import { AddServicePanel } from '@/components/add-service'
 import { Notice } from '@/components/notice'
 import { ServiceCanvas } from '@/components/service-canvas'
 import { ServicePanel } from '@/components/service-panel'
-import { StagedChanges } from '@/components/staged-changes'
+import { StagedBar, StagedChangesProvider } from '@/components/staged-changes'
 import { StateBadge } from '@/components/state-badge'
 import { useAllowed } from '@/hooks/use-allowed'
 import { useMediaQuery } from '@/hooks/use-media-query'
@@ -36,6 +36,8 @@ function ProjectPage() {
   const live = useLiveUpdates()
   const canDeploy = useAllowed('deploy')
   const [notice, setNotice] = useState('')
+  // The service added last here, which the canvas brings into view as its card lands
+  const [added, setAdded] = useState<string>()
   const { data: project } = useSuspenseQuery({ ...projectQuery(projectId), ...live })
   // Sooner while Velrod deploys or deletes one
   const { data: services } = useSuspenseQuery({
@@ -58,7 +60,16 @@ function ProjectPage() {
       nodes={nodes}
     />
   ) : search.add && canDeploy ? (
-    <AddServicePanel project={project} />
+    <AddServicePanel
+      project={project}
+      nodes={nodes}
+      from={search.add}
+      tab={search.tab ?? 'settings'}
+      onAdded={(s) => {
+        setAdded(s.id)
+        setNotice(`Added ${s.name}. It runs once you deploy the changes.`)
+      }}
+    />
   ) : null
 
   // Where there's no room for both, the panel covers the canvas
@@ -69,30 +80,33 @@ function ProjectPage() {
     <>
       <ProjectStatus project={project} />
       <Notice message={notice} />
-      <StagedChanges projectId={project.id} services={services} onDeployed={setNotice} />
+      <StagedBar />
     </>
   )
 
   return (
-    // The services and the open one sit side by side where there's room
-    <div className="relative flex min-h-0 flex-1">
-      {/* Covered, it's out of reach but keeps its size, which the canvas places its cards by */}
-      <div inert={covered} className={cn('flex min-w-0 flex-1 flex-col', covered && 'absolute inset-0')}>
-        <ServiceCanvas
-          project={project}
-          services={services}
-          open={search.service}
-          canDeploy={canDeploy}
-          onNotice={setNotice}
-        >
-          {/* Each floats on the canvas as a card of its own */}
-          <div className="flex w-[min(40rem,100%)] flex-col gap-2 *:rounded-lg *:bg-background *:shadow-md [&>p:not(:empty)]:px-3 [&>p:not(:empty)]:py-2">
-            {status}
-          </div>
-        </ServiceCanvas>
+    <StagedChangesProvider project={project} services={services} onNotice={setNotice}>
+      {/* The services and the open one sit side by side where there's room */}
+      <div className="relative flex min-h-0 flex-1">
+        {/* Covered, it's out of reach but keeps its size, which the canvas places its cards by */}
+        <div inert={covered} className={cn('flex min-w-0 flex-1 flex-col', covered && 'absolute inset-0')}>
+          <ServiceCanvas
+            project={project}
+            services={services}
+            open={search.service}
+            added={added}
+            canDeploy={canDeploy}
+            onNotice={setNotice}
+          >
+            {/* Each floats on the canvas as a card of its own */}
+            <div className="flex w-[min(44rem,100%)] flex-col gap-2 empty:hidden *:rounded-lg *:bg-background *:shadow-md [&>p:not(:empty)]:px-3 [&>p:not(:empty)]:py-2">
+              {status}
+            </div>
+          </ServiceCanvas>
+        </div>
+        {panel}
       </div>
-      {panel}
-    </div>
+    </StagedChangesProvider>
   )
 }
 

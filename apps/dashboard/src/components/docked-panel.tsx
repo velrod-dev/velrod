@@ -14,7 +14,6 @@ export function DockedPanel({
   detail,
   nav,
   onClose,
-  className,
   children,
 }: {
   title: string
@@ -24,7 +23,6 @@ export function DockedPanel({
   detail?: ReactNode
   nav?: ReactNode
   onClose: () => void
-  className?: string
   children: ReactNode
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null)
@@ -41,15 +39,18 @@ export function DockedPanel({
     <aside
       aria-labelledby="panel-heading"
       onKeyDown={onKeyDown}
-      className={cn('relative z-10 flex min-h-0 w-full flex-col overflow-y-auto overscroll-contain border-s bg-background lg:shrink-0', className)}
+      // Wide enough for settings beside their sections, with a card's width of canvas left at least
+      className="relative z-10 flex min-h-0 w-full flex-col overflow-y-auto overscroll-contain border-s bg-background lg:w-[min(56rem,70%)] lg:shrink-0"
     >
       <div className={cn('sticky top-0 z-20 shrink-0 bg-background', !nav && 'border-b')}>
         <div className="flex items-start gap-2 px-4 pt-3 pb-2">
-          {icon}
           <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <h2 id="panel-heading" ref={headingRef} tabIndex={-1} className="text-[0.9375rem] font-medium wrap-anywhere outline-none">
-              {title}
-            </h2>
+            <div className="flex items-start gap-2">
+              {icon}
+              <h2 id="panel-heading" ref={headingRef} tabIndex={-1} className="min-w-0 text-[0.9375rem] font-medium wrap-anywhere outline-none">
+                {title}
+              </h2>
+            </div>
             {detail}
           </div>
           <Button type="button" variant="ghost" size="icon-sm" onClick={onClose} className="-me-1.5 pointer-coarse:size-10">

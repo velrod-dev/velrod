@@ -1,11 +1,13 @@
-import type { ServicePosition } from '@/api/api.gen'
-
-// The canvas' grid, and its cards' size and spacing, which the server places new services by
+// The canvas' grid, and its cards' size, which the server places new services by
 export const grid = 16
 export const cardWidth = 288
 export const cardHeight = 208
-// How far Move in a card's menu goes, as Shift with an arrow key does
-export const moveStep = grid * 4
+// A service's volumes hang below its card, a row each, up to two: of more, the second says how many more there are
+export const volumeRow = 28
+export const volumeRows = (count: number) => Math.min(count, 2)
+// A card's whole height, with its volumes
+export const heightWith = (volumes: number) => cardHeight + volumeRows(volumes) * volumeRow
+
 // How far a card may go, as the server keeps positions
 export const canvasExtent: [[number, number], [number, number]] = [
   [-1_000_000, -1_000_000],
@@ -13,11 +15,3 @@ export const canvasExtent: [[number, number], [number, number]] = [
 ]
 
 export const snap = (n: number) => Math.round(n / grid) * grid
-
-export type Direction = 'left' | 'right' | 'up' | 'down'
-const steps: Record<Direction, ServicePosition> = { left: { x: -1, y: 0 }, right: { x: 1, y: 0 }, up: { x: 0, y: -1 }, down: { x: 0, y: 1 } }
-
-export const moved = (p: ServicePosition, d: Direction): ServicePosition => ({
-  x: p.x + steps[d].x * moveStep,
-  y: p.y + steps[d].y * moveStep,
-})

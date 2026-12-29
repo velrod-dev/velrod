@@ -148,6 +148,13 @@ func Add(ctx context.Context, tx pgx.Tx, t Taker, n New, prefix string, errs *va
 		}
 	}
 	elsewhere := func(node *uuid.UUID) bool { return other != nil && node != nil && *node != *other.NodeID }
+	// While they move, one there now would be left behind, unseen by what checked that they can
+	var to string
+	if other != nil {
+		if to, err = leaving(ctx, tx, t.ID, *other.NodeID); err != nil {
+			return err
+		}
+	}
 	if n.Kept != nil {
 		v, err := get(ctx, tx, n.ID)
 		switch {
@@ -159,6 +166,9 @@ func Add(ctx context.Context, tx pgx.Tx, t Taker, n New, prefix string, errs *va
 		case elsewhere(v.NodeID):
 			errs.Add(prefix+"volumeId", fmt.Sprintf("is on %s, and the service's %s is on %s, so no node has both", v.NodeName, other.Name, other.NodeName))
 			return nil
+		case v.NodeID != nil && to != "":
+			errs.Add(prefix+"volumeId", fmt.Sprintf("is on %s, which the service's volumes are leaving for %s", v.NodeName, to))
+			return nil
 		}
 		tag, err := tx.Exec(ctx, `UPDATE volumes SET service_id = $2 WHERE id = $1 AND service_id IS NULL AND NOT deleting`, v.ID, t.ID)
 		if err == nil && tag.RowsAffected() == 0 {
@@ -169,6 +179,10 @@ func Add(ctx context.Context, tx pgx.Tx, t Taker, n New, prefix string, errs *va
 	if n.Node != nil {
 		if elsewhere(n.Node) {
 			errs.Add(prefix+"nodeId", fmt.Sprintf("must be %s, where the service's %s is", other.NodeName, other.Name))
+			return nil
+		}
+		if to != "" {
+			errs.Add(prefix+"nodeId", fmt.Sprintf("is one that the service's volumes are leaving for %s", to))
 			return nil
 		}
 		staying, err := stays(ctx, tx, t.Cluster, *n.Node)

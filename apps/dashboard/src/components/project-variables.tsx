@@ -19,7 +19,6 @@ export function ProjectVariables({ project }: { project: Project }) {
         <span className="font-mono text-xs wrap-anywhere">LOG_LEVEL={reference('LOG_LEVEL', shared)}</span>.
       </p>
       <VariableSet
-        id="shared-variables"
         variables={variables}
         reveal={async () => successData(await revealSharedVariables(project.id)).items}
         save={async (items) => {
@@ -27,8 +26,7 @@ export function ProjectVariables({ project }: { project: Project }) {
           refresh()
           return saved
         }}
-        next="Services that refer to one that changed get it once they're deployed."
-        hint="One KEY=value a line, as in a .env file, which you can paste over these. A variable left out goes."
+        done="Saved. Services that refer to one that changed get it once they're deployed."
       />
     </section>
   )

@@ -30,10 +30,10 @@ test('an admin invites a viewer, who sees everything and changes nothing', async
   await expect(vera.getByRole('link', { name: 'New project' })).toBeHidden()
   await vera.getByRole('link', { name: project.name }).click()
   await expect(card(vera, 'Web')).toBeVisible()
-  await expect(vera.getByRole('button', { name: 'Add service' })).toBeHidden()
+  await expect(vera.getByRole('button', { name: 'Add', exact: true })).toBeHidden()
 
   await card(vera, 'Web').getByRole('button', { name: 'Actions for Web' }).click()
-  await expect(vera.getByRole('menuitem')).toHaveText(['Open', 'Releases', 'Metrics', 'Logs', 'Variables', 'Copy private address'])
+  await expect(vera.getByRole('menuitem')).toHaveText(['Open', 'Releases', 'Metrics', 'Logs', 'Variables', 'Volumes', 'Copy private address'])
   await vera.getByRole('menuitem', { name: 'Open' }).click()
   await expect(panel(vera, 'Web').getByRole('link', { name: 'Settings' })).toBeHidden()
 

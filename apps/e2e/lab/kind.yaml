@@ -6,3 +6,5 @@ networking:
 nodes:
   - role: control-plane
   - role: worker
+  # For volumes to move to
+  - role: worker

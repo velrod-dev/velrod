@@ -4,10 +4,10 @@ import type { ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 
-// One of a row's actions, which opens the dialog dialogRef holds
-export type RowMenuItem = { label: ReactNode; dialogRef: RefObject<ConfirmDialogHandle | null>; destructive?: boolean }
+// One of a row's actions, which opens the dialog dialogRef holds, or runs at once, unless it's unavailable, with why
+export type RowMenuItem = { label: ReactNode; destructive?: boolean; unavailable?: string } & ({ dialogRef: RefObject<ConfirmDialogHandle | null> } | { run: () => void })
 
-/** A table row's actions: a button that opens a menu, whose items each open their dialog once the menu has closed. */
+/** A table row's actions: a button that opens a menu, whose items each do theirs once the menu has closed. */
 export function RowMenu({
   name,
   items,
@@ -27,7 +27,8 @@ export function RowMenu({
         chosen.current = undefined
         // A menu closed by a pointer leaves focus nowhere, so the dialog would have nothing to return it to
         triggerRef.current?.focus()
-        item.dialogRef.current?.open()
+        if ('run' in item) item.run()
+        else item.dialogRef.current?.open()
       }}
     >
       <DropdownMenuTrigger ref={triggerRef} render={<Button variant="ghost" size="icon-sm" />}>
@@ -40,6 +41,7 @@ export function RowMenu({
           <DropdownMenuItem
             key={i}
             variant={item.destructive ? 'destructive' : 'default'}
+            unavailable={item.unavailable}
             onClick={() => (chosen.current = item)}
           >
             {item.label}

@@ -21,7 +21,7 @@ test('lets public traffic in, and gives a service a domain with HTTPS', async ({
     await page.getByRole('button', { name: 'Turn on' }).click()
     await page.getByRole('checkbox', { name: nodes.controlPlane }).check()
     await confirm(page, `Let public traffic into ${cluster.name}?`, 'Turn on')
-    await expect(page.getByText(`Comes in through ${nodes.controlPlane} and ${nodes.worker}`)).toBeVisible({ timeout: 6 * 60_000 })
+    await expect(page.getByText(`Comes in through ${nodes.controlPlane}, ${nodes.worker} and ${nodes.spare}`)).toBeVisible({ timeout: 6 * 60_000 })
   })
 
   const hostname = `${unique('shop')}.velrod.test`

@@ -1,17 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import {
-  BanIcon,
-  CirclePlayIcon,
-  CircleStopIcon,
-  CircleXIcon,
-  RefreshCwIcon,
-  RocketIcon,
-  TriangleAlertIcon,
-  type LucideIcon,
-} from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import type { NodeSummary, Project, ReplicaStop, Service, ServiceEventKind } from '@/api/api.gen'
+import type { NodeSummary, Project, ReplicaStop, Service } from '@/api/api.gen'
 import { CopyButton } from '@/components/copy-button'
 import {
   DataTable,
@@ -23,18 +13,19 @@ import {
 } from '@/components/data-table'
 import { Notice } from '@/components/notice'
 import { useServiceActions } from '@/components/service-actions'
+import { ServiceActivity } from '@/components/service-activity'
 import { ServiceDomains } from '@/components/service-domains'
 import { VariablesProblem } from '@/components/service-variables'
-import { ServiceVolumes } from '@/components/service-volumes'
 import { Facts } from '@/components/status'
 import { Button } from '@/components/ui/button'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { useAllowed } from '@/hooks/use-allowed'
-import { ago, dayFormat, finishedFormat } from '@/lib/format'
-import { useLiveUpdates } from '@/lib/metrics'
-import { privateAddress, runningSettings, serviceEventsQuery, servicesQuery, serviceState, shortImage, stopped, usersOf } from '@/lib/services'
+import { ago, dayFormat } from '@/lib/format'
+import { privateAddress, runningSettings, servicesQuery, serviceState, shortImage, stopped, usersOf } from '@/lib/services'
+import { formatCpu, formatMemory } from '@/lib/sizes'
 import { textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
+import { heldBy, volumeSection } from '@/lib/volumes'
 
 // How the service is: its state with why, what it can do, where it's reached, what runs, each replica, and what happened
 export function ServiceOverview({ project, service: s, nodes }: { project: Project; service: Service; nodes: NodeSummary[] }) {
@@ -66,13 +57,14 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
           <span className="text-muted-foreground"> at {live.image.split('@')[1]?.slice(0, 19)}</span>
         </span>
       ) : (
-        <span className="font-mono text-xs wrap-anywhere">{shortImage(settings.image)}</span>
+        <span className="font-mono text-xs wrap-anywhere">{shortImage(settings.image) || <span className="font-sans text-sm text-muted-foreground">None yet</span>}</span>
       ),
     },
     {
       term: 'Size',
-      value: `${settings.cpu} millicores, ${settings.memory} MiB`,
+      value: `${formatCpu(settings.cpu)}, ${formatMemory(settings.memory)}`,
     },
+    ...volumes(s),
     ...command('Start command', settings.start),
     ...command('Before each deploy', settings.preDeploy),
     {
@@ -91,12 +83,11 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
       {state.detail ? <p className="text-sm text-pretty">{state.detail}</p> : null}
       {s.staged && s.live ? (
         <p className="text-sm text-pretty wrap-anywhere text-muted-foreground">
-          {s.stagedReason ?? "Its settings have changes that aren't deployed."} Until it's deployed, what runs is v{s.live.number}'s.
+          {s.stagedReason ?? "It has changes that aren't deployed."} Until they are, what runs is v{s.live.number}'s.
         </p>
       ) : null}
       <VariablesProblem service={s} />
       <ServiceDomains project={project} service={s} />
-      <ServiceVolumes project={project} service={s} />
       <Facts facts={facts} />
       <NodePorts service={s} nodes={nodes} />
       <section aria-labelledby="replicas-heading" className="flex flex-col gap-3">
@@ -150,7 +141,7 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
           </p>
         )}
       </section>
-      <Activity service={s} />
+      <ServiceActivity service={s} />
     </div>
   )
 }
@@ -173,6 +164,34 @@ const linked = (term: string, services: Service[]) =>
                   <Link to="/projects/$projectId" params={{ projectId: o.projectId }} search={{ service: o.id }} className={cn(textLink(true), 'wrap-anywhere')}>
                     {o.name}
                   </Link>
+                </li>
+              ))}
+            </ul>
+          ),
+        },
+      ]
+
+// A fact for what it keeps: each volume, with a link to its card on the Volumes tab, or none without any
+const volumes = (s: Service) =>
+  s.volumes.length === 0
+    ? []
+    : [
+        {
+          term: s.volumes.length === 1 ? 'Volume' : 'Volumes',
+          value: (
+            <ul className="flex flex-col gap-1">
+              {s.volumes.map((v) => (
+                <li key={v.id} className="wrap-anywhere">
+                  <Link
+                    to="/projects/$projectId"
+                    params={{ projectId: s.projectId }}
+                    search={(prev) => ({ ...prev, tab: 'volumes' as const })}
+                    hash={volumeSection(v)}
+                    className={textLink(true)}
+                  >
+                    {v.name}
+                  </Link>
+                  <span className="text-muted-foreground">: {heldBy(s, v)}</span>
                 </li>
               ))}
             </ul>
@@ -212,64 +231,6 @@ function lastStopText(stop: ReplicaStop) {
         ? 'on its own, with exit code 0'
         : `with exit code ${stop.exitCode}`
   return `Last stopped ${how}, ${ago(stop.at)}`
-}
-
-const eventIcons: Record<ServiceEventKind, LucideIcon> = {
-  deployed: RocketIcon,
-  deploy_failed: CircleXIcon,
-  deploy_cancelled: BanIcon,
-  restarted: RefreshCwIcon,
-  stopped: CircleStopIcon,
-  started: CirclePlayIcon,
-  replica_crashed: TriangleAlertIcon,
-  replica_out_of_memory: TriangleAlertIcon,
-}
-
-// What went wrong, whose icon takes the danger color beside words that say so
-const troubles = new Set<ServiceEventKind>(['deploy_failed', 'replica_crashed', 'replica_out_of_memory'])
-
-// What happened to the service lately, newest first: what people did, its deploys, and replicas that stopped
-function Activity({ service }: { service: Service }) {
-  const events = useQuery({ ...serviceEventsQuery(service.id), ...useLiveUpdates() })
-  return (
-    <section aria-labelledby="activity-heading" className="flex flex-col gap-3">
-      <h3 id="activity-heading" className="text-sm font-medium">
-        Activity
-      </h3>
-      {events.isError ? (
-        <p className="text-sm text-muted-foreground">Velrod couldn't load what happened. It tries again in a few seconds.</p>
-      ) : !events.data ? (
-        <p className="text-sm text-muted-foreground">Loading what happened…</p>
-      ) : events.data.length === 0 ? (
-        <p className="text-sm text-pretty text-muted-foreground">
-          Nothing yet. Deploys, restarts, stops and replicas that stop on their own show here, for 30 days.
-        </p>
-      ) : (
-        <ol className="flex flex-col">
-          {events.data.map((e) => {
-            const Icon = eventIcons[e.kind]
-            return (
-              <li key={e.id} className="flex gap-3 border-b py-2 text-sm last:border-b-0">
-                <Icon
-                  aria-hidden="true"
-                  className={cn('mt-0.5 size-4 shrink-0', troubles.has(e.kind) ? 'text-destructive' : 'text-muted-foreground')}
-                />
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <p className="text-pretty wrap-anywhere">{e.message}</p>
-                  <p className="text-xs text-muted-foreground">
-                    <time dateTime={e.at} title={finishedFormat.format(new Date(e.at))}>
-                      {ago(e.at)}
-                    </time>
-                    {e.actor ? ` by ${e.actor}` : null}
-                  </p>
-                </div>
-              </li>
-            )
-          })}
-        </ol>
-      )}
-    </section>
-  )
 }
 
 // Where a port open on every node is reached, at each of the cluster's nodes

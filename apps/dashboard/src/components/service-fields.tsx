@@ -1,14 +1,27 @@
 import { LoaderCircleIcon, PlusIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
-import { useId, useRef, type ChangeEvent, type FocusEvent, type ReactNode } from 'react'
+import { useId, useRef, type ChangeEvent, type ComponentProps, type FocusEvent, type ReactNode } from 'react'
 import type { ImageDetails, ImageProblem } from '@/api/api.gen'
 import { Fold } from '@/components/fold'
 import { CheckboxField, TextAreaField, TextField } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
+import { Slider } from '@/components/ui/slider'
 import { nameList } from '@/lib/format'
 import { identifierInput } from '@/lib/forms'
 import { cn } from '@/lib/utils'
 import type { RegistryLoginInput, useImageInspection } from '@/hooks/use-image-inspection'
 import { portFields, portRow, type SettingsDraft } from '@/lib/service-draft'
+import { replicasText } from '@/lib/services'
+import {
+  cpuRange,
+  cpuStopsFor,
+  formatCpu,
+  formatMemory,
+  maxReplicas,
+  memoryRange,
+  memoryStopsFor,
+  replicaStops,
+  type NodeSize,
+} from '@/lib/sizes'
 
 // Problems that mean the image as typed won't deploy, as opposed to a registry that's busy or out of reach for now
 const blocking: ImageProblem['kind'][] = ['invalid', 'not-found', 'unauthorized']
@@ -24,6 +37,7 @@ export function ImageField({
   value,
   onChange,
   inspection,
+  optional,
   serverError,
   onEdit,
 }: {
@@ -31,6 +45,8 @@ export function ImageField({
   value: string
   onChange: (image: string) => void
   inspection: Inspection
+  // Whether the service may wait for its image, as one that never had any
+  optional?: boolean
   serverError?: string
   onEdit?: (name: string) => void
 }) {
@@ -41,11 +57,12 @@ export function ImageField({
         id={id}
         name="settings.image"
         label="Image"
-        hint="As you'd pull it, such as nginx:1.29 or ghcr.io/acme/api:2.1. Velrod pins it to its digest as it deploys."
+        hint="Such as nginx:1.29 or ghcr.io/acme/api:2.1."
         maxLength={512}
         {...identifierInput}
         className="font-mono"
         placeholder="nginx:1.29"
+        optional={optional}
         constraintMessage="Enter an image, such as nginx:1.29."
         // The registry's word holds the form back like a constraint, so a submit stops at it with the reason
         problem={problem && blocking.includes(problem.kind) ? problem.detail : undefined}
@@ -212,7 +229,7 @@ export function PortsField({
                 id={`${id}-nodes-${p.key}`}
                 name={`settings.ports[${i}].onNodes`}
                 label={`Open ${p.number ? `port ${p.number}` : 'it'} on every node's address too`}
-                hint="Kubernetes picks a port from 30000 to 32767 for it, the same on every node."
+                hint="At a port from 30000 to 32767, the same on every node."
                 checked={p.onNodes}
                 onChange={(onNodes) => set(p.key, { onNodes })}
               />
@@ -235,93 +252,178 @@ export function PortsField({
   )
 }
 
-/** How the service runs once its image is known: its health check, size and replicas. */
-export function RunFields({
-  id,
-  draft,
-  single = false,
-  onChange,
-  errors,
-  onEdit,
-}: {
+// What a group of fields needs: the draft, and what the server said of each field, by name
+type Fields = {
   id: string
   draft: SettingsDraft
-  // Whether it has a volume, which one replica at a time can use
-  single?: boolean
   onChange: (change: Partial<SettingsDraft>) => void
   errors: Record<string, string | undefined>
   onEdit?: (name: string) => void
+}
+
+/** How Velrod knows a replica is ready. */
+export function HealthField({ id, draft, onChange, errors, onEdit }: Fields) {
+  return (
+    <TextField
+      id={`${id}-health`}
+      name="settings.health"
+      label="Health check"
+      hint="An HTTP path that answers when it's ready, such as /healthz. Empty checks the port instead."
+      optional
+      maxLength={256}
+      pattern="/\S*"
+      {...identifierInput}
+      className="font-mono"
+      placeholder="/healthz"
+      constraintMessage="Enter a path starting with /, with no spaces."
+      serverError={errors['settings.health']}
+      onEdit={onEdit}
+      value={draft.health}
+      onChange={(e) => onChange({ health: e.currentTarget.value })}
+    />
+  )
+}
+
+/** What each replica is given, and how many there are, each on a slider, with its number beside it to type. */
+export function ResourceFields({
+  id,
+  draft,
+  single = false,
+  node,
+  onChange,
+  errors,
+  onEdit,
+}: Fields & {
+  // Whether it has a volume, which one replica at a time can use
+  single?: boolean
+  // What the largest node can give, once Velrod has read it
+  node?: NodeSize
 }) {
-  const number = { type: 'number', inputMode: 'numeric', step: 1, className: 'w-40' } as const
+  const [cpu, memory] = [Number(draft.cpu), Number(draft.memory)]
   return (
     <>
-      <TextField
-        id={`${id}-health`}
-        name="settings.health"
-        label="Health check"
-        hint="An HTTP path its first port answers with a 2xx or 3xx status, such as /healthz. Left empty, Velrod checks that the port takes connections."
-        optional
-        maxLength={256}
-        pattern="/\S*"
-        {...identifierInput}
-        className="font-mono"
-        placeholder="/healthz"
-        constraintMessage="Enter a path starting with /, with no spaces."
-        serverError={errors['settings.health']}
+      <SizeField
+        id={`${id}-cpu`}
+        name="settings.cpu"
+        label="CPU, in millicores"
+        hint="Reserved for each replica. 1000 is one core."
+        range={cpuRange}
+        constraintMessage="Enter from 10 to 64000 millicores."
+        stops={cpuStopsFor(cpu, node)}
+        format={formatCpu}
+        warning={node && cpu > node.cpu ? `No node has more than ${formatCpu(node.cpu)} to give, so it can't start with this much.` : undefined}
+        serverError={errors['settings.cpu']}
         onEdit={onEdit}
-        value={draft.health}
-        onChange={(e) => onChange({ health: e.currentTarget.value })}
+        value={draft.cpu}
+        onValue={(cpu) => onChange({ cpu })}
       />
-      {/* The three share their rows, label, hint, field and error, so the fields line up whatever their hints' lengths */}
-      <div className="grid gap-6 sm:grid-cols-3 sm:grid-rows-[repeat(4,auto)] sm:gap-y-2 sm:*:row-span-4 sm:*:grid! sm:*:grid-rows-subgrid">
-        <TextField
-          id={`${id}-cpu`}
-          name="settings.cpu"
-          label="CPU, in millicores"
-          hint="What it's given: 1000 is a core. It may use more while its node has some to spare."
-          {...number}
-          min={10}
-          max={64000}
-          constraintMessage="Enter from 10 to 64000 millicores."
-          serverError={errors['settings.cpu']}
-          onEdit={onEdit}
-          value={draft.cpu}
-          onChange={(e) => onChange({ cpu: e.currentTarget.value })}
-        />
-        <TextField
-          id={`${id}-memory`}
-          name="settings.memory"
-          label="Memory, in MiB"
-          hint="What it's given, and the most it may use: past it, it's stopped and started again."
-          {...number}
-          min={16}
-          max={262144}
-          constraintMessage="Enter from 16 to 262144 MiB."
-          serverError={errors['settings.memory']}
-          onEdit={onEdit}
-          value={draft.memory}
-          onChange={(e) => onChange({ memory: e.currentTarget.value })}
-        />
-        <TextField
-          id={`${id}-replicas`}
-          name="settings.replicas"
-          label="Replicas"
-          hint={single ? 'One at most, as one at a time can use its volume. 0 stops it.' : 'How many copies run, spread over the nodes. 0 stops it.'}
-          {...number}
-          min={0}
-          max={single ? 1 : 20}
-          constraintMessage={single ? 'Enter 0 or 1: one replica at a time can use its volume.' : 'Enter from 0 to 20 replicas.'}
-          serverError={errors['settings.replicas']}
-          onEdit={onEdit}
-          value={draft.replicas}
-          onChange={(e) => onChange({ replicas: e.currentTarget.value })}
-        />
+      <SizeField
+        id={`${id}-memory`}
+        name="settings.memory"
+        label="Memory, in MiB"
+        hint="The most each replica can use. Past it, the replica restarts."
+        range={memoryRange}
+        constraintMessage="Enter from 16 to 262144 MiB."
+        stops={memoryStopsFor(memory, node)}
+        format={formatMemory}
+        warning={node && memory > node.memory ? `No node has more than ${formatMemory(node.memory)} to give, so it can't start with this much.` : undefined}
+        serverError={errors['settings.memory']}
+        onEdit={onEdit}
+        value={draft.memory}
+        onValue={(memory) => onChange({ memory })}
+      />
+      <SizeField
+        id={`${id}-replicas`}
+        name="settings.replicas"
+        label="Replicas"
+        hint={single ? 'One at most with a volume. 0 stops it.' : 'How many copies run. 0 stops it.'}
+        range={[0, single ? 1 : maxReplicas]}
+        constraintMessage={single ? 'Enter 0 or 1: one replica at a time can use its volume.' : 'Enter from 0 to 20 replicas.'}
+        stops={replicaStops(single ? 1 : maxReplicas)}
+        format={replicasText}
+        serverError={errors['settings.replicas']}
+        onEdit={onEdit}
+        value={draft.replicas}
+        onValue={(replicas) => onChange({ replicas })}
+      />
+    </>
+  )
+}
+
+// A number on a slider over its stops, which aren't evenly apart, and in an input that takes any between them
+function SizeField({
+  range: [min, max],
+  stops,
+  format,
+  warning,
+  value,
+  onValue,
+  ...field
+}: {
+  range: readonly [number, number]
+  stops: number[]
+  format: (n: number) => string
+  // What's wrong with the value, though it's allowed
+  warning?: string
+  value: string
+  onValue: (value: string) => void
+} & Pick<ComponentProps<typeof TextField>, 'id' | 'name' | 'label' | 'hint' | 'constraintMessage' | 'serverError' | 'onEdit'>) {
+  const n = Number(value)
+  // The last stop at or before it, as one typed beyond the slider is at its end
+  const at = Math.max(0, stops.findLastIndex((s) => s <= n))
+  const last = stops.length - 1
+  return (
+    <div className="flex flex-col gap-1">
+      <TextField
+        {...field}
+        type="number"
+        inputMode="numeric"
+        step={1}
+        min={min}
+        max={max}
+        className="w-28 shrink-0 tabular-nums"
+        value={value}
+        onChange={(e) => onValue(e.currentTarget.value)}
+        beside={
+          <Slider
+            aria-label={field.label}
+            aria-valuetext={value === '' ? 'Not set' : format(n)}
+            min={0}
+            max={last}
+            value={at}
+            onChange={(e) => {
+              onValue(String(stops[Number(e.currentTarget.value)]))
+              field.onEdit?.(field.name)
+            }}
+          />
+        }
+      />
+      {/* What the slider goes from and to, under its ends */}
+      <div aria-hidden="true" className="flex max-w-[calc(100%-8rem)] justify-between text-xs text-muted-foreground tabular-nums">
+        <span>{format(stops[0])}</span>
+        <span>{format(stops[last])}</span>
       </div>
+      <p aria-live="polite" className="flex items-start gap-1.5 text-sm text-pretty empty:hidden">
+        {warning ? (
+          <>
+            <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
+            {warning}
+          </>
+        ) : null}
+      </p>
+    </div>
+  )
+}
+
+/** What each replica runs, and what each deploy runs before them. */
+export function CommandFields({ id, draft, onChange, errors, onEdit }: Fields) {
+  return (
+    <>
       <TextAreaField
         id={`${id}-start`}
         name="settings.start"
         label="Start command"
-        hint="Runs in each replica in place of the image's own command, as after the image in docker run. $NAME is one of its variables. For more of a shell, such as &&, put sh -c '…' around it."
+        hint="Runs instead of the image's own command. $NAME reads a variable."
         optional
         message={errors['settings.start']}
         rows={1}
@@ -339,7 +441,7 @@ export function RunFields({
         id={`${id}-pre-deploy`}
         name="settings.preDeploy"
         label="Pre-deploy command"
-        hint="Runs once on each deploy, before any new replica starts, with its image and variables, such as a database's migrations. If it fails, or runs past 15 minutes, the deploy stops and what runs stays as it is. Velrod runs it with /bin/sh."
+        hint="Runs once before each deploy, such as migrations. If it fails, the deploy stops."
         optional
         message={errors['settings.preDeploy']}
         rows={1}
@@ -391,7 +493,7 @@ export function LoginFields({
     <span className="text-muted-foreground">for a private image</span>
   )
   return (
-    <div className="-mx-4 rounded-lg">
+    <div className="-mx-4 -my-2">
       <Fold label="Registry login" summary={summary} open={open} onOpenChange={onOpenChange}>
         <div onBlur={leave} className="flex flex-col gap-4 pt-1">
           <p className="text-sm text-muted-foreground">

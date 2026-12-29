@@ -39,7 +39,8 @@ function api(request: APIRequestContext) {
     /** A service that asks for no replicas, so there's nothing to wait for but its card. */
     addIdleService: (project: Project, name: string) => addService(project, { name, settings: { ...settings, replicas: 0 } }),
     /** podinfo, not deployed yet. */
-    addDraft: (project: Project, name: string, variables?: Record<string, string>) => addService(project, { name, settings, variables, deploy: false }),
+    addDraft: (project: Project, name: string, variables?: Record<string, string>, volumes?: NewService['volumes']) =>
+      addService(project, { name, settings, variables, volumes, deploy: false }),
     /** podinfo, once it runs, answering with message. */
     addRunningService: async (project: Project, name: string, message: string) => {
       const service = await addService(project, { name, settings, variables: { PODINFO_UI_MESSAGE: message } })

@@ -47,13 +47,13 @@ test('sets up a new Velrod, and connects a cluster to it', async ({ page }) => {
     await expect(page.getByRole('row', { name: new RegExp(`${nodes.worker} Worker .* Ready`) })).toBeVisible()
     await page.getByRole('textbox', { name: 'Cluster name' }).fill('Harbor')
     await page.getByRole('button', { name: 'Next: Workers' }).click()
-    // The worker's login is filled in from what the control plane says of it
-    await expect(page.getByRole('textbox', { name: 'SSH user' })).toHaveValue('root')
+    // The workers' logins are filled in from what the control plane says of them
+    for (const user of [0, 1]) await expect(page.getByRole('textbox', { name: 'SSH user' }).nth(user)).toHaveValue('root')
     await page.getByRole('button', { name: 'Next: Review' }).click()
     await page.getByRole('button', { name: 'Connect cluster' }).click()
 
     await expect(page.getByRole('heading', { name: 'Harbor', level: 1 })).toBeVisible()
     // Velrod's worker reads it once a minute
-    await expect(page.getByText('2 of 2 ready')).toBeVisible(clusterTime)
+    await expect(page.getByText('3 of 3 ready')).toBeVisible(clusterTime)
   })
 })

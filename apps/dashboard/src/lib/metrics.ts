@@ -17,7 +17,7 @@ import {
   getWorkloadMetrics,
   type UsagePoint,
   listNodes,
-  type MetricsRange,
+  MetricsRange,
   type NodeMetrics,
   type NodeMetricsPoint,
   type Workload,
@@ -128,18 +128,12 @@ export const nodesQuery = () =>
     queryFn: async ({ signal }) => successData(await listNodes({ signal })).items,
   })
 
-export const metricsRanges: { value: MetricsRange; label: string }[] = [
-  { value: '1h', label: '1 hour' },
-  { value: '6h', label: '6 hours' },
-  { value: '24h', label: '24 hours' },
-  { value: '7d', label: '7 days' },
-  { value: '30d', label: '30 days' },
-]
+export const metricsRanges = Object.values(MetricsRange)
 
 // A range as "the last hour" or "the last 7 days" ends it
 export const rangeWords: Record<MetricsRange, string> = { '1h': 'hour', '6h': '6 hours', '24h': '24 hours', '7d': '7 days', '30d': '30 days' }
 
-export const isMetricsRange = (value: unknown): value is MetricsRange => metricsRanges.some((r) => r.value === value)
+export const isMetricsRange = (value: unknown): value is MetricsRange => metricsRanges.some((r) => r === value)
 
 // A chart's row: a step's start, in milliseconds, with its averages, none where Velrod has no sample for it
 export type MetricsRow = { t: number } & Omit<NodeMetricsPoint, 'time'>

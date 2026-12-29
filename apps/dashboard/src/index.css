@@ -336,3 +336,71 @@
     color: var(--muted-foreground);
   }
 }
+
+/* A range input: a thin track, filled up to its thumb. Each engine's parts take a rule of their own, as a browser drops a
+   whole rule for a part it doesn't know */
+@layer components {
+  .slider {
+    --slider-track: color-mix(in oklch, var(--muted-foreground) 80%, var(--background));
+    --slider-thumb: 1.125rem;
+    --slider-to: right;
+    appearance: none;
+    inline-size: 100%;
+    min-inline-size: 0;
+    block-size: 2.25rem;
+    margin: 0;
+    background: transparent;
+    cursor: pointer;
+    outline: none;
+
+    &:dir(rtl) {
+      --slider-to: left;
+    }
+    @media (pointer: coarse) {
+      --slider-thumb: 1.5rem;
+      block-size: 3rem;
+    }
+    @media (forced-colors: active) {
+      appearance: auto;
+    }
+  }
+  .slider::-webkit-slider-runnable-track {
+    block-size: 0.25rem;
+    border-radius: 999px;
+    background: linear-gradient(to var(--slider-to), var(--foreground) var(--slider-filled), var(--slider-track) var(--slider-filled));
+  }
+  .slider::-moz-range-track {
+    block-size: 0.25rem;
+    border-radius: 999px;
+    background: var(--slider-track);
+  }
+  .slider::-moz-range-progress {
+    block-size: 0.25rem;
+    border-radius: 999px;
+    background: var(--foreground);
+  }
+  .slider::-webkit-slider-thumb {
+    appearance: none;
+    inline-size: var(--slider-thumb);
+    block-size: var(--slider-thumb);
+    margin-block-start: calc((0.25rem - var(--slider-thumb)) / 2);
+    border: 2px solid var(--foreground);
+    border-radius: 50%;
+    background: var(--background);
+  }
+  .slider::-moz-range-thumb {
+    box-sizing: border-box;
+    inline-size: var(--slider-thumb);
+    block-size: var(--slider-thumb);
+    border: 2px solid var(--foreground);
+    border-radius: 50%;
+    background: var(--background);
+  }
+  /* The ring other controls have, around the thumb */
+  .slider:focus-visible::-webkit-slider-thumb {
+    box-shadow: 0 0 0 3px var(--ring);
+  }
+  .slider:focus-visible::-moz-range-thumb {
+    box-shadow: 0 0 0 3px var(--ring);
+  }
+}

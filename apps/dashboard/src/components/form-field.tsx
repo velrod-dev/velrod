@@ -58,6 +58,12 @@ type TextFieldProps = {
   serverError?: string
   onEdit?: (name: string) => void
   optional?: boolean
+  // Another way to set the value, before the input on its line, such as a slider
+  beside?: ReactNode
+  // What acts on the value, after the input on its line, such as a button that saves it
+  action?: ReactNode
+  // For one of a list's fields, whose columns say what they are: its label is only for a screen reader
+  hideLabel?: boolean
 } & Omit<ComponentProps<typeof Input>, 'id' | 'name' | 'required' | 'ref'>
 
 // A labelled text input with its hint and inline error; required unless optional. A password one can be shown, so
@@ -73,6 +79,9 @@ export function TextField({
   serverError,
   onEdit,
   optional = false,
+  beside,
+  action,
+  hideLabel = false,
   ...inputProps
 }: TextFieldProps) {
   const message = serverError ?? (problem || constraintMessage)
@@ -85,14 +94,15 @@ export function TextField({
   const password = inputProps.type === 'password'
   return (
     <Field>
-      <FieldLabel htmlFor={id}>
+      <FieldLabel htmlFor={id} className={cn(hideLabel && 'sr-only')}>
         {label}
-        {optional ? <span className="font-normal text-muted-foreground">(optional)</span> : null}
+        {optional && !hideLabel ? <span className="font-normal text-muted-foreground">(optional)</span> : null}
       </FieldLabel>
       {/* Hints sit above the input so autofill popups and on-screen keyboards don't cover them */}
       {hint ? <FieldDescription id={`${id}-hint`}>{hint}</FieldDescription> : null}
       {/* The input sits in a wrapper with a password's toggle, so the wrapper is the peer that reveals the error */}
-      <div className="peer relative">
+      <div className={cn('peer relative', beside && 'flex items-center gap-4', action && 'flex items-center gap-2')}>
+        {beside}
         <Input
           {...inputProps}
           ref={inputRef}
@@ -126,6 +136,7 @@ export function TextField({
             <span className="sr-only">Show {label.toLowerCase()}</span>
           </Button>
         ) : null}
+        {action}
       </div>
       {rule ? (
         <FieldRule id={`${id}-rule`} met={rule.met}>
@@ -147,13 +158,15 @@ export function TextAreaField({
   hint,
   message = '',
   optional = false,
+  hideLabel = false,
   className,
   ref: given,
   ...textareaProps
 }: {
   id: string
   label: string
-  hint: ReactNode
+  hint?: ReactNode
+  hideLabel?: boolean
   message?: string
   optional?: boolean
   ref?: RefObject<HTMLTextAreaElement | null>
@@ -166,16 +179,16 @@ export function TextAreaField({
   }, [ref, message])
   return (
     <Field>
-      <FieldLabel htmlFor={id}>
+      <FieldLabel htmlFor={id} className={cn(hideLabel && 'sr-only')}>
         {label}
         {optional ? <span className="font-normal text-muted-foreground">(optional)</span> : null}
       </FieldLabel>
-      <FieldDescription id={`${id}-hint`}>{hint}</FieldDescription>
+      {hint ? <FieldDescription id={`${id}-hint`}>{hint}</FieldDescription> : null}
       <textarea
         {...textareaProps}
         ref={ref}
         id={id}
-        aria-describedby={`${id}-hint`}
+        aria-describedby={hint ? `${id}-hint` : undefined}
         data-error={`${id}-error`}
         data-rule={message}
         // As the text inputs are

@@ -5,35 +5,48 @@ import {
   CirclePlayIcon,
   CircleStopIcon,
   CopyIcon,
+  HardDriveIcon,
   HistoryIcon,
   KeyRoundIcon,
+  ListChecksIcon,
   PanelRightOpenIcon,
+  PlusIcon,
   RefreshCwIcon,
-  RocketIcon,
   RotateCcwIcon,
   ScrollTextIcon,
   SettingsIcon,
   Trash2Icon,
+  Undo2Icon,
   type LucideIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { useDeployProject, useRestartService, useStartService, useStopService, type Project, type Service } from '@/api/api.gen'
+import { useRestartService, useStartService, useStopService, type Project, type Service } from '@/api/api.gen'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { DeleteServiceDialog } from '@/components/delete-service'
+import { AddVolume } from '@/components/volume-dialogs'
 import { useCancelDeploy, useDeployRelease } from '@/hooks/use-deploys'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
+import { useStaged } from '@/hooks/use-staged'
 import { privateAddress, releaseOver, replicasText, stopped, type ProjectSearch, type ServiceTab } from '@/lib/services'
-import { mountsVolumes } from '@/lib/volumes'
+import { maxVolumes, mountsVolumes } from '@/lib/volumes'
 
 // One thing a menu or a row of buttons does; a group of them reads together, between separators
-export type Action = { label: string; icon: LucideIcon; run: () => void; destructive?: boolean; keepOpen?: boolean }
+export type Action = {
+  label: string
+  icon: LucideIcon
+  run: () => void
+  destructive?: boolean
+  // Why it does nothing for now, though it's listed
+  unavailable?: string
+}
 
 // What asks to be confirmed first, counted, so asking again for the same service opens the dialog again
-type Asking = { what: 'stop' | 'delete'; service: Service; n: number }
+type Asking = { what: 'stop' | 'delete' | 'volume'; service: Service; n: number }
 
 /**
- * What a service can do: open a tab of it, deploy it, restart, stop or start it, cancel its deploy, copy its address,
- * and delete it, with the dialogs stopping and deleting ask through. Each reports how it went through onNotice.
+ * What a service can do: open a tab of it, review or discard its changes, deploy it again, restart, stop or start it, cancel
+ * its deploy, add a volume to it, copy its address, and delete it, with the dialogs that ask first. Each reports how it went
+ * through onNotice.
  */
 export function useServiceActions(project: Project, canDeploy: boolean, onNotice: (message: string) => void) {
   const navigate = useNavigate()
@@ -41,14 +54,17 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
   const reports = { onDone: onNotice, onError: onNotice }
   const redeploy = useDeployRelease(project.id, reports)
   const cancel = useCancelDeploy(project.id, reports)
-  const deploy = useDeployProject()
+  const staged = useStaged()
   const restart = useRestartService()
   const stop = useStopService()
   const start = useStartService()
   const dialog = useRef<ConfirmDialogHandle>(null)
   const [asking, setAsking] = useState<Asking>()
   useEffect(() => {
-    if (asking) dialog.current?.open()
+    if (!asking) return
+    // Once this render is done, as a dialog may draw its fields as it opens, to start on the first
+    const timer = window.setTimeout(() => dialog.current?.open())
+    return () => window.clearTimeout(timer)
   }, [asking])
   const ask = (what: Asking['what'], service: Service) => setAsking((a) => ({ what, service, n: (a?.n ?? 0) + 1 }))
 
@@ -75,32 +91,28 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
     { label: 'Metrics', icon: ActivityIcon, run: () => show(s, 'metrics') },
     { label: 'Logs', icon: ScrollTextIcon, run: () => show(s, 'logs') },
     { label: 'Variables', icon: KeyRoundIcon, run: () => show(s, 'variables') },
+    { label: 'Volumes', icon: HardDriveIcon, run: () => show(s, 'volumes') },
     ...(canDeploy ? [{ label: 'Settings', icon: SettingsIcon, run: () => show(s, 'settings') }] : []),
   ]
 
-  // Deploying its changes, or its live release again
+  // Its changes, which deploy with the project's others, or its live release again
   const deploys = (s: Service): Action[] => {
     const live = s.live
     if (!changes(s)) return []
     return [
-      ...(s.staged
-        ? [
-            {
-              label: 'Deploy changes',
-              icon: RocketIcon,
-              run: () =>
-                void report(
-                  s,
-                  deploy.mutateAsync({ projectId: project.id, data: { serviceIds: [s.id] } }),
-                  `Deploying ${s.name}'s changes.`,
-                  `Couldn't deploy ${s.name}`,
-                ),
-            },
-          ]
-        : []),
+      ...(s.staged ? [{ label: 'Review changes', icon: ListChecksIcon, run: staged.review }] : []),
+      ...(s.changes.length > 0 ? [{ label: 'Discard changes…', icon: Undo2Icon, run: () => staged.discard({ service: s }) }] : []),
       ...(live ? [{ label: `Deploy v${live.number} again`, icon: RotateCcwIcon, run: () => redeploy.start(s, live) }] : []),
     ]
   }
+
+  const restarts = (s: Service) =>
+    void report(
+      s,
+      restart.mutateAsync({ serviceId: s.id }),
+      mountsVolumes(s) ? `Restarting ${s.name}, which stops it for a few seconds.` : `Restarting ${s.name}: new replicas take over as each is ready.`,
+      `Couldn't restart ${s.name}`,
+    )
 
   /**
    * What runs of it: cancelling a deploy on its way, or, with none, restarting or stopping its live release's replicas,
@@ -132,17 +144,7 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
     }
     if (stopped(s)) return []
     return [
-      {
-        label: 'Restart',
-        icon: RefreshCwIcon,
-        run: () =>
-          void report(
-            s,
-            restart.mutateAsync({ serviceId: s.id }),
-            mountsVolumes(s) ? `Restarting ${s.name}, which stops it for a few seconds.` : `Restarting ${s.name}: new replicas take over as each is ready.`,
-            `Couldn't restart ${s.name}`,
-          ),
-      },
+      { label: 'Restart', icon: RefreshCwIcon, run: () => restarts(s) },
       { label: 'Stop…', icon: CircleStopIcon, run: () => ask('stop', s) },
     ]
   }
@@ -164,10 +166,13 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
       : []
   }
 
-  // The groups a menu shows, before Move, and deleting, after it
-  const of = (s: Service): Action[][] => [tabs(s), [...deploys(s), ...operations(s)], copy(s)]
-  const removal = (s: Service): Action[][] =>
-    changes(s) ? [[{ label: `Delete ${s.name}…`, icon: Trash2Icon, destructive: true, run: () => ask('delete', s) }]] : []
+  const volume = (s: Service): Action[] =>
+    changes(s) && s.volumes.length < maxVolumes ? [{ label: 'Add volume…', icon: PlusIcon, run: () => ask('volume', s) }] : []
+  const removal = (s: Service): Action[] =>
+    changes(s) ? [{ label: `Delete ${s.name}…`, icon: Trash2Icon, destructive: true, run: () => ask('delete', s) }] : []
+
+  // Everything, in the groups a menu shows
+  const of = (s: Service): Action[][] => [tabs(s), [...deploys(s), ...operations(s)], [...volume(s), ...copy(s)], removal(s)]
 
   const target = asking?.service
   const dialogs =
@@ -185,6 +190,15 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
           onNotice(`Stopped ${target.name}.`)
         }}
       />
+    ) : target && asking.what === 'volume' ? (
+      <AddVolume
+        ref={dialog}
+        service={target}
+        onAdded={() => {
+          refresh(target.id)
+          onNotice(`Added a volume to ${target.name}. It's mounted once you deploy the changes.`)
+        }}
+      />
     ) : target ? (
       <DeleteServiceDialog
         ref={dialog}
@@ -196,5 +210,5 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
       />
     ) : null
 
-  return { of, operations, removal, dialogs }
+  return { of, operations, restart: restarts, dialogs }
 }

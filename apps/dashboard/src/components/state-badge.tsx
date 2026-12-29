@@ -18,9 +18,9 @@ export const ToneIcon = ({ tone }: { tone: Tone }) => icons[tone]
 
 // A state as its icon and its word or two. In a place with room for one line, what doesn't fit is cut short, so that has to
 // be said whole somewhere else too
-export function StateBadge({ state, oneLine = false }: { state: State; oneLine?: boolean }) {
+export function StateBadge({ state, oneLine = false, className }: { state: State; oneLine?: boolean; className?: string }) {
   return (
-    <span title={oneLine ? state.label : undefined} className={cn('inline-flex items-center gap-1.5', oneLine && 'max-w-full')}>
+    <span title={oneLine ? state.label : undefined} className={cn('inline-flex items-center gap-1.5', oneLine && 'max-w-full', className)}>
       {icons[state.tone]}
       <span className={oneLine ? 'truncate' : undefined}>{state.label}</span>
     </span>

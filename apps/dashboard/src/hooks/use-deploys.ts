@@ -11,38 +11,29 @@ type Reports = {
   onError?: (message: string) => void
 }
 
-/** Makes a release of a service, of its draft or of an earlier release, and shows its log. */
+/** Makes a release of a service, of its draft or of an earlier release, and shows its releases, with the new one on its way. */
 export function useDeployRelease(projectId: string, { onDone, onError }: Reports) {
   const navigate = useNavigate()
   const refresh = useRefreshServices(projectId)
   const create = useCreateRelease()
+  const deploy = async (service: Service, again?: Release) => {
+    const release = successData(await create.mutateAsync({ serviceId: service.id, data: { redeployOf: again?.id } }))
+    refresh(service.id)
+    onDone(`Deploying v${release.number} of ${service.name}${again ? `, with v${again.number}'s settings and image` : ''}.`)
+    void navigate({
+      to: '/projects/$projectId',
+      params: { projectId },
+      search: (prev: ProjectSearch) => ({ ...prev, add: undefined, service: service.id, tab: 'releases' as const, release: undefined }),
+    })
+  }
   return {
     pending: create.isPending,
     error: create.error?.message,
+    // For a dialog, which waits for it and says why it failed
+    deploy,
     start: (service: Service, again?: Release) => {
       if (create.isPending || service.deleting) return
-      create.mutate(
-        { serviceId: service.id, data: { redeployOf: again?.id } },
-        {
-          onSuccess: (res) => {
-            const release = successData(res)
-            refresh(service.id)
-            onDone(`Deploying v${release.number} of ${service.name}${again ? `, with v${again.number}'s settings and image` : ''}.`)
-            void navigate({
-              to: '/projects/$projectId',
-              params: { projectId },
-              search: (prev: ProjectSearch) => ({
-                ...prev,
-                add: undefined,
-                service: service.id,
-                tab: 'releases' as const,
-                release: release.id,
-              }),
-            })
-          },
-          onError: (e) => onError?.(`Couldn't deploy ${service.name}: ${e.message}`),
-        },
-      )
+      deploy(service, again).catch((e: Error) => onError?.(`Couldn't deploy ${service.name}: ${e.message}`))
     },
   }
 }

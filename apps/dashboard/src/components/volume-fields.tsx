@@ -22,7 +22,7 @@ export function VolumeFields({
   projectId,
   path,
   onPath,
-  pathHint = 'Where the image keeps its data, such as /data. What it writes anywhere else is lost when its replica is replaced.',
+  pathHint = 'The folder inside the container, such as /data.',
   field,
 }: {
   id: string
@@ -42,12 +42,12 @@ export function VolumeFields({
   const classes = options.data?.storageClasses ?? []
   const [chosen, setPlace] = useState<VolumePlace>('node')
   const choices: Choice<VolumePlace>[] = [
-    { value: 'node', label: "On a node's disk", description: 'It takes what it needs of the disk. Only that node can run the service from then on.' },
+    { value: 'node', label: "On a node's disk", description: "Shares the node's disk. The service runs on that node." },
     ...(classes.length > 0
-      ? [{ value: 'class' as const, label: 'On a disk of a storage class', description: 'A disk of its own, of the size you ask for, from what your cluster has set up.' }]
+      ? [{ value: 'class' as const, label: 'On a disk of a storage class', description: 'A separate disk, of the size you choose.' }]
       : []),
     ...(kept.length > 0
-      ? [{ value: 'kept' as const, label: 'In a volume the project kept', description: 'With what was in it when its service was deleted.' }]
+      ? [{ value: 'kept' as const, label: 'In a volume the project kept', description: 'With the data of a service that was deleted.' }]
       : []),
   ]
   const place = choices.some((c) => c.value === chosen) ? chosen : 'node'
@@ -56,7 +56,7 @@ export function VolumeFields({
       <TextField
         id={`${id}-path`}
         name={`${prefix}path`}
-        label="Folder in the container"
+        label="Mount path"
         hint={pathHint}
         maxLength={256}
         pattern="/.*[^\/].*"
@@ -78,11 +78,10 @@ export function VolumeFields({
           label="Node"
           hint={
             options.isError
-              ? "Velrod couldn't read the cluster's nodes and storage classes to choose from, so the deploy picks the node."
-              : (options.data?.problem ?? 'It stays on this node for good, so pick one with room to grow.')
+              ? "Velrod couldn't read the nodes, so the deploy picks one."
+              : (options.data?.problem ?? 'You can move it to another node later.')
           }
-          error={field(`${prefix}nodeId`).serverError}
-          onEdit={field(`${prefix}nodeId`).onEdit}
+          {...field(`${prefix}nodeId`)}
         >
           <NativeSelectOption value="">
             {options.isPending ? 'Whichever has the most free disk (reading the nodes…)' : 'Whichever has the most free disk'}
@@ -99,10 +98,9 @@ export function VolumeFields({
             id={`${id}-class`}
             name={`${prefix}storageClass`}
             label="Storage class"
-            hint="What makes the disk, and decides which nodes can reach it."
+            hint="Decides which nodes can reach the disk."
             defaultValue={classes.find((c) => c.default)?.name}
-            error={field(`${prefix}storageClass`).serverError}
-            onEdit={field(`${prefix}storageClass`).onEdit}
+            {...field(`${prefix}storageClass`)}
           >
             {classes.map((c) => (
               <NativeSelectOption key={c.name} value={c.name}>
@@ -132,9 +130,8 @@ export function VolumeFields({
           id={`${id}-kept`}
           name={`${prefix}volumeId`}
           label="Volume"
-          hint="The service gets it as it was left."
-          error={field(`${prefix}volumeId`).serverError}
-          onEdit={field(`${prefix}volumeId`).onEdit}
+          hint="Its data comes with it."
+          {...field(`${prefix}volumeId`)}
         >
           {kept.map((v) => (
             <NativeSelectOption key={v.id} value={v.id}>
@@ -147,14 +144,14 @@ export function VolumeFields({
   )
 }
 
-// A labelled select, with what the server said of what was picked
-function Picker({
+/** A labelled select, with what the server said of what was picked. */
+export function Picker({
   id,
   name,
   label,
   hint,
   defaultValue,
-  error,
+  serverError: error,
   onEdit,
   children,
 }: {
@@ -163,7 +160,7 @@ function Picker({
   label: string
   hint: string
   defaultValue?: string
-  error?: string
+  serverError?: string
   onEdit?: (name: string) => void
   children: React.ReactNode
 }) {

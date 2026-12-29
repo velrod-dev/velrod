@@ -261,8 +261,12 @@ export function hostnameFor(name: string) {
   return label.slice(0, 52).replace(/-+$/, '')
 }
 
-// The service panel's tabs, in order
-export const serviceTabs = ['overview', 'releases', 'metrics', 'logs', 'variables', 'settings'] as const
+// What a new service can start from
+const newServiceFrom = ['image', 'empty'] as const
+export type NewServiceFrom = (typeof newServiceFrom)[number]
+
+// The service panel's tabs, in order, for a new service as for one that's there
+export const serviceTabs = ['overview', 'releases', 'metrics', 'logs', 'variables', 'volumes', 'settings'] as const
 export type ServiceTab = (typeof serviceTabs)[number]
 
 /**
@@ -270,8 +274,8 @@ export type ServiceTab = (typeof serviceTabs)[number]
  * whose log shows, and that log's filter and wrapping.
  */
 export type ProjectSearch = Pick<LogSearch, 'filter' | 'wrap'> & {
-  // Adding a service from an image, in the panel beside the canvas, in place of an open one
-  add?: 'image'
+  // Adding a service, in the panel beside the canvas, in place of an open one: from an image, or with none yet
+  add?: NewServiceFrom
   service?: string
   tab?: ServiceTab
   release?: string
@@ -280,10 +284,11 @@ export type ProjectSearch = Pick<LogSearch, 'filter' | 'wrap'> & {
 export function validateProjectSearch(search: Record<string, unknown>): ProjectSearch {
   const { filter, wrap } = validateLogSearch(search)
   const service = typeof search.service === 'string' ? search.service : undefined
+  const add = service ? undefined : newServiceFrom.find((f) => f === search.add)
   return {
-    add: !service && search.add === 'image' ? 'image' : undefined,
+    add,
     service,
-    tab: service ? serviceTabs.find((t) => t === search.tab) : undefined,
+    tab: service || add ? serviceTabs.find((t) => t === search.tab) : undefined,
     release: service && typeof search.release === 'string' ? search.release : undefined,
     filter,
     wrap,

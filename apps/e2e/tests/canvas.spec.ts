@@ -60,18 +60,28 @@ test('opens a service beside the canvas, and its actions from its card', async (
 
   await link.press('Enter')
   await expect(panel(page, 'Web').getByRole('heading', { name: 'Web' })).toBeFocused()
+  // In the middle of what the panel leaves of the canvas
+  await expect
+    .poll(async () => {
+      const [on, at] = [(await page.getByRole('region', { name: `${project.name}'s canvas` }).boundingBox())!, (await card(page, 'Web').boundingBox())!]
+      return Math.abs(at.x + at.width / 2 - (on.x + on.width / 2))
+    })
+    .toBeLessThan(8)
   await page.keyboard.press('Escape')
   await expect(panel(page, 'Web')).toBeHidden()
   await expect(link).toBeFocused()
 
   await card(page, 'Web').click({ button: 'right', position: { x: 60, y: 130 } })
   await expect(page.getByRole('menuitem', { name: 'Releases' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Add volume…' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: /^Move/ })).toHaveCount(0)
   await page.getByRole('menuitem', { name: 'Delete Web…' }).click()
   await confirm(page, 'Delete Web?', 'Delete Web')
   await expect(card(page, 'Web')).toBeHidden(clusterTime)
   await expect(page.getByRole('heading', { name: 'No services yet' })).toBeVisible()
 
   await page.getByRole('region', { name: `${project.name}'s canvas` }).click({ button: 'right', position: { x: 40, y: 40 } })
-  await page.getByRole('menuitem', { name: 'Add a service from an image' }).click()
+  await expect(page.getByRole('menuitem', { disabled: true })).toContainText(['GitHub repository', 'Database', 'Template'])
+  await page.getByRole('menuitem', { name: 'Image' }).click()
   await expect(panel(page, 'Add a service')).toBeVisible()
 })

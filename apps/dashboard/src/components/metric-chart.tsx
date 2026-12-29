@@ -21,6 +21,7 @@ export function MetricChart({
   title,
   heading: Heading = 'h3',
   description,
+  hideCaption = false,
   series,
   rows,
   from,
@@ -31,8 +32,10 @@ export function MetricChart({
 }: {
   title: string
   // One level below the heading of what it's about
-  heading?: 'h3' | 'h4'
+  heading?: 'h3' | 'h4' | 'h5'
   description?: string
+  // Where what's around it says what it shows, its caption is only for a screen reader
+  hideCaption?: boolean
   series: Series[]
   rows: ChartRow[]
   from: number
@@ -97,7 +100,7 @@ export function MetricChart({
 
   return (
     <figure aria-labelledby={headingId} className="flex min-w-0 flex-col gap-2">
-      <figcaption className="flex flex-col gap-1">
+      <figcaption className={hideCaption ? 'sr-only' : 'flex flex-col gap-1'}>
         <Heading id={headingId} className="text-sm font-medium">
           {title}
         </Heading>

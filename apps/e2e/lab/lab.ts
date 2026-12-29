@@ -9,7 +9,7 @@ export const address = '127.0.0.1:8743'
 
 // Fixed, so a run finds and removes what one that was killed left behind
 export const name = 'velrod-e2e'
-export const nodes = { controlPlane: `${name}-control-plane`, worker: `${name}-worker` }
+export const nodes = { controlPlane: `${name}-control-plane`, worker: `${name}-worker`, spare: `${name}-worker2` }
 
 export const logs = path.resolve(import.meta.dirname, '../logs')
 

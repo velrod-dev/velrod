@@ -31,8 +31,8 @@ export function NewServiceVolume({
         label="Keep its data in a volume"
         hint={
           declared.length > 0
-            ? `The image keeps data in ${nameList(declared)}, which is lost with each deploy unless it's in a volume.`
-            : 'For a service that writes files it needs later, such as a database. Without one, what it writes is lost with each deploy.'
+            ? `The image writes to ${nameList(declared)}. Without a volume, that's lost with each deploy.`
+            : 'Without one, what it writes is lost with each deploy.'
         }
         checked={checked}
         onChange={onChange}
@@ -47,7 +47,7 @@ export function NewServiceVolume({
             onPath={setPath}
             pathHint={
               declared.length > 1
-                ? `The image names ${nameList(declared)}. Pick the one with the data; another can have a volume of its own later.`
+                ? `The image names ${nameList(declared)}. Pick the one with the data.`
                 : undefined
             }
             field={field}

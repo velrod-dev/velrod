@@ -19,11 +19,11 @@ import {
   Undo2Icon,
   type LucideIcon,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
 import { useRestartService, useStartService, useStopService, type Project, type Service } from '@/api/api.gen'
-import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DeleteServiceDialog } from '@/components/delete-service'
 import { AddVolume } from '@/components/volume-dialogs'
+import { useAsking } from '@/hooks/use-asking'
 import { useCancelDeploy, useDeployRelease } from '@/hooks/use-deploys'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { useStaged } from '@/hooks/use-staged'
@@ -40,8 +40,8 @@ export type Action = {
   unavailable?: string
 }
 
-// What asks to be confirmed first, counted, so asking again for the same service opens the dialog again
-type Asking = { what: 'stop' | 'delete' | 'volume'; service: Service; n: number }
+// What a dialog asks about a service
+type Asking = { what: 'stop' | 'delete' | 'volume'; service: Service }
 
 /**
  * What a service can do: open a tab of it, review or discard its changes, deploy it again, restart, stop or start it, cancel
@@ -58,15 +58,7 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
   const restart = useRestartService()
   const stop = useStopService()
   const start = useStartService()
-  const dialog = useRef<ConfirmDialogHandle>(null)
-  const [asking, setAsking] = useState<Asking>()
-  useEffect(() => {
-    if (!asking) return
-    // Once this render is done, as a dialog may draw its fields as it opens, to start on the first
-    const timer = window.setTimeout(() => dialog.current?.open())
-    return () => window.clearTimeout(timer)
-  }, [asking])
-  const ask = (what: Asking['what'], service: Service) => setAsking((a) => ({ what, service, n: (a?.n ?? 0) + 1 }))
+  const { ref: dialog, asked, ask } = useAsking<Asking>()
 
   const show = (s: Service, tab?: ServiceTab) =>
     void navigate({
@@ -148,7 +140,7 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
     if (stopped(s)) return []
     return [
       { label: 'Restart', icon: RefreshCwIcon, run: () => restarts(s) },
-      { label: 'Stop…', icon: CircleStopIcon, run: () => ask('stop', s) },
+      { label: 'Stop…', icon: CircleStopIcon, run: () => ask({ what: 'stop', service: s }) },
     ]
   }
 
@@ -170,16 +162,16 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
   }
 
   const volume = (s: Service): Action[] =>
-    changes(s) && s.volumes.length < maxVolumes ? [{ label: 'Add volume…', icon: PlusIcon, run: () => ask('volume', s) }] : []
+    changes(s) && s.volumes.length < maxVolumes ? [{ label: 'Add volume…', icon: PlusIcon, run: () => ask({ what: 'volume', service: s }) }] : []
   const removal = (s: Service): Action[] =>
-    changes(s) ? [{ label: `Delete ${s.name}…`, icon: Trash2Icon, destructive: true, run: () => ask('delete', s) }] : []
+    changes(s) ? [{ label: `Delete ${s.name}…`, icon: Trash2Icon, destructive: true, run: () => ask({ what: 'delete', service: s }) }] : []
 
   // Everything, in the groups a menu shows
   const of = (s: Service): Action[][] => [tabs(s), [...deploys(s), ...operations(s)], [...volume(s), ...copy(s)], removal(s)]
 
-  const target = asking?.service
+  const target = asked?.service
   const dialogs =
-    target && asking.what === 'stop' ? (
+    target && asked.what === 'stop' ? (
       <ConfirmDialog
         ref={dialog}
         title={`Stop ${target.name}?`}
@@ -193,7 +185,7 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
           onNotice(`Stopped ${target.name}.`)
         }}
       />
-    ) : target && asking.what === 'volume' ? (
+    ) : target && asked.what === 'volume' ? (
       <AddVolume
         ref={dialog}
         service={target}

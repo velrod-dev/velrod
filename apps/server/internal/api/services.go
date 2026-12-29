@@ -471,7 +471,7 @@ func toAPIService(svc services.Service) Service {
 func toAPIChanges(list []services.StagedChange) []StagedChange {
 	out := make([]StagedChange, len(list))
 	for i, c := range list {
-		out[i] = StagedChange{ID: c.ID(), What: StagedChangeWhat(c.What), Kind: StagedChangeKind(c.Kind), Name: omitEmpty(c.Name)}
+		out[i] = StagedChange{ID: c.ID(), What: StagedChangeWhat(c.What), Kind: StagedChangeKind(c.Kind), Name: omitEmpty(c.Name), VolumeID: omitEmpty(c.Volume)}
 	}
 	return out
 }

@@ -5578,6 +5578,10 @@ components:
           type: string
           description: The variable's name, the volume's, or that of the node its volumes move to.
           examples: [LOG_LEVEL]
+        volumeId:
+          type: string
+          format: uuid
+          description: The volume, for a change to where one is mounted.
         kind:
           type: string
           description: A setting is always changed. A volume is added or removed where the service mounts it, or changed to another folder.

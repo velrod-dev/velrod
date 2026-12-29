@@ -332,12 +332,7 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 
 	stop := func() error { return d.store.cancelled(ctx, rel.ID) }
 	move := r.move()
-	if move != nil {
-		// What would keep them from it shows while the service still runs. They're made ready once they're there
-		err = d.volumes.CanMove(ctx, conn.Clients, cl, *move, needOf(rel))
-	} else {
-		err = d.makeVolumes(ctx, conn, cl, t, rel, log)
-	}
+	err = d.readyVolumes(ctx, conn, cl, t, rel, move, log)
 	if err == nil {
 		err = letGo(ctx, conn.Clients, t, rel.Settings.Mounts, d.waiter(stop), log)
 	}
@@ -372,8 +367,8 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 		record := func(state preDeployState) error { return d.store.ran(ctx, rel.ID, state) }
 		commandOver, err = d.preDeploy(ctx, conn.Clients, t, s, r.preDeploy, record, log, stop)
 	}
-	if err == nil && move != nil {
-		err = d.moveVolumes(ctx, conn, cl, t, *move, rel, log, stop)
+	if err == nil {
+		err = d.moveVolumes(ctx, conn, cl, t, rel, move, log, d.waiter(stop))
 	}
 	if err == nil {
 		o.nodePorts, err = d.put(ctx, conn, t, s, was, log, stop)
@@ -407,6 +402,15 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	}
 	log(runlog.Success, "v%d is live, after %s.", rel.Number, d.now().Sub(started).Round(time.Second))
 	return o
+}
+
+// readyVolumes is makeVolumes, or for those that move first, makes sure that they can, as what would keep them from it shows
+// while the service still runs.
+func (d *Deployer) readyVolumes(ctx context.Context, conn *kube.Conn, cl clusters.Cluster, t target, rel Release, move *volumes.Move, log logf) error {
+	if move != nil {
+		return d.volumes.CanMove(ctx, conn.Clients, cl, *move, needOf(rel))
+	}
+	return d.makeVolumes(ctx, conn, cl, t, rel, log)
 }
 
 // makeVolumes makes what the release mounts ready for its replica, and has the target know where that is.

@@ -5,7 +5,7 @@ import { RangePicker } from '@/components/range-picker'
 import { ServiceIcon } from '@/components/service-icon'
 import { ServiceUsage } from '@/components/service-usage'
 import { StateBadge } from '@/components/state-badge'
-import { isMetricsRange, useLiveUpdates, workloadMetricsQuery } from '@/lib/metrics'
+import { isMetricsRange, metricsRanges, useLiveUpdates, workloadMetricsQuery } from '@/lib/metrics'
 import { projectQuery } from '@/lib/projects'
 import { restartsOf, serviceState, servicesQuery } from '@/lib/services'
 import { textLink } from '@/lib/styles'
@@ -45,7 +45,7 @@ function Observability() {
             What each service's replicas used together, as Velrod reads each of them once a minute.
           </p>
         </div>
-        <RangePicker value={range} onChange={(r) => void navigate({ search: { range: r }, replace: true })} />
+        <RangePicker value={range} ranges={metricsRanges} onChange={(r) => void navigate({ search: { range: r }, replace: true })} />
       </div>
       {metrics.isError ? (
         <p className="text-sm text-muted-foreground">Velrod couldn't load the readings. It tries again in a few seconds.</p>

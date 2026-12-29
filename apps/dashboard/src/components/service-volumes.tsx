@@ -18,9 +18,8 @@ import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { formatBytes } from '@/lib/format'
 import { identifierInput } from '@/lib/forms'
 import { rangeWords } from '@/lib/metrics'
-import { nodeSection } from '@/lib/service-draft'
 import { textLink } from '@/lib/styles'
-import { historyRows, maxVolumes, mountsOf, mountsVolumes, moveText, tiedNode, volumeHistoryQuery, volumeOptionsQuery, volumeRanges, volumeSection } from '@/lib/volumes'
+import { historyRows, maxVolumes, mountsOf, mountsVolumes, moveText, nodeSection, tiedNode, volumeHistoryQuery, volumeOptionsQuery, volumeRanges, volumeSection } from '@/lib/volumes'
 import { cn } from '@/lib/utils'
 
 // The sections each volume has, by what follows its own ID in theirs

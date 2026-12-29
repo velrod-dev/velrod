@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -300,5 +301,28 @@ func TestRolloutDeadline(t *testing.T) {
 	r, _, _ := newRollout(d)
 	if err := r.wait(t.Context()); !strings.HasPrefix(reasonOf(err, deployFailed), "Kubernetes stopped waiting for it:") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// Work that can't look for itself ends once the deploy is cancelled, whatever it makes of that
+func TestDuring(t *testing.T) {
+	stop := &cancelled{}
+	var asked atomic.Int32
+	w := waiter{poll: time.Millisecond, now: time.Now, stop: func() error {
+		if asked.Add(1) < 3 {
+			return nil
+		}
+		return stop
+	}}
+	err := w.during(t.Context(), func(ctx context.Context) error {
+		<-ctx.Done()
+		return errors.New("the copy broke off")
+	})
+	if err != stop {
+		t.Errorf("cancelled: %v", err)
+	}
+	failed := errors.New("no room")
+	if err := w.during(t.Context(), func(context.Context) error { return failed }); err != failed {
+		t.Errorf("failed by itself: %v", err)
 	}
 }

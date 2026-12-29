@@ -13,10 +13,10 @@ import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useImageInspection, useLoginFold, useRegistryLogin } from '@/hooks/use-image-inspection'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
-import { draftOf, nodeSection, portLabels, settingsLabels, settingsOf, settingsSections as sections, type SettingsDraft } from '@/lib/service-draft'
+import { draftOf, portLabels, settingsLabels, settingsOf, settingsSections as sections, type SettingsDraft } from '@/lib/service-draft'
 import { hostnameFor, type ProjectSearch } from '@/lib/services'
 import { largestNode } from '@/lib/sizes'
-import { tiedNode } from '@/lib/volumes'
+import { nodeSection, tiedNode } from '@/lib/volumes'
 
 const deleting = { id: 'settings-delete', title: 'Delete' }
 

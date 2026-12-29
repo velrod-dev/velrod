@@ -12,10 +12,11 @@ import {
 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useClearServiceEvents, useDeleteServiceEvent, type Service, type ServiceEvent, type ServiceEventKind } from '@/api/api.gen'
-import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Notice } from '@/components/notice'
 import { Button } from '@/components/ui/button'
 import { useAllowed } from '@/hooks/use-allowed'
+import { useAsking } from '@/hooks/use-asking'
 import { dayFormat, finishedFormat, startOfDay } from '@/lib/format'
 import { useLiveUpdates } from '@/lib/metrics'
 import { serviceEventsQuery } from '@/lib/services'
@@ -63,12 +64,7 @@ export function ServiceActivity({ service }: { service: Service }) {
     void queryClient.invalidateQueries({ queryKey: query.queryKey })
   }
   // The entry to delete, whose dialog asks first
-  const [asked, setAsked] = useState<ServiceEvent>()
-  const deleteRef = useRef<ConfirmDialogHandle>(null)
-  const ask = (e: ServiceEvent) => {
-    setAsked(e)
-    deleteRef.current?.open()
-  }
+  const { ref: deleteRef, asked, ask } = useAsking<ServiceEvent>()
   const dropped = (e: ServiceEvent) => {
     const list = events ?? []
     const at = list.findIndex((o) => o.id === e.id)

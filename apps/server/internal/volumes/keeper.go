@@ -136,9 +136,9 @@ func (k *Keeper) settle(ctx context.Context, clients kubernetes.Interface, cl cl
 	}
 	if at == nil {
 		// Where one it doesn't mount now is, or it could never mount them all
-		home, err := k.store.home(ctx, unplaced[0])
-		if err == nil && home != nil {
-			at, err = where(*home)
+		others, err := onDisk(ctx, k.store.pool, *folders[0].ServiceID)
+		if err == nil && len(others) > 0 {
+			at, err = where(others[0])
 		}
 		if err != nil {
 			return "", err

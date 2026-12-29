@@ -56,8 +56,7 @@ export function describeChange(s: Service, c: StagedChange): { label: string; fr
     case 'variable':
       return { label: c.name ?? 'Variable', to: kinds[c.kind] }
     case 'volume': {
-      const id = c.id.slice('volume.'.length)
-      const at = (of?: ServiceSettings) => of?.mounts?.find((m) => m.volumeId === id)?.path ?? 'Not mounted'
+      const at = (of?: ServiceSettings) => of?.mounts?.find((m) => m.volumeId === c.volumeId)?.path ?? 'Not mounted'
       return { label: c.name ?? 'Volume', from: at(deployed), to: at(s.settings) }
     }
     case 'node':

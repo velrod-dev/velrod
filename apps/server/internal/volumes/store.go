@@ -221,6 +221,15 @@ func stays(ctx context.Context, q querier, cluster, node uuid.UUID) (staying boo
 	return staying, err
 }
 
+// mustStay is stays of the node called name, for a volume to go on: an *Error when it doesn't.
+func mustStay(ctx context.Context, q querier, cluster, node uuid.UUID, name string) error {
+	staying, err := stays(ctx, q, cluster, node)
+	if err == nil && !staying {
+		err = &Error{fmt.Sprintf("%s is being removed from the cluster, so its data can't go there.", name)}
+	}
+	return err
+}
+
 // Leave returns a *HeldError when nodes that are about to leave a cluster that stays up hold volumes, whose data would go with
 // them: the node sc covers, or of a whole cluster that was connected, those Velrod joined to it since. The cluster is locked
 // in tx. Volumes being deleted don't count: that waits on their node, and may for good.
@@ -304,27 +313,13 @@ func (s *Store) of(ctx context.Context, ids []uuid.UUID) ([]Volume, error) {
 	return out, nil
 }
 
-// home is a volume of the service the volume is of that's on a node's disk, which all of its volumes on one go to, or nil
-// while none is.
-func (s *Store) home(ctx context.Context, id uuid.UUID) (*Volume, error) {
-	list, err := read(ctx, s.pool, `v.service_id = (SELECT service_id FROM volumes WHERE id = $1) AND v.node_id IS NOT NULL AND NOT v.deleting`, id)
-	if err != nil || len(list) == 0 {
-		return nil, err
-	}
-	return &list[0], nil
-}
-
 // place records that the volumes go on the node, unless it's leaving the cluster, which is an *Error.
 func (s *Store) place(ctx context.Context, cluster uuid.UUID, ids []uuid.UUID, node uuid.UUID, name string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		staying, err := stays(ctx, tx, cluster, node)
-		if err == nil && !staying {
-			err = &Error{fmt.Sprintf("%s is being removed from the cluster, so its volume can't go there.", name)}
-		}
-		if err != nil {
+		if err := mustStay(ctx, tx, cluster, node, name); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE volumes SET node_id = $2 WHERE id = ANY($1) AND node_id IS NULL AND storage_class IS NULL`, ids, node)
+		_, err := tx.Exec(ctx, `UPDATE volumes SET node_id = $2 WHERE id = ANY($1) AND node_id IS NULL AND storage_class IS NULL`, ids, node)
 		return err
 	})
 }

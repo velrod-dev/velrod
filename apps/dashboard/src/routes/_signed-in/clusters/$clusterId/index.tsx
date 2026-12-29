@@ -38,6 +38,7 @@ import {
   useLiveUpdates,
   workloadMetricsQuery,
   workloadReady,
+  metricsRanges,
 } from '@/lib/metrics'
 import { readingStatus, type Status } from '@/lib/reading-status'
 import { nodeState } from '@/lib/states'
@@ -169,7 +170,7 @@ function Usage({ cluster, state }: { cluster: Cluster; state: ClusterState }) {
         <h2 id="usage-heading" className="text-sm font-medium">
           Usage
         </h2>
-        <RangePicker value={range} onChange={(r) => void navigate({ search: { range: r }, replace: true })} />
+        <RangePicker value={range} ranges={metricsRanges} onChange={(r) => void navigate({ search: { range: r }, replace: true })} />
       </div>
       {nodes.data ? (
         <div aria-busy={loading} className={cn('flex flex-col gap-3 motion-safe:transition-opacity', loading && 'opacity-60')}>

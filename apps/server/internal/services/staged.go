@@ -22,9 +22,9 @@ type StagedChange struct {
 	// What is the setting that changed, by its name in JSON, or one of the constants below
 	What string
 	Kind ChangeKind
-	// Name is the variable's, the volume's, or that of the node its volumes move to
+	// Name is the variable's, the volume's, or that of the node its volumes move to, and Volume the volume's ID
 	Name   string
-	volume uuid.UUID
+	Volume uuid.UUID
 }
 
 // What changes besides settings, the service itself while it was never deployed
@@ -61,7 +61,7 @@ func (c StagedChange) ID() string {
 	case ChangedVariable:
 		return c.What + "." + c.Name
 	case ChangedVolume:
-		return c.What + "." + c.volume.String()
+		return c.What + "." + c.Volume.String()
 	}
 	return c.What
 }
@@ -119,7 +119,7 @@ func (c content) since(was content, held []volumes.Volume) (out []StagedChange) 
 	for _, v := range held {
 		now, has := c.settings.Mounts.Path(v.ID)
 		if before, had := was.settings.Mounts.Path(v.ID); had != has || now != before {
-			out = append(out, StagedChange{What: ChangedVolume, Name: v.Name, Kind: kindOf(had, has), volume: v.ID})
+			out = append(out, StagedChange{What: ChangedVolume, Name: v.Name, Kind: kindOf(had, has), Volume: v.ID})
 		}
 	}
 	if c.moveTo != nil && (was.moveTo == nil || was.moveTo.Node != c.moveTo.Node) {
@@ -153,9 +153,9 @@ func (c content) back(was content, changes []StagedChange) (content, error) {
 			c.moveTo = was.moveTo
 		case ChangedVolume:
 			// All off first, as two may have changed places
-			c.settings.Mounts = c.settings.Mounts.Without(ch.volume)
-			if path, had := was.settings.Mounts.Path(ch.volume); had {
-				mounts = append(mounts, volumes.Mount{Volume: ch.volume, Path: path})
+			c.settings.Mounts = c.settings.Mounts.Without(ch.Volume)
+			if path, had := was.settings.Mounts.Path(ch.Volume); had {
+				mounts = append(mounts, volumes.Mount{Volume: ch.Volume, Path: path})
 			}
 		default:
 			i := slices.IndexFunc(eachSetting, func(f setting) bool { return f.name == ch.What })
@@ -275,7 +275,11 @@ func (s *Store) discard(ctx context.Context, tx pgx.Tx, d Discard) error {
 	if err := s.saveLogin(ctx, tx, svc.ID, back.login); err != nil {
 		return err
 	}
-	if err := saveMove(ctx, tx, svc.ID, back.moveTo); err != nil {
+	var to *uuid.UUID
+	if back.moveTo != nil {
+		to = &back.moveTo.Node
+	}
+	if err := saveMove(ctx, tx, svc.ID, to); err != nil {
 		return err
 	}
 	// Not checked for what they refer to, as that may be gone since they were deployed, which the service then says
@@ -285,7 +289,7 @@ func (s *Store) discard(ctx context.Context, tx pgx.Tx, d Discard) error {
 	var added []uuid.UUID
 	for _, c := range changes {
 		if c.What == ChangedVolume && c.Kind == Added {
-			added = append(added, c.volume)
+			added = append(added, c.Volume)
 		}
 	}
 	return volumes.Return(ctx, tx, svc.ID, added)

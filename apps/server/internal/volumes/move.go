@@ -267,61 +267,49 @@ func (s side) run(ctx context.Context, script string, id uuid.UUID, stdin io.Rea
 
 // copy copies what the volume's folder on to lacks from the one on from, then makes sure that they're the same.
 func (k *Keeper) copy(ctx context.Context, from, to side, m Move, v Volume, log func(string)) error {
-	copying, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
-	// The first that fails ends the others, which would otherwise wait for it, and is why
-	ends := func(err error) error {
-		if err != nil {
-			stop(err)
-		}
-		return err
-	}
 	have, haveTo := io.Pipe()
 	files, filesTo := io.Pipe()
-	var each jobs.Group
-	each.Go(func() { haveTo.CloseWithError(ends(to.run(copying, haveScript, v.ID, nil, haveTo))) })
-	each.Go(func() {
-		filesTo.CloseWithError(ends(from.run(copying, sendScript, v.ID, have, filesTo)))
-		_ = have.Close()
-	})
-	each.Go(func() {
+	err := jobs.Together(ctx, func(ctx context.Context) error {
+		err := to.run(ctx, haveScript, v.ID, nil, haveTo)
+		haveTo.CloseWithError(err)
+		return err
+	}, func(ctx context.Context) error {
+		defer have.Close()
+		err := from.run(ctx, sendScript, v.ID, have, filesTo)
+		filesTo.CloseWithError(err)
+		return err
+	}, func(ctx context.Context) error {
 		// What's still being sent has nowhere to go once this is over
-		defer func() { _ = files.Close() }()
+		defer files.Close()
 		sent := bufio.NewReaderSize(files, 1<<20)
 		line, err := sent.ReadString('\n')
-		if ends(err) != nil {
-			return
+		if err != nil {
+			return err
 		}
 		left, err := strconv.ParseInt(strings.TrimSpace(line), 10, 64)
 		if err == nil {
-			err = k.store.tried(copying, m, v, left, k.now())
+			err = k.store.tried(ctx, m, v, left, k.now())
 		}
-		if ends(err) != nil {
-			return
+		if err != nil {
+			return err
 		}
 		log(fmt.Sprintf("Copying %s from %s to %s, with %s to go.", v.Name, from.name, to.name, prose.Bytes(left)))
-		_ = ends(to.run(copying, receiveScript, v.ID, &progress{Reader: sent, total: left, said: k.now(), now: k.now, log: log}, io.Discard))
+		return to.run(ctx, receiveScript, v.ID, &progress{Reader: sent, total: left, said: k.now(), now: k.now, log: log}, io.Discard)
 	})
-	err := each.Wait()
-	if why := context.Cause(copying); why != nil {
-		return why
-	}
 	if err != nil {
 		return err
 	}
-
-	digests := [2]strings.Builder{}
-	for i, s := range []side{from, to} {
-		each.Go(func() { _ = ends(s.run(copying, digestScript, v.ID, nil, &digests[i])) })
+	var there, here strings.Builder
+	if err := jobs.Together(ctx,
+		func(ctx context.Context) error { return from.run(ctx, digestScript, v.ID, nil, &there) },
+		func(ctx context.Context) error { return to.run(ctx, digestScript, v.ID, nil, &here) },
+	); err != nil {
+		return err
 	}
-	err = each.Wait()
-	if why := context.Cause(copying); why != nil {
-		return why
+	if there.String() != here.String() {
+		return &Error{fmt.Sprintf("What reached %s isn't all that %s holds, so it stays on %s. Deploy again to try once more.", to.name, v.Name, from.name)}
 	}
-	if err == nil && digests[0].String() != digests[1].String() {
-		err = &Error{fmt.Sprintf("What reached %s isn't all that %s holds, so it stays on %s. Deploy again to try once more.", to.name, v.Name, from.name)}
-	}
-	return err
+	return nil
 }
 
 // progress says now and then how much of total came through it.
@@ -369,11 +357,7 @@ func (s *Store) tried(ctx context.Context, m Move, v Volume, left int64, now tim
 // moved records that the volumes are on the release's node, named name, in place of from, where a copy is left to delete.
 func (s *Store) moved(ctx context.Context, cluster uuid.UUID, m Move, from uuid.UUID, ids []uuid.UUID, name string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		staying, err := stays(ctx, tx, cluster, m.Node)
-		if err == nil && !staying {
-			err = &Error{fmt.Sprintf("%s is being removed from the cluster, so its data can't go there.", name)}
-		}
-		if err != nil {
+		if err := mustStay(ctx, tx, cluster, m.Node, name); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM services WHERE id = $1 FOR UPDATE`, m.Service); err != nil {

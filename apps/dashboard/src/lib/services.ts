@@ -1,13 +1,9 @@
 import { queryOptions } from '@tanstack/react-query'
 import {
-  getGetReleaseQueryKey,
-  getGetServiceQueryKey,
   getListAllServicesQueryKey,
   getListReleasesQueryKey,
   getListServiceEventsQueryKey,
   getListServicesQueryKey,
-  getRelease,
-  getService,
   listAllServices,
   listReleases,
   listServiceEvents,
@@ -41,12 +37,6 @@ export const allServicesQuery = () =>
     queryFn: async ({ signal }) => successData(await listAllServices({ signal })).items,
   })
 
-export const serviceQuery = (serviceId: string) =>
-  queryOptions({
-    queryKey: getGetServiceQueryKey(serviceId),
-    queryFn: async ({ signal }) => successData(await getService(serviceId, { signal })),
-  })
-
 export const releasesQuery = (serviceId: string) =>
   queryOptions({
     queryKey: getListReleasesQueryKey(serviceId),
@@ -57,12 +47,6 @@ export const serviceEventsQuery = (serviceId: string) =>
   queryOptions({
     queryKey: getListServiceEventsQueryKey(serviceId),
     queryFn: async ({ signal }) => successData(await listServiceEvents(serviceId, { signal })).items,
-  })
-
-export const releaseQuery = (releaseId: string) =>
-  queryOptions({
-    queryKey: getGetReleaseQueryKey(releaseId),
-    queryFn: async ({ signal }) => successData(await getRelease(releaseId, { signal })),
   })
 
 // How many of a service's releases that went live the server keeps, the live one among them

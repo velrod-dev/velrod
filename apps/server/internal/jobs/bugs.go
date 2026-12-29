@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -68,4 +69,28 @@ func (g *Group) Wait() error {
 		return g.err
 	}
 	return nil
+}
+
+// Together runs each of the functions in a goroutine of its own, and returns once all are done. The first that fails ends the
+// others, through their context, and is what it returns.
+func Together(ctx context.Context, each ...func(context.Context) error) error {
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+	var g Group
+	for _, f := range each {
+		g.Go(func() {
+			// Of one that panics, which Wait returns
+			failed := errors.New("a bug stopped another")
+			defer func() {
+				if failed != nil {
+					end(failed)
+				}
+			}()
+			failed = f(ctx)
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	return context.Cause(ctx)
 }

@@ -82,6 +82,30 @@ func (w waiter) until(ctx context.Context, look func(context.Context) (done bool
 	}
 }
 
+// during does work that can't look itself whether the deploy is stopped: its context ends once it is, and why is what during
+// returns.
+func (w waiter) during(ctx context.Context, work func(context.Context) error) error {
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(w.poll):
+				if err := w.stop(); err != nil {
+					end(err)
+				}
+			}
+		}
+	}()
+	err := work(ctx)
+	if stopped, ok := errors.AsType[*cancelled](context.Cause(ctx)); ok && err != nil {
+		return stopped
+	}
+	return err
+}
+
 // bounded looks once, for lookTimeout at most.
 func bounded(ctx context.Context, look func(context.Context) (done bool, err error)) (bool, error) {
 	within, cancel := context.WithTimeout(ctx, lookTimeout)

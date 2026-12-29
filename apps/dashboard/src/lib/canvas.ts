@@ -1,3 +1,6 @@
+import type { Node } from '@xyflow/react'
+import type { Service } from '@/api/api.gen'
+
 // The canvas' grid, and its cards' size, which the server places new services by
 export const grid = 16
 export const cardWidth = 288
@@ -15,3 +18,6 @@ export const canvasExtent: [[number, number], [number, number]] = [
 ]
 
 export const snap = (n: number) => Math.round(n / grid) * grid
+
+// A service's card, as React Flow holds it
+export type CardNode = Node<{ service: Service }, 'service'>

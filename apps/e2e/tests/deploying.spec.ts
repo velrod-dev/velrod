@@ -52,6 +52,8 @@ test('makes a project, and deploys a service to it from an image', async ({ page
   await page.getByRole('menuitem', { name: 'Logs' }).click()
   await expect(web.getByRole('log', { name: "v1's deploy log" })).toContainText('v1 is live')
   await expect(card(page, 'Web')).toContainText('Running')
+  // What said it was on its way goes once it isn't
+  await expect(page.getByText('Deploying Web.')).toBeHidden()
 
   await web.getByRole('link', { name: 'Overview' }).click()
   await expect.poll(await answers(page), clusterTime).toMatchObject({ message: 'Open for business', version: '6.9.3' })
@@ -113,6 +115,7 @@ test('ships changes together, stays on what runs when a deploy fails, and goes b
     await expect.poll(answer, clusterTime).toMatchObject({ message: 'Winter hours', version: '6.9.3' })
     const releases = web.getByRole('list', { name: 'Releases' }).getByRole('listitem')
     await expect(releases).toContainText(['Live', 'Failed', 'Replaced', 'Replaced'])
+    await expect(web.getByText(/^Deploying v4 of Web/)).toBeHidden()
     await web.getByRole('button', { name: 'Actions for v4' }).click()
     // The live one stays, which its menu says
     await expect(page.getByRole('menuitem')).toHaveText(['Logs', 'Redeploy', 'Restart', 'Delete…Live'])
@@ -147,6 +150,7 @@ test('stops a service, starts it again, and shows what it prints', async ({ page
   const entries = activity.getByRole('listitem')
   await expect(entries).toHaveCount(3)
   await activity.getByRole('button', { name: /^Delete "Stopped"/ }).click()
+  await confirm(page, 'Delete "Stopped"?', 'Delete entry')
   await expect(entries).toHaveCount(2)
   await expect(entries.filter({ hasText: 'Stopped' })).toHaveCount(0)
   await activity.getByRole('button', { name: 'Clear all…' }).click()

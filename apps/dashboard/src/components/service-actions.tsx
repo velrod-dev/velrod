@@ -95,14 +95,17 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
     ...(canDeploy ? [{ label: 'Settings', icon: SettingsIcon, run: () => show(s, 'settings') }] : []),
   ]
 
+  // What's staged goes out with the project's other changes, so with any, its live release goes again as it is. With none, its
+  // image's tag is read again, for a newer one
+  const redeploys = (s: Service) => redeploy.start(s, s.staged ? s.live : undefined)
+
   // Its changes, which deploy with the project's others, or its live release again
   const deploys = (s: Service): Action[] => {
-    const live = s.live
     if (!changes(s)) return []
     return [
       ...(s.staged ? [{ label: 'Review changes', icon: ListChecksIcon, run: staged.review }] : []),
       ...(s.changes.length > 0 ? [{ label: 'Discard changes…', icon: Undo2Icon, run: () => staged.discard({ service: s }) }] : []),
-      ...(live ? [{ label: `Deploy v${live.number} again`, icon: RotateCcwIcon, run: () => redeploy.start(s, live) }] : []),
+      ...(s.live ? [{ label: 'Redeploy', icon: RotateCcwIcon, run: () => redeploys(s) }] : []),
     ]
   }
 
@@ -210,5 +213,5 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
       />
     ) : null
 
-  return { of, operations, restart: restarts, dialogs }
+  return { of, operations, restart: restarts, redeploy: redeploys, dialogs }
 }

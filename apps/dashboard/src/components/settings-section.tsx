@@ -78,8 +78,7 @@ export function SettingsSection({
   children?: ReactNode
 }) {
   return (
-    // Clear of the panel's own heading and tabs, which stay in place over it
-    <section id={id} aria-labelledby={`${id}-heading`} className="scroll-mt-28 rounded-lg border">
+    <section id={id} aria-labelledby={`${id}-heading`} className="rounded-lg border">
       <header className={cn('flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3', children && 'border-b')}>
         <div className="flex min-w-0 flex-col gap-0.5">
           <Heading id={`${id}-heading`} tabIndex={-1} className="text-[0.9375rem] font-medium outline-none">

@@ -39,8 +39,9 @@ export function DockedPanel({
     <aside
       aria-labelledby="panel-heading"
       onKeyDown={onKeyDown}
-      // Wide enough for settings beside their sections, with a card's width of canvas left at least
-      className="relative z-10 flex min-h-0 w-full flex-col overflow-y-auto overscroll-contain border-s bg-background lg:w-[min(56rem,70%)] lg:shrink-0"
+      // Wide enough for settings beside their sections, with a card's width of canvas left at least. What's scrolled to stays
+      // clear of what sticks at its top, and of a form's buttons at its bottom
+      className="relative z-10 flex min-h-0 w-full scroll-pt-32 scroll-pb-20 flex-col overflow-y-auto overscroll-contain border-s bg-background lg:w-[min(56rem,70%)] lg:shrink-0"
     >
       <div className={cn('sticky top-0 z-20 shrink-0 bg-background', !nav && 'border-b')}>
         <div className="flex items-start gap-2 px-4 pt-3 pb-2">

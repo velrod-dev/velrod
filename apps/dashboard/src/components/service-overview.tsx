@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import type { NodeSummary, Project, ReplicaStop, Service } from '@/api/api.gen'
 import { CopyButton } from '@/components/copy-button'
 import {
@@ -20,8 +20,9 @@ import { Facts } from '@/components/status'
 import { Button } from '@/components/ui/button'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { useAllowed } from '@/hooks/use-allowed'
+import { useNotice } from '@/hooks/use-notice'
 import { ago, dayFormat } from '@/lib/format'
-import { privateAddress, runningSettings, servicesQuery, serviceState, shortImage, stopped, usersOf } from '@/lib/services'
+import { privateAddress, runningSettings, serviceBusy, servicesQuery, serviceState, shortImage, stopped, usersOf } from '@/lib/services'
 import { formatCpu, formatMemory } from '@/lib/sizes'
 import { textLink } from '@/lib/styles'
 import { cn } from '@/lib/utils'
@@ -201,7 +202,7 @@ const volumes = (s: Service) =>
 
 // What runs of the service: restarting, stopping or starting it, or cancelling its deploy, for those who may deploy
 function Operations({ project, service }: { project: Project; service: Service }) {
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useNotice(serviceBusy(service))
   const actions = useServiceActions(project, useAllowed('deploy'), setNotice)
   const operations = actions.operations(service)
   return (

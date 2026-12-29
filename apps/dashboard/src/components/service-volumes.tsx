@@ -89,7 +89,7 @@ function VolumeSettings({ volume: v, service: s, options, canChange, onChanged, 
   const id = volumeSection(v)
   const mounts = mountsOf(s, v)
   return (
-    <section id={id} aria-labelledby={`${id}-heading`} className="flex scroll-mt-28 flex-col gap-6">
+    <section id={id} aria-labelledby={`${id}-heading`} className="flex flex-col gap-6">
       <header className="flex items-start gap-3">
         <HardDriveIcon aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
         <div className="flex min-w-0 flex-col gap-1">

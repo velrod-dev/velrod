@@ -7,7 +7,6 @@ import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
 import { nameList } from '@/lib/format'
 import { identifierInput } from '@/lib/forms'
-import { cn } from '@/lib/utils'
 import type { RegistryLoginInput, useImageInspection } from '@/hooks/use-image-inspection'
 import { portFields, portRow, type SettingsDraft } from '@/lib/service-draft'
 import { replicasText } from '@/lib/services'
@@ -27,6 +26,9 @@ import {
 const blocking: ImageProblem['kind'][] = ['invalid', 'not-found', 'unauthorized']
 
 type Inspection = ReturnType<typeof useImageInspection>
+
+// The most a service can listen on, as the server has it
+const maxPorts = 10
 
 /**
  * The image to run, with what its registry says of it below, read as it's typed. A problem shows once the field's
@@ -142,9 +144,7 @@ function ImageFacts({ details: d }: { details: ImageDetails }) {
       </p>
       <ul className="flex flex-col gap-0.5 text-muted-foreground">
         {facts.map((f) => (
-          <li key={f} className={cn(f.includes('goes whenever') && 'text-foreground')}>
-            {f}
-          </li>
+          <li key={f}>{f}</li>
         ))}
       </ul>
     </div>
@@ -175,6 +175,7 @@ export function PortsField({
 }) {
   const id = useId()
   const addRef = useRef<HTMLButtonElement>(null)
+  const full = ports.length >= maxPorts
   const change = (next: SettingsDraft['ports']) => {
     for (const field of portFields(ports.length)) onEdit?.(field)
     onChange(next)
@@ -237,17 +238,22 @@ export function PortsField({
           ))}
         </ul>
       ) : null}
-      <Button
-        ref={addRef}
-        type="button"
-        variant="outline"
-        className="self-start"
-        onClick={() => change([...ports, portRow()])}
-        disabled={ports.length >= 10}
-      >
-        <PlusIcon aria-hidden="true" />
-        Add port
-      </Button>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Button
+          ref={addRef}
+          type="button"
+          variant="outline"
+          className="aria-disabled:opacity-50"
+          onClick={() => !full && change([...ports, portRow()])}
+          aria-disabled={full}
+        >
+          <PlusIcon aria-hidden="true" />
+          Add port
+        </Button>
+        <p aria-live="polite" className="text-sm text-muted-foreground empty:sr-only">
+          {full ? `${maxPorts} ports at most.` : ''}
+        </p>
+      </div>
     </fieldset>
   )
 }

@@ -1,7 +1,7 @@
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { BanIcon, RotateCcwIcon } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useRef } from 'react'
 import { useDeleteRelease, type Project, type Release, type Service } from '@/api/api.gen'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { FormErrors } from '@/components/form-field'
@@ -13,6 +13,7 @@ import { StateBadge } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
 import { useAllowed } from '@/hooks/use-allowed'
 import { useCancelDeploy, useDeployRelease } from '@/hooks/use-deploys'
+import { useNotice } from '@/hooks/use-notice'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { ago, finishedFormat } from '@/lib/format'
 import { useLiveUpdates } from '@/lib/metrics'
@@ -27,10 +28,10 @@ import { textLink } from '@/lib/styles'
 export function ServiceReleases({ project, service }: { project: Project; service: Service }) {
   const live = useLiveUpdates((list: Release[]) => list.some((r) => !releaseOver(r)))
   const { data: releases } = useSuspenseQuery({ ...releasesQuery(service.id), ...live })
-  const [notice, setNotice] = useState('')
-  const listRef = useRef<HTMLOListElement>(null)
-  const { restart } = useServiceActions(project, useAllowed('deploy'), setNotice)
   const coming = releases.find((r) => !releaseOver(r))
+  const [notice, setNotice] = useNotice(coming !== undefined)
+  const listRef = useRef<HTMLOListElement>(null)
+  const { restart, redeploy } = useServiceActions(project, useAllowed('deploy'), setNotice)
   return (
     <div className="flex flex-col gap-3 px-4 py-4">
       <Notice message={notice} />
@@ -47,6 +48,7 @@ export function ServiceReleases({ project, service }: { project: Project; servic
                 coming={coming}
                 only={releases.length === 1}
                 onRestart={() => restart(service)}
+                onRedeploy={() => redeploy(service)}
                 onNotice={setNotice}
                 // Its row goes, and its menu with it
                 onDeleted={() => {
@@ -70,6 +72,7 @@ function ReleaseRow({
   coming,
   only,
   onRestart,
+  onRedeploy,
   onNotice,
   onDeleted,
 }: {
@@ -80,6 +83,7 @@ function ReleaseRow({
   // Whether it's the service's only one
   only: boolean
   onRestart: () => void
+  onRedeploy: () => void
   onNotice: (message: string) => void
   onDeleted: () => void
 }) {
@@ -123,7 +127,7 @@ function ReleaseRow({
           <Deploy>
             <Button size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={cancel.pending} onClick={() => cancel.start(service, r)}>
               <BanIcon aria-hidden="true" />
-              {cancel.pending ? 'Cancelling…' : `Cancel v${r.number}`}
+              {cancel.pending ? 'Cancelling…' : `Cancel v${r.number}'s deploy`}
             </Button>
           </Deploy>
         ) : null}
@@ -143,9 +147,7 @@ function ReleaseRow({
             },
             ...(live && canDeploy
               ? [
-                  // What's staged goes out with the project's other changes, so with any, this release goes again as it is. With
-                  // none, its image's tag is read again, for a newer one
-                  { label: 'Redeploy', run: () => deploy.start(service, service.staged ? r : undefined) },
+                  { label: 'Redeploy', run: onRedeploy },
                   { label: 'Restart', run: onRestart, unavailable: busy ?? (stopped(service) ? 'Stopped' : undefined) },
                 ]
               : []),
@@ -165,7 +167,6 @@ function ReleaseRow({
           ) : null}
         </p>
       ) : null}
-      {live && deploy.error ? <FormErrors title="Couldn't deploy it" errors={[deploy.error]} /> : null}
       {cancel.error ? <FormErrors title={`Couldn't cancel v${r.number}`} errors={[cancel.error]} /> : null}
       <ConfirmDialog
         ref={backRef}

@@ -6,7 +6,7 @@
 FROM postgres:18-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328 AS postgres
 
 # Cilium, fetched once rather than by each node of each run. Flannel would need br_netfilter loaded on the host
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS cilium
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS cilium
 ARG TARGETARCH
 RUN apk add --no-cache crane helm
 # Images by tag, as a digest names every platform's build and only one is fetched

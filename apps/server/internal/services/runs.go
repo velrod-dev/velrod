@@ -301,6 +301,11 @@ func (s *Store) finish(ctx context.Context, id uuid.UUID, o outcome) error {
 	if _, err := tx.Exec(ctx, `UPDATE releases SET status = $2, reason = $3, finished_at = now() WHERE id = $1`, id, status, reason); err != nil {
 		return err
 	}
+	if status == ReleaseLive {
+		if err := deleteOld(ctx, tx, serviceID, envID); err != nil {
+			return err
+		}
+	}
 	if len(o.nodePorts) > 0 {
 		byName := map[string]int{}
 		for port, node := range o.nodePorts {

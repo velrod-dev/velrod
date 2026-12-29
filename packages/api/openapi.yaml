@@ -3118,7 +3118,9 @@ paths:
       operationId: listReleases
       tags: [services]
       summary: List a service's releases
-      description: The service's releases, newest first, the latest 50.
+      description: >-
+        The service's releases, newest first, the latest 50. The last 10 that went live are kept: once
+        another does, those from before them are deleted, with their logs.
       responses:
         '200':
           description: The releases.
@@ -5907,7 +5909,9 @@ components:
         capacityBytes:
           type: integer
           format: int64
-          description: What a storage class's disk can hold. A folder shares its node's disk.
+          description: >-
+            How large the disk it's on is: its storage class's, or its node's, which it shares. Absent
+            until Velrod has read it.
         readAt:
           type: string
           format: date-time

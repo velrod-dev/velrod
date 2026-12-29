@@ -443,6 +443,13 @@ func TestLookAtFolders(t *testing.T) {
 	if v.Used == nil || *v.Used != 40960 || v.Capacity != nil || v.ReadAt == nil {
 		t.Errorf("looked at: %+v", v)
 	}
+	// Its disk is the node's, whose size is known once Velrod has read the node
+	if _, err := l.pool.Exec(t.Context(), `INSERT INTO node_health (node_id, filesystems) VALUES ($1, '[{"path": "/", "size": 1000, "used": 10}, {"path": "/var/lib", "size": 5000, "used": 20}]')`, *v.NodeID); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ = l.store.Get(t.Context(), m.Volume); v.Capacity == nil || *v.Capacity != 5000 {
+		t.Errorf("its disk holds %v, want the 5000 of the one mounted deepest", v.Capacity)
+	}
 	// What can't be read keeps what was, and holds up nothing else
 	other, err := l.add(t, l.service(t, "Other"), New{Path: "/data", Node: l.node("w-2")})
 	if err != nil {

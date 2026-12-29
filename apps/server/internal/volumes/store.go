@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
+	"github.com/velrod-dev/velrod/apps/server/internal/metrics"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
 	"github.com/velrod-dev/velrod/apps/server/internal/scope"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
@@ -65,14 +66,18 @@ type querier interface {
 func read(ctx context.Context, q reader, where string, args ...any) ([]Volume, error) {
 	rows, _ := q.Query(ctx, `SELECT v.id, e.project_id, e.id, e.cluster_id, e.namespace, v.name, v.claim, v.service_id, v.node_id, coalesce(n.name, ''),
 			coalesce(v.storage_class, ''), coalesce(v.size_gib, 0), v.made_at IS NOT NULL, v.disk, v.used, v.capacity, v.read_at,
-			v.created_by, coalesce(v.created_by_name, ''), v.created_at, v.deleting, coalesce(v.problem, '')
-		FROM volumes v JOIN environments e ON e.id = v.environment_id LEFT JOIN nodes n ON n.id = v.node_id
+			v.created_by, coalesce(v.created_by_name, ''), v.created_at, v.deleting, coalesce(v.problem, ''), h.filesystems
+		FROM volumes v JOIN environments e ON e.id = v.environment_id LEFT JOIN nodes n ON n.id = v.node_id LEFT JOIN node_health h ON h.node_id = v.node_id
 		WHERE `+where+` ORDER BY lower(v.name), v.id`, args...)
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Volume, error) {
 		var v Volume
+		var filesystems []metrics.Filesystem
 		err := row.Scan(&v.ID, &v.ProjectID, &v.EnvironmentID, &v.ClusterID, &v.Namespace, &v.Name, &v.Claim, &v.ServiceID, &v.NodeID, &v.NodeName,
 			&v.Class, &v.SizeGiB, &v.Made, &v.disk, &v.Used, &v.Capacity, &v.ReadAt,
-			&v.CreatedBy.ID, &v.CreatedBy.Name, &v.CreatedAt, &v.Deleting, &v.Problem)
+			&v.CreatedBy.ID, &v.CreatedBy.Name, &v.CreatedAt, &v.Deleting, &v.Problem, &filesystems)
+		if size, _ := disk(filesystems); size > 0 {
+			v.Capacity = &size
+		}
 		return v, err
 	})
 }

@@ -40,8 +40,8 @@ type Volume struct {
 	Made bool
 	// disk is the PersistentVolume a Class's disk came as, nil until it's known
 	disk *corev1.PersistentVolume
-	// Used is what it holds, and Capacity what it could, in bytes as last read at ReadAt; nil until then, and Capacity for
-	// one on a node's disk, which it shares
+	// Used is what it holds, as last read at ReadAt, and Capacity how large its disk is, a node's being one it shares, both in
+	// bytes and nil until Velrod has read them
 	Used, Capacity *int64
 	ReadAt         *time.Time
 	CreatedBy      actor.Actor

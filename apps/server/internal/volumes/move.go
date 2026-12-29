@@ -359,7 +359,8 @@ func (s *Store) tried(ctx context.Context, m Move, v Volume, left int64, now tim
 	return nil
 }
 
-// moved records that the volumes are on the release's node, named name, in place of from, where a copy is left to delete.
+// moved records that those of the volumes that are the service's still are on the release's node, named name, in place of from,
+// where a copy is left to delete.
 func (s *Store) moved(ctx context.Context, cluster uuid.UUID, m Move, from uuid.UUID, ids []uuid.UUID, name string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := mustStay(ctx, tx, cluster, m.Node, name); err != nil {
@@ -368,8 +369,9 @@ func (s *Store) moved(ctx context.Context, cluster uuid.UUID, m Move, from uuid.
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM services WHERE id = $1 FOR UPDATE`, m.Service); err != nil {
 			return err
 		}
-		// One that's being deleted since goes from where it was, and its copy after it
-		rows, _ := tx.Query(ctx, `UPDATE volumes SET node_id = $2 WHERE id = ANY($1) AND NOT deleting RETURNING id`, ids, m.Node)
+		// One that's being deleted since goes from where it was, and one the service gave back stays there, as another may write
+		// to it by now. Their copies go
+		rows, _ := tx.Query(ctx, `UPDATE volumes SET node_id = $2 WHERE id = ANY($1) AND service_id = $3 AND NOT deleting RETURNING id`, ids, m.Node, m.Service)
 		there, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 		if err != nil {
 			return err

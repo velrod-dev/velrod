@@ -146,14 +146,29 @@ func (c *Client) keepAlive(every time.Duration) {
 // Run runs cmd through the login user's shell, with stdin as its input, and waits for it to exit or for
 // ctx to end. A command that exits with a non-zero status is not an error: its code is in the Output.
 func (c *Client) Run(ctx context.Context, cmd string, stdin io.Reader) (Output, error) {
+	return within(ctx, func() (Output, error) {
+		var stdout cappedBuffer
+		out, err := c.run(ctx, cmd, stdin, &stdout)
+		out.Stdout = stdout.Bytes()
+		return out, err
+	})
+}
+
+// Stream is Run with what cmd prints written to stdout as it comes, however much that is, rather than kept in the Output.
+func (c *Client) Stream(ctx context.Context, cmd string, stdin io.Reader, stdout io.Writer) (Output, error) {
+	return within(ctx, func() (Output, error) { return c.run(ctx, cmd, stdin, stdout) })
+}
+
+// within is what run returns, unless ctx ends first: opening and closing a session wait for the node, however long it takes
+// to answer.
+func within(ctx context.Context, run func() (Output, error)) (Output, error) {
 	type result struct {
 		out Output
 		err error
 	}
-	// Opening and closing a session wait for the node, however long it takes to answer
 	done := make(chan result, 1)
 	go func() {
-		out, err := c.run(ctx, cmd, stdin)
+		out, err := run()
 		done <- result{out, err}
 	}()
 	select {
@@ -164,21 +179,21 @@ func (c *Client) Run(ctx context.Context, cmd string, stdin io.Reader) (Output, 
 	}
 }
 
-func (c *Client) run(ctx context.Context, cmd string, stdin io.Reader) (Output, error) {
+func (c *Client) run(ctx context.Context, cmd string, stdin io.Reader, stdout io.Writer) (Output, error) {
 	session, err := c.conn.NewSession()
 	if err != nil {
 		return Output{}, err
 	}
 	defer session.Close()
 
-	var stdout, stderr cappedBuffer
-	session.Stdout, session.Stderr, session.Stdin = &stdout, &stderr, stdin
+	var stderr cappedBuffer
+	session.Stdout, session.Stderr, session.Stdin = stdout, &stderr, stdin
 	stop := context.AfterFunc(ctx, func() { session.Close() })
 	err = session.Run(cmd)
 	if !stop() {
 		return Output{}, ctx.Err()
 	}
-	out := Output{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
+	out := Output{Stderr: stderr.Bytes()}
 	if exitErr, ok := errors.AsType[*ssh.ExitError](err); ok {
 		out.ExitCode = exitErr.ExitStatus()
 		return out, nil

@@ -30,19 +30,24 @@ type ServiceStore interface {
 	AddVolume(ctx context.Context, id uuid.UUID, n volumes.New) (services.Service, error)
 	Mount(ctx context.Context, id, volume uuid.UUID, path string) (services.Service, error)
 	Unmount(ctx context.Context, id, volume uuid.UUID) (services.Service, error)
+	MoveVolumes(ctx context.Context, id, node uuid.UUID) (services.Service, error)
 	Variables(ctx context.Context, id uuid.UUID) (map[string]string, error)
 	SetVariables(ctx context.Context, id uuid.UUID, items []services.Variable) (map[string]string, error)
 	SharedVariables(ctx context.Context, projectID uuid.UUID) (map[string]string, error)
 	SetSharedVariables(ctx context.Context, projectID uuid.UUID, items []services.Variable) (map[string]string, error)
 	LoginFor(ctx context.Context, id uuid.UUID, image string) (*images.Login, error)
 	DeployProject(ctx context.Context, projectID uuid.UUID, only []uuid.UUID) ([]services.Release, error)
+	Discard(ctx context.Context, projectID uuid.UUID, only []services.Discard) ([]services.Service, error)
 	Deploy(ctx context.Context, ids []uuid.UUID) ([]services.Release, error)
 	Redeploy(ctx context.Context, releaseID uuid.UUID) (services.Release, error)
 	Releases(ctx context.Context, serviceID uuid.UUID, limit int) ([]services.Release, error)
 	Release(ctx context.Context, id uuid.UUID) (services.Release, error)
 	Logs(ctx context.Context, id uuid.UUID, after int64, limit int) ([]runlog.Line, error)
 	Cancel(ctx context.Context, id uuid.UUID) (services.Release, error)
+	DeleteRelease(ctx context.Context, id uuid.UUID) error
 	Events(ctx context.Context, serviceID uuid.UUID, limit int) ([]services.Event, error)
+	DeleteEvent(ctx context.Context, serviceID, id uuid.UUID) error
+	ClearEvents(ctx context.Context, serviceID uuid.UUID) error
 }
 
 // ImageReader reads images from their registries.
@@ -112,14 +117,46 @@ func (s *server) DeployProject(ctx context.Context, req DeployProjectRequestObje
 	case errors.Is(err, services.ErrProjectNotFound):
 		return DeployProject404ApplicationProblemPlusJSONResponse{projectNotFound()}, nil
 	case errors.Is(err, services.ErrNotFound):
-		return DeployProject404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(
-			problem(http.StatusNotFound, "Service not found", "One of the services isn't the project's."))}, nil
+		return DeployProject404ApplicationProblemPlusJSONResponse{notTheProjects()}, nil
 	case errors.Is(err, services.ErrDeleting):
 		return DeployProject409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
+	case errors.Is(err, services.ErrNoImage):
+		return DeployProject409ApplicationProblemPlusJSONResponse{serviceWithoutImage()}, nil
 	case err != nil:
 		return nil, err
 	}
 	return DeployProject202JSONResponse{Items: toAPIReleases(list)}, nil
+}
+
+// DiscardChanges puts the drafts of the project's services back as they're deployed, in the changes named or in all.
+func (s *server) DiscardChanges(ctx context.Context, req DiscardChangesRequestObject) (DiscardChangesResponseObject, error) {
+	// Absent, it's every service with changes, and empty, none
+	var only []services.Discard
+	if list := req.Body.Services; list != nil {
+		only = make([]services.Discard, len(*list))
+		for i, d := range *list {
+			only[i] = services.Discard{Service: d.ServiceID}
+			if d.Changes != nil {
+				only[i].Changes = append([]string{}, *d.Changes...)
+			}
+		}
+	}
+	list, err := s.Services.Discard(ctx, req.ProjectID, only)
+	if tied, ok := errors.AsType[*services.TiedError](err); ok {
+		return DiscardChanges409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(
+			problem(http.StatusConflict, "Can't go alone", tied.Error()))}, nil
+	}
+	switch {
+	case errors.Is(err, services.ErrProjectNotFound):
+		return DiscardChanges404ApplicationProblemPlusJSONResponse{projectNotFound()}, nil
+	case errors.Is(err, services.ErrNotFound):
+		return DiscardChanges404ApplicationProblemPlusJSONResponse{notTheProjects()}, nil
+	case errors.Is(err, services.ErrDeleting):
+		return DiscardChanges409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
+	case err != nil:
+		return nil, err
+	}
+	return DiscardChanges200JSONResponse{Items: toAPIServices(list)}, nil
 }
 
 // UpdateProjectLayout saves where the named services of the project sit on its canvas.
@@ -235,6 +272,8 @@ func (s *server) CreateRelease(ctx context.Context, req CreateReleaseRequestObje
 			"The release mounts a volume that was deleted since, so it can't run as it did."))}, nil
 	case errors.Is(err, services.ErrDeleting):
 		return CreateRelease409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
+	case errors.Is(err, services.ErrNoImage):
+		return CreateRelease409ApplicationProblemPlusJSONResponse{serviceWithoutImage()}, nil
 	case err != nil:
 		return nil, err
 	}
@@ -339,6 +378,10 @@ func serviceNotFound() NotFoundApplicationProblemPlusJSONResponse {
 	return NotFoundApplicationProblemPlusJSONResponse(problem(http.StatusNotFound, "Service not found", "No service has this ID."))
 }
 
+func notTheProjects() NotFoundApplicationProblemPlusJSONResponse {
+	return NotFoundApplicationProblemPlusJSONResponse(problem(http.StatusNotFound, "Service not found", "One of the services isn't the project's."))
+}
+
 func releaseNotFound() NotFoundApplicationProblemPlusJSONResponse {
 	return NotFoundApplicationProblemPlusJSONResponse(problem(http.StatusNotFound, "Release not found", "No release has this ID."))
 }
@@ -352,6 +395,11 @@ func serviceNameTaken() ConflictApplicationProblemPlusJSONResponse {
 func serviceDeleting() ConflictApplicationProblemPlusJSONResponse {
 	return ConflictApplicationProblemPlusJSONResponse(
 		problem(http.StatusConflict, "Being deleted", "The service or its project is being deleted, so it can't change."))
+}
+
+func serviceWithoutImage() ConflictApplicationProblemPlusJSONResponse {
+	return ConflictApplicationProblemPlusJSONResponse(
+		problem(http.StatusConflict, "Nothing to deploy", "The service has no image yet. Give it one in its settings first."))
 }
 
 // fromAPISettings leaves mounts out, which change on their own.
@@ -393,9 +441,9 @@ func toAPIService(svc services.Service) Service {
 		ID: svc.ID, ProjectID: svc.ProjectID, Name: svc.Name, Hostname: svc.Hostname,
 		Position:  ServicePosition{X: svc.Position.X, Y: svc.Position.Y},
 		CreatedAt: svc.CreatedAt, CreatedBy: requestedBy(svc.CreatedBy), Deleting: svc.Deleting, Problem: omitEmpty(svc.Problem),
-		Settings: toAPISettings(svc.Settings), Login: svc.Login, Staged: svc.Staged, StagedReason: omitEmpty(svc.StagedReason),
+		Settings: toAPISettings(svc.Settings), Login: svc.Login, Staged: svc.Staged, Changes: toAPIChanges(svc.Changes), StagedReason: omitEmpty(svc.StagedReason),
 		Uses: orEmpty(svc.Uses), VariablesProblem: omitEmpty(svc.VariablesProblem), Stopped: svc.Stopped, Domains: toAPIDomains(svc.Domains),
-		Volumes: toAPIVolumes(svc.Volumes),
+		Volumes: toAPIVolumes(svc.Volumes), MoveTo: nameOf(svc.MoveTo),
 	}
 	if svc.Live != nil {
 		live := toAPIRelease(*svc.Live)
@@ -420,6 +468,14 @@ func toAPIService(svc services.Service) Service {
 	return out
 }
 
+func toAPIChanges(list []services.StagedChange) []StagedChange {
+	out := make([]StagedChange, len(list))
+	for i, c := range list {
+		out[i] = StagedChange{ID: c.ID(), What: StagedChangeWhat(c.What), Kind: StagedChangeKind(c.Kind), Name: omitEmpty(c.Name)}
+	}
+	return out
+}
+
 func toAPIReleases(list []services.Release) []Release {
 	out := make([]Release, len(list))
 	for i, r := range list {
@@ -432,7 +488,7 @@ func toAPIRelease(r services.Release) Release {
 	out := Release{
 		ID: r.ID, ServiceID: r.ServiceID, Number: r.Number, Status: ReleaseStatus(r.Status), Settings: toAPISettings(r.Settings),
 		Image: omitEmpty(r.Image), Platforms: orEmpty(r.Platforms), User: omitEmpty(r.User), Reason: omitEmpty(r.Reason),
-		RequestedBy: requestedBy(r.RequestedBy), CancelledBy: requestedBy(r.CancelledBy), CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
+		RequestedBy: requestedBy(r.RequestedBy), CancelledBy: requestedBy(r.CancelledBy), CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, MoveTo: nameOf(r.MoveTo),
 	}
 	if r.RedeployOfNumber > 0 {
 		out.RedeployOf = &r.RedeployOfNumber
@@ -445,6 +501,14 @@ func toAPIRelease(r services.Release) Release {
 		out.NodePorts = &ports
 	}
 	return out
+}
+
+// nameOf is the name of the node volumes move to, nil when they stay.
+func nameOf(to *services.Destination) *string {
+	if to == nil {
+		return nil
+	}
+	return &to.Name
 }
 
 func toAPIImage(img images.Image) ImageDetails {

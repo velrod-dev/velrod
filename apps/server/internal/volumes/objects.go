@@ -68,5 +68,8 @@ func (v Volume) claimCall(label string) (string, error) {
 		}
 		manifests += "=== volume\n" + string(doc)
 	}
-	return fmt.Sprintf("claim %s %s %s <<'VELROD'\n%sVELROD\n", remote.Quote(v.Claim), remote.Quote(name), remote.Quote(state), manifests), nil
+	if v.Class != "" {
+		label = ""
+	}
+	return fmt.Sprintf("claim %s %s %s %s <<'VELROD'\n%sVELROD\n", remote.Quote(v.Claim), remote.Quote(name), remote.Quote(state), remote.Quote(label), manifests), nil
 }

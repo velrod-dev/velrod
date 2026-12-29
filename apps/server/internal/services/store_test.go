@@ -587,7 +587,7 @@ func TestLayout(t *testing.T) {
 		}
 		placed = append(placed, svc)
 	}
-	want := []Position{{X: 352, Y: 0}, {X: 704, Y: 0}, {X: 0, Y: 272}}
+	want := []Position{{X: 352, Y: 0}, {X: 704, Y: 0}, {X: 0, Y: 304}}
 	for i, svc := range placed {
 		if svc.Position != want[i] {
 			t.Errorf("%s at %+v, want %+v", svc.Name, svc.Position, want[i])
@@ -620,7 +620,7 @@ func TestLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fifth.Position != (Position{X: 704, Y: 272}) {
+	if fifth.Position != (Position{X: 704, Y: 304}) {
 		t.Errorf("fifth at %+v", fifth.Position)
 	}
 	if err := store.SetLayout(ctx, shop, nil); err != nil {
@@ -712,5 +712,100 @@ func TestReleaseLogTakesAnyBytes(t *testing.T) {
 	ReleaseLogs.Writer(ctx, pool, svc.Latest.ID)(uuid.Nil, runlog.Error, "caf\xe9 not found\x00")
 	if lines, err := store.Logs(ctx, svc.Latest.ID, 0, 10); err != nil || len(lines) != 1 || lines[0].Message != "caf\uFFFD not found\uFFFD" {
 		t.Errorf("read back %+v, %v", lines, err)
+	}
+}
+
+func TestDeleteRelease(t *testing.T) {
+	s := newShop(t)
+	kept := func(id uuid.UUID, why, when string) {
+		t.Helper()
+		if err := s.DeleteRelease(s.ctx, id); err == nil || err.Error() != why {
+			t.Errorf("%s: %v, want %q", when, err, why)
+		}
+	}
+	gone := func(id uuid.UUID, when string) {
+		t.Helper()
+		if err := s.DeleteRelease(s.ctx, id); err != nil {
+			t.Errorf("%s: %v", when, err)
+		}
+		if _, err := s.Release(s.ctx, id); !errors.Is(err, ErrReleaseNotFound) {
+			t.Errorf("%s, it's still there: %v", when, err)
+		}
+	}
+
+	v1 := s.queue(s.db)[0]
+	kept(v1, "v1 is on its way. Releases can be deleted once it's over.", "queued")
+	s.start(v1)
+	if err := s.stray(s.ctx, v1); err != nil {
+		t.Fatal(err)
+	}
+	s.end(v1, &failure{"It crashed."})
+	kept(v1, "v1 is the last release that reached the cluster, which Velrod cleans up by, so it stays until another goes live.", "failed, with none live")
+
+	v2 := s.queue(s.db)[0]
+	s.start(v2)
+	s.end(v2, nil)
+	kept(v2, "v2 is live, so it stays until another release takes its place.", "live")
+	v3 := s.queue(s.db)[0]
+	kept(v1, "v3 is on its way. Releases can be deleted once it's over.", "with another on its way")
+	s.start(v3)
+	s.end(v3, &failure{"It crashed."})
+	gone(v1, "failed, with another live")
+
+	// The newest goes, and its number with it
+	gone(v3, "the newest")
+	list, err := s.Deploy(s.ctx, []uuid.UUID{s.db.ID})
+	if err != nil || list[0].Number != 4 {
+		t.Errorf("the next is %+v, %v, want v4", list, err)
+	}
+	if err := s.DeleteRelease(s.ctx, uuid.New()); !errors.Is(err, ErrReleaseNotFound) {
+		t.Errorf("an unknown one: %v", err)
+	}
+
+	// One that never reached the cluster leaves nothing there, so its service is as one never deployed
+	only := s.queue(s.api)[0]
+	if _, err := s.Cancel(s.ctx, only); err != nil {
+		t.Fatal(err)
+	}
+	gone(only, "cancelled before it ran")
+	if got := changed(s.again(s.api)); !slices.Equal(got, []string{"service added"}) {
+		t.Errorf("without its only release, its changes are %v", got)
+	}
+	if r := s.queue(s.api)[0]; r == only {
+		t.Error("the deleted release came back")
+	} else if next, _ := s.Release(s.ctx, r); next.Number != 2 {
+		t.Errorf("its next is v%d, want v2", next.Number)
+	}
+}
+
+func TestDeleteEvents(t *testing.T) {
+	s := newShop(t)
+	s.goLive(s.db)
+	s.goLive(s.db)
+	s.goLive(s.api)
+	events, err := s.Events(s.ctx, s.db.ID, 10)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("events %+v, %v", events, err)
+	}
+	if err := s.DeleteEvent(s.ctx, s.api.ID, events[0].ID); !errors.Is(err, ErrEventNotFound) {
+		t.Errorf("another service's: %v", err)
+	}
+	if err := s.DeleteEvent(s.ctx, s.db.ID, events[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := s.Events(s.ctx, s.db.ID, 10); len(left) != 1 || left[0].ID != events[1].ID {
+		t.Errorf("left %+v", left)
+	}
+	if err := s.ClearEvents(s.ctx, s.db.ID); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := s.Events(s.ctx, s.db.ID, 10); len(left) != 0 {
+		t.Errorf("after clearing: %+v", left)
+	}
+	if others, _ := s.Events(s.ctx, s.api.ID, 10); len(others) != 1 {
+		t.Errorf("another service's: %+v", others)
+	}
+	if err := s.ClearEvents(s.ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an unknown service: %v", err)
 	}
 }

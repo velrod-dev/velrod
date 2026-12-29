@@ -1,12 +1,14 @@
 package volumes
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -43,7 +45,11 @@ type lab struct {
 	mu   sync.Mutex
 	ran  []string
 	says map[string]remote.Output
-	down map[string]bool
+	// saysAt is what each server answers, by its name, whatever it's asked
+	saysAt map[string]remote.Output
+	down   map[string]bool
+	// disks are folders that stand in for servers' volume folders, by server, where scripts that work in those run for real
+	disks map[string]string
 }
 
 func newLab(t *testing.T) *lab {
@@ -112,13 +118,13 @@ func (l *lab) node(name string) *uuid.UUID {
 	return &l.cl.Nodes[i].ID
 }
 
-// at is a login to the server named name, which runs nothing.
+// at is a login to the server named name, which runs nothing but what works on a stand-in disk.
 type at struct {
 	l    *lab
 	name string
 }
 
-func (a at) Run(_ context.Context, cmd string, stdin io.Reader) (remote.Output, error) {
+func (a at) Run(ctx context.Context, cmd string, stdin io.Reader) (remote.Output, error) {
 	if cmd == "id -u" {
 		return remote.Output{Stdout: []byte("0\n")}, nil
 	}
@@ -130,12 +136,42 @@ func (a at) Run(_ context.Context, cmd string, stdin io.Reader) (remote.Output, 
 	a.l.mu.Lock()
 	defer a.l.mu.Unlock()
 	a.l.ran = append(a.l.ran, a.name+": "+cmd+"\n<"+in)
+	if out, ok := a.l.saysAt[a.name]; ok {
+		return out, nil
+	}
 	for has, out := range a.l.says {
 		if strings.Contains(cmd, has) {
 			return out, nil
 		}
 	}
+	if a.l.disks[a.name] != "" && strings.Contains(cmd, "folders="+foldersPath) {
+		var printed bytes.Buffer
+		out, err := a.shell(ctx, cmd, strings.NewReader(in), &printed)
+		out.Stdout = printed.Bytes()
+		return out, err
+	}
 	return remote.Output{Stdout: []byte("=== ready\n")}, nil
+}
+
+func (a at) Stream(ctx context.Context, cmd string, stdin io.Reader, stdout io.Writer) (remote.Output, error) {
+	return a.shell(ctx, cmd, stdin, stdout)
+}
+
+// shell runs the command here, on the server's stand-in disk.
+func (a at) shell(ctx context.Context, cmd string, stdin io.Reader, stdout io.Writer) (remote.Output, error) {
+	var stderr bytes.Buffer
+	run := exec.CommandContext(ctx, "sh", "-c", strings.ReplaceAll(cmd, foldersPath, a.l.disks[a.name]))
+	run.Stdin, run.Stdout, run.Stderr = stdin, stdout, &stderr
+	// What it started may hold its output open, as may a pipe nothing more comes through
+	run.WaitDelay = time.Second
+	err := run.Run()
+	if ctx.Err() != nil {
+		return remote.Output{}, ctx.Err()
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		return remote.Output{Stderr: stderr.Bytes(), ExitCode: exit.ExitCode()}, nil
+	}
+	return remote.Output{Stderr: stderr.Bytes()}, err
 }
 
 func (at) DialContext(context.Context, string, string) (net.Conn, error) {
@@ -339,7 +375,7 @@ func TestDisks(t *testing.T) {
 	if kept, err := l.keeper.Keep(t.Context(), l, []uuid.UUID{m.Volume}); kept || err != nil {
 		t.Errorf("before there's a disk: kept %v, %v", kept, err)
 	}
-	if _, err := l.ensure(t, m.Volume); err != nil || !strings.Contains(l.ran[0], `made'\'' <<`) {
+	if _, err := l.ensure(t, m.Volume); err != nil || !strings.Contains(l.ran[0], `made'\'' '\'''\'' <<`) {
 		t.Errorf("made before: %v, ran %q", err, l.ran)
 	}
 	v, _ := l.store.Get(t.Context(), m.Volume)

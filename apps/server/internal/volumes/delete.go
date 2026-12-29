@@ -125,6 +125,9 @@ func (k *Keeper) Remove(ctx context.Context, cl clusters.Cluster, v Volume) erro
 	if v.NodeID == nil {
 		return nil
 	}
+	if err := k.sweep(ctx, cl, `c.volume_id = $1`, v.ID); err != nil {
+		return err
+	}
 	if _, err := k.onNode(ctx, cl, *v.NodeID, "id="+v.ID.String()+"\n"+dropScript, ""); err != nil {
 		return explain(err, "Velrod couldn't delete its folder on "+v.NodeName)
 	}

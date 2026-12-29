@@ -3,6 +3,7 @@ package prose
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -48,4 +49,17 @@ func EndSentence(s string) string {
 		return s
 	}
 	return s + "."
+}
+
+// Bytes says a size in the unit that suits it, to a tenth, such as 1.5 GiB.
+func Bytes(n int64) string {
+	units := []string{"bytes", "KiB", "MiB", "GiB", "TiB"}
+	size, unit := float64(n), 0
+	for ; size >= 1024 && unit < len(units)-1; unit++ {
+		size /= 1024
+	}
+	if unit == 0 {
+		return fmt.Sprintf("%d %s", n, Agree(int(n), "byte", "bytes"))
+	}
+	return strings.TrimSuffix(strconv.FormatFloat(size, 'f', 1, 64), ".0") + " " + units[unit]
 }

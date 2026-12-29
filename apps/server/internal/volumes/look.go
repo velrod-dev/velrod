@@ -217,7 +217,7 @@ func diskOf(raw []byte) (*corev1.PersistentVolume, error) {
 // lookEvery is how often Velrod reads what volumes hold
 const lookEvery = 10 * time.Minute
 
-// LookArgs is the periodic job that reads what every cluster's volumes hold.
+// LookArgs is the periodic job that reads what every cluster's volumes hold, and deletes what moving them left behind.
 type LookArgs struct{}
 
 func (LookArgs) Kind() string { return "look_at_volumes" }
@@ -236,7 +236,7 @@ type ClusterLister interface {
 	List(ctx context.Context) ([]clusters.Cluster, error)
 }
 
-// LookWorker reads what volumes hold.
+// LookWorker reads what volumes hold, and deletes what moving them left behind.
 type LookWorker struct {
 	river.WorkerDefaults[LookArgs]
 	keeper   *Keeper
@@ -248,7 +248,9 @@ func NewLookWorker(k *Keeper, clusters ClusterLister) *LookWorker {
 	return &LookWorker{keeper: k, clusters: clusters}
 }
 
-func (w *LookWorker) Timeout(*river.Job[LookArgs]) time.Duration { return lookTimeout + time.Minute }
+func (w *LookWorker) Timeout(*river.Job[LookArgs]) time.Duration {
+	return lookTimeout + sweepTimeout + time.Minute
+}
 
 func (w *LookWorker) Work(ctx context.Context, _ *river.Job[LookArgs]) (err error) {
 	defer jobs.Recover(&err)
@@ -264,6 +266,9 @@ func (w *LookWorker) Work(ctx context.Context, _ *river.Job[LookArgs]) (err erro
 		each.Go(func() {
 			if err := w.keeper.Look(ctx, cl); err != nil {
 				slog.Debug("couldn't read what a cluster's volumes hold", "cluster", cl.Name, "err", err)
+			}
+			if err := w.keeper.Sweep(ctx, cl); err != nil {
+				slog.Warn("couldn't delete what moving volumes left on a cluster's nodes", "cluster", cl.Name, "err", err)
 			}
 		})
 	}

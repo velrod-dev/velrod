@@ -97,6 +97,10 @@ func (f *fakeLogin) Run(_ context.Context, cmd string, stdin io.Reader) (remote.
 	return remote.Output{ExitCode: 127, Stderr: []byte("unexpected command " + cmd)}, nil
 }
 
+func (*fakeLogin) Stream(context.Context, string, io.Reader, io.Writer) (remote.Output, error) {
+	return remote.Output{}, errors.ErrUnsupported
+}
+
 func (f *fakeLogin) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	if f.dead.Load() {
 		return nil, errors.New("the connection is gone")

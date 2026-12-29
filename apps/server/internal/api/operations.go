@@ -125,3 +125,44 @@ func (s *server) ListServiceEvents(ctx context.Context, req ListServiceEventsReq
 	}
 	return ListServiceEvents200JSONResponse{Items: items}, nil
 }
+
+// DeleteServiceEvent deletes one thing that happened to the service.
+func (s *server) DeleteServiceEvent(ctx context.Context, req DeleteServiceEventRequestObject) (DeleteServiceEventResponseObject, error) {
+	err := s.Services.DeleteEvent(ctx, req.ServiceID, req.EventID)
+	if errors.Is(err, services.ErrEventNotFound) {
+		return DeleteServiceEvent404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(
+			problem(http.StatusNotFound, "Event not found", "The service has no event with this ID."))}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return DeleteServiceEvent204Response{}, nil
+}
+
+// ClearServiceEvents deletes everything that happened to the service.
+func (s *server) ClearServiceEvents(ctx context.Context, req ClearServiceEventsRequestObject) (ClearServiceEventsResponseObject, error) {
+	err := s.Services.ClearEvents(ctx, req.ServiceID)
+	if errors.Is(err, services.ErrNotFound) {
+		return ClearServiceEvents404ApplicationProblemPlusJSONResponse{serviceNotFound()}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return ClearServiceEvents204Response{}, nil
+}
+
+// DeleteRelease deletes one of a service's earlier releases.
+func (s *server) DeleteRelease(ctx context.Context, req DeleteReleaseRequestObject) (DeleteReleaseResponseObject, error) {
+	err := s.Services.DeleteRelease(ctx, req.ReleaseID)
+	if kept, ok := errors.AsType[*services.KeptError](err); ok {
+		return DeleteRelease409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(
+			problem(http.StatusConflict, "The release stays", kept.Reason))}, nil
+	}
+	if errors.Is(err, services.ErrReleaseNotFound) {
+		return DeleteRelease404ApplicationProblemPlusJSONResponse{releaseNotFound()}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return DeleteRelease204Response{}, nil
+}

@@ -36,10 +36,12 @@ type fakeServices struct {
 	setVars    []services.Variable
 	deployed   []uuid.UUID
 	only       []uuid.UUID
+	discarded  []services.Discard
 	redeployed uuid.UUID
 	placements []services.Placement
 	layoutFor  uuid.UUID
 	cancelled  uuid.UUID
+	deleted    uuid.UUID
 	events     []services.Event
 	// volume is what was last asked of its volumes, and withVolumes whether they were to go with it
 	volume      volumes.New
@@ -98,6 +100,14 @@ func (f *fakeServices) Unmount(ctx context.Context, id, volume uuid.UUID) (servi
 	return s, cmp.Or(f.err, err)
 }
 
+func (f *fakeServices) MoveVolumes(ctx context.Context, id, node uuid.UUID) (services.Service, error) {
+	f.volume = volumes.New{Node: &node}
+	s, err := f.Get(ctx, id)
+	s.MoveTo = &services.Destination{Node: node, Name: "w-2"}
+	s.Changes = []services.StagedChange{{What: services.ChangedNode, Kind: services.Changed, Name: "w-2"}}
+	return s, cmp.Or(f.err, err)
+}
+
 func (f *fakeServices) Delete(ctx context.Context, id uuid.UUID, withVolumes bool) (services.Service, error) {
 	f.withVolumes = withVolumes
 	s, err := f.Get(ctx, id)
@@ -139,6 +149,11 @@ func (f *fakeServices) DeployProject(_ context.Context, _ uuid.UUID, only []uuid
 	return f.releases, f.err
 }
 
+func (f *fakeServices) Discard(_ context.Context, _ uuid.UUID, only []services.Discard) ([]services.Service, error) {
+	f.discarded = only
+	return f.list, f.err
+}
+
 func (f *fakeServices) Deploy(_ context.Context, ids []uuid.UUID) ([]services.Release, error) {
 	f.deployed = ids
 	if f.err != nil {
@@ -176,6 +191,21 @@ func (f *fakeServices) Cancel(_ context.Context, id uuid.UUID) (services.Release
 		return services.Release{}, f.err
 	}
 	return f.Release(context.Background(), id)
+}
+
+func (f *fakeServices) DeleteRelease(_ context.Context, id uuid.UUID) error {
+	f.deleted = id
+	return f.err
+}
+
+func (f *fakeServices) DeleteEvent(_ context.Context, _, id uuid.UUID) error {
+	f.deleted = id
+	return f.err
+}
+
+func (f *fakeServices) ClearEvents(ctx context.Context, serviceID uuid.UUID) error {
+	_, err := f.Get(ctx, serviceID)
+	return err
 }
 
 func (f *fakeServices) Events(ctx context.Context, serviceID uuid.UUID, _ int) ([]services.Event, error) {
@@ -422,6 +452,7 @@ func TestDeployProject(t *testing.T) {
 		services.ErrProjectNotFound: http.StatusNotFound,
 		services.ErrNotFound:        http.StatusNotFound,
 		services.ErrDeleting:        http.StatusConflict,
+		services.ErrNoImage:         http.StatusConflict,
 		scope.ErrUpgrading:          http.StatusConflict,
 		scope.ErrRollingBack:        http.StatusConflict,
 		scope.ErrDeploying:          http.StatusConflict,
@@ -430,6 +461,67 @@ func TestDeployProject(t *testing.T) {
 		if rec := do(t, h, http.MethodPost, path, `{"serviceIds":["`+uuid.NewString()+`"]}`); rec.Code != want {
 			t.Errorf("%v: status %d, want %d", err, rec.Code, want)
 		}
+	}
+}
+
+func TestDiscardChanges(t *testing.T) {
+	path := "/api/v1/projects/" + testProject.ID.String() + "/discards"
+	changed := testService
+	changed.Changes = []services.StagedChange{{What: "image", Kind: services.Changed}, {What: services.ChangedVariable, Name: "MODE", Kind: services.Added}}
+	store := &fakeServices{list: []services.Service{changed}}
+	h := handler(Stores{Services: store})
+
+	rec := do(t, h, http.MethodPost, path, `{}`)
+	var list ServiceList
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); rec.Code != http.StatusOK || err != nil || len(list.Items) != 1 {
+		t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if got := list.Items[0].Changes; len(got) != 2 || got[0].ID != "image" || got[0].Name != nil || got[1].ID != "variable.MODE" || *got[1].Name != "MODE" ||
+		got[1].What != StagedVariable || got[1].Kind != StagedAdded {
+		t.Errorf("changes %+v", got)
+	}
+	// Absent, it's all of every service's, or all of one's; empty, none
+	if store.discarded != nil {
+		t.Errorf("no list gave the store %v, want nil", store.discarded)
+	}
+	id := testServiceID.String()
+	do(t, h, http.MethodPost, path, `{"services":[{"serviceId":"`+id+`"},{"serviceId":"`+id+`","changes":[]},{"serviceId":"`+id+`","changes":["image"]}]}`)
+	if d := store.discarded; len(d) != 3 || d[0].Service != testServiceID || d[0].Changes != nil || d[1].Changes == nil || !slices.Equal(d[2].Changes, []string{"image"}) {
+		t.Errorf("the store got %+v", d)
+	}
+	for err, want := range map[error]int{
+		services.ErrProjectNotFound: http.StatusNotFound,
+		services.ErrNotFound:        http.StatusNotFound,
+		services.ErrDeleting:        http.StatusConflict,
+		&services.TiedError{}:       http.StatusConflict,
+	} {
+		store.err = err
+		if rec := do(t, h, http.MethodPost, path, `{}`); rec.Code != want {
+			t.Errorf("%v: status %d, want %d", err, rec.Code, want)
+		}
+	}
+}
+
+// The contract names every setting that can change, and everything else that does
+func TestStagedChangesAreInTheContract(t *testing.T) {
+	spec, err := GetSwagger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := spec.Components.Schemas["StagedChange"].Value.Properties["what"].Value.Enum
+	want := []string{services.ChangedService, services.ChangedLogin, services.ChangedVariable, services.ChangedVolume, services.ChangedNode}
+	for name := range spec.Components.Schemas["ServiceSettings"].Value.Properties {
+		if name != "mounts" {
+			want = append(want, name)
+		}
+	}
+	for _, name := range want {
+		if !slices.Contains(known, any(name)) {
+			t.Errorf("a changed %s isn't in the contract", name)
+		}
+	}
+	if len(known) != len(want) {
+		t.Errorf("the contract has %v, want %v", known, want)
 	}
 }
 

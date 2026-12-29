@@ -262,10 +262,12 @@ func (s *Store) finish(ctx context.Context, id uuid.UUID, o outcome) error {
 	var serviceID, envID uuid.UUID
 	var number, of int
 	var putsBack bool
+	var movedTo string
 	var by actor.Actor
 	if err := tx.QueryRow(ctx, `SELECT service_id, environment_id, number, requested_by, coalesce(requested_by_name, ''), puts_back,
-			coalesce((SELECT number FROM releases o WHERE o.id = r.redeploy_of), 0)
-		FROM releases r WHERE id = $1 FOR UPDATE`, id).Scan(&serviceID, &envID, &number, &by.ID, &by.Name, &putsBack, &of); err != nil {
+			coalesce((SELECT number FROM releases o WHERE o.id = r.redeploy_of), 0),
+			coalesce((SELECT n.name FROM nodes n WHERE n.id = r.move_to AND EXISTS (SELECT 1 FROM volumes v WHERE v.service_id = r.service_id AND v.node_id = n.id)), '')
+		FROM releases r WHERE id = $1 FOR UPDATE`, id).Scan(&serviceID, &envID, &number, &by.ID, &by.Name, &putsBack, &of, &movedTo); err != nil {
 		return err
 	}
 	var status ReleaseStatus
@@ -292,6 +294,9 @@ func (s *Store) finish(ctx context.Context, id uuid.UUID, o outcome) error {
 		} else if _, err := tx.Exec(ctx, `UPDATE service_settings SET stopped = false WHERE service_id = $1 AND environment_id = $2`, serviceID, envID); err != nil {
 			return err
 		}
+	}
+	if movedTo != "" {
+		e.Message += fmt.Sprintf(" Its data is on %s now.", movedTo)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE releases SET status = $2, reason = $3, finished_at = now() WHERE id = $1`, id, status, reason); err != nil {
 		return err

@@ -81,11 +81,15 @@ type Domains interface {
 }
 
 // Volumes makes a service's volumes ready for its replica to mount, has those it's made disks for outlive their claims, reads
-// what they hold, and deletes those that rolling a cluster's upgrade back brought back, as *volumes.Keeper does.
+// what they hold, moves them to another node and deletes what that left behind, and deletes those that rolling a cluster's
+// upgrade back brought back, as *volumes.Keeper does.
 type Volumes interface {
 	Ensure(ctx context.Context, clients kubernetes.Interface, root volumes.Root, cl clusters.Cluster, ids []uuid.UUID, need volumes.Need, log func(string)) ([]volumes.Volume, error)
 	Keep(ctx context.Context, root volumes.Root, ids []uuid.UUID) (bool, error)
 	LookAt(ctx context.Context, cl clusters.Cluster, ids []uuid.UUID) error
+	CanMove(ctx context.Context, clients kubernetes.Interface, cl clusters.Cluster, m volumes.Move, need volumes.Need) error
+	Move(ctx context.Context, cl clusters.Cluster, m volumes.Move, log func(string)) error
+	Sweep(ctx context.Context, cl clusters.Cluster) error
 	Undone(ctx context.Context, cl clusters.Cluster, since time.Time) error
 }
 
@@ -202,10 +206,10 @@ func (d *Deployer) deploy(ctx context.Context, id uuid.UUID) error {
 	}
 }
 
-// look reads what the release's volumes hold, now that it's over, rather than leave them unread for a while, and has Velrod
-// remember a disk that a StorageClass made for it.
+// look reads what the release's volumes hold, now that it's over, rather than leave them unread for a while, has Velrod
+// remember a disk that a StorageClass made for it, and deletes what moving them left behind.
 func (d *Deployer) look(ctx context.Context, r *run) {
-	if len(r.release.Settings.Mounts) == 0 {
+	if len(r.release.Settings.Mounts) == 0 && r.release.MoveTo == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, lookAfter)
@@ -213,6 +217,9 @@ func (d *Deployer) look(ctx context.Context, r *run) {
 	cl, err := d.clusterOf(ctx, r.service.Environment)
 	if err == nil {
 		err = d.volumes.LookAt(ctx, cl, r.release.Settings.Mounts.IDs())
+	}
+	if err == nil && r.release.MoveTo != nil {
+		err = d.volumes.Sweep(ctx, cl)
 	}
 	if err != nil {
 		slog.Debug("couldn't read what a service's volumes hold after its deploy", "service", r.service.ID, "err", err)
@@ -324,7 +331,13 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	}
 
 	stop := func() error { return d.store.cancelled(ctx, rel.ID) }
-	err = d.makeVolumes(ctx, conn, cl, t, rel, log)
+	move := r.move()
+	if move != nil {
+		// What would keep them from it shows while the service still runs. They're made ready once they're there
+		err = d.volumes.CanMove(ctx, conn.Clients, cl, *move, needOf(rel))
+	} else {
+		err = d.makeVolumes(ctx, conn, cl, t, rel, log)
+	}
 	if err == nil {
 		err = letGo(ctx, conn.Clients, t, rel.Settings.Mounts, d.waiter(stop), log)
 	}
@@ -358,6 +371,9 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 	} else if s.settings.PreDeploy != "" && r.preDeploy.state != preDeployFinished {
 		record := func(state preDeployState) error { return d.store.ran(ctx, rel.ID, state) }
 		commandOver, err = d.preDeploy(ctx, conn.Clients, t, s, r.preDeploy, record, log, stop)
+	}
+	if err == nil && move != nil {
+		err = d.moveVolumes(ctx, conn, cl, t, *move, rel, log, stop)
 	}
 	if err == nil {
 		o.nodePorts, err = d.put(ctx, conn, t, s, was, log, stop)
@@ -398,12 +414,26 @@ func (d *Deployer) makeVolumes(ctx context.Context, conn *kube.Conn, cl clusters
 	if len(rel.Settings.Mounts) == 0 {
 		return nil
 	}
-	need := volumes.Need{CPU: rel.Settings.CPU, Memory: rel.Settings.Memory, Runs: images.Image{Platforms: rel.Platforms}.Builds}
-	made, err := d.volumes.Ensure(ctx, conn.Clients, conn, cl, rel.Settings.Mounts.IDs(), need, func(line string) { log(runlog.Info, "%s", line) })
+	made, err := d.volumes.Ensure(ctx, conn.Clients, conn, cl, rel.Settings.Mounts.IDs(), needOf(rel), func(line string) { log(runlog.Info, "%s", line) })
 	for _, v := range made {
 		t.volumes[v.ID] = v
 	}
 	return err
+}
+
+// needOf is what the release asks of the node its volumes are on.
+func needOf(rel Release) volumes.Need {
+	return volumes.Need{CPU: rel.Settings.CPU, Memory: rel.Settings.Memory, Runs: images.Image{Platforms: rel.Platforms}.Builds}
+}
+
+// move is where the release has the service's volumes go, nil when they stay, are there already, or all that's left of the
+// release is going back.
+func (r *run) move() *volumes.Move {
+	home, to := volumes.Home(r.service.Volumes), r.release.MoveTo
+	if to == nil || home == nil || *home.NodeID == to.Node || r.release.Reason != "" {
+		return nil
+	}
+	return &volumes.Move{Service: r.service.ID, Release: r.release.ID, Node: to.Node}
 }
 
 // unapplied is why the cluster doesn't have all of a release: it couldn't be applied, or what it doesn't have couldn't be

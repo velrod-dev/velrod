@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -34,6 +32,8 @@ var (
 	ErrNameTaken = errors.New("another service of the project has this name")
 	// ErrDeleting means the service, or its project, is being deleted, so it can't change.
 	ErrDeleting = errors.New("the service or its project is being deleted")
+	// ErrNoImage means the service has no image yet, so there's nothing to deploy.
+	ErrNoImage = errors.New("the service has no image yet")
 )
 
 // Store keeps services in Postgres, with their variables and logins sealed.
@@ -64,12 +64,13 @@ func releaseLabel(releaseID uuid.UUID, what string) string {
 // serviceColumns read a service with its production environment's draft
 const serviceColumns = `SELECT s.id, s.project_id, e.id, e.name, e.cluster_id, c.name, e.namespace, s.name, s.hostname,
 		s.canvas_x, s.canvas_y, s.created_by, coalesce(s.created_by_name, ''), s.created_at, s.deleting OR p.deleting,
-		coalesce(s.problem, ''), st.settings, st.login, st.stopped
+		coalesce(s.problem, ''), st.settings, st.login, st.stopped, mn.id, mn.name
 	FROM services s
 	JOIN projects p ON p.id = s.project_id
 	JOIN environments e ON e.project_id = s.project_id AND e.name = '` + projects.Production + `'
 	JOIN clusters c ON c.id = e.cluster_id
-	JOIN service_settings st ON st.service_id = s.id AND st.environment_id = e.id`
+	JOIN service_settings st ON st.service_id = s.id AND st.environment_id = e.id
+	LEFT JOIN nodes mn ON mn.id = st.move_to AND EXISTS (SELECT 1 FROM volumes v WHERE v.service_id = s.id AND v.node_id <> mn.id AND NOT v.deleting)`
 
 // draft is a service as its row reads, with its login still sealed.
 type draft struct {
@@ -81,13 +82,24 @@ func scanService(row pgx.CollectableRow) (draft, error) {
 	var d draft
 	e := &d.Environment
 	var settings []byte
+	var to *uuid.UUID
+	var toName *string
 	err := row.Scan(&d.ID, &d.ProjectID, &e.ID, &e.Name, &e.ClusterID, &e.ClusterName, &e.Namespace, &d.Name, &d.Hostname,
-		&d.Position.X, &d.Position.Y, &d.CreatedBy.ID, &d.CreatedBy.Name, &d.CreatedAt, &d.Deleting, &d.Problem, &settings, &d.login, &d.Stopped)
+		&d.Position.X, &d.Position.Y, &d.CreatedBy.ID, &d.CreatedBy.Name, &d.CreatedAt, &d.Deleting, &d.Problem, &settings, &d.login, &d.Stopped, &to, &toName)
+	d.MoveTo = destination(to, toName)
 	if err == nil {
 		err = json.Unmarshal(settings, &d.Settings)
 	}
 	d.Login = d.login != nil
 	return d, err
+}
+
+// destination is the node as it's read, nil without one.
+func destination(node *uuid.UUID, name *string) *Destination {
+	if node == nil {
+		return nil
+	}
+	return &Destination{Node: *node, Name: *name}
 }
 
 // Create checks n and stores the service in the project's production environment, with its variables and login
@@ -108,6 +120,9 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 		n.Volumes[i], n.Settings.Mounts = v, mounts
 	}
 	n.Settings = n.Settings.normalize("settings.", &errs)
+	if n.Deploy && n.Settings.Image == "" {
+		errs.Add("settings.image", needsImage)
+	}
 	checkVariables(n.Variables, &errs)
 	if err := errs.Err(); err != nil {
 		return Service{}, err
@@ -159,7 +174,10 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 		id, envID, settings, s.sealLogin(id, n.Login)); err != nil {
 		return Service{}, err
 	}
-	if err := s.writeVariables(ctx, tx, id, envID, n.Variables); err != nil {
+	if err := s.replaceVariables(ctx, tx, id, envID, n.Variables); err != nil {
+		return Service{}, err
+	}
+	if err := s.checkReferences(ctx, tx, id, n.Variables); err != nil {
 		return Service{}, err
 	}
 	if n.Deploy {
@@ -177,6 +195,17 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 // deployed.
 func (s *Store) List(ctx context.Context, projectID uuid.UUID) ([]Service, error) {
 	return s.read(ctx, s.pool, ` WHERE s.project_id = $1 ORDER BY lower(s.name), s.id`, projectID)
+}
+
+// listOf is List, or ErrProjectNotFound for an unknown project.
+func (s *Store) listOf(ctx context.Context, projectID uuid.UUID) ([]Service, error) {
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1)`, projectID).Scan(&exists); err != nil {
+		return nil, err
+	} else if !exists {
+		return nil, ErrProjectNotFound
+	}
+	return s.List(ctx, projectID)
 }
 
 // All returns every project's services, by project and then by name, as List gives each project's.
@@ -248,9 +277,10 @@ func (s *Store) read(ctx context.Context, q querier, where string, args ...any) 
 }
 
 // assess sets what follows from each draft: which services its variables refer to, why they can't be filled in, and whether
-// it differs from what's deployed, its release on the way, or else its live one, in its settings, its login, or its
-// variables, as they were written or in what those they refer to come to. A service with neither has everything to deploy.
-// It reads the variables of every draft of their projects, and every such release's secrets, in a query each.
+// it differs from what's deployed, its release on the way, or else its live one: what it changes of that in its settings, its
+// login, its volumes' node, or its variables as they were written, and else whether what those refer to comes to something else. A service with
+// neither has everything to deploy. It reads the variables of every draft of their projects, and every such release's
+// secrets, in a query each.
 func (s *Store) assess(ctx context.Context, q querier, drafts []draft) error {
 	var projectIDs, releaseIDs []uuid.UUID
 	for _, d := range drafts {
@@ -285,6 +315,11 @@ func (s *Store) assess(ctx context.Context, q querier, drafts []draft) error {
 		r := standing(d.Live, d.Latest)
 		if r == nil {
 			d.Staged = true
+			if d.Latest == nil {
+				d.Changes = []StagedChange{{What: ChangedService, Kind: Added}}
+			} else {
+				d.StagedReason = "No release of it has gone live, so all of it is still to deploy."
+			}
 			continue
 		}
 		login, err := s.openLogin(d.ID, d.login)
@@ -292,7 +327,8 @@ func (s *Store) assess(ctx context.Context, q querier, drafts []draft) error {
 			return err
 		}
 		was := deployed[r.ID]
-		d.Staged = !reflect.DeepEqual(d.Settings, r.Settings) || !maps.Equal(own.written, was.written) || !reflect.DeepEqual(login, was.login)
+		d.Changes = content{d.Settings, own.written, login, d.MoveTo}.since(was.content(*r), d.Volumes)
+		d.Staged = len(d.Changes) > 0
 		// A release that waits has none filled in to compare
 		if !d.Staged && d.VariablesProblem == "" && was.variables != nil {
 			d.StagedReason = l.changed(own, now, was)
@@ -344,6 +380,9 @@ func (s *Store) Update(ctx context.Context, id uuid.UUID, c Change) (Service, er
 		}
 		c.Settings.Mounts = had.Mounts
 		settings := c.Settings.normalize("settings.", &errs)
+		if settings.Image == "" && had.Image != "" {
+			errs.Add("settings.image", needsImage)
+		}
 		c.Settings = &settings
 	}
 	if err := errs.Err(); err != nil {
@@ -371,7 +410,7 @@ func (s *Store) Update(ctx context.Context, id uuid.UUID, c Change) (Service, er
 		if !c.RemoveLogin {
 			login = c.Login
 		}
-		if _, err := tx.Exec(ctx, `UPDATE service_settings SET login = $2, updated_at = now() WHERE service_id = $1`, id, s.sealLogin(id, login)); err != nil {
+		if err := s.saveLogin(ctx, tx, id, login); err != nil {
 			return Service{}, err
 		}
 	}
@@ -390,6 +429,11 @@ func draftSettings(ctx context.Context, tx pgx.Tx, id uuid.UUID) (s Settings, er
 func saveSettings(ctx context.Context, tx pgx.Tx, id uuid.UUID, s Settings) error {
 	settings, _ := json.Marshal(s)
 	_, err := tx.Exec(ctx, `UPDATE service_settings SET settings = $2, updated_at = now() WHERE service_id = $1`, id, settings)
+	return err
+}
+
+func (s *Store) saveLogin(ctx context.Context, tx pgx.Tx, id uuid.UUID, login *images.Login) error {
+	_, err := tx.Exec(ctx, `UPDATE service_settings SET login = $2, updated_at = now() WHERE service_id = $1`, id, s.sealLogin(id, login))
 	return err
 }
 

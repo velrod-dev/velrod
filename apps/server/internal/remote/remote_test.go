@@ -175,6 +175,33 @@ func TestDialUnreachable(t *testing.T) {
 	}
 }
 
+// What a command prints is streamed whole, past what Run keeps of it
+func TestStream(t *testing.T) {
+	signer := newSigner(t)
+	target, _ := serve(t, signer.PublicKey())
+	c, err := Dial(t.Context(), target, signer, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	const size = maxOutput + 1<<20
+	counted := &counter{}
+	if out, err := c.Stream(t.Context(), "cat", io.LimitReader(zeros{}, size), counted); err != nil || out.ExitCode != 0 || counted.n != size {
+		t.Errorf("streamed %d of %d bytes, exit %d, %v", counted.n, int64(size), out.ExitCode, err)
+	}
+	if out, err := c.Stream(t.Context(), "exit 3", nil, counted); err != nil || out.ExitCode != 3 {
+		t.Errorf("exit %d, %v", out.ExitCode, err)
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+type counter struct{ n int64 }
+
+func (c *counter) Write(p []byte) (int, error) { c.n += int64(len(p)); return len(p), nil }
+
 func TestRunStopsWhenContextEnds(t *testing.T) {
 	signer := newSigner(t)
 	target, _ := serve(t, signer.PublicKey())

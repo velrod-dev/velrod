@@ -450,6 +450,26 @@ type kept struct {
 	looked int
 	// unkept is whether its disks aren't there to keep yet
 	unkept bool
+	// stays is why they can't move, and moves what moving them does, nil for nothing
+	stays error
+	moves func(context.Context, volumes.Move) error
+	swept int
+}
+
+func (k *kept) CanMove(context.Context, kubernetes.Interface, clusters.Cluster, volumes.Move, volumes.Need) error {
+	return k.stays
+}
+
+func (k *kept) Move(ctx context.Context, _ clusters.Cluster, m volumes.Move, _ func(string)) error {
+	if k.moves == nil {
+		return nil
+	}
+	return k.moves(ctx, m)
+}
+
+func (k *kept) Sweep(context.Context, clusters.Cluster) error {
+	k.swept++
+	return nil
 }
 
 func (k *kept) Ensure(_ context.Context, _ kubernetes.Interface, _ volumes.Root, _ clusters.Cluster, ids []uuid.UUID, need volumes.Need, _ func(string)) ([]volumes.Volume, error) {

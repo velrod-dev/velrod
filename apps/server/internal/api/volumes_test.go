@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -24,6 +25,10 @@ type fakeVolumes struct {
 }
 
 func (f *fakeVolumes) List(context.Context) ([]volumes.Volume, error) { return f.list, f.err }
+
+func (f *fakeVolumes) History(_ context.Context, _ uuid.UUID, r volumes.Range, now time.Time) (volumes.History, error) {
+	return volumes.History{Range: r, Step: 10 * time.Minute, From: now.Add(-time.Hour), To: now, Readings: []volumes.Reading{{At: now, Used: 4096}}}, f.err
+}
 
 func (f *fakeVolumes) Delete(_ context.Context, id uuid.UUID) (volumes.Volume, error) {
 	return volumes.Volume{ID: id, Name: "Files data", Deleting: true}, f.err
@@ -69,6 +74,24 @@ func TestAddVolume(t *testing.T) {
 	}
 }
 
+func TestMoveVolumes(t *testing.T) {
+	store := &fakeServices{list: []services.Service{testService}}
+	h := handler(Stores{Services: store})
+	path, node := "/api/v1/services/"+testService.ID.String()+"/volume-node", uuid.New()
+	rec := do(t, h, http.MethodPut, path, `{"nodeId":"`+node.String()+`"}`)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || *store.volume.Node != node || !strings.Contains(body, `"moveTo":"w-2"`) ||
+		!strings.Contains(body, `{"id":"node","kind":"changed","name":"w-2","what":"node"}`) {
+		t.Errorf("status %d, store got %+v, body %s", rec.Code, store.volume, body)
+	}
+	for err, want := range map[error]int{services.ErrNotFound: http.StatusNotFound, services.ErrDeleting: http.StatusConflict, volumes.ErrNotOnNode: http.StatusConflict,
+		&validation.Error{Fields: []validation.FieldError{{Field: "nodeId", Message: "must be a node of the project's cluster"}}}: http.StatusBadRequest} {
+		store.err = err
+		if rec := do(t, h, http.MethodPut, path, `{"nodeId":"`+node.String()+`"}`); rec.Code != want {
+			t.Errorf("%v: status %d, want %d", err, rec.Code, want)
+		}
+	}
+}
+
 // Settings sent back whole carry what the service mounts, which they leave as it is
 func TestSettingsLeaveMounts(t *testing.T) {
 	store := &fakeServices{list: []services.Service{testService}}
@@ -102,6 +125,24 @@ func TestDeleteVolume(t *testing.T) {
 	}
 }
 
+func TestVolumeHistory(t *testing.T) {
+	store := &fakeVolumes{}
+	h := handler(Stores{Volumes: store})
+	path := "/api/v1/volumes/" + uuid.NewString() + "/history"
+	for query, want := range map[string]string{"": "24h", "?range=7d": "7d"} {
+		rec := do(t, h, http.MethodGet, path+query, "")
+		if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `"range":"`+want+`"`) || !strings.Contains(body, `"step":600`) || !strings.Contains(body, `"usedBytes":4096`) {
+			t.Errorf("%q: status %d, body %s", query, rec.Code, body)
+		}
+	}
+	for err, want := range map[error]int{volumes.ErrUnknownRange: http.StatusBadRequest, volumes.ErrNotFound: http.StatusNotFound} {
+		store.err = err
+		if rec := do(t, h, http.MethodGet, path, ""); rec.Code != want {
+			t.Errorf("%v: status %d, want %d", err, rec.Code, want)
+		}
+	}
+}
+
 func TestGrowVolume(t *testing.T) {
 	store := &fakeVolumes{}
 	h := handler(Stores{VolumeKeeper: store})
@@ -120,13 +161,13 @@ func TestGrowVolume(t *testing.T) {
 
 func TestVolumeOptions(t *testing.T) {
 	store := &fakeVolumes{options: volumes.Options{
-		Spots:   []volumes.Spot{{Node: nodes.Node{ID: uuid.New(), Name: "w-1"}, Free: 1 << 30}, {Node: nodes.Node{ID: uuid.New(), Name: "cp-1"}, Problem: "takes no workloads"}},
+		Spots:   []volumes.Spot{{Node: nodes.Node{ID: uuid.New(), Name: "w-1"}, Size: 4 << 30, Free: 1 << 30}, {Node: nodes.Node{ID: uuid.New(), Name: "cp-1"}, Problem: "takes no workloads"}},
 		Classes: []volumes.Class{{Name: "fast", Default: true, Grows: true}},
 	}}
 	h := handler(Stores{Projects: &fakeProjects{list: []projects.Project{testProject}}, Clusters: &fakeClusters{list: []clusters.Cluster{{ID: testProject.Environment.ClusterID, Name: "Lab"}}}, VolumeKeeper: store})
 	path := "/api/v1/projects/" + testProject.ID.String() + "/volume-options"
 	rec := do(t, h, http.MethodGet, path, "")
-	for _, want := range []string{`"freeBytes":1073741824`, `"problem":"takes no workloads"`, `"name":"fast"`, `"grows":true`} {
+	for _, want := range []string{`"freeBytes":1073741824`, `"sizeBytes":4294967296`, `"problem":"takes no workloads"`, `"name":"fast"`, `"grows":true`} {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("status %d, without %s: %s", rec.Code, want, rec.Body.String())
 		}

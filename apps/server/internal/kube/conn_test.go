@@ -41,6 +41,10 @@ func (d *droppable) Run(_ context.Context, cmd string, _ io.Reader) (remote.Outp
 	return remote.Output{Stdout: []byte(d.access)}, nil
 }
 
+func (*droppable) Stream(context.Context, string, io.Reader, io.Writer) (remote.Output, error) {
+	return remote.Output{}, errors.ErrUnsupported
+}
+
 func (d *droppable) DialContext(ctx context.Context, _, addr string) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

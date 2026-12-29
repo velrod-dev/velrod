@@ -244,18 +244,28 @@ func OnNodes(ctx context.Context, q reader, cluster uuid.UUID) (map[uuid.UUID][]
 
 // WentWithNode records that what the volumes on the node's disk held is gone, so the next deploy makes them anew.
 func WentWithNode(ctx context.Context, q querier, node uuid.UUID) error {
+	if _, err := q.Exec(ctx, `DELETE FROM volume_copies WHERE node_id = $1`, node); err != nil {
+		return err
+	}
 	return emptied(ctx, q, `node_id = $1`, node)
 }
 
 // WentWithCluster records the same of all of the cluster's volumes, once its setup is rolled back. A connected cluster stays up,
 // and they with it.
 func WentWithCluster(ctx context.Context, q querier, cluster uuid.UUID) error {
+	if _, err := q.Exec(ctx, `DELETE FROM volume_copies WHERE node_id IN (SELECT id FROM nodes WHERE cluster_id = $1)
+		AND NOT EXISTS (SELECT 1 FROM nodes WHERE cluster_id = $1 AND connected)`, cluster); err != nil {
+		return err
+	}
 	return emptied(ctx, q, `environment_id IN (SELECT id FROM environments WHERE cluster_id = $1)
 		AND NOT EXISTS (SELECT 1 FROM nodes WHERE cluster_id = $1 AND connected)`, cluster)
 }
 
 func emptied(ctx context.Context, q querier, where string, of uuid.UUID) error {
-	_, err := q.Exec(ctx, `UPDATE volumes SET made_at = NULL, node_id = NULL, disk = NULL, used = NULL, capacity = NULL, read_at = NULL WHERE `+where, of)
+	// With nothing left to move, the next deploy picks where they go
+	_, err := q.Exec(ctx, `WITH gone AS (UPDATE volumes SET made_at = NULL, node_id = NULL, disk = NULL, used = NULL, capacity = NULL, read_at = NULL
+			WHERE `+where+` RETURNING id, service_id), past AS (DELETE FROM volume_samples WHERE volume_id IN (SELECT id FROM gone))
+		UPDATE service_settings SET move_to = NULL WHERE move_to IS NOT NULL AND service_id IN (SELECT service_id FROM gone)`, of)
 	return err
 }
 
@@ -320,9 +330,11 @@ func (s *Store) made(ctx context.Context, ids []uuid.UUID) error {
 	return err
 }
 
-// holds records what the volume holds, and could unless capacity is nil, as read at.
+// holds records what the volume holds, and could unless capacity is nil, as read at, and forgets what it held too long before.
 func (s *Store) holds(ctx context.Context, id uuid.UUID, used int64, capacity *int64, at time.Time) error {
-	_, err := s.pool.Exec(ctx, `UPDATE volumes SET used = $2, capacity = $3, read_at = $4 WHERE id = $1`, id, used, capacity, at)
+	_, err := s.pool.Exec(ctx, `WITH now AS (UPDATE volumes SET used = $2, capacity = $3, read_at = $4 WHERE id = $1 RETURNING id),
+			old AS (DELETE FROM volume_samples WHERE volume_id = $1 AND at < $5)
+		INSERT INTO volume_samples (volume_id, at, used) SELECT id, $4, $2 FROM now ON CONFLICT DO NOTHING`, id, used, capacity, at, at.Add(-historyKept))
 	return err
 }
 
@@ -416,6 +428,17 @@ func (s *Store) Let(ctx context.Context, tx pgx.Tx, service uuid.UUID) error {
 		}
 	}
 	return nil
+}
+
+// Return undoes adding the volumes to the service, which mounts them no more: each no deploy made goes, as it holds nothing,
+// and each that was kept, and no release of the service had, is the project's again.
+func Return(ctx context.Context, tx pgx.Tx, service uuid.UUID, ids []uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM volumes v WHERE id = ANY($2) AND service_id = $1 AND made_at IS NULL AND NOT `+mounted, service, ids); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE volumes v SET service_id = NULL WHERE id = ANY($2) AND service_id = $1 AND NOT deleting AND NOT EXISTS (
+		SELECT 1 FROM releases r WHERE r.service_id = $1 AND r.settings -> 'mounts' @> jsonb_build_array(jsonb_build_object('volume', v.id)))`, service, ids)
+	return err
 }
 
 // forget deletes the volume from Velrod, but for that it was, should rolling its cluster's upgrade back bring it back there.

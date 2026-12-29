@@ -36,8 +36,9 @@ type Spot struct {
 	Problem string
 	// away says why nothing new can start there at all, whatever it needs, empty when something can
 	away string
-	// Free is how many bytes are free where its volumes' folders are, 0 while Velrod doesn't know
-	Free int64
+	// Size is how large the disk its volumes' folders are on is, and Free how much of it is free, in bytes, both 0 while
+	// Velrod doesn't know
+	Size, Free int64
 	// label is the Node's hostname label, which its volumes are bound to it by
 	label string
 }
@@ -71,7 +72,8 @@ func spots(cl clusters.Cluster, have []corev1.Node, pods []corev1.Pod, health ma
 		}
 		k := have[i]
 		away := whyAway(k)
-		out = append(out, Spot{Node: n, away: away, Problem: cmp.Or(away, whyNot(k, asked[k.Name], need)), Free: free(health[n.ID].Filesystems), label: k.Labels[corev1.LabelHostname]})
+		size, free := disk(health[n.ID].Filesystems)
+		out = append(out, Spot{Node: n, away: away, Problem: cmp.Or(away, whyNot(k, asked[k.Name], need)), Size: size, Free: free, label: k.Labels[corev1.LabelHostname]})
 	}
 	return out
 }
@@ -113,8 +115,9 @@ func whyNot(k corev1.Node, asked corev1.ResourceList, need Need) string {
 	return ""
 }
 
-// free is how many bytes are free on the filesystem that foldersPath is on: of those mounted at a folder it's in, the deepest.
-func free(filesystems []metrics.Filesystem) int64 {
+// disk is how large the filesystem that foldersPath is on is, and how much of it is free: of those mounted at a folder it's
+// in, the deepest.
+func disk(filesystems []metrics.Filesystem) (size, free int64) {
 	var on *metrics.Filesystem
 	for i, f := range filesystems {
 		if at := strings.TrimSuffix(f.Path, "/") + "/"; strings.HasPrefix(foldersPath+"/", at) && (on == nil || len(f.Path) > len(on.Path)) {
@@ -122,9 +125,9 @@ func free(filesystems []metrics.Filesystem) int64 {
 		}
 	}
 	if on == nil {
-		return 0
+		return 0, 0
 	}
-	return max(on.Size-on.Used, 0)
+	return on.Size, max(on.Size-on.Used, 0)
 }
 
 // best is the spot volumes go on when nobody picked one: of those that can take them, the one with the most free.

@@ -33,6 +33,10 @@ func (f fakeLogin) Run(_ context.Context, cmd string, _ io.Reader) (remote.Outpu
 	return remote.Output{Stdout: []byte(f.uid + "\n")}, nil
 }
 
+func (fakeLogin) Stream(context.Context, string, io.Reader, io.Writer) (remote.Output, error) {
+	return remote.Output{}, errors.ErrUnsupported
+}
+
 func (fakeLogin) DialContext(context.Context, string, string) (net.Conn, error) {
 	return nil, errors.New("none")
 }

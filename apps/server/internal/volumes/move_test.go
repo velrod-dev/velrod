@@ -277,6 +277,37 @@ func TestAddWhileMoving(t *testing.T) {
 	}
 }
 
+// A volume the service gave back while it was copied stays where it is, for whichever service takes it, and its copy goes
+func TestMoveLeavesWhatsGivenBack(t *testing.T) {
+	m := newMoving(t)
+	ctx := t.Context()
+	m.write(t, "w-1", "rows", "1, 2, 3")
+	added, err := m.add(t, m.taker, New{Path: "/more", Node: m.node("w-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ensure(t, added.Volume); err != nil {
+		t.Fatal(err)
+	}
+	other := m.service(t, "Other")
+	if err := m.keeper.Move(ctx, m.cl, m.move, func(string) {
+		if _, err := m.pool.Exec(ctx, `UPDATE volumes SET service_id = $2 WHERE id = $1`, added.Volume, other.ID); err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.isOn(t, "w-2")
+	if v, err := m.store.Get(ctx, added.Volume); err != nil || v.NodeName != "w-1" {
+		t.Errorf("the one given back is on %q, %v", v.NodeName, err)
+	}
+	m.ends(t, m.move.Release)
+	folder := func(node string) string { return filepath.Join(m.disks[node], added.Volume.String()) }
+	if err := m.keeper.Sweep(ctx, m.cl); err != nil || !exists(folder("w-1")) || exists(folder("w-2")) || exists(m.at("w-1")) || !exists(m.at("w-2")) {
+		t.Errorf("swept: %v; given back: %v on w-1, %v on w-2; moved: %v on w-1, %v on w-2", err, exists(folder("w-1")), exists(folder("w-2")), exists(m.at("w-1")), exists(m.at("w-2")))
+	}
+}
+
 // Whatever keeps a copy from being all there leaves the volume where it was, saying why
 func TestMoveFails(t *testing.T) {
 	m := newMoving(t)

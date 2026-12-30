@@ -41,6 +41,8 @@ type Spot struct {
 	Problem string
 	// away says why nothing new can start there at all, whatever it needs, empty when something can
 	away string
+	// lacks says what the service needs that the node will never have, empty when it has it all
+	lacks string
 	// Size is how large the disk its volumes' folders are on is, and Free how much of it is free, in bytes, both 0 while
 	// Velrod doesn't know
 	Size, Free int64
@@ -78,7 +80,8 @@ func spots(cl clusters.Cluster, have []corev1.Node, pods []corev1.Pod, health ma
 		k := have[i]
 		away := whyAway(k)
 		size, free := disk(health[n.ID].Filesystems)
-		out = append(out, Spot{Node: n, away: away, Problem: cmp.Or(away, whyNot(k, asked[k.Name], health[n.ID].AVX, need)), Size: size, Free: free, label: k.Labels[corev1.LabelHostname]})
+		lacks := whatLacks(health[n.ID], need)
+		out = append(out, Spot{Node: n, away: away, lacks: lacks, Problem: cmp.Or(away, lacks, whyNot(k, asked[k.Name], need)), Size: size, Free: free, label: k.Labels[corev1.LabelHostname]})
 	}
 	return out
 }
@@ -97,9 +100,42 @@ func whyAway(k corev1.Node) string {
 	return ""
 }
 
-// whyNot says why a service that needs so much can't go on the node, where asked is what its Pods asked for already, and avx
-// whether its CPU has that, nil when Velrod doesn't know.
-func whyNot(k corev1.Node, asked corev1.ResourceList, avx *bool, need Need) string {
+// whatLacks says what the service needs that the node will never have, as far as Velrod knows.
+func whatLacks(h metrics.Health, need Need) string {
+	if need.AVX && h.AVX != nil && !*h.AVX {
+		return "has a CPU without AVX, or a virtual machine that hides it, which it needs"
+	}
+	return ""
+}
+
+// Unfit are the hostname labels of the cluster's Nodes that will never have what a service needs, for its replica to keep off
+// wherever its disks could go. An *Error says so when that's all of them.
+func (k *Keeper) Unfit(ctx context.Context, clients kubernetes.Interface, cl clusters.Cluster, need Need) ([]string, error) {
+	if !need.AVX {
+		return nil, nil
+	}
+	list, err := k.spots(ctx, clients, cl, need)
+	if err != nil {
+		return nil, explain(err, "Velrod couldn't read the cluster's nodes")
+	}
+	return unfit(list)
+}
+
+func unfit(list []Spot) ([]string, error) {
+	var labels, why []string
+	for _, s := range list {
+		if s.lacks != "" {
+			labels, why = append(labels, s.label), append(why, s.Node.Name+" "+s.lacks)
+		}
+	}
+	if len(labels) > 0 && len(labels) == len(list) {
+		return nil, &Error{"No node can run it: " + prose.JoinAnd(why) + "."}
+	}
+	return labels, nil
+}
+
+// whyNot says why a service that needs so much can't go on the node, where asked is what its Pods asked for already.
+func whyNot(k corev1.Node, asked corev1.ResourceList, need Need) string {
 	left := func(name corev1.ResourceName) resource.Quantity {
 		q := k.Status.Allocatable[name].DeepCopy()
 		q.Sub(asked[name])
@@ -113,8 +149,6 @@ func whyNot(k corev1.Node, asked corev1.ResourceList, avx *bool, need Need) stri
 		return "takes no workloads"
 	case need.Runs != nil && !need.Runs(k.Status.NodeInfo.Architecture):
 		return fmt.Sprintf("is %s, which the image isn't built for", k.Status.NodeInfo.Architecture)
-	case need.AVX && avx != nil && !*avx:
-		return "has a CPU without AVX, or a virtual machine that hides it, which it needs"
 	case cpu.MilliValue() < int64(need.CPU):
 		return fmt.Sprintf("has %d of the %d millicores it needs left", max(cpu.MilliValue(), 0), need.CPU)
 	case memory.Value() < int64(need.Memory)<<20:

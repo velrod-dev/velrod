@@ -456,6 +456,10 @@ type kept struct {
 	swept int
 }
 
+func (k *kept) Unfit(context.Context, kubernetes.Interface, clusters.Cluster, volumes.Need) ([]string, error) {
+	return nil, nil
+}
+
 func (k *kept) CanMove(context.Context, kubernetes.Interface, clusters.Cluster, volumes.Move, volumes.Need) error {
 	return k.stays
 }

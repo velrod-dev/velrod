@@ -588,3 +588,28 @@ func TestTied(t *testing.T) {
 		t.Errorf("tied %q, %v", tied, err)
 	}
 }
+
+// A node someone picked that lacks what the service needs is refused before anything's made there
+func TestPickedNodeLacks(t *testing.T) {
+	l := newLab(t)
+	m, err := l.add(t, l.taker, New{Path: "/data", Node: l.node("w-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.keeper.health = func(context.Context, uuid.UUID) (map[uuid.UUID]metrics.Health, error) {
+		return map[uuid.UUID]metrics.Health{*l.node("w-1"): {AVX: new(false)}}, nil
+	}
+	ensure := func(need Need) error {
+		_, err := l.keeper.Ensure(t.Context(), l.clients, l, l.cl, []uuid.UUID{m.Volume}, need, func(string) {})
+		return err
+	}
+	if err := ensure(Need{AVX: true}); err == nil || !strings.HasPrefix(err.Error(), "It can't run on w-1, which has a CPU without AVX") {
+		t.Errorf("needing AVX: %v", err)
+	}
+	if v, _ := l.store.Get(t.Context(), m.Volume); v.Made {
+		t.Error("it was made all the same")
+	}
+	if err := ensure(Need{}); err != nil {
+		t.Errorf("not needing it: %v", err)
+	}
+}

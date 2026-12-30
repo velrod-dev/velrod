@@ -81,7 +81,7 @@ test('opens a service beside the canvas, and its actions from its card', async (
   await expect(page.getByRole('heading', { name: 'No services yet' })).toBeVisible()
 
   await page.getByRole('region', { name: `${project.name}'s canvas` }).click({ button: 'right', position: { x: 40, y: 40 } })
-  await expect(page.getByRole('menuitem', { disabled: true })).toContainText(['GitHub repository', 'Database', 'Template'])
+  await expect(page.getByRole('menuitem', { disabled: true })).toContainText(['GitHub repository', 'Template'])
   await page.getByRole('menuitem', { name: 'Image' }).click()
   await expect(panel(page, 'Add a service')).toBeVisible()
 })

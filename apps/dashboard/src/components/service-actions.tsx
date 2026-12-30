@@ -162,7 +162,7 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
   }
 
   const volume = (s: Service): Action[] =>
-    changes(s) && s.volumes.length < maxVolumes ? [{ label: 'Add volume…', icon: PlusIcon, run: () => ask({ what: 'volume', service: s }) }] : []
+    changes(s) && !s.database && s.volumes.length < maxVolumes ? [{ label: 'Add volume…', icon: PlusIcon, run: () => ask({ what: 'volume', service: s }) }] : []
   const removal = (s: Service): Action[] =>
     changes(s) ? [{ label: `Delete ${s.name}…`, icon: Trash2Icon, destructive: true, run: () => ask({ what: 'delete', service: s }) }] : []
 

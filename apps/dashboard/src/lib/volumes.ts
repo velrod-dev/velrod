@@ -8,6 +8,7 @@ import {
   listVolumes,
   type NewVolume,
   type Service,
+  type TemplateVolume,
   type Volume,
   type VolumeNode,
   type VolumeReading,
@@ -153,15 +154,13 @@ export const newServiceVolume = 'volumes[0].'
 // The volume a form's fields, named with the prefix, ask for
 export function newVolumeOf(values: FormData, prefix = ''): NewVolume {
   const text = (name: string) => String(values.get(prefix + name) ?? '').trim()
-  const path = text('path')
-  switch ((text('place') || 'node') as VolumePlace) {
-    case 'class':
-      return { path, storageClass: text('storageClass'), sizeGiB: Number(text('sizeGiB')) }
-    case 'kept':
-      return { path, volumeId: text('volumeId') }
-    default:
-      return { path, nodeId: text('nodeId') || undefined }
-  }
+  return { path: text('path'), ...(text('place') === 'kept' ? { volumeId: text('volumeId') } : volumePlaceOf(values, prefix)) }
+}
+
+// Where those fields put a new one
+export function volumePlaceOf(values: FormData, prefix = ''): TemplateVolume {
+  const text = (name: string) => String(values.get(prefix + name) ?? '').trim()
+  return text('place') === 'class' ? { storageClass: text('storageClass'), sizeGiB: Number(text('sizeGiB')) } : { nodeId: text('nodeId') || undefined }
 }
 
 // What each field's server message continues

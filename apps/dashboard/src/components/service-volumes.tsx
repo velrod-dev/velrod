@@ -32,6 +32,8 @@ const partOf = (v: Volume, part: keyof typeof parts) => ({ id: `${volumeSection(
  */
 export function ServiceVolumes({ project, service: s }: { project: Project; service: Service }) {
   const canDeploy = useAllowed('deploy') && !s.deleting && !project.deleting
+  // A database keeps its data where its template has it
+  const canMount = canDeploy && !s.database
   const refresh = useRefreshServices(project.id)
   const [notice, setNotice] = useState('')
   const introRef = useRef<HTMLParagraphElement>(null)
@@ -40,13 +42,13 @@ export function ServiceVolumes({ project, service: s }: { project: Project; serv
   const intro = [
     volumes.length === 0 && 'No volumes yet. What it writes is lost with each deploy.',
     mountsVolumes(s) && 'Each deploy and restart stops the service for a few seconds.',
-    canDeploy && volumes.length >= maxVolumes && `${maxVolumes} volumes at most.`,
+    canMount && volumes.length >= maxVolumes && `${maxVolumes} volumes at most.`,
   ].filter(Boolean)
   const changed = (message: string) => {
     setNotice(message)
     refresh(s.id)
   }
-  const shown = canDeploy ? (['space', 'location', 'path', 'remove'] as const) : (['space', 'location'] as const)
+  const shown = canMount ? (['space', 'location', 'path', 'remove'] as const) : (['space', 'location'] as const)
   // A lone volume's own sections are listed too, and of several, only the volumes
   const listed = volumes.map((v) => ({
     id: volumeSection(v),
@@ -61,7 +63,7 @@ export function ServiceVolumes({ project, service: s }: { project: Project; serv
         <p ref={introRef} tabIndex={-1} className="min-w-0 flex-1 basis-56 text-sm text-pretty text-muted-foreground outline-none">
           {intro.join(' ')}
         </p>
-        {canDeploy && volumes.length < maxVolumes ? <AddVolume service={s} onAdded={() => changed('Volume added. Deploy to apply it.')} /> : null}
+        {canMount && volumes.length < maxVolumes ? <AddVolume service={s} onAdded={() => changed('Volume added. Deploy to apply it.')} /> : null}
       </div>
       {volumes.map((v) => (
         <VolumeSettings
@@ -70,6 +72,7 @@ export function ServiceVolumes({ project, service: s }: { project: Project; serv
           service={s}
           options={options.data}
           canChange={canDeploy && !v.deleting}
+          canMount={canMount && !v.deleting}
           onChanged={changed}
           // Its sections go, and what held focus with them
           onDeleted={() => {
@@ -84,7 +87,7 @@ export function ServiceVolumes({ project, service: s }: { project: Project; serv
 
 type VolumeProps = { volume: Volume; service: Service; options?: VolumeOptions; canChange: boolean; onChanged: (message: string) => void }
 
-function VolumeSettings({ volume: v, service: s, options, canChange, onChanged, onDeleted }: VolumeProps & { onDeleted: () => void }) {
+function VolumeSettings({ volume: v, service: s, options, canChange, canMount, onChanged, onDeleted }: VolumeProps & { canMount: boolean; onDeleted: () => void }) {
   const id = volumeSection(v)
   const mounts = mountsOf(s, v)
   return (
@@ -101,7 +104,7 @@ function VolumeSettings({ volume: v, service: s, options, canChange, onChanged, 
       </header>
       <DiskSpace volume={v} />
       <DiskLocation volume={v} service={s} options={options} canChange={canChange} onChanged={onChanged} />
-      {canChange ? (
+      {canMount ? (
         <>
           <MountPath volume={v} service={s} path={mounts.draft} onChanged={onChanged} />
           <RemoveVolume volume={v} service={s} mounts={mounts} onChanged={onChanged} onDeleted={onDeleted} />

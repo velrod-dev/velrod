@@ -1606,6 +1606,21 @@ export interface Volume {
 }
 
 /**
+ * What a database made from a template is, for those who connect to it.
+ */
+export interface ServiceDatabase {
+  /** Its template's ID. */
+  template: string;
+  kind: string;
+  /** The release series it was made with, which can't change, as the next can't always read its data. */
+  version: string;
+  /** Its variable to refer to for connecting to it. */
+  urlVariable: string;
+  /** The port that takes TLS, the only one that can open to nodes. */
+  securePort: number;
+}
+
+/**
  * One image with its settings, running in its project's environment: its draft, which a deploy copies into a release, with its releases and replicas.
  */
 export interface Service {
@@ -1647,10 +1662,80 @@ export interface Service {
   volumes: Volume[];
   /** The node its next deploy moves those of its volumes to that are on another's disk, absent when they stay. */
   moveTo?: string;
+  database?: ServiceDatabase;
 }
 
 export interface ServiceList {
   items: Service[];
+}
+
+export interface DatabaseConnection {
+  /** Its address in its project. */
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  /** The database made with it, absent where databases have no names. */
+  name?: string;
+  /** Its URL in its project. */
+  url: string;
+  /** The certificate of the project's authority, which signed the database's, as PEM; absent until its first deploy. */
+  authority?: string;
+  /** Its URLs from outside the project, over TLS, one for each node; absent while its port isn't open to nodes. */
+  outside?: string[];
+}
+
+export type TemplateCategory = typeof TemplateCategory[keyof typeof TemplateCategory];
+
+
+export const TemplateCategory = {
+  TemplateDatabases: 'databases',
+} as const;
+
+export interface Template {
+  id: string;
+  category: TemplateCategory;
+  name: string;
+  /** What it's for, in a few words. */
+  summary: string;
+  /** The release series it comes in, the default first. */
+  versions: string[];
+  /** What its first service is called, unless the project has one of that name. */
+  serviceName: string;
+}
+
+export interface TemplateList {
+  items: Template[];
+}
+
+/**
+ * Where the services' data goes, a folder on a node's disk unless it names a storage class.
+ */
+export interface TemplateVolume {
+  /** The node whose disk it goes on. Absent, the first deploy picks one. */
+  nodeId?: string;
+  /** @maxLength 253 */
+  storageClass?: string;
+  /**
+     * @minimum 1
+     * @maximum 65536
+     */
+  sizeGiB?: number;
+}
+
+export interface NewFromTemplate {
+  /**
+     * The template's ID.
+     * @maxLength 63
+     */
+  template: string;
+  /**
+     * One of the template's versions, absent for its default.
+     * @maxLength 32
+     */
+  version?: string;
+  name?: ServiceName;
+  volume?: TemplateVolume;
 }
 
 /**
@@ -2284,6 +2369,11 @@ export type StreamProjectLogsParams = {
   service?: string;
   /** How far back the first lines go. */
   since?: LogsSince;
+};
+
+export type ListTemplatesParams = {
+  /** Only those of the category. */
+  category?: TemplateCategory;
 };
 
 export type DeleteServiceParams = {
@@ -14402,6 +14492,122 @@ export const useCreateService = <TError = ErrorType<BadRequestResponse | Unautho
       return useMutation(getCreateServiceMutationOptions(options), queryClient);
     }
 
+export type createFromTemplateResponse201 = {
+  data: ServiceList
+  status: 201
+}
+
+export type createFromTemplateResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type createFromTemplateResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type createFromTemplateResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type createFromTemplateResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type createFromTemplateResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type createFromTemplateResponseSuccess = (createFromTemplateResponse201) & {
+  headers: Headers;
+};
+export type createFromTemplateResponseError = (createFromTemplateResponse400 | createFromTemplateResponse401 | createFromTemplateResponse403 | createFromTemplateResponse404 | createFromTemplateResponse409) & {
+  headers: Headers;
+};
+
+export type createFromTemplateResponse = (createFromTemplateResponseSuccess | createFromTemplateResponseError)
+
+export const getCreateFromTemplateUrl = (projectId: string,) => {
+
+
+
+
+  return `/api/v1/projects/${projectId}/templates`
+}
+
+/**
+ * Adds the services of a template, such as a database, all or none, with their variables, the passwords among them made for it, and volumes for their data. They're staged, to deploy with the project's other changes.
+ * @summary Add a template's services to a project
+ */
+export const createFromTemplate = async (projectId: string,
+    newFromTemplate: NewFromTemplate, options?: Parameters<typeof apiFetch>[1]): Promise<createFromTemplateResponse> => {
+
+  return apiFetch<createFromTemplateResponse>(getCreateFromTemplateUrl(projectId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(newFromTemplate)
+  }
+);}
+
+
+
+
+
+export const getCreateFromTemplateMutationKey = () => ['createFromTemplate'] as const;
+
+export const getCreateFromTemplateMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createFromTemplate>>, TError,CreateFromTemplateMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createFromTemplate>>, TError,CreateFromTemplateMutationVariables, TContext> => {
+
+const mutationKey = getCreateFromTemplateMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createFromTemplate>>, CreateFromTemplateMutationVariables> = (props) => {
+          const {projectId,data} = props ?? {};
+
+          return  createFromTemplate(projectId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateFromTemplateMutationResult = NonNullable<Awaited<ReturnType<typeof createFromTemplate>>>
+    export type CreateFromTemplateMutationBody = NewFromTemplate
+    export type CreateFromTemplateMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type CreateFromTemplateMutationVariables = {projectId: string;data: NewFromTemplate}
+
+    /**
+ * Adds the services of a template, such as a database, all or none, with their variables, the passwords among them made for it, and volumes for their data. They're staged, to deploy with the project's other changes.
+ * @summary Add a template's services to a project
+ */
+export const useCreateFromTemplate = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createFromTemplate>>, TError,CreateFromTemplateMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createFromTemplate>>,
+        TError,
+        CreateFromTemplateMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateFromTemplateMutationOptions(options), queryClient);
+    }
+
 export type updateProjectLayoutResponse204 = {
   data: void
   status: 204
@@ -15381,6 +15587,213 @@ export const useRevealSharedVariables = <TError = ErrorType<UnauthorizedResponse
       > => {
       return useMutation(getRevealSharedVariablesMutationOptions(options), queryClient);
     }
+
+export type listTemplatesResponse200 = {
+  data: TemplateList
+  status: 200
+}
+
+export type listTemplatesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listTemplatesResponseSuccess = (listTemplatesResponse200) & {
+  headers: Headers;
+};
+export type listTemplatesResponseError = (listTemplatesResponse401) & {
+  headers: Headers;
+};
+
+export type listTemplatesResponse = (listTemplatesResponseSuccess | listTemplatesResponseError)
+
+export const getListTemplatesUrl = (params?: ListTemplatesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/templates?${stringifiedParams}` : `/api/v1/templates`
+}
+
+/**
+ * What a project can have ready made, the most used first.
+ * @summary List the templates
+ */
+export const listTemplates = async (params?: ListTemplatesParams, options?: Parameters<typeof apiFetch>[1]): Promise<listTemplatesResponse> => {
+
+  return apiFetch<listTemplatesResponse>(getListTemplatesUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListTemplatesQueryKey = (params?: ListTemplatesParams,) => {
+    return [
+    `/api/v1/templates`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getListTemplatesQueryOptions = <TData = Awaited<ReturnType<typeof listTemplates>>, TError = ErrorType<UnauthorizedResponse>>(params?: ListTemplatesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listTemplates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListTemplatesQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listTemplates>>> = ({ signal }) => listTemplates(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listTemplates>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ListTemplatesQueryResult = NonNullable<Awaited<ReturnType<typeof listTemplates>>>
+export type ListTemplatesQueryError = ErrorType<UnauthorizedResponse>
+
+
+/**
+ * What a project can have ready made, the most used first.
+ * @summary List the templates
+ */
+export function useListTemplates<TData = Awaited<ReturnType<typeof listTemplates>>, TError = ErrorType<UnauthorizedResponse>>(
+ params: undefined |  ListTemplatesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listTemplates>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listTemplates>>,
+          TError,
+          Awaited<ReturnType<typeof listTemplates>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What a project can have ready made, the most used first.
+ * @summary List the templates
+ */
+export function useListTemplates<TData = Awaited<ReturnType<typeof listTemplates>>, TError = ErrorType<UnauthorizedResponse>>(
+ params?: ListTemplatesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listTemplates>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listTemplates>>,
+          TError,
+          Awaited<ReturnType<typeof listTemplates>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What a project can have ready made, the most used first.
+ * @summary List the templates
+ */
+export function useListTemplates<TData = Awaited<ReturnType<typeof listTemplates>>, TError = ErrorType<UnauthorizedResponse>>(
+ params?: ListTemplatesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listTemplates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What a project can have ready made, the most used first.
+ * @summary List the templates
+ */
+export function useListTemplates<TData = Awaited<ReturnType<typeof listTemplates>>, TError = ErrorType<UnauthorizedResponse>>(
+ params?: ListTemplatesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listTemplates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListTemplatesQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getListTemplatesSuspenseQueryOptions = <TData = Awaited<ReturnType<typeof listTemplates>>, TError = ErrorType<UnauthorizedResponse>>(params?: ListTemplatesParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listTemplates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListTemplatesQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listTemplates>>> = ({ signal }) => listTemplates(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  queryOptionsBuilder({ queryKey, ...queryOptions, queryFn: queryOptions?.queryFn ?? queryFn}) as UseSuspenseQueryOptions<Awaited<ReturnType<typeof listTemplates>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> } & { throwOnError?: ((this: never, error: TError) => boolean) & { readonly __inferenceOnly: never } }
+}
+
+export type ListTemplatesSuspenseQueryResult = NonNullable<Awaited<ReturnType<typeof listTemplates>>>
+export type ListTemplatesSuspenseQueryError = ErrorType<UnauthorizedResponse>
+
+
+/**
+ * What a project can have ready made, the most used first.
+ * @summary List the templates
+ */
+export function useListTemplatesSuspense<TData = Awaited<ReturnType<typeof listTemplates>>, TError = ErrorType<UnauthorizedResponse>>(
+ params: undefined |  ListTemplatesParams, options: { query:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listTemplates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What a project can have ready made, the most used first.
+ * @summary List the templates
+ */
+export function useListTemplatesSuspense<TData = Awaited<ReturnType<typeof listTemplates>>, TError = ErrorType<UnauthorizedResponse>>(
+ params?: ListTemplatesParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listTemplates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What a project can have ready made, the most used first.
+ * @summary List the templates
+ */
+export function useListTemplatesSuspense<TData = Awaited<ReturnType<typeof listTemplates>>, TError = ErrorType<UnauthorizedResponse>>(
+ params?: ListTemplatesParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listTemplates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * What a project can have ready made, the most used first.
+ * @summary List the templates
+ */
+export function useListTemplatesSuspense<TData = Awaited<ReturnType<typeof listTemplates>>, TError = ErrorType<UnauthorizedResponse>>(
+ params?: ListTemplatesParams, options?: { query?:Partial<UseSuspenseQueryOptions<Awaited<ReturnType<typeof listTemplates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getListTemplatesSuspenseQueryOptions(params,options)
+
+  const query = useSuspenseQuery(queryOptions, queryClient) as  UseSuspenseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 
 export type listAllServicesResponse200 = {
   data: ServiceList
@@ -18896,6 +19309,116 @@ export const useRevealVariables = <TError = ErrorType<UnauthorizedResponse | For
         TContext
       > => {
       return useMutation(getRevealVariablesMutationOptions(options), queryClient);
+    }
+
+export type revealConnectionResponse200 = {
+  data: DatabaseConnection
+  status: 200
+}
+
+export type revealConnectionResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type revealConnectionResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type revealConnectionResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type revealConnectionResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type revealConnectionResponseSuccess = (revealConnectionResponse200) & {
+  headers: Headers;
+};
+export type revealConnectionResponseError = (revealConnectionResponse401 | revealConnectionResponse403 | revealConnectionResponse404 | revealConnectionResponse409) & {
+  headers: Headers;
+};
+
+export type revealConnectionResponse = (revealConnectionResponseSuccess | revealConnectionResponseError)
+
+export const getRevealConnectionUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/connection`
+}
+
+/**
+ * How to connect to a database made from a template, its password included, as its live release has it, or its draft until it has one.
+ * @summary Read how to connect to a database
+ */
+export const revealConnection = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<revealConnectionResponse> => {
+
+  return apiFetch<revealConnectionResponse>(getRevealConnectionUrl(serviceId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getRevealConnectionMutationKey = () => ['revealConnection'] as const;
+
+export const getRevealConnectionMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revealConnection>>, TError,RevealConnectionMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof revealConnection>>, TError,RevealConnectionMutationVariables, TContext> => {
+
+const mutationKey = getRevealConnectionMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof revealConnection>>, RevealConnectionMutationVariables> = (props) => {
+          const {serviceId} = props ?? {};
+
+          return  revealConnection(serviceId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RevealConnectionMutationResult = NonNullable<Awaited<ReturnType<typeof revealConnection>>>
+
+    export type RevealConnectionMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type RevealConnectionMutationVariables = {serviceId: string}
+
+    /**
+ * How to connect to a database made from a template, its password included, as its live release has it, or its draft until it has one.
+ * @summary Read how to connect to a database
+ */
+export const useRevealConnection = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revealConnection>>, TError,RevealConnectionMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof revealConnection>>,
+        TError,
+        RevealConnectionMutationVariables,
+        TContext
+      > => {
+      return useMutation(getRevealConnectionMutationOptions(options), queryClient);
     }
 
 export type listReleasesResponse200 = {

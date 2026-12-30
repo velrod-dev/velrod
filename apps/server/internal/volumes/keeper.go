@@ -150,6 +150,10 @@ func (k *Keeper) settle(ctx context.Context, clients kubernetes.Interface, cl cl
 	if at != nil && at.away != "" {
 		return "", &Error{fmt.Sprintf("%s, which holds its data, %s.", at.Node.Name, at.away)}
 	}
+	// One someone picked, or its data was moved to
+	if at != nil && at.lacks != "" {
+		return "", &Error{fmt.Sprintf("It can't run on %s, which %s.", at.Node.Name, at.lacks)}
+	}
 	if len(unplaced) == 0 {
 		return at.label, nil
 	}

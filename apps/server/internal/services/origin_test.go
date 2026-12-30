@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -61,6 +62,10 @@ func TestCreateFrom(t *testing.T) {
 	}
 	if _, err := store.CreateFrom(ctx, shop, FromTemplate{Template: "postgres", Series: "9"}); !slices.Equal(fieldsOf(t, err), []string{"version"}) {
 		t.Errorf("an unknown version: %v", err)
+	}
+	gone := uuid.New()
+	if _, err := store.CreateFrom(ctx, shop, FromTemplate{Template: "postgres", Volume: volumes.New{Node: &gone}}); !slices.Equal(fieldsOf(t, err), []string{"volume.nodeId"}) {
+		t.Errorf("a node that's gone: %v", err)
 	}
 	kept := uuid.New()
 	if _, err := store.CreateFrom(ctx, shop, FromTemplate{Template: "postgres", Volume: volumes.New{Kept: &kept}}); !slices.Equal(fieldsOf(t, err), []string{"volume.volumeId"}) {
@@ -140,7 +145,7 @@ func createWeb(t *testing.T, store *Store, project uuid.UUID) uuid.UUID {
 	return svc.ID
 }
 
-// Once its volume was made, a database has the password it started with, whatever its variables say
+// From its first deploy on, a database has the password it started with, whatever its variables say
 func TestFixedVariables(t *testing.T) {
 	store, pool, ctx := newStore(t)
 	shop := project(t, pool, "shop")
@@ -175,11 +180,24 @@ func TestFixedVariables(t *testing.T) {
 	if err := set(redis, "REDIS_PASSWORD", nil); !slices.Equal(fieldsOf(t, err), []string{"variables.REDIS_PASSWORD"}) {
 		t.Errorf("without a password: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE volumes SET made_at = now()`); err != nil {
+	// Neither would the database follow, nor its URL have
+	for key, value := range map[string]string{"POSTGRES_PASSWORD": "${{shared.PASSWORD}}", "POSTGRES_USER": "a b", "POSTGRES_DB": "app/1", "PGDATA": "${{VELROD_HOST}}"} {
+		if err := set(pg, key, &value); !slices.Equal(fieldsOf(t, err), []string{"variables." + key}) {
+			t.Errorf("%s as %s: %v", key, value, err)
+		}
+	}
+	if err := set(redis, "REDIS_PASSWORD", new("a/b#c")); !slices.Equal(fieldsOf(t, err), []string{"variables.REDIS_PASSWORD"}) {
+		t.Errorf("a password its URL can't have: %v", err)
+	}
+	// From when it's queued on, as the release has the one from then
+	if _, err := store.Deploy(ctx, []uuid.UUID{pg.ID, redis.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if err := set(pg, "POSTGRES_PASSWORD", new("other")); !slices.Equal(fieldsOf(t, err), []string{"variables.POSTGRES_PASSWORD"}) {
 		t.Errorf("once it's deployed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE volumes SET made_at = now()`); err != nil {
+		t.Fatal(err)
 	}
 	if err := set(pg, "MORE", new("x")); err != nil {
 		t.Errorf("another variable: %v", err)
@@ -207,6 +225,9 @@ func TestConnectionOutside(t *testing.T) {
 		queued[0].ID, store.sealAs(vars, releaseLabel(queued[0].ID, "variables"))); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := store.certificates.For(ctx, svc.Environment.ID, svc.ID, []string{"db.example.com", "fd00::1"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	for address, want := range map[string]string{"db.example.com": "postgresql://u:p@db.example.com:30432/app?sslmode=require", "fd00::1": "postgresql://u:p@[fd00::1]:30432/app?sslmode=require"} {
 		if _, err := pool.Exec(ctx, `UPDATE nodes SET address = $1`, address); err != nil {
 			t.Fatal(err)
@@ -214,6 +235,13 @@ func TestConnectionOutside(t *testing.T) {
 		if c, err := store.Connection(ctx, svc.ID); err != nil || !slices.Equal(c.Outside, []string{want}) {
 			t.Errorf("at %s: %v, %v", address, c.Outside, err)
 		}
+	}
+	// One that joined since isn't in its certificate
+	if _, err := pool.Exec(ctx, `UPDATE nodes SET address = 'new.example.com'`); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := store.Connection(ctx, svc.ID); err != nil || len(c.Outside) != 0 {
+		t.Errorf("at a new node: %v, %v", c.Outside, err)
 	}
 }
 

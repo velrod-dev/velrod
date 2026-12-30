@@ -39,6 +39,12 @@ type Certificate struct {
 	Authority, Certificate, Key []byte
 }
 
+// Names reports whether a client that checks the certificate takes it for one of the address, a host name or an IP address.
+func (c Certificate) Names(address string) bool {
+	leaf, _, err := parse(c.Certificate, c.Key)
+	return err == nil && leaf.VerifyHostname(address) == nil
+}
+
 // Store keeps projects' authorities and their services' certificates in Postgres.
 type Store struct {
 	pool *pgxpool.Pool

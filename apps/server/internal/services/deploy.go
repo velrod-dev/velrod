@@ -80,13 +80,14 @@ type Domains interface {
 	Lead(ctx context.Context, c dynamic.Interface, s domains.Service, port int) error
 }
 
-// Volumes makes a service's volumes ready for its replica to mount, has those it's made disks for outlive their claims, reads
+// Volumes makes a service's volumes ready for its replica to mount, says which nodes it can never run on, has those it's made disks for outlive their claims, reads
 // what they hold, moves them to another node and deletes what that left behind, and deletes those that rolling a cluster's
 // upgrade back brought back, as *volumes.Keeper does.
 type Volumes interface {
 	Ensure(ctx context.Context, clients kubernetes.Interface, root volumes.Root, cl clusters.Cluster, ids []uuid.UUID, need volumes.Need, log func(string)) ([]volumes.Volume, error)
 	Keep(ctx context.Context, root volumes.Root, ids []uuid.UUID) (bool, error)
 	LookAt(ctx context.Context, cl clusters.Cluster, ids []uuid.UUID) error
+	Unfit(ctx context.Context, clients kubernetes.Interface, cl clusters.Cluster, need volumes.Need) ([]string, error)
 	CanMove(ctx context.Context, clients kubernetes.Interface, cl clusters.Cluster, m volumes.Move, need volumes.Need) error
 	Move(ctx context.Context, cl clusters.Cluster, m volumes.Move, log func(string)) error
 	Sweep(ctx context.Context, cl clusters.Cluster) error
@@ -332,7 +333,9 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 
 	stop := func() error { return d.store.cancelled(ctx, rel.ID) }
 	move := r.move()
-	err = d.readyVolumes(ctx, conn, cl, t, rel, move, log)
+	if t.avoids, err = d.volumes.Unfit(ctx, conn.Clients, cl, needOf(rel)); err == nil {
+		err = d.readyVolumes(ctx, conn, cl, t, rel, move, log)
+	}
 	if err == nil {
 		err = letGo(ctx, conn.Clients, t, rel.Settings.Mounts, d.waiter(stop), log)
 	}

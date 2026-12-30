@@ -105,6 +105,7 @@ func TestRender(t *testing.T) {
 				t.hostname = "postgres"
 				t.userNamespaces = true
 				t.volumes = map[uuid.UUID]volumes.Volume{uuid.MustParse("01a29500-0000-7000-8000-00000000000b"): {Claim: "postgres-0000000b"}}
+				t.avoids = []string{"old-1.lan"}
 				t.certificate = &certificates.Certificate{Authority: []byte("ca\n"), Certificate: []byte("cert\n"), Key: []byte("key\n")}
 				return t
 			},

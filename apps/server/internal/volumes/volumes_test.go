@@ -184,6 +184,13 @@ func TestSpots(t *testing.T) {
 	if s, _ := best(spots(cl, have, pods, health, need)); s.Node.Name != "w-1" {
 		t.Errorf("needing AVX, best is %+v", s)
 	}
+	if off, err := unfit(spots(cl, have, pods, health, need)); err != nil || !slices.Equal(off, []string{"w-2.lan"}) {
+		t.Errorf("it keeps off %v, %v", off, err)
+	}
+	only := clusters.Cluster{Nodes: cl.Nodes[i : i+1]}
+	if _, err := unfit(spots(only, have, pods, health, need)); err == nil || !strings.Contains(err.Error(), "No node can run it: w-2 has a CPU without AVX") {
+		t.Errorf("with that node alone: %v", err)
+	}
 	alone := spots(clusters.Cluster{Nodes: []nodes.Node{{Name: "cp-1"}}}, have, nil, nil, need)
 	if _, ok := best(alone); ok {
 		t.Error("a node that takes no workloads took a volume")

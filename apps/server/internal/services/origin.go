@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,7 +82,7 @@ func (s *Store) CreateFrom(ctx context.Context, projectID uuid.UUID, f FromTempl
 	if err := errs.Err(); err != nil {
 		return nil, err
 	}
-	return s.create(ctx, projectID, func(has *names) ([]New, error) {
+	list, err := s.create(ctx, projectID, func(has *names) ([]New, error) {
 		out := make([]New, len(t.Services))
 		hostnames := map[string]string{}
 		for i, svc := range t.Services {
@@ -102,6 +103,15 @@ func (s *Store) CreateFrom(ctx context.Context, projectID uuid.UUID, f FromTempl
 		}
 		return out, nil
 	})
+	// One place was given for all of their volumes
+	if invalid, ok := errors.AsType[*validation.Error](err); ok {
+		for i, f := range invalid.Fields {
+			if part, ok := strings.CutPrefix(f.Field, volumePrefix(0)); ok {
+				invalid.Fields[i].Field = "volume." + part
+			}
+		}
+	}
+	return list, err
 }
 
 // made is a new service as the template has it.
@@ -159,24 +169,37 @@ func (s *Settings) keepOrigin(had Settings, prefix string, errs *validation.Erro
 	}
 }
 
-// checkDatabase reports the changes from had to vars that the service, when it's a database with the settings, wouldn't
-// follow: to those it reads only as it first starts, once its volume was made, and at any time, to be without its password.
+// What a URL takes as it is, wherever in it
+var urlSafe = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+
+// checkDatabase reports what in vars, which were had, the service couldn't go by when it's a database with the settings: a
+// login its URL can't have as it is, and what it reads only as it first starts, when that would change, or could without it.
+// Those stay as they are from its first release on, as that has them whenever it runs.
 func checkDatabase(ctx context.Context, tx pgx.Tx, id uuid.UUID, s Settings, had, vars map[string]string, errs *validation.Errors) error {
 	d := s.Database()
 	if d == nil {
 		return nil
 	}
-	if vars[d.Password] == "" {
-		errs.Add("variables."+d.Password, "is the database's password, so it needs a value")
-		return nil
+	login := []string{d.User, d.Password}
+	if d.Name != "" {
+		login = append(login, d.Name)
 	}
-	made, err := volumes.Made(ctx, tx, id)
-	if err != nil || !made {
+	var released bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM releases WHERE service_id = $1)`, id).Scan(&released); err != nil {
 		return err
 	}
-	for _, key := range d.Fixed {
-		if vars[key] != had[key] {
-			errs.Add("variables."+key, "was set in the database as it first started, so changing it here wouldn't change it there")
+	made, err := volumes.Made(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	for _, key := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(login, d.Fixed)))) {
+		switch value := vars[key]; {
+		case slices.Contains(d.Fixed, key) && (released || made) && value != had[key]:
+			errs.Add("variables."+key, "is set in the database by its first deploy, so it can't change after that")
+		case strings.Contains(value, referenceStart):
+			errs.Add("variables."+key, "can't refer to another variable, as the database wouldn't follow it")
+		case slices.Contains(login, key) && !urlSafe.MatchString(value):
+			errs.Add("variables."+key, "needs a value of letters, digits and . _ ~ - only, as the database's URL has it")
 		}
 	}
 	return nil
@@ -191,7 +214,8 @@ type Connection struct {
 	URL                  string
 	// Authority is what its certificate is signed by, as PEM, empty until its first deploy
 	Authority string
-	// Outside are its URLs from outside the project, over TLS, one for each node, none while it isn't open there
+	// Outside are its URLs from outside the project, over TLS, one for each node its certificate names, none while it isn't
+	// open there
 	Outside []string
 }
 
@@ -220,12 +244,20 @@ func (s *Store) Connection(ctx context.Context, id uuid.UUID) (Connection, error
 	if svc.Live == nil || svc.Live.NodePorts[d.Outside.Port] == 0 {
 		return c, nil
 	}
+	certificate, err := s.certificates.Current(ctx, id)
+	if err != nil || certificate == nil {
+		return c, err
+	}
 	rows, _ := s.pool.Query(ctx, `SELECT address FROM nodes WHERE cluster_id = $1 ORDER BY role, name`, svc.Environment.ClusterID)
 	addresses, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return Connection{}, err
 	}
 	for _, address := range addresses {
+		// A node that joined since the last deploy
+		if !certificate.Names(address) {
+			continue
+		}
 		vars[addressVariable] = net.JoinHostPort(address, strconv.Itoa(svc.Live.NodePorts[d.Outside.Port]))
 		url, err := replaceReferences(d.Outside.URL, func(r reference) (string, error) { return vars[r.key], nil })
 		if err != nil {

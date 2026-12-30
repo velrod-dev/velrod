@@ -14,9 +14,11 @@ export function useApiForm<Field extends string>(labels: Record<Field, string>) 
   useFieldValidity(formRef, announcerRef)
   const serverErrors = useServerErrors(labels)
   const [errors, setErrors] = useState<string[]>([])
-  // A rejected submit: the fields it names are marked, and the first focused; the rest are listed
+  // A rejected submit: the fields it names are marked, and the first focused; the rest are listed, and returned
   const fail = (err: Error) => {
-    if (formRef.current) setErrors(serverErrors.show(formRef.current, err))
+    const rest = formRef.current ? serverErrors.show(formRef.current, err) : [err.message]
+    setErrors(rest)
+    return rest
   }
   return {
     formRef,
@@ -40,8 +42,9 @@ export function useApiForm<Field extends string>(labels: Record<Field, string>) 
       return (
         values &&
         send(values).catch((err: Error) => {
-          fail(err)
-          throw err
+          const rest = fail(err)
+          // The dialog says what's on no field
+          throw rest.length > 0 ? new Error(rest.join(' '), { cause: err }) : err
         })
       )
     },

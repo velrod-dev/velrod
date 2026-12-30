@@ -90,6 +90,15 @@ test('adds a database an app uses, and reaches it from outside', async ({ page, 
   await expect(card(page, 'Cache')).toContainText('Running', clusterTime)
   await expect.poll(() => ask(outside, ['GET crates'], authority).catch(String), clusterTime).toBe('+OK $1 3 +OK')
 
+  // Hidden, its password is gone from the page, and one its URL couldn't have is refused
+  await connecting.getByRole('button', { name: 'Hide details' }).click()
+  await expect(connecting.getByText(/^rediss?:/)).toHaveCount(0)
+  await cache.getByRole('link', { name: 'Variables', exact: true }).click()
+  const password = cache.getByRole('textbox', { name: 'Value of REDIS_PASSWORD', exact: true })
+  await password.fill('a/b')
+  await cache.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(password).toHaveAccessibleDescription(/REDIS_PASSWORD needs a value of letters, digits/)
+
   // Its volume can't be taken off it
   await cache.getByRole('link', { name: 'Volumes' }).click()
   await expect(cache.getByRole('region', { name: 'Disk location' })).toBeVisible()

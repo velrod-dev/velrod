@@ -27,7 +27,6 @@ export function ServiceConnect({ project, service: s, database }: { project: Pro
   const refresh = useRefreshServices(project.id)
   const [notice, setNotice] = useState('')
   const [shown, setShown] = useState(false)
-  const connection = useQuery({ ...connectionQuery(s), enabled: shown })
   const { data: services = [] } = useQuery(servicesQuery(project.id))
   const others = services.filter((o) => o.id !== s.id && !o.deleting && !o.database)
   const id = useId()
@@ -60,19 +59,31 @@ export function ServiceConnect({ project, service: s, database }: { project: Pro
           </Button>
         </div>
       ) : null}
-      <Announcement message={!shown ? '' : connection.data ? 'Showing how to connect.' : connection.isError ? '' : 'Reading how to connect.'} />
-      {!shown ? null : connection.data ? (
-        <Details project={project} service={s} database={database} connection={connection.data} />
+      {shown ? <Connection project={project} service={s} database={database} /> : null}
+    </section>
+  )
+}
+
+type ConnectionProps = { project: Project; service: Service; database: ServiceDatabase }
+
+// Reads how to connect while it's there, as what it read, the password included, is forgotten once it goes
+function Connection(props: ConnectionProps) {
+  const connection = useQuery(connectionQuery(props.service))
+  return (
+    <>
+      <Announcement message={connection.data ? 'Showing how to connect.' : connection.isError ? '' : 'Reading how to connect.'} />
+      {connection.data ? (
+        <Details {...props} connection={connection.data} />
       ) : connection.isError ? (
         <FormErrors title="Couldn't read how to connect" errors={[connection.error.message]} />
       ) : (
         <p className="text-sm text-muted-foreground">Reading…</p>
       )}
-    </section>
+    </>
   )
 }
 
-function Details({ project, service: s, database, connection: c }: { project: Project; service: Service; database: ServiceDatabase; connection: DatabaseConnection }) {
+function Details({ project, service: s, database, connection: c }: ConnectionProps & { connection: DatabaseConnection }) {
   const { authority } = c
   return (
     <div className="flex flex-col gap-4">

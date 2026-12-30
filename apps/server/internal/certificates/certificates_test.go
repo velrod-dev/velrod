@@ -78,6 +78,10 @@ func TestFor(t *testing.T) {
 		}
 	}
 
+	if c := certs[0]; !c.Names("postgres") || !c.Names("10.0.0.1") || c.Names("10.0.0.2") || c.Names("other") {
+		t.Error("it says it's for other names than it is")
+	}
+
 	// The same one stays for the same names, and a new one comes with others, or in its last year
 	if c, made, err := store.For(ctx, env, first, []string{"10.0.0.1", "postgres"}, now); err != nil || made || !bytes.Equal(c.Certificate, certs[0].Certificate) || !bytes.Equal(c.Key, certs[0].Key) {
 		t.Errorf("the same names: made %v, %v", made, err)

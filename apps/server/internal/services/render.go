@@ -48,6 +48,8 @@ type target struct {
 	userNamespaces bool
 	// archs are the architectures the Pods may run on, when the image isn't built for every node's; nil means any
 	archs []string
+	// avoids are the hostname labels of the Nodes that will never have what its Pods need
+	avoids []string
 	// volumes are the service's, by ID, whichever of them a release mounts
 	volumes map[uuid.UUID]volumes.Volume
 	// certificate is the service's, nil until it has one
@@ -321,7 +323,7 @@ func portsDuring(next, was []Port) []Port {
 
 // podFor is a Pod running the release's image as a container named name, as every Pod of the service runs: in a user
 // namespace of its own with seccomp, no API token and no variables of other Services, sized as its settings say, on a
-// node of an architecture its image is built for, with its variables from the Secret env and its image pulled with
+// node of an architecture its image is built for and that has what it needs, with its variables from the Secret env and its image pulled with
 // the Secret pull, each when named.
 func podFor(t target, r spec, name, env, pull string) (*corev1ac.PodSpecApplyConfiguration, *corev1ac.ContainerApplyConfiguration) {
 	s := r.settings
@@ -347,11 +349,17 @@ func podFor(t target, r spec, name, env, pull string) (*corev1ac.PodSpecApplyCon
 	if pull != "" {
 		pod.WithImagePullSecrets(corev1ac.LocalObjectReference().WithName(pull))
 	}
-	if t.archs != nil {
+	if t.archs != nil || t.avoids != nil {
+		// Every one of these has to hold
+		on := corev1ac.NodeSelectorTerm()
+		if t.archs != nil {
+			on.WithMatchExpressions(corev1ac.NodeSelectorRequirement().WithKey(corev1.LabelArchStable).WithOperator(corev1.NodeSelectorOpIn).WithValues(t.archs...))
+		}
+		if t.avoids != nil {
+			on.WithMatchExpressions(corev1ac.NodeSelectorRequirement().WithKey(corev1.LabelHostname).WithOperator(corev1.NodeSelectorOpNotIn).WithValues(t.avoids...))
+		}
 		pod.WithAffinity(corev1ac.Affinity().WithNodeAffinity(corev1ac.NodeAffinity().
-			WithRequiredDuringSchedulingIgnoredDuringExecution(corev1ac.NodeSelector().WithNodeSelectorTerms(
-				corev1ac.NodeSelectorTerm().WithMatchExpressions(corev1ac.NodeSelectorRequirement().
-					WithKey(corev1.LabelArchStable).WithOperator(corev1.NodeSelectorOpIn).WithValues(t.archs...))))))
+			WithRequiredDuringSchedulingIgnoredDuringExecution(corev1ac.NodeSelector().WithNodeSelectorTerms(on))))
 	}
 	return pod, container
 }

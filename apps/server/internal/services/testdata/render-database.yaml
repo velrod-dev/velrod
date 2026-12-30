@@ -75,6 +75,15 @@ spec:
         velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
         velrod.dev/service: 01a29500-0000-7000-8000-000000000001
     spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: NotIn
+                values:
+                - old-1.lan
       automountServiceAccountToken: false
       containers:
       - args:

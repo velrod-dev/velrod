@@ -22,6 +22,13 @@ test('adds a database an app uses, and reaches it from outside', async ({ page, 
   const app = await api.addDraft(project, 'App')
   await page.goto(`/projects/${project.id}`)
 
+  // Closing the dialog goes back to the button whose menu opened it
+  await page.getByRole('button', { name: 'Add', exact: true }).press('Enter')
+  await page.getByRole('menuitem', { name: 'Database' }).press('Enter')
+  await expect(page.getByRole('dialog', { name: 'Add a database' }).getByRole('radio', { name: 'PostgreSQL' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeFocused()
+
   // From a right-click on the canvas, with the most used one picked and named
   await page.getByRole('region', { name: `${project.name}'s canvas` }).click({ button: 'right', position: { x: 40, y: 400 } })
   await page.getByRole('menuitem', { name: 'Database' }).click()

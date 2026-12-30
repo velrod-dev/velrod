@@ -87,5 +87,6 @@ func toAPIDatabase(d *services.Database) *ServiceDatabase {
 	if d == nil {
 		return nil
 	}
-	return &ServiceDatabase{Template: d.Template, Kind: d.Kind, Version: d.Series, URLVariable: d.URLVariable, SecurePort: d.SecurePort}
+	return &ServiceDatabase{Template: d.Template, Kind: d.Kind, Version: d.Series, URLVariable: d.URLVariable, SecurePort: d.SecurePort,
+		PasswordVariable: d.PasswordVariable, FixedVariables: orEmpty(d.FixedVariables)}
 }

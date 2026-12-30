@@ -4,15 +4,20 @@ import { revealVariables, setVariables, type Service } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { VariableSet } from '@/components/variable-set'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
+import { nameList } from '@/lib/format'
 import { variablesQuery } from '@/lib/variables'
 
 /** The service's variables. Saving them stages them, for its replicas to get once they're deployed. */
 export function ServiceVariables({ service }: { service: Service }) {
   const { data: variables } = useSuspenseQuery(variablesQuery(service.id))
   const refresh = useRefreshServices(service.projectId)
+  const fixed = service.database?.fixedVariables ?? []
   return (
     <div className="flex flex-col gap-4 px-4 py-4">
       <VariablesProblem service={service} />
+      {fixed.length > 0 ? (
+        <p className="text-sm text-pretty wrap-anywhere text-muted-foreground">{nameList(fixed)} can't change after the first deploy.</p>
+      ) : null}
       <VariableSet
         variables={variables}
         // Discarding a value changes neither its name nor what it refers to

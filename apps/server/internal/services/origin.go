@@ -51,6 +51,9 @@ type Database struct {
 	// that can open to nodes
 	URLVariable string
 	SecurePort  int
+	// PasswordVariable is the one with its password, and FixedVariables those that can't change once it was deployed
+	PasswordVariable string
+	FixedVariables   []string
 }
 
 // Database is what the service is when it's a database Velrod made, nil otherwise.
@@ -61,7 +64,8 @@ func (s Service) Database() *Database {
 	}
 	o := s.Settings.Origin
 	t, _ := templates.Get(o.Template)
-	return &Database{Template: t.ID, Kind: t.Name, Series: o.Series, URLVariable: d.URL, SecurePort: d.Outside.Port}
+	return &Database{Template: t.ID, Kind: t.Name, Series: o.Series, URLVariable: d.URL, SecurePort: d.Outside.Port,
+		PasswordVariable: d.Password, FixedVariables: d.Fixed}
 }
 
 // FromTemplate is what to make of a template, as submitted.

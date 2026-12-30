@@ -149,19 +149,21 @@ func (s *Store) write(ctx context.Context, samples []Sample, health []healthUpda
 		}
 		var booted *time.Time
 		var filesystems []Filesystem
+		var avx *bool
 		if h.host != nil {
-			booted, filesystems = &h.host.booted, h.host.filesystems
+			booted, filesystems, avx = &h.host.booted, h.host.filesystems, h.host.avx
 		}
 		// Only for nodes still in Velrod, which one may have left while Velrod read it
-		b.Queue(`INSERT INTO node_health AS cur (node_id, read_at, problem, problem_since, kubernetes, kubernetes_read_at, booted_at, filesystems)
-			SELECT $1, $2, $3::text, CASE WHEN $3 IS NULL THEN NULL ELSE $4::timestamptz END, $5, $6, $7, $8
+		b.Queue(`INSERT INTO node_health AS cur (node_id, read_at, problem, problem_since, kubernetes, kubernetes_read_at, booted_at, filesystems, avx)
+			SELECT $1, $2, $3::text, CASE WHEN $3 IS NULL THEN NULL ELSE $4::timestamptz END, $5, $6, $7, $8, $9
 			WHERE EXISTS (SELECT 1 FROM nodes WHERE id = $1)
 			ON CONFLICT (node_id) DO UPDATE SET `+readOutcome+`,
 				kubernetes = coalesce(EXCLUDED.kubernetes, cur.kubernetes),
 				kubernetes_read_at = coalesce(EXCLUDED.kubernetes_read_at, cur.kubernetes_read_at),
 				booted_at = coalesce(EXCLUDED.booted_at, cur.booted_at),
-				filesystems = coalesce(EXCLUDED.filesystems, cur.filesystems)`,
-			h.nodeID, readAt, problem, h.at, h.kubernetes, kubernetesReadAt, booted, filesystems)
+				filesystems = coalesce(EXCLUDED.filesystems, cur.filesystems),
+				avx = coalesce(EXCLUDED.avx, cur.avx)`,
+			h.nodeID, readAt, problem, h.at, h.kubernetes, kubernetesReadAt, booted, filesystems, avx)
 	}
 	if err := s.pool.SendBatch(ctx, b).Close(); err != nil {
 		return fmt.Errorf("write node health: %w", err)
@@ -292,14 +294,14 @@ func (s *Store) dropOld(ctx context.Context, now time.Time) error {
 }
 
 // healthColumns are node_health's, h, as scanHealth reads them.
-const healthColumns = `h.read_at, h.problem, h.problem_since, h.kubernetes, h.kubernetes_read_at, h.booted_at, h.filesystems`
+const healthColumns = `h.read_at, h.problem, h.problem_since, h.kubernetes, h.kubernetes_read_at, h.booted_at, h.filesystems, h.avx`
 
 // scanHealth reads healthColumns from row, after the columns before them into first.
 func scanHealth(row pgx.Row, first ...any) (Health, error) {
 	var h Health
 	var readAt, problemSince, kubernetesReadAt, bootedAt *time.Time
 	var problem *string
-	err := row.Scan(append(first, &readAt, &problem, &problemSince, &h.Kubernetes, &kubernetesReadAt, &bootedAt, &h.Filesystems)...)
+	err := row.Scan(append(first, &readAt, &problem, &problemSince, &h.Kubernetes, &kubernetesReadAt, &bootedAt, &h.Filesystems, &h.AVX)...)
 	h.ReadAt, h.ProblemSince, h.KubernetesReadAt, h.BootedAt = valueOf(readAt), valueOf(problemSince), valueOf(kubernetesReadAt), valueOf(bootedAt)
 	h.Problem = valueOf(problem)
 	return h, err

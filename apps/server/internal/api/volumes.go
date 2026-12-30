@@ -97,6 +97,11 @@ func volumeReason(err error) (string, bool) {
 	return "", false
 }
 
+func volumeOfTemplate() ConflictApplicationProblemPlusJSONResponse {
+	return ConflictApplicationProblemPlusJSONResponse(
+		problem(http.StatusConflict, "Its volume stays", "The service keeps its data in its volume, so where that's mounted can't change."))
+}
+
 // AddVolume gives the service a volume, which its next deploy makes and mounts.
 func (s *server) AddVolume(ctx context.Context, req AddVolumeRequestObject) (AddVolumeResponseObject, error) {
 	svc, err := s.Services.AddVolume(ctx, req.ServiceID, fromAPINewVolume(*req.Body))
@@ -108,6 +113,8 @@ func (s *server) AddVolume(ctx context.Context, req AddVolumeRequestObject) (Add
 		return AddVolume404ApplicationProblemPlusJSONResponse{serviceNotFound()}, nil
 	case errors.Is(err, services.ErrDeleting):
 		return AddVolume409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
+	case errors.Is(err, services.ErrTemplateVolume):
+		return AddVolume409ApplicationProblemPlusJSONResponse{volumeOfTemplate()}, nil
 	case err != nil:
 		return nil, err
 	}
@@ -127,6 +134,8 @@ func (s *server) MountVolume(ctx context.Context, req MountVolumeRequestObject) 
 		return MountVolume404ApplicationProblemPlusJSONResponse{volumeNotFound()}, nil
 	case errors.Is(err, services.ErrDeleting):
 		return MountVolume409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
+	case errors.Is(err, services.ErrTemplateVolume):
+		return MountVolume409ApplicationProblemPlusJSONResponse{volumeOfTemplate()}, nil
 	case err != nil:
 		return nil, err
 	}
@@ -143,6 +152,8 @@ func (s *server) UnmountVolume(ctx context.Context, req UnmountVolumeRequestObje
 		return UnmountVolume404ApplicationProblemPlusJSONResponse{volumeNotFound()}, nil
 	case errors.Is(err, services.ErrDeleting):
 		return UnmountVolume409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
+	case errors.Is(err, services.ErrTemplateVolume):
+		return UnmountVolume409ApplicationProblemPlusJSONResponse{volumeOfTemplate()}, nil
 	case err != nil:
 		return nil, err
 	}

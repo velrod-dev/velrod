@@ -62,7 +62,7 @@ func NewOwn(ctx context.Context, store *Store, hosts []string) (*Own, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &Own{store: store, names: canonical(append(slices.Clone(localNames), hosts...)), cert: cert}
+	o := &Own{store: store, names: Canonical(append(slices.Clone(localNames), hosts...)), cert: cert}
 	if err := o.renewIfDue(ctx, time.Now()); err != nil {
 		return nil, err
 	}
@@ -90,7 +90,7 @@ func (o *Own) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, erro
 // renewIfDue makes a new certificate and stores it, when there's none, or the one there is expires soon or names other
 // hosts. Another process may store its own first, which is then the one served.
 func (o *Own) renewIfDue(ctx context.Context, now time.Time) error {
-	if o.cert != nil && now.Before(o.cert.Leaf.NotAfter.Add(-renewBefore)) && slices.Equal(names(o.cert.Leaf), o.names) {
+	if o.cert != nil && now.Before(o.cert.Leaf.NotAfter.Add(-renewBefore)) && slices.Equal(Names(o.cert.Leaf), o.names) {
 		return nil
 	}
 	fresh, err := generate(o.names, now)
@@ -122,13 +122,7 @@ func generate(names []string, now time.Time) (*tls.Certificate, error) {
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 	}
-	for _, name := range names {
-		if ip, err := netip.ParseAddr(name); err == nil {
-			template.IPAddresses = append(template.IPAddresses, net.IP(ip.AsSlice()))
-		} else {
-			template.DNSNames = append(template.DNSNames, name)
-		}
-	}
+	SetNames(template, names)
 	// A nil serial number gets a random one, so a browser never sees two certificates from Velrod with the same
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	if err != nil {
@@ -141,17 +135,29 @@ func generate(names []string, now time.Time) (*tls.Certificate, error) {
 	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, nil
 }
 
-// names are the host names and IP addresses cert is for, as canonical returns them.
-func names(cert *x509.Certificate) []string {
+// SetNames has the certificate be for names, host names and IP addresses.
+func SetNames(cert *x509.Certificate, names []string) {
+	cert.DNSNames, cert.IPAddresses = nil, nil
+	for _, name := range names {
+		if ip, err := netip.ParseAddr(name); err == nil {
+			cert.IPAddresses = append(cert.IPAddresses, net.IP(ip.AsSlice()))
+		} else {
+			cert.DNSNames = append(cert.DNSNames, name)
+		}
+	}
+}
+
+// Names are the host names and IP addresses cert is for, as Canonical returns them.
+func Names(cert *x509.Certificate) []string {
 	all := slices.Clone(cert.DNSNames)
 	for _, ip := range cert.IPAddresses {
 		all = append(all, ip.String())
 	}
-	return canonical(all)
+	return Canonical(all)
 }
 
-// canonical sorts names without duplicates, writing IP addresses in their shortest form.
-func canonical(names []string) []string {
+// Canonical sorts names without duplicates, writing IP addresses in their shortest form.
+func Canonical(names []string) []string {
 	out := make([]string, len(names))
 	for i, name := range names {
 		if ip, err := netip.ParseAddr(name); err == nil {

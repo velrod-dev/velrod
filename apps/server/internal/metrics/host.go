@@ -37,6 +37,8 @@ type host struct {
 	// drops are the packets the physical network interfaces dropped, when it could read them
 	drops       *uint64
 	filesystems []Filesystem
+	// avx is whether its CPU has AVX, nil for one that isn't x86
+	avx *bool
 }
 
 // cpuTicks is the time a core, or all of them, spent idle, waiting for I/O and given to other virtual machines, and in
@@ -80,6 +82,9 @@ func parseHost(out string) (host, error) {
 	h.disks = parseDisks(s["diskstats"], strings.Fields(s["disks"]))
 	h.drops = parseDrops(s["netdev"], strings.Fields(s["interfaces"]))
 	h.filesystems = parseFilesystems(s["filesystems"])
+	if flags := strings.Fields(s["cpuflags"]); len(flags) > 0 {
+		h.avx = new(slices.Contains(flags, "avx"))
+	}
 	return h, nil
 }
 

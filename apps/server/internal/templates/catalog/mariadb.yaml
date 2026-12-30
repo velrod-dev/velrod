@@ -1,0 +1,38 @@
+id: mariadb
+category: databases
+name: MariaDB
+summary: MySQL-compatible
+versions:
+  - { series: "12.3", image: "mariadb:12.3" }
+  - { series: "11.8", image: "mariadb:11.8" }
+services:
+  - key: mariadb
+    name: MariaDB
+    ports: [3306]
+    cpu: 250
+    memory: 512
+    start: >-
+      mariadbd --ssl-ca=/etc/velrod/tls/ca.crt --ssl-cert=/etc/velrod/tls/tls.crt --ssl-key=/etc/velrod/tls/tls.key
+    volume: /var/lib/mysql
+    secrets: [MARIADB_ROOT_PASSWORD]
+    variables:
+      MARIADB_DATABASE: app
+      MYSQLHOST: ${{VELROD_HOST}}
+      MYSQLPORT: ${{VELROD_PORT}}
+      MYSQLUSER: root
+      MYSQLPASSWORD: ${{MARIADB_ROOT_PASSWORD}}
+      MYSQLDATABASE: ${{MARIADB_DATABASE}}
+      MYSQL_URL: mysql://${{MYSQLUSER}}:${{MARIADB_ROOT_PASSWORD}}@${{VELROD_HOST}}:${{VELROD_PORT}}/${{MARIADB_DATABASE}}
+    runtime:
+      certificate: true
+      group: 999
+      folder: data
+    database:
+      url: MYSQL_URL
+      user: MYSQLUSER
+      password: MARIADB_ROOT_PASSWORD
+      name: MARIADB_DATABASE
+      fixed: [MYSQLUSER, MARIADB_ROOT_PASSWORD, MARIADB_DATABASE]
+      outside:
+        port: 3306
+        url: mysql://${{MYSQLUSER}}:${{MARIADB_ROOT_PASSWORD}}@${{ADDRESS}}/${{MARIADB_DATABASE}}?ssl-mode=REQUIRED

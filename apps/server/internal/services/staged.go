@@ -76,10 +76,10 @@ func (f setting) of(s *Settings) reflect.Value {
 	return reflect.ValueOf(s).Elem().FieldByIndex(f.index)
 }
 
-// eachSetting are the settings that change one by one. Mounts change by the volume.
+// eachSetting are the settings that change one by one. Mounts change by the volume, and where it came from never does.
 var eachSetting = func() (out []setting) {
 	for f := range reflect.TypeFor[Settings]().Fields() {
-		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "mounts" {
+		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "mounts" && name != "origin" {
 			out = append(out, setting{name, f.Index})
 		}
 	}

@@ -25,8 +25,10 @@ import (
 	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 	policyv1ac "k8s.io/client-go/applyconfigurations/policy/v1"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/certificates"
 	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
+	"github.com/velrod-dev/velrod/apps/server/internal/templates"
 	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
@@ -48,6 +50,8 @@ type target struct {
 	archs []string
 	// volumes are the service's, by ID, whichever of them a release mounts
 	volumes map[uuid.UUID]volumes.Volume
+	// certificate is the service's, nil until it has one
+	certificate *certificates.Certificate
 }
 
 // holder is the one node that can run a release with the settings, as what it mounts is on its disk, empty when any may.
@@ -145,6 +149,9 @@ func render(t target, r spec) objects {
 	}
 	pod, container := podFor(t, r, t.hostname, env, pull)
 	mount(t, r, pod, container)
+	if certificate := equip(t, s.Origin, pod, container); certificate != nil {
+		o.secrets = append(o.secrets, certificate)
+	}
 	// In place of the image's command, but after its entrypoint, which may set things up first, or give up root. What's
 	// invalid was never saved
 	args, _ := startArgs(s.Start)
@@ -221,8 +228,39 @@ func mount(t target, r spec, pod *corev1ac.PodSpecApplyConfiguration, container 
 		name := "volume-" + strconv.Itoa(i+1)
 		pod.WithVolumes(corev1ac.Volume().WithName(name).
 			WithPersistentVolumeClaim(corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(t.volumes[m.Volume].Claim)))
-		container.WithVolumeMounts(corev1ac.VolumeMount().WithName(name).WithMountPath(m.Path))
+		at := corev1ac.VolumeMount().WithName(name).WithMountPath(m.Path)
+		if from := r.settings.Origin; from != nil && from.Folder != "" {
+			at.WithSubPath(from.Folder)
+		}
+		container.WithVolumeMounts(at)
 	}
+}
+
+// equip gives the replica of a service made from a template what that says it runs with: its certificate, in the Secret it
+// returns, which only root and the group its image runs as can read, and its shared memory, which counts as memory it uses.
+func equip(t target, from *Origin, pod *corev1ac.PodSpecApplyConfiguration, container *corev1ac.ContainerApplyConfiguration) *corev1ac.SecretApplyConfiguration {
+	if from == nil {
+		return nil
+	}
+	if from.Group != 0 {
+		pod.SecurityContext.WithFSGroup(from.Group).WithFSGroupChangePolicy(corev1.FSGroupChangeOnRootMismatch)
+	}
+	if from.SharedMemory > 0 {
+		pod.WithVolumes(corev1ac.Volume().WithName("shared-memory").
+			WithEmptyDir(corev1ac.EmptyDirVolumeSource().WithMedium(corev1.StorageMediumMemory).WithSizeLimit(mebibytes(from.SharedMemory))))
+		container.WithVolumeMounts(corev1ac.VolumeMount().WithName("shared-memory").WithMountPath("/dev/shm"))
+	}
+	if !from.Certificate || t.certificate == nil {
+		return nil
+	}
+	c := t.certificate
+	secret := hashed(t, t.hostname+"-tls", corev1.SecretTypeOpaque, map[string][]byte{
+		"ca.crt": c.Authority, "tls.crt": c.Certificate, "tls.key": c.Key, "tls.pem": slices.Concat(c.Certificate, c.Key),
+	})
+	pod.WithVolumes(corev1ac.Volume().WithName("certificate").
+		WithSecret(corev1ac.SecretVolumeSource().WithSecretName(*secret.Name).WithDefaultMode(0o440)))
+	container.WithVolumeMounts(corev1ac.VolumeMount().WithName("certificate").WithMountPath(templates.CertificateFolder).WithReadOnly(true))
+	return secret
 }
 
 // reach is how the ports are reached: a Service for the project's own Pods, and for those open on every node, another

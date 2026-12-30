@@ -208,12 +208,16 @@ func pathError(problem string) error {
 	return errs.Err()
 }
 
-// remount changes what the service's draft mounts, with its row locked.
+// remount changes what the service's draft mounts, with its row locked, but for one made from a template, which is
+// ErrTemplateVolume.
 func (s *Store) remount(ctx context.Context, id uuid.UUID, change func(pgx.Tx, *Settings) error) (Service, error) {
 	return s.change(ctx, id, func(tx pgx.Tx) error {
 		settings, err := draftSettings(ctx, tx, id)
 		if err != nil {
 			return err
+		}
+		if settings.Origin != nil {
+			return ErrTemplateVolume
 		}
 		if err := change(tx, &settings); err != nil {
 			return err

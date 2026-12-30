@@ -10,6 +10,9 @@ echo '=== loadavg'
 cat /proc/loadavg
 echo '=== stat'
 grep -E '^(cpu|btime)' /proc/stat
+# Only x86 calls them flags
+echo '=== cpuflags'
+grep -m1 '^flags' /proc/cpuinfo
 # Whole disks and network interfaces a device backs, rather than partitions and virtual ones
 echo '=== disks'
 for b in /sys/block/*; do [ -e "$b/device" ] && echo "${b##*/}"; done

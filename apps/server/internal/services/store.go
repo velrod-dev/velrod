@@ -15,6 +15,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
+	"github.com/velrod-dev/velrod/apps/server/internal/certificates"
 	"github.com/velrod-dev/velrod/apps/server/internal/domains"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/projects"
@@ -38,15 +39,16 @@ var (
 
 // Store keeps services in Postgres, with their variables and logins sealed.
 type Store struct {
-	pool    *pgxpool.Pool
-	jobs    *river.Client[pgx.Tx]
-	box     *secrets.Box
-	volumes *volumes.Store
+	pool         *pgxpool.Pool
+	jobs         *river.Client[pgx.Tx]
+	box          *secrets.Box
+	volumes      *volumes.Store
+	certificates *certificates.Store
 }
 
 // NewStore returns a Store backed by pool, which queues deploys and deletions with jobs and seals secrets with box.
 func NewStore(pool *pgxpool.Pool, jobs *river.Client[pgx.Tx], box *secrets.Box) *Store {
-	return &Store{pool: pool, jobs: jobs, box: box, volumes: volumes.NewStore(pool, jobs)}
+	return &Store{pool: pool, jobs: jobs, box: box, volumes: volumes.NewStore(pool, jobs), certificates: certificates.NewStore(pool, box)}
 }
 
 // The labels secrets are sealed under, so one can't stand in for another
@@ -103,19 +105,128 @@ func destination(node *uuid.UUID, name *string) *Destination {
 }
 
 // Create checks n and stores the service in the project's production environment, with its variables and login
-// sealed, and with n.Deploy, queues its first release. Invalid input returns a *validation.Error, and a clash
-// ErrNameTaken.
+// sealed, and queues its first deploy when asked to. Invalid input returns a *validation.Error, a clash ErrNameTaken.
 func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service, error) {
+	list, err := s.create(ctx, projectID, func(func(string) bool) []New { return []New{n} })
+	if err != nil {
+		return Service{}, err
+	}
+	return list[0], nil
+}
+
+// create stores the services that pick returns, all or none, as Create does one. pick is told which names the project has
+// taken, itself or by the hostname they make, which stays so until they're stored.
+func (s *Store) create(ctx context.Context, projectID uuid.UUID, pick func(taken func(name string) bool) []New) ([]Service, error) {
+	ids := []uuid.UUID{}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Before the project, as whatever changes volumes takes them
+		if err := volumes.Hold(ctx, tx, projectID); err != nil {
+			return err
+		}
+		// Creates in a project take turns, so two never pick the same free spot
+		envID, clusterID, err := lockProject(ctx, tx, projectID)
+		if err != nil {
+			return err
+		}
+		rows, _ := tx.Query(ctx, `SELECT lower(name), hostname FROM services WHERE project_id = $1`, projectID)
+		type has struct{ Name, Hostname string }
+		others, err := pgx.CollectRows(rows, pgx.RowToStructByPos[has])
+		if err != nil {
+			return err
+		}
+		list := pick(func(name string) bool {
+			return slices.ContainsFunc(others, func(o has) bool { return o.Name == strings.ToLower(name) || o.Hostname == HostnameFor(name) })
+		})
+		for _, n := range list {
+			id, err := s.add(ctx, tx, home{projectID, envID, clusterID}, n)
+			if err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		// Once they're all there, as they can refer to each other
+		for i, n := range list {
+			if err := s.checkReferences(ctx, tx, ids[i], n.Variables); err != nil {
+				return err
+			}
+			if n.Deploy {
+				if _, err := s.queue(ctx, tx, ids[i], nil); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Service, len(ids))
+	for i, id := range ids {
+		if out[i], err = s.Get(ctx, id); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// home is where a new service goes.
+type home struct{ project, environment, cluster uuid.UUID }
+
+// add checks n and stores it there in tx, whose project is locked, and returns its ID.
+func (s *Store) add(ctx context.Context, tx pgx.Tx, at home, n New) (uuid.UUID, error) {
+	n, err := n.checked()
+	if err != nil {
+		return uuid.Nil, err
+	}
+	rows, _ := tx.Query(ctx, `SELECT canvas_x, canvas_y FROM services WHERE project_id = $1`, at.project)
+	occupied, err := pgx.CollectRows(rows, scanPosition)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	position := firstFree(occupied)
+	by := actor.From(ctx)
+	id := uuid.Must(uuid.NewV7())
+	_, err = tx.Exec(ctx, `INSERT INTO services (id, project_id, name, hostname, canvas_x, canvas_y, created_by, created_by_name)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))`,
+		id, at.project, n.Name, HostnameFor(n.Name), position.X, position.Y, by.ID, by.Name)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok &&
+		(pgErr.ConstraintName == "services_project_id_name_key" || pgErr.ConstraintName == "services_project_id_hostname_key") {
+		return uuid.Nil, ErrNameTaken
+	}
+	if err != nil {
+		return uuid.Nil, err
+	}
+	var errs validation.Errors
+	taker := volumes.Taker{ID: id, Environment: at.environment, Cluster: at.cluster, Name: n.Name, Hostname: HostnameFor(n.Name)}
+	for i, v := range n.Volumes {
+		if err := volumes.Add(ctx, tx, taker, v, volumePrefix(i), &errs); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	if err := errs.Err(); err != nil {
+		return uuid.Nil, err
+	}
+	settings, _ := json.Marshal(n.Settings)
+	if _, err := tx.Exec(ctx, `INSERT INTO service_settings (service_id, environment_id, settings, login) VALUES ($1, $2, $3, $4)`,
+		id, at.environment, settings, s.sealLogin(id, n.Login)); err != nil {
+		return uuid.Nil, err
+	}
+	return id, s.replaceVariables(ctx, tx, id, at.environment, n.Variables)
+}
+
+func volumePrefix(i int) string { return fmt.Sprintf("volumes[%d].", i) }
+
+// checked is n as it's stored, mounting its volumes, or a *validation.Error with everything wrong with it.
+func (n New) checked() (New, error) {
 	var errs validation.Errors
 	n.Name = strings.TrimSpace(n.Name)
 	checkName(n.Name, &errs)
-	n.Settings.Mounts = nil
-	at := func(i int) string { return fmt.Sprintf("volumes[%d].", i) }
+	n.Settings.Mounts, n.Volumes = nil, slices.Clone(n.Volumes)
 	for i, v := range n.Volumes {
-		v = v.Normalize(at(i), &errs)
+		v = v.Normalize(volumePrefix(i), &errs)
 		mounts, problem := n.Settings.Mounts.With(v.ID, v.Path)
 		if problem != "" {
-			errs.Add(at(i)+"path", problem)
+			errs.Add(volumePrefix(i)+"path", problem)
 		}
 		n.Volumes[i], n.Settings.Mounts = v, mounts
 	}
@@ -124,71 +235,7 @@ func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service
 		errs.Add("settings.image", needsImage)
 	}
 	checkVariables(n.Variables, &errs)
-	if err := errs.Err(); err != nil {
-		return Service{}, err
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Service{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if len(n.Volumes) > 0 {
-		if err := volumes.Hold(ctx, tx, projectID); err != nil {
-			return Service{}, err
-		}
-	}
-	// Creates in a project take turns, so two never pick the same free spot
-	envID, clusterID, err := lockProject(ctx, tx, projectID)
-	if err != nil {
-		return Service{}, err
-	}
-	rows, _ := tx.Query(ctx, `SELECT canvas_x, canvas_y FROM services WHERE project_id = $1`, projectID)
-	occupied, err := pgx.CollectRows(rows, scanPosition)
-	if err != nil {
-		return Service{}, err
-	}
-	position := firstFree(occupied)
-	by := actor.From(ctx)
-	id := uuid.Must(uuid.NewV7())
-	_, err = tx.Exec(ctx, `INSERT INTO services (id, project_id, name, hostname, canvas_x, canvas_y, created_by, created_by_name)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))`,
-		id, projectID, n.Name, HostnameFor(n.Name), position.X, position.Y, by.ID, by.Name)
-	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok &&
-		(pgErr.ConstraintName == "services_project_id_name_key" || pgErr.ConstraintName == "services_project_id_hostname_key") {
-		return Service{}, ErrNameTaken
-	}
-	if err != nil {
-		return Service{}, err
-	}
-	taker := volumes.Taker{ID: id, Environment: envID, Cluster: clusterID, Name: n.Name, Hostname: HostnameFor(n.Name)}
-	for i, v := range n.Volumes {
-		if err := volumes.Add(ctx, tx, taker, v, at(i), &errs); err != nil {
-			return Service{}, err
-		}
-	}
-	if err := errs.Err(); err != nil {
-		return Service{}, err
-	}
-	settings, _ := json.Marshal(n.Settings)
-	if _, err := tx.Exec(ctx, `INSERT INTO service_settings (service_id, environment_id, settings, login) VALUES ($1, $2, $3, $4)`,
-		id, envID, settings, s.sealLogin(id, n.Login)); err != nil {
-		return Service{}, err
-	}
-	if err := s.replaceVariables(ctx, tx, id, envID, n.Variables); err != nil {
-		return Service{}, err
-	}
-	if err := s.checkReferences(ctx, tx, id, n.Variables); err != nil {
-		return Service{}, err
-	}
-	if n.Deploy {
-		if _, err := s.queue(ctx, tx, id, nil); err != nil {
-			return Service{}, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Service{}, err
-	}
-	return s.Get(ctx, id)
+	return n, errs.Err()
 }
 
 // List returns the project's services, by name, each with its releases, its status and whether it has changes not
@@ -380,6 +427,7 @@ func (s *Store) Update(ctx context.Context, id uuid.UUID, c Change) (Service, er
 		}
 		c.Settings.Mounts = had.Mounts
 		settings := c.Settings.normalize("settings.", &errs)
+		settings.keepOrigin(had, "settings.", &errs)
 		if settings.Image == "" && had.Image != "" {
 			errs.Add("settings.image", needsImage)
 		}

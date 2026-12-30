@@ -53,6 +53,17 @@ func TestParseHost(t *testing.T) {
 		t.Errorf("filesystems %+v", h.filesystems)
 	}
 
+	// Only x86's cpuinfo has flags, AVX among them or not
+	if h.avx != nil {
+		t.Errorf("avx %v of a CPU that wasn't read", *h.avx)
+	}
+	const least = "=== uptime\n59582.62 118758.50\n=== stat\ncpu 1 0 0 9 0 0 0 0 0 0\ncpu0 1 0 0 9 0 0 0 0 0 0\nbtime 1797279532\n=== cpuflags\n"
+	for flags, want := range map[string]bool{"flags\t\t: fpu sse4_2 avx avx2\n": true, "flags\t\t: fpu sse4_2 avx512f\n": false} {
+		if h, err := parseHost(least + flags); err != nil || h.avx == nil || *h.avx != want {
+			t.Errorf("%q: avx %v, %v", flags, h.avx, err)
+		}
+	}
+
 	for name, out := range map[string]string{
 		"no uptime": "=== loadavg\n0.00 0.01 0.00 2/193 37486\n",
 		"no CPU":    "=== uptime\n59582.62 118758.50\n=== stat\nbtime 1797279532\n",

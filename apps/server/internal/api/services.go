@@ -21,6 +21,8 @@ import (
 // ServiceStore keeps projects' services, their variables and their releases, and queues their deploys.
 type ServiceStore interface {
 	Create(ctx context.Context, projectID uuid.UUID, n services.New) (services.Service, error)
+	CreateFrom(ctx context.Context, projectID uuid.UUID, f services.FromTemplate) ([]services.Service, error)
+	Connection(ctx context.Context, id uuid.UUID) (services.Connection, error)
 	List(ctx context.Context, projectID uuid.UUID) ([]services.Service, error)
 	All(ctx context.Context) ([]services.Service, error)
 	Get(ctx context.Context, id uuid.UUID) (services.Service, error)
@@ -97,8 +99,7 @@ func (s *server) CreateService(ctx context.Context, req CreateServiceRequestObje
 	case errors.Is(err, services.ErrNameTaken):
 		return CreateService409ApplicationProblemPlusJSONResponse{serviceNameTaken()}, nil
 	case errors.Is(err, services.ErrDeleting):
-		return CreateService409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(
-			problem(http.StatusConflict, "Being deleted", "The project is being deleted, so it can't take services."))}, nil
+		return CreateService409ApplicationProblemPlusJSONResponse{projectDeleting()}, nil
 	case err != nil:
 		return nil, err
 	}
@@ -392,6 +393,11 @@ func serviceNameTaken() ConflictApplicationProblemPlusJSONResponse {
 	return ConflictApplicationProblemPlusJSONResponse(p)
 }
 
+func projectDeleting() ConflictApplicationProblemPlusJSONResponse {
+	return ConflictApplicationProblemPlusJSONResponse(
+		problem(http.StatusConflict, "Being deleted", "The project is being deleted, so it can't take services."))
+}
+
 func serviceDeleting() ConflictApplicationProblemPlusJSONResponse {
 	return ConflictApplicationProblemPlusJSONResponse(
 		problem(http.StatusConflict, "Being deleted", "The service or its project is being deleted, so it can't change."))
@@ -443,7 +449,7 @@ func toAPIService(svc services.Service) Service {
 		CreatedAt: svc.CreatedAt, CreatedBy: requestedBy(svc.CreatedBy), Deleting: svc.Deleting, Problem: omitEmpty(svc.Problem),
 		Settings: toAPISettings(svc.Settings), Login: svc.Login, Staged: svc.Staged, Changes: toAPIChanges(svc.Changes), StagedReason: omitEmpty(svc.StagedReason),
 		Uses: orEmpty(svc.Uses), VariablesProblem: omitEmpty(svc.VariablesProblem), Stopped: svc.Stopped, Domains: toAPIDomains(svc.Domains),
-		Volumes: toAPIVolumes(svc.Volumes), MoveTo: nameOf(svc.MoveTo),
+		Volumes: toAPIVolumes(svc.Volumes), MoveTo: nameOf(svc.MoveTo), Database: toAPIDatabase(svc.Database()),
 	}
 	if svc.Live != nil {
 		live := toAPIRelease(*svc.Live)

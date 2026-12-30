@@ -32,6 +32,8 @@ type fakeServices struct {
 	err      error
 
 	created    services.New
+	from       services.FromTemplate
+	connection services.Connection
 	changed    services.Change
 	setVars    []services.Variable
 	deployed   []uuid.UUID
@@ -51,6 +53,15 @@ type fakeServices struct {
 func (f *fakeServices) Create(_ context.Context, projectID uuid.UUID, n services.New) (services.Service, error) {
 	f.created = n
 	return services.Service{ID: uuid.New(), ProjectID: projectID, Name: n.Name, Settings: n.Settings}, f.err
+}
+
+func (f *fakeServices) CreateFrom(_ context.Context, projectID uuid.UUID, from services.FromTemplate) ([]services.Service, error) {
+	f.from = from
+	return []services.Service{{ID: uuid.New(), ProjectID: projectID, Name: from.Name}}, f.err
+}
+
+func (f *fakeServices) Connection(context.Context, uuid.UUID) (services.Connection, error) {
+	return f.connection, f.err
 }
 
 func (f *fakeServices) List(context.Context, uuid.UUID) ([]services.Service, error) {

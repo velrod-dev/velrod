@@ -31,6 +31,8 @@ import {
   type ServicePosition,
 } from '@/api/api.gen'
 import { ActionItems } from '@/components/action-items'
+import { AddDatabase } from '@/components/add-database'
+import type { ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { FormErrors } from '@/components/form-field'
 import { useServiceActions, type Action } from '@/components/service-actions'
 import { ServiceCard } from '@/components/service-card'
@@ -109,6 +111,8 @@ type CanvasProps = {
   added?: string
   canDeploy: boolean
   onNotice: (message: string) => void
+  // Once a database is added here, which adding another service does in the panel
+  onAdded: (service: Service) => void
   // What floats over the top of the canvas, such as staged changes and notices
   children?: ReactNode
 }
@@ -129,7 +133,7 @@ export function ServiceCanvas(props: CanvasProps) {
   )
 }
 
-function CanvasBody({ project, services, open, added, canDeploy, onNotice, children }: CanvasProps) {
+function CanvasBody({ project, services, open, added, canDeploy, onNotice, onAdded, children }: CanvasProps) {
   const projectId = project.id
   const canMove = canDeploy && !project.deleting
   const queryClient = useQueryClient()
@@ -215,6 +219,7 @@ function CanvasBody({ project, services, open, added, canDeploy, onNotice, child
       params: { projectId },
       search: (prev: ProjectSearch) => ({ ...prev, service: undefined, tab: undefined, release: undefined, add: from }),
     })
+  const databaseRef = useRef<ConfirmDialogHandle>(null)
   const toCome = { run: () => {}, unavailable: 'Not yet available' }
   // What a project can have, by where it comes from, those still to come among them
   const additions: Action[] =
@@ -222,8 +227,8 @@ function CanvasBody({ project, services, open, added, canDeploy, onNotice, child
       ? [
           { label: 'Image', icon: ContainerIcon, run: add('image') },
           { label: 'Empty service', icon: BoxIcon, run: add('empty') },
+          { label: 'Database', icon: DatabaseIcon, run: () => window.setTimeout(() => databaseRef.current?.open()) },
           { label: 'GitHub repository', icon: FolderGit2Icon, ...toCome },
-          { label: 'Database', icon: DatabaseIcon, ...toCome },
           { label: 'Template', icon: LayoutTemplateIcon, ...toCome },
         ]
       : []
@@ -358,6 +363,7 @@ function CanvasBody({ project, services, open, added, canDeploy, onNotice, child
         ) : null}
       </section>
       {actions.dialogs}
+      {additions.length > 0 ? <AddDatabase ref={databaseRef} project={project} services={services} onAdded={onAdded} /> : null}
     </CanvasContext>
   )
 }
@@ -395,7 +401,7 @@ function NoServices({ project, additions }: { project: Project; additions: Actio
       <div className="pointer-events-auto flex max-w-sm flex-col items-center gap-3 rounded-xl border bg-background p-6 text-center shadow-sm">
         <h2 className="text-sm font-medium">No services yet</h2>
         <p className="text-sm text-pretty text-muted-foreground">
-          A service runs an image, such as nginx or your own app's, in {project.name}'s namespace on{' '}
+          A service runs a database, or an image such as your own app's, in {project.name}'s namespace on{' '}
           {project.environment.clusterName}, where the project's other services reach it by name.
           {additions.length > 0 ? ' Add as many as you need, then deploy them together.' : ''}
         </p>

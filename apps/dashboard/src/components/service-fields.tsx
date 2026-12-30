@@ -1,6 +1,6 @@
 import { LoaderCircleIcon, PlusIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
 import { useId, useRef, type ChangeEvent, type ComponentProps, type FocusEvent, type ReactNode } from 'react'
-import type { ImageDetails, ImageProblem } from '@/api/api.gen'
+import type { ImageDetails, ImageProblem, ServiceDatabase } from '@/api/api.gen'
 import { Fold } from '@/components/fold'
 import { CheckboxField, TextAreaField, TextField } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
@@ -255,6 +255,28 @@ export function PortsField({
         </p>
       </div>
     </fieldset>
+  )
+}
+
+/** Whether a database can be reached from outside its project, at the one of its ports that takes encrypted connections. */
+export function OutsideField({
+  database: { securePort },
+  ports,
+  onChange,
+}: {
+  database: ServiceDatabase
+  ports: SettingsDraft['ports']
+  onChange: (ports: SettingsDraft['ports']) => void
+}) {
+  return (
+    <CheckboxField
+      id="settings-outside"
+      name="outside"
+      label={`Open port ${securePort} on every node's address`}
+      hint="Anyone who can reach a node can then try to sign in."
+      checked={ports.some((p) => p.onNodes)}
+      onChange={(onNodes) => onChange(ports.map((p) => (Number(p.number) === securePort ? { ...p, onNodes } : p)))}
+    />
   )
 }
 

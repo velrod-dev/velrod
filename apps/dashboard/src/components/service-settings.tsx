@@ -6,7 +6,7 @@ import { successData } from '@/api/fetch'
 import { DeleteServiceDialog } from '@/components/delete-service'
 import { CheckboxField, FormErrors, TextField } from '@/components/form-field'
 import { Notice } from '@/components/notice'
-import { CommandFields, HealthField, ImageField, LoginFields, PortsField, ResourceFields } from '@/components/service-fields'
+import { CommandFields, HealthField, ImageField, LoginFields, OutsideField, PortsField, ResourceFields } from '@/components/service-fields'
 import { ServiceNode } from '@/components/service-node'
 import { SettingsLayout, SettingsSection } from '@/components/settings-section'
 import { Button } from '@/components/ui/button'
@@ -17,6 +17,9 @@ import { draftOf, portLabels, settingsLabels, settingsOf, settingsSections as se
 import { hostnameFor, type ProjectSearch } from '@/lib/services'
 import { largestNode } from '@/lib/sizes'
 import { nodeSection, tiedNode } from '@/lib/volumes'
+
+// What of a database's settings its template leaves to people
+const databaseSections = [sections.general, sections.network, sections.resources]
 
 const deleting = { id: 'settings-delete', title: 'Delete' }
 
@@ -31,7 +34,7 @@ export function ServiceSettingsForm({ project, service, nodes }: { project: Proj
   const refresh = useRefreshServices(project.id)
   const node = service.deleting ? undefined : tiedNode(service)
   return (
-    <SettingsLayout sections={[...Object.values(sections), ...(node ? [nodeSection] : []), deleting]}>
+    <SettingsLayout sections={[...(service.database ? databaseSections : Object.values(sections)), ...(node ? [nodeSection] : []), deleting]}>
       <Notice message={saved} />
       <SettingsForm
         key={JSON.stringify([service.name, service.settings, service.login])}
@@ -139,44 +142,54 @@ function SettingsForm({
           {...form.field('name')}
         />
       </SettingsSection>
-      <SettingsSection {...sections.source} hint="The image it runs.">
-        <ImageField
-          id="settings-image"
-          value={draft.image}
-          onChange={(image) => setDraft((d) => ({ ...d, image }))}
-          inspection={inspection}
-          optional={service.settings.image === ''}
-          {...form.field('settings.image')}
-        />
-        <div className="flex flex-col gap-3">
-          <LoginFields id="settings-login" open={loginOpen} onOpenChange={setLoginOpen} login={login} saved={service.login} />
-          {service.login && !newLogin ? (
-            <CheckboxField
-              id="settings-remove-login"
-              name="removeLogin"
-              label="Remove the saved login"
-              hint="For an image that's public now."
-              checked={removeLogin}
-              onChange={setRemoveLogin}
-            />
-          ) : null}
-        </div>
-      </SettingsSection>
-      <SettingsSection {...sections.network} hint="Its ports and health check.">
-        <PortsField
-          ports={draft.ports}
-          onChange={(ports) => setDraft((d) => ({ ...d, ports }))}
-          errors={Object.fromEntries(draft.ports.map((_, i) => [`settings.ports[${i}].number`, form.field(`settings.ports[${i}].number`).serverError]))}
-          onEdit={clear}
-        />
-        <HealthField {...fields} />
-      </SettingsSection>
+      {service.database ? null : (
+        <SettingsSection {...sections.source} hint="The image it runs.">
+          <ImageField
+            id="settings-image"
+            value={draft.image}
+            onChange={(image) => setDraft((d) => ({ ...d, image }))}
+            inspection={inspection}
+            optional={service.settings.image === ''}
+            {...form.field('settings.image')}
+          />
+          <div className="flex flex-col gap-3">
+            <LoginFields id="settings-login" open={loginOpen} onOpenChange={setLoginOpen} login={login} saved={service.login} />
+            {service.login && !newLogin ? (
+              <CheckboxField
+                id="settings-remove-login"
+                name="removeLogin"
+                label="Remove the saved login"
+                hint="For an image that's public now."
+                checked={removeLogin}
+                onChange={setRemoveLogin}
+              />
+            ) : null}
+          </div>
+        </SettingsSection>
+      )}
+      {service.database ? (
+        <SettingsSection {...sections.network} hint="How it's reached from outside the project.">
+          <OutsideField database={service.database} ports={draft.ports} onChange={(ports) => setDraft((d) => ({ ...d, ports }))} />
+        </SettingsSection>
+      ) : (
+        <SettingsSection {...sections.network} hint="Its ports and health check.">
+          <PortsField
+            ports={draft.ports}
+            onChange={(ports) => setDraft((d) => ({ ...d, ports }))}
+            errors={Object.fromEntries(draft.ports.map((_, i) => [`settings.ports[${i}].number`, form.field(`settings.ports[${i}].number`).serverError]))}
+            onEdit={clear}
+          />
+          <HealthField {...fields} />
+        </SettingsSection>
+      )}
       <SettingsSection {...sections.resources} hint="The size and number of its replicas.">
         <ResourceFields {...fields} single={(service.settings.mounts ?? []).length > 0} node={largestNode(nodes)} />
       </SettingsSection>
-      <SettingsSection {...sections.commands} hint="What runs at start, and before each deploy.">
-        <CommandFields {...fields} />
-      </SettingsSection>
+      {service.database ? null : (
+        <SettingsSection {...sections.commands} hint="What runs at start, and before each deploy.">
+          <CommandFields {...fields} />
+        </SettingsSection>
+      )}
       {/* In reach wherever the form is scrolled to */}
       <div className="sticky bottom-0 z-10 -mx-4 border-t bg-background px-4 py-3 @2xl:mx-0 @2xl:px-0">
         <Button type="submit" aria-disabled={update.isPending} className="aria-disabled:opacity-50">

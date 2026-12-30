@@ -14,7 +14,8 @@ export type FormField = (name: string) => { serverError?: string; onEdit?: (name
 /**
  * What a new volume is: the folder it's mounted at, and where its data goes. A node's disk is the usual place, so the
  * others are offered only where there are any: a storage class of the cluster, or a volume the project kept. The fields
- * are read as the form is submitted, with newVolumeOf.
+ * are read as the form is submitted, with newVolumeOf. Without a path, as a template says where it's mounted, only where a
+ * new one goes is asked, and volumePlaceOf reads it.
  */
 export function VolumeFields({
   id,
@@ -29,8 +30,8 @@ export function VolumeFields({
   // Before each field's name, as the API names it, such as volumes[0].
   prefix?: string
   projectId: string
-  path: string
-  onPath: (path: string) => void
+  path?: string
+  onPath?: (path: string) => void
   pathHint?: string
   field: FormField
 }) {
@@ -46,28 +47,30 @@ export function VolumeFields({
     ...(classes.length > 0
       ? [{ value: 'class' as const, label: 'On a disk of a storage class', description: 'A separate disk, of the size you choose.' }]
       : []),
-    ...(kept.length > 0
+    ...(kept.length > 0 && path !== undefined
       ? [{ value: 'kept' as const, label: 'In a volume the project kept', description: 'With the data of a service that was deleted.' }]
       : []),
   ]
   const place = choices.some((c) => c.value === chosen) ? chosen : 'node'
   return (
     <div className="flex flex-col gap-5">
-      <TextField
-        id={`${id}-path`}
-        name={`${prefix}path`}
-        label="Mount path"
-        hint={pathHint}
-        maxLength={256}
-        pattern="/.*[^\/].*"
-        {...identifierInput}
-        className="font-mono"
-        placeholder="/data"
-        constraintMessage="Enter a folder's full path, such as /data."
-        value={path}
-        onChange={(e) => onPath(e.currentTarget.value)}
-        {...field(`${prefix}path`)}
-      />
+      {path === undefined ? null : (
+        <TextField
+          id={`${id}-path`}
+          name={`${prefix}path`}
+          label="Mount path"
+          hint={pathHint}
+          maxLength={256}
+          pattern="/.*[^\/].*"
+          {...identifierInput}
+          className="font-mono"
+          placeholder="/data"
+          constraintMessage="Enter a folder's full path, such as /data."
+          value={path}
+          onChange={(e) => onPath?.(e.currentTarget.value)}
+          {...field(`${prefix}path`)}
+        />
+      )}
       {choices.length > 1 ? (
         <ChoiceGroup<VolumePlace> id={`${id}-place`} name={`${prefix}place`} legend="Where its data goes" choices={choices} defaultValue="node" onChoose={setPlace} />
       ) : null}
@@ -151,6 +154,8 @@ export function Picker({
   label,
   hint,
   defaultValue,
+  value,
+  onValue,
   serverError: error,
   onEdit,
   children,
@@ -160,6 +165,9 @@ export function Picker({
   label: string
   hint: string
   defaultValue?: string
+  // For what else depends on the pick
+  value?: string
+  onValue?: (value: string) => void
   serverError?: string
   onEdit?: (name: string) => void
   children: React.ReactNode
@@ -172,9 +180,13 @@ export function Picker({
         id={id}
         name={name}
         defaultValue={defaultValue}
+        value={value}
         aria-describedby={error ? `${id}-hint ${id}-error` : `${id}-hint`}
         aria-invalid={error ? true : undefined}
-        onChange={() => onEdit?.(name)}
+        onChange={(e) => {
+          onEdit?.(name)
+          onValue?.(e.currentTarget.value)
+        }}
         className={fieldSelect}
       >
         {children}

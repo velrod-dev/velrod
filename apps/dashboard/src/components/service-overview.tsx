@@ -14,6 +14,7 @@ import {
 import { Notice } from '@/components/notice'
 import { useServiceActions } from '@/components/service-actions'
 import { ServiceActivity } from '@/components/service-activity'
+import { ServiceConnect } from '@/components/service-connect'
 import { ServiceDomains } from '@/components/service-domains'
 import { VariablesProblem } from '@/components/service-variables'
 import { Facts } from '@/components/status'
@@ -36,6 +37,7 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
   const settings = runningSettings(s)
   const { data: services = [] } = useQuery(servicesQuery(project.id))
   const facts: { term: string; value: ReactNode }[] = [
+    ...(s.database ? [{ term: 'Database', value: `${s.database.kind} ${s.database.version}` }] : []),
     {
       term: 'Address in the project',
       value: address ? (
@@ -66,7 +68,7 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
       value: `${formatCpu(settings.cpu)}, ${formatMemory(settings.memory)}`,
     },
     ...volumes(s),
-    ...command('Start command', settings.start),
+    ...command('Start command', s.database ? undefined : settings.start),
     ...command('Before each deploy', settings.preDeploy),
     {
       term: 'Created',
@@ -88,9 +90,10 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
         </p>
       ) : null}
       <VariablesProblem service={s} />
-      <ServiceDomains project={project} service={s} />
+      {/* Visitors reach domains over HTTP, which no database speaks */}
+      {s.database ? <ServiceConnect project={project} service={s} database={s.database} /> : <ServiceDomains project={project} service={s} />}
       <Facts facts={facts} />
-      <NodePorts service={s} nodes={nodes} />
+      {s.database ? null : <NodePorts service={s} nodes={nodes} />}
       <section aria-labelledby="replicas-heading" className="flex flex-col gap-3">
         <h3 id="replicas-heading" className="text-sm font-medium">
           Replicas

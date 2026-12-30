@@ -11,9 +11,11 @@ import { StateBadge } from '@/components/state-badge'
 import { useAllowed } from '@/hooks/use-allowed'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useNotice } from '@/hooks/use-notice'
+import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { nodesQuery, useLiveUpdates } from '@/lib/metrics'
 import { projectQuery, projectState } from '@/lib/projects'
 import { serviceBusy, servicesQuery, validateProjectSearch } from '@/lib/services'
+import { databasesQuery } from '@/lib/templates'
 import { cn } from '@/lib/utils'
 
 // The project's home: its services on a canvas, with the open one or a new one docked beside them
@@ -26,6 +28,7 @@ export const Route = createFileRoute('/_signed-in/projects/$projectId/')({
       queryClient.query(getGetClusterSuspenseQueryOptions(project.environment.clusterId)),
       queryClient.query(nodesQuery()),
       queryClient.query(servicesQuery(projectId)),
+      queryClient.query(databasesQuery()),
     ])
   },
   component: ProjectPage,
@@ -44,12 +47,18 @@ function ProjectPage() {
     ...servicesQuery(projectId),
     ...useLiveUpdates((list: Service[]) => list.some(serviceBusy)),
   })
+  const refresh = useRefreshServices(projectId)
   const [notice, setNotice] = useNotice(services.some(serviceBusy))
   const { data: nodes } = useSuspenseQuery({
     ...nodesQuery(),
     ...live,
     select: (all) => all.filter((n) => n.node.clusterId === project.environment.clusterId),
   })
+
+  const announceAdded = (s: Service) => {
+    setAdded(s.id)
+    setNotice(`Added ${s.name}. It runs once you deploy the changes.`)
+  }
 
   const panel = search.service ? (
     <ServicePanel
@@ -66,10 +75,7 @@ function ProjectPage() {
       nodes={nodes}
       from={search.add}
       tab={search.tab ?? 'settings'}
-      onAdded={(s) => {
-        setAdded(s.id)
-        setNotice(`Added ${s.name}. It runs once you deploy the changes.`)
-      }}
+      onAdded={announceAdded}
     />
   ) : null
 
@@ -98,6 +104,11 @@ function ProjectPage() {
             added={added}
             canDeploy={canDeploy}
             onNotice={setNotice}
+            onAdded={(s) => {
+              void refresh()
+              announceAdded(s)
+              document.getElementById('services-heading')?.focus()
+            }}
           >
             {/* Each floats on the canvas as a card of its own */}
             <div className="flex w-[min(44rem,100%)] flex-col gap-2 empty:hidden *:rounded-lg *:bg-background *:shadow-md [&>p:not(:empty)]:px-3 [&>p:not(:empty)]:py-2">

@@ -70,6 +70,8 @@ type Health struct {
 	// BootedAt is when the node last started, and Filesystems its local filesystems, as Velrod last read them
 	BootedAt    time.Time
 	Filesystems []Filesystem
+	// AVX is whether its CPU has AVX, nil until Velrod has read it, and for one that isn't x86
+	AVX *bool
 }
 
 // overdueReads is how many reads in a row Velrod may miss before what it last read counts as out of date.

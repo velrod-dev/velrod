@@ -1,0 +1,197 @@
+package services
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/velrod-dev/velrod/apps/server/internal/templates"
+	"github.com/velrod-dev/velrod/apps/server/internal/validation"
+	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
+)
+
+func fieldsOf(t *testing.T, err error) (out []string) {
+	t.Helper()
+	invalid, ok := errors.AsType[*validation.Error](err)
+	if !ok {
+		t.Fatalf("not a validation error: %v", err)
+	}
+	for _, f := range invalid.Fields {
+		out = append(out, f.Field)
+	}
+	return out
+}
+
+// Every database of the catalog can be made, staged, with all its variables filled in
+func TestCreateFrom(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	shop := project(t, pool, "shop")
+	for _, tpl := range templates.List(templates.Databases) {
+		list, err := store.CreateFrom(ctx, shop, FromTemplate{Template: tpl.ID})
+		if err != nil || len(list) != 1 {
+			t.Fatalf("%s: %d services, %v", tpl.ID, len(list), err)
+		}
+		svc := list[0]
+		if !svc.Staged || svc.Latest != nil || svc.VariablesProblem != "" || len(svc.Volumes) != 1 || len(svc.Settings.Mounts) != 1 || svc.Settings.Image != tpl.Versions[0].Image {
+			t.Errorf("%s: made %+v", tpl.ID, svc)
+		}
+		if d := svc.Database(); d == nil || d.Kind != tpl.Name || d.Series != tpl.Versions[0].Series {
+			t.Errorf("%s: is %+v", tpl.ID, d)
+		}
+		c, err := store.Connection(ctx, svc.ID)
+		if err != nil || len(c.Password) != 32 || c.User == "" || !strings.Contains(c.URL, c.User+":"+c.Password+"@"+svc.Hostname+":") || c.Authority != "" || c.NodePort != 0 {
+			t.Errorf("%s: connection %+v, %v", tpl.ID, c, err)
+		}
+	}
+
+	// A name that's taken gets a number, unless someone asked for it
+	list, err := store.CreateFrom(ctx, shop, FromTemplate{Template: "postgres", Series: "17"})
+	if err != nil || list[0].Name != "Postgres 2" || list[0].Hostname != "postgres-2" || !strings.HasSuffix(list[0].Settings.Image, ":17") {
+		t.Errorf("a second: %+v, %v", list, err)
+	}
+	if _, err := store.CreateFrom(ctx, shop, FromTemplate{Template: "postgres", Name: "Postgres"}); !errors.Is(err, ErrNameTaken) {
+		t.Errorf("a taken name: %v", err)
+	}
+	if _, err := store.CreateFrom(ctx, shop, FromTemplate{Template: "oracle"}); !errors.Is(err, ErrTemplateNotFound) {
+		t.Errorf("an unknown template: %v", err)
+	}
+	if _, err := store.CreateFrom(ctx, shop, FromTemplate{Template: "postgres", Series: "9"}); !slices.Equal(fieldsOf(t, err), []string{"version"}) {
+		t.Errorf("an unknown version: %v", err)
+	}
+	kept := uuid.New()
+	if _, err := store.CreateFrom(ctx, shop, FromTemplate{Template: "postgres", Volume: volumes.New{Kept: &kept}}); !slices.Equal(fieldsOf(t, err), []string{"volume.volumeId"}) {
+		t.Errorf("a kept volume: %v", err)
+	}
+}
+
+// Services made together refer to each other by the hostnames they got, and go in together or not at all
+func TestCreateTogether(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	shop := project(t, pool, "shop")
+	if got := renamed("postgresql://x@${{db.VELROD_HOST}}/${{ NAME }}?a=${{shared.B}}", map[string]string{"db": "db-2"}); got != "postgresql://x@${{db-2.VELROD_HOST}}/${{NAME}}?a=${{shared.B}}" {
+		t.Errorf("renamed to %s", got)
+	}
+	app := New{Name: "App", Settings: web("nginx:1.29"), Variables: map[string]string{"DATABASE": "${{db.VELROD_HOST}}"}}
+	both := func(second New) func(func(string) bool) []New {
+		return func(func(string) bool) []New { return []New{app, second} }
+	}
+	if _, err := store.create(ctx, shop, both(New{Name: "", Settings: web("nginx:1.29")})); err == nil {
+		t.Error("made one of two")
+	}
+	if list, err := store.List(ctx, shop); err != nil || len(list) != 0 {
+		t.Errorf("left %d behind, %v", len(list), err)
+	}
+	list, err := store.create(ctx, shop, both(New{Name: "DB", Settings: web("nginx:1.29")}))
+	if err != nil || len(list) != 2 || !slices.Equal(list[0].Uses, []uuid.UUID{list[1].ID}) || list[0].Position == list[1].Position {
+		t.Errorf("made %+v, %v", list, err)
+	}
+}
+
+// What a template says of a service stays, while its size and what's open of it change
+func TestOriginStays(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	shop := project(t, pool, "shop")
+	list, err := store.CreateFrom(ctx, shop, FromTemplate{Template: "redis"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redis := list[0]
+	change := func(with func(*Settings)) error {
+		s := redis.Settings
+		s.Origin, s.Mounts, s.Ports = nil, nil, slices.Clone(s.Ports)
+		with(&s)
+		_, err := store.Update(ctx, redis.ID, Change{Settings: &s})
+		return err
+	}
+	if err := change(func(s *Settings) { s.Memory, s.Ports[1].OnNodes = 1024, true }); err != nil {
+		t.Errorf("its size and secure port: %v", err)
+	}
+	if got, err := store.Get(ctx, redis.ID); err != nil || got.Settings.Origin == nil || got.Settings.Memory != 1024 || len(got.Settings.Mounts) != 1 {
+		t.Errorf("it's now %+v, %v", got.Settings, err)
+	}
+	err = change(func(s *Settings) { s.Image, s.Start, s.Ports[0].OnNodes, s.Replicas = "redis:7", "", true, 2 })
+	if want := []string{"settings.replicas", "settings.image", "settings.start", "settings.ports[0].number"}; !slices.Equal(fieldsOf(t, err), want) {
+		t.Errorf("refused %v, want %v", fieldsOf(t, err), want)
+	}
+	if err := change(func(s *Settings) { s.Ports = s.Ports[:1] }); !slices.Equal(fieldsOf(t, err), []string{"settings.ports"}) {
+		t.Errorf("a port less: %v", err)
+	}
+	if _, err := store.Unmount(ctx, redis.ID, redis.Volumes[0].ID); !errors.Is(err, ErrTemplateVolume) {
+		t.Errorf("unmounted: %v", err)
+	}
+	if _, err := store.AddVolume(ctx, redis.ID, volumes.New{Path: "/more"}); !errors.Is(err, ErrTemplateVolume) {
+		t.Errorf("another volume: %v", err)
+	}
+	if _, err := store.Connection(ctx, createWeb(t, store, shop)); !errors.Is(err, ErrNotDatabase) {
+		t.Errorf("a web service's connection: %v", err)
+	}
+}
+
+func createWeb(t *testing.T, store *Store, project uuid.UUID) uuid.UUID {
+	t.Helper()
+	svc, err := store.Create(t.Context(), project, New{Name: "Web", Settings: web("nginx:1.29")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc.ID
+}
+
+// Once its volume was made, a database has the password it started with, whatever its variables say
+func TestFixedVariables(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	shop := project(t, pool, "shop")
+	set := func(svc Service, key string, value *string) error {
+		vars, err := store.Variables(ctx, svc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var items []Variable
+		for k := range vars {
+			if k != key {
+				items = append(items, Variable{Key: k})
+			}
+		}
+		if value != nil {
+			items = append(items, Variable{Key: key, Value: value})
+		}
+		_, err = store.SetVariables(ctx, svc.ID, items)
+		return err
+	}
+	make := func(template string) Service {
+		list, err := store.CreateFrom(ctx, shop, FromTemplate{Template: template})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list[0]
+	}
+	pg, redis := make("postgres"), make("redis")
+	if err := set(pg, "POSTGRES_PASSWORD", new("mine")); err != nil {
+		t.Errorf("before it's deployed: %v", err)
+	}
+	if err := set(redis, "REDIS_PASSWORD", nil); !slices.Equal(fieldsOf(t, err), []string{"variables.REDIS_PASSWORD"}) {
+		t.Errorf("without a password: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE volumes SET made_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := set(pg, "POSTGRES_PASSWORD", new("other")); !slices.Equal(fieldsOf(t, err), []string{"variables.POSTGRES_PASSWORD"}) {
+		t.Errorf("once it's deployed: %v", err)
+	}
+	if err := set(pg, "MORE", new("x")); err != nil {
+		t.Errorf("another variable: %v", err)
+	}
+	// Its start command gives it the password
+	if err := set(redis, "REDIS_PASSWORD", new("other")); err != nil {
+		t.Errorf("Redis' password: %v", err)
+	}
+}
+
+func TestOutsideURL(t *testing.T) {
+	c := Connection{NodePort: 30432, outside: "postgresql://u:p@${{ADDRESS}}/app"}
+	if got := c.OutsideURL("fd00::1"); got != "postgresql://u:p@[fd00::1]:30432/app" {
+		t.Errorf("got %s", got)
+	}
+}

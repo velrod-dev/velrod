@@ -1,0 +1,35 @@
+id: valkey
+category: databases
+name: Valkey
+summary: Open source fork of Redis
+versions:
+  - { series: "9", image: "valkey/valkey:9" }
+services:
+  - key: valkey
+    name: Valkey
+    ports: [6379, 6380]
+    cpu: 100
+    memory: 256
+    start: >-
+      valkey-server --requirepass $REDIS_PASSWORD --appendonly yes --tls-port 6380 --tls-cert-file /etc/velrod/tls/tls.crt
+      --tls-key-file /etc/velrod/tls/tls.key --tls-ca-cert-file /etc/velrod/tls/ca.crt --tls-auth-clients no
+    volume: /data
+    secrets: [REDIS_PASSWORD]
+    variables:
+      REDISHOST: ${{VELROD_HOST}}
+      REDISPORT: ${{VELROD_PORT}}
+      REDISUSER: default
+      REDISPASSWORD: ${{REDIS_PASSWORD}}
+      REDIS_URL: redis://${{REDISUSER}}:${{REDIS_PASSWORD}}@${{VELROD_HOST}}:${{VELROD_PORT}}
+    runtime:
+      certificate: true
+      group: 999
+      # A new ext4 disk has a lost+found, beside which Redis can't write
+      folder: data
+    database:
+      url: REDIS_URL
+      user: REDISUSER
+      password: REDIS_PASSWORD
+      outside:
+        port: 6380
+        url: rediss://${{REDISUSER}}:${{REDIS_PASSWORD}}@${{ADDRESS}}

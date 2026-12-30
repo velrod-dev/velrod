@@ -1,0 +1,38 @@
+id: mysql
+category: databases
+name: MySQL
+summary: Relational
+versions:
+  - { series: "9.7", image: "mysql:9.7" }
+  - { series: "8.4", image: "mysql:8.4" }
+services:
+  - key: mysql
+    name: MySQL
+    ports: [3306]
+    cpu: 250
+    memory: 1024
+    start: >-
+      mysqld --ssl-ca=/etc/velrod/tls/ca.crt --ssl-cert=/etc/velrod/tls/tls.crt --ssl-key=/etc/velrod/tls/tls.key
+    volume: /var/lib/mysql
+    secrets: [MYSQL_ROOT_PASSWORD]
+    variables:
+      MYSQL_DATABASE: app
+      MYSQLHOST: ${{VELROD_HOST}}
+      MYSQLPORT: ${{VELROD_PORT}}
+      MYSQLUSER: root
+      MYSQLPASSWORD: ${{MYSQL_ROOT_PASSWORD}}
+      MYSQLDATABASE: ${{MYSQL_DATABASE}}
+      MYSQL_URL: mysql://${{MYSQLUSER}}:${{MYSQL_ROOT_PASSWORD}}@${{VELROD_HOST}}:${{VELROD_PORT}}/${{MYSQL_DATABASE}}
+    runtime:
+      certificate: true
+      group: 999
+      folder: data
+    database:
+      url: MYSQL_URL
+      user: MYSQLUSER
+      password: MYSQL_ROOT_PASSWORD
+      name: MYSQL_DATABASE
+      fixed: [MYSQLUSER, MYSQL_ROOT_PASSWORD, MYSQL_DATABASE]
+      outside:
+        port: 3306
+        url: mysql://${{MYSQLUSER}}:${{MYSQL_ROOT_PASSWORD}}@${{ADDRESS}}/${{MYSQL_DATABASE}}?ssl-mode=REQUIRED

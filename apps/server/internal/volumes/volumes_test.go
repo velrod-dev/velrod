@@ -174,6 +174,16 @@ func TestSpots(t *testing.T) {
 	if s, ok := best(list); !ok || s.Node.Name != "w-2" || s.label != "w-2.lan" {
 		t.Errorf("best is %+v", s)
 	}
+	// A CPU without AVX rules a node out only for what needs it, and only once Velrod has read it
+	i := slices.IndexFunc(cl.Nodes, func(n nodes.Node) bool { return n.Name == "w-2" })
+	health[cl.Nodes[i].ID] = metrics.Health{Filesystems: health[cl.Nodes[i].ID].Filesystems, AVX: new(false)}
+	if s, _ := best(spots(cl, have, pods, health, need)); s.Node.Name != "w-2" {
+		t.Errorf("without needing AVX, best is %+v", s)
+	}
+	need.AVX = true
+	if s, _ := best(spots(cl, have, pods, health, need)); s.Node.Name != "w-1" {
+		t.Errorf("needing AVX, best is %+v", s)
+	}
 	alone := spots(clusters.Cluster{Nodes: []nodes.Node{{Name: "cp-1"}}}, have, nil, nil, need)
 	if _, ok := best(alone); ok {
 		t.Error("a node that takes no workloads took a volume")

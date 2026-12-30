@@ -47,6 +47,8 @@ type Settings struct {
 	// Mounts are where its volumes are in its one replica. They change on their own, never with the rest, so settings saved
 	// from before one was added don't take it away
 	Mounts volumes.Mounts `json:"mounts,omitempty"`
+	// Origin is the template it was made from, nil for one that wasn't, and never changes
+	Origin *Origin `json:"origin,omitempty"`
 }
 
 // Port is a port the service listens on, which its other services reach at its hostname.

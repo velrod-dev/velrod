@@ -1,0 +1,46 @@
+id: postgres
+category: databases
+name: PostgreSQL
+summary: Relational, a good default
+versions:
+  - { series: "18", image: "ghcr.io/velrod-dev/postgres:18" }
+  - { series: "19", image: "ghcr.io/velrod-dev/postgres:19" }
+  - { series: "17", image: "ghcr.io/velrod-dev/postgres:17" }
+services:
+  - key: postgres
+    name: Postgres
+    ports: [5432]
+    cpu: 250
+    memory: 512
+    # pg_cron's jobs are kept in the database apps use, so its extension can be made there
+    start: >-
+      postgres -c ssl=on -c ssl_cert_file=/etc/velrod/tls/tls.crt -c ssl_key_file=/etc/velrod/tls/tls.key
+      -c shared_preload_libraries=pg_stat_statements,pg_cron -c cron.database_name=$POSTGRES_DB
+    volume: /var/lib/postgresql
+    secrets: [POSTGRES_PASSWORD]
+    variables:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: app
+      # The same for every version, so one never starts empty beside another's data
+      PGDATA: /var/lib/postgresql/pgdata
+      PGHOST: ${{VELROD_HOST}}
+      PGPORT: ${{VELROD_PORT}}
+      PGUSER: ${{POSTGRES_USER}}
+      PGPASSWORD: ${{POSTGRES_PASSWORD}}
+      PGDATABASE: ${{POSTGRES_DB}}
+      DATABASE_URL: postgresql://${{POSTGRES_USER}}:${{POSTGRES_PASSWORD}}@${{VELROD_HOST}}:${{VELROD_PORT}}/${{POSTGRES_DB}}
+    runtime:
+      certificate: true
+      group: 999
+      folder: data
+      # Its parallel queries fail with the usual 64 MiB
+      sharedMemory: 128
+    database:
+      url: DATABASE_URL
+      user: POSTGRES_USER
+      password: POSTGRES_PASSWORD
+      name: POSTGRES_DB
+      fixed: [POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, PGDATA]
+      outside:
+        port: 5432
+        url: postgresql://${{POSTGRES_USER}}:${{POSTGRES_PASSWORD}}@${{ADDRESS}}/${{POSTGRES_DB}}?sslmode=require

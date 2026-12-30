@@ -2173,6 +2173,43 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /api/v1/projects/{projectId}/templates:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    post:
+      operationId: createFromTemplate
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Add a template's services to a project
+      description: >-
+        Adds the services of a template, such as a database, all or none, with their variables, the
+        passwords among them made for it, and volumes for their data. They're staged, to deploy with
+        the project's other changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewFromTemplate'
+      responses:
+        '201':
+          description: The services.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /api/v1/projects/{projectId}/layout:
     parameters:
       - $ref: '#/components/parameters/ProjectID'
@@ -2391,6 +2428,28 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/templates:
+    get:
+      operationId: listTemplates
+      tags: [services]
+      summary: List the templates
+      description: What a project can have ready made, the most used first.
+      parameters:
+        - name: category
+          in: query
+          description: Only those of the category.
+          schema:
+            $ref: '#/components/schemas/TemplateCategory'
+      responses:
+        '200':
+          description: The templates.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TemplateList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /api/v1/services:
     get:
@@ -3110,6 +3169,34 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/services/{serviceId}/connection:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    post:
+      operationId: revealConnection
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Read how to connect to a database
+      description: >-
+        How to connect to a database made from a template, its password included, as its live release
+        has it, or its draft until it has one.
+      responses:
+        '200':
+          description: How to connect to it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatabaseConnection'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/services/{serviceId}/releases:
     parameters:
@@ -5555,6 +5642,135 @@ components:
             The node its next deploy moves those of its volumes to that are on another's disk, absent
             when they stay.
           examples: [worker-2]
+        database:
+          $ref: '#/components/schemas/ServiceDatabase'
+
+    ServiceDatabase:
+      type: object
+      description: What a database made from a template is, for those who connect to it.
+      required: [template, kind, version, urlVariable, securePort]
+      properties:
+        template:
+          type: string
+          description: Its template's ID.
+          examples: [postgres]
+        kind:
+          type: string
+          examples: [PostgreSQL]
+        version:
+          type: string
+          description: The release series it was made with, which can't change, as the next can't always read its data.
+          examples: ['18']
+        urlVariable:
+          type: string
+          description: Its variable to refer to for connecting to it.
+          examples: [DATABASE_URL]
+        securePort:
+          type: integer
+          description: The port that takes TLS, the only one that can open to nodes.
+
+    DatabaseConnection:
+      type: object
+      required: [host, port, user, password, url]
+      properties:
+        host:
+          type: string
+          description: Its address in its project.
+        port:
+          type: integer
+        user:
+          type: string
+        password:
+          type: string
+        name:
+          type: string
+          description: The database made with it, absent where databases have no names.
+        url:
+          type: string
+          description: Its URL in its project.
+        authority:
+          type: string
+          description: The certificate of the project's authority, which signed the database's, as PEM; absent until its first deploy.
+        outside:
+          type: array
+          description: Its URLs from outside the project, over TLS, one for each node; absent while its port isn't open to nodes.
+          items:
+            type: string
+
+    TemplateCategory:
+      type: string
+      enum: [databases]
+      x-enum-varnames: [TemplateDatabases]
+
+    TemplateList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Template'
+
+    Template:
+      type: object
+      required: [id, category, name, summary, versions, serviceName]
+      properties:
+        id:
+          type: string
+          examples: [postgres]
+        category:
+          $ref: '#/components/schemas/TemplateCategory'
+        name:
+          type: string
+          examples: [PostgreSQL]
+        summary:
+          type: string
+          description: What it's for, in a few words.
+        versions:
+          type: array
+          description: The release series it comes in, the default first.
+          items:
+            type: string
+        serviceName:
+          type: string
+          description: What its first service is called, unless the project has one of that name.
+          examples: [Postgres]
+
+    NewFromTemplate:
+      type: object
+      additionalProperties: false
+      required: [template]
+      properties:
+        template:
+          type: string
+          maxLength: 63
+          description: The template's ID.
+          examples: [postgres]
+        version:
+          type: string
+          maxLength: 32
+          description: One of the template's versions, absent for its default.
+        name:
+          $ref: '#/components/schemas/ServiceName'
+        volume:
+          $ref: '#/components/schemas/TemplateVolume'
+
+    TemplateVolume:
+      type: object
+      additionalProperties: false
+      description: Where the services' data goes, a folder on a node's disk unless it names a storage class.
+      properties:
+        nodeId:
+          type: string
+          format: uuid
+          description: The node whose disk it goes on. Absent, the first deploy picks one.
+        storageClass:
+          type: string
+          maxLength: 253
+        sizeGiB:
+          type: integer
+          minimum: 1
+          maximum: 65536
 
     StagedChange:
       type: object

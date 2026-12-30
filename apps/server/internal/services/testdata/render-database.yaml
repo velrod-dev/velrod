@@ -1,0 +1,138 @@
+apiVersion: v1
+data:
+  ca.crt: Y2EK
+  tls.crt: Y2VydAo=
+  tls.key: a2V5Cg==
+  tls.pem: Y2VydAprZXkK
+immutable: true
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/instance: postgres
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: postgres
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: postgres-tls-c7436ac8
+  namespace: acme-store-production
+type: Opaque
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: postgres
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: postgres
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: postgres
+  namespace: acme-store-production
+spec:
+  ports:
+  - name: port-5432
+    port: 5432
+    protocol: TCP
+    targetPort: port-5432
+  selector:
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  annotations:
+    velrod.dev/release: "1"
+  labels:
+    app.kubernetes.io/instance: postgres
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: postgres
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: postgres
+  namespace: acme-store-production
+spec:
+  minReadySeconds: 5
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  serviceName: postgres
+  template:
+    metadata:
+      annotations:
+        velrod.dev/release: "1"
+      labels:
+        app.kubernetes.io/instance: postgres
+        app.kubernetes.io/managed-by: velrod
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/version: "18"
+        velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+        velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+        velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - postgres
+        - -c
+        - ssl=on
+        image: ghcr.io/velrod-dev/postgres:18@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+        name: postgres
+        ports:
+        - containerPort: 5432
+          name: port-5432
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          periodSeconds: 5
+          tcpSocket:
+            port: 5432
+          timeoutSeconds: 3
+        resources:
+          limits:
+            memory: 512Mi
+          requests:
+            cpu: 250m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+        startupProbe:
+          failureThreshold: 480
+          periodSeconds: 5
+          tcpSocket:
+            port: 5432
+          timeoutSeconds: 3
+        volumeMounts:
+        - mountPath: /var/lib/postgresql
+          name: volume-1
+          subPath: data
+        - mountPath: /dev/shm
+          name: shared-memory
+        - mountPath: /etc/velrod/tls
+          name: certificate
+          readOnly: true
+      enableServiceLinks: false
+      hostUsers: false
+      securityContext:
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 120
+      volumes:
+      - name: volume-1
+        persistentVolumeClaim:
+          claimName: postgres-0000000b
+      - emptyDir:
+          medium: Memory
+          sizeLimit: 128Mi
+        name: shared-memory
+      - name: certificate
+        secret:
+          defaultMode: 288
+          secretName: postgres-tls-c7436ac8

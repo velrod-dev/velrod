@@ -52,6 +52,17 @@ func (s *Store) SetVariables(ctx context.Context, id uuid.UUID, items []Variable
 	}
 	var errs validation.Errors
 	next := merged(current[id], items, &errs)
+	settings, err := draftSettings(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if d := settings.database(); d != nil {
+		var made bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM volumes WHERE service_id = $1 AND made_at IS NOT NULL)`, id).Scan(&made); err != nil {
+			return nil, err
+		}
+		checkFixed(d, made, current[id], next, &errs)
+	}
 	if err := errs.Err(); err != nil {
 		return nil, err
 	}

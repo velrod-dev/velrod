@@ -28,6 +28,8 @@ type Need struct {
 	CPU, Memory int
 	// Runs reports whether the service's image is built for nodes of the architecture
 	Runs func(arch string) bool
+	// AVX is whether the service runs only on CPUs with AVX, where they're x86
+	AVX bool
 	// disks are what it mounts of StorageClasses, which may be ones that only some nodes reach
 	disks []Volume
 }
@@ -76,7 +78,12 @@ func spots(cl clusters.Cluster, have []corev1.Node, pods []corev1.Pod, health ma
 		k := have[i]
 		away := whyAway(k)
 		size, free := disk(health[n.ID].Filesystems)
-		out = append(out, Spot{Node: n, away: away, Problem: cmp.Or(away, whyNot(k, asked[k.Name], need)), Size: size, Free: free, label: k.Labels[corev1.LabelHostname]})
+		// One Velrod hasn't read yet may have it
+		var old string
+		if has := health[n.ID].AVX; need.AVX && has != nil && !*has {
+			old = "has a CPU without AVX, or a virtual machine that hides it, which it needs"
+		}
+		out = append(out, Spot{Node: n, away: away, Problem: cmp.Or(away, whyNot(k, asked[k.Name], need), old), Size: size, Free: free, label: k.Labels[corev1.LabelHostname]})
 	}
 	return out
 }

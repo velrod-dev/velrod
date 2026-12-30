@@ -58,7 +58,7 @@ func TestGenerateMakesAServerCertificateForEachName(t *testing.T) {
 }
 
 func TestCanonicalSortsAndShortensNames(t *testing.T) {
-	got := canonical([]string{"velrod.lan", "::ffff:10.0.0.1", "localhost", "0:0:0:0:0:0:0:1", "10.0.0.1", "::1"})
+	got := Canonical([]string{"velrod.lan", "::ffff:10.0.0.1", "localhost", "0:0:0:0:0:0:0:1", "10.0.0.1", "::1"})
 	if want := []string{"10.0.0.1", "::1", "localhost", "velrod.lan"}; !slices.Equal(got, want) {
 		t.Errorf("canonical = %v, want %v", got, want)
 	}
@@ -93,7 +93,7 @@ func TestOwnIsKeptUntilItsNamesChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := names(first.Certificate()); !slices.Equal(got, []string{"127.0.0.1", "::1", "localhost", "velrod.lan"}) {
+	if got := Names(first.Certificate()); !slices.Equal(got, []string{"127.0.0.1", "::1", "localhost", "velrod.lan"}) {
 		t.Fatalf("names = %v", got)
 	}
 	// A restart with the same names serves the same certificate

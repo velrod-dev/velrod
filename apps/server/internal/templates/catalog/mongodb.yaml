@@ -1,0 +1,38 @@
+id: mongodb
+category: databases
+name: MongoDB
+summary: Documents
+versions:
+  - { series: "9.0", image: "mongo:9.0" }
+  - { series: "8.3", image: "mongo:8.3" }
+services:
+  - key: mongodb
+    name: MongoDB
+    ports: [27017]
+    cpu: 250
+    memory: 1024
+    start: >-
+      mongod --bind_ip_all --tlsMode preferTLS --tlsCertificateKeyFile /etc/velrod/tls/tls.pem
+      --tlsCAFile /etc/velrod/tls/ca.crt --tlsAllowConnectionsWithoutCertificates
+    volume: /data/db
+    secrets: [MONGO_INITDB_ROOT_PASSWORD]
+    variables:
+      MONGO_INITDB_ROOT_USERNAME: mongo
+      MONGOHOST: ${{VELROD_HOST}}
+      MONGOPORT: ${{VELROD_PORT}}
+      MONGOUSER: ${{MONGO_INITDB_ROOT_USERNAME}}
+      MONGOPASSWORD: ${{MONGO_INITDB_ROOT_PASSWORD}}
+      MONGO_URL: mongodb://${{MONGO_INITDB_ROOT_USERNAME}}:${{MONGO_INITDB_ROOT_PASSWORD}}@${{VELROD_HOST}}:${{VELROD_PORT}}
+    runtime:
+      certificate: true
+      group: 999
+      folder: data
+      avx: true
+    database:
+      url: MONGO_URL
+      user: MONGO_INITDB_ROOT_USERNAME
+      password: MONGO_INITDB_ROOT_PASSWORD
+      fixed: [MONGO_INITDB_ROOT_USERNAME, MONGO_INITDB_ROOT_PASSWORD]
+      outside:
+        port: 27017
+        url: mongodb://${{MONGO_INITDB_ROOT_USERNAME}}:${{MONGO_INITDB_ROOT_PASSWORD}}@${{ADDRESS}}/?tls=true

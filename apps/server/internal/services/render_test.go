@@ -10,7 +10,9 @@ import (
 	"github.com/google/uuid"
 	"sigs.k8s.io/yaml"
 
+	"github.com/velrod-dev/velrod/apps/server/internal/certificates"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
+	"github.com/velrod-dev/velrod/apps/server/internal/templates"
 	"github.com/velrod-dev/velrod/apps/server/internal/volumes"
 )
 
@@ -96,6 +98,21 @@ func TestRender(t *testing.T) {
 			spec: spec{number: 4, image: "docker.io/acme/files:4@sha256:" + strings.Repeat("d", 64), user: "1001",
 				settings: Settings{Image: "acme/files:4", Ports: []Port{{Number: 8080}}, CPU: 250, Memory: 512, Replicas: 1, PreDeploy: "true",
 					Mounts: []volumes.Mount{{Volume: uuid.MustParse("01a29500-0000-7000-8000-00000000000a"), Path: "/data"}}}},
+		},
+		// A database from a template, with its certificate, its shared memory and a folder of its volume
+		"database": {
+			target: func(t target) target {
+				t.hostname = "postgres"
+				t.userNamespaces = true
+				t.volumes = map[uuid.UUID]volumes.Volume{uuid.MustParse("01a29500-0000-7000-8000-00000000000b"): {Claim: "postgres-0000000b"}}
+				t.certificate = &certificates.Certificate{Authority: []byte("ca\n"), Certificate: []byte("cert\n"), Key: []byte("key\n")}
+				return t
+			},
+			spec: spec{number: 1, image: "ghcr.io/velrod-dev/postgres:18@sha256:" + strings.Repeat("e", 64),
+				settings: Settings{Image: "ghcr.io/velrod-dev/postgres:18", Ports: []Port{{Number: 5432}}, CPU: 250, Memory: 512, Replicas: 1, Start: "postgres -c ssl=on",
+					Mounts: []volumes.Mount{{Volume: uuid.MustParse("01a29500-0000-7000-8000-00000000000b"), Path: "/var/lib/postgresql"}},
+					Origin: &Origin{Template: "postgres", Service: "postgres", Series: "18",
+						Runtime: templates.Runtime{Certificate: true, Group: 999, SharedMemory: 128, Folder: "data"}}}},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -341,6 +341,10 @@ func (d *Deployer) roll(ctx context.Context, r *run, log logf) outcome {
 		return fail(err)
 	}
 
+	if err := d.certify(ctx, cl, r, &t, log); err != nil {
+		return fail(err)
+	}
+
 	s := r.deployed.spec()
 	s.image, s.user = rel.Image, rel.User
 	if rel.PutsBack {
@@ -425,9 +429,34 @@ func (d *Deployer) makeVolumes(ctx context.Context, conn *kube.Conn, cl clusters
 	return err
 }
 
+// certify has the target know the certificate of a service that has one, which it makes when that's due. A release that puts
+// another back keeps the one there is, as a new one would restart what may run as it should.
+func (d *Deployer) certify(ctx context.Context, cl clusters.Cluster, r *run, t *target, log logf) (err error) {
+	if from := r.release.Settings.Origin; from == nil || !from.Certificate {
+		return nil
+	}
+	if r.release.PutsBack {
+		if t.certificate, err = d.store.certificates.Current(ctx, t.service); err != nil || t.certificate != nil {
+			return err
+		}
+	}
+	names := []string{"localhost", "127.0.0.1", t.hostname, t.hostname + "." + t.namespace, t.hostname + "." + t.namespace + ".svc",
+		t.hostname + "." + t.namespace + ".svc." + cl.DNSDomain}
+	for _, n := range cl.Nodes {
+		names = append(names, n.Address)
+	}
+	c, made, err := d.store.certificates.For(ctx, t.environment, t.service, names, d.now())
+	if made {
+		log(runlog.Info, "Made it a TLS certificate, for its address in the project and the cluster's nodes.")
+	}
+	t.certificate = &c
+	return err
+}
+
 // needOf is what the release asks of the node its volumes are on.
 func needOf(rel Release) volumes.Need {
-	return volumes.Need{CPU: rel.Settings.CPU, Memory: rel.Settings.Memory, Runs: images.Image{Platforms: rel.Platforms}.Builds}
+	from := rel.Settings.Origin
+	return volumes.Need{CPU: rel.Settings.CPU, Memory: rel.Settings.Memory, Runs: images.Image{Platforms: rel.Platforms}.Builds, AVX: from != nil && from.AVX}
 }
 
 // move is where the release has the service's volumes go, nil when they stay, are there already, or all that's left of the

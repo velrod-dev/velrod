@@ -78,12 +78,7 @@ func spots(cl clusters.Cluster, have []corev1.Node, pods []corev1.Pod, health ma
 		k := have[i]
 		away := whyAway(k)
 		size, free := disk(health[n.ID].Filesystems)
-		// One Velrod hasn't read yet may have it
-		var old string
-		if has := health[n.ID].AVX; need.AVX && has != nil && !*has {
-			old = "has a CPU without AVX, or a virtual machine that hides it, which it needs"
-		}
-		out = append(out, Spot{Node: n, away: away, Problem: cmp.Or(away, whyNot(k, asked[k.Name], need), old), Size: size, Free: free, label: k.Labels[corev1.LabelHostname]})
+		out = append(out, Spot{Node: n, away: away, Problem: cmp.Or(away, whyNot(k, asked[k.Name], health[n.ID].AVX, need)), Size: size, Free: free, label: k.Labels[corev1.LabelHostname]})
 	}
 	return out
 }
@@ -102,8 +97,9 @@ func whyAway(k corev1.Node) string {
 	return ""
 }
 
-// whyNot says why a service that needs so much can't go on the node, where asked is what its Pods asked for already.
-func whyNot(k corev1.Node, asked corev1.ResourceList, need Need) string {
+// whyNot says why a service that needs so much can't go on the node, where asked is what its Pods asked for already, and avx
+// whether its CPU has that, nil when Velrod doesn't know.
+func whyNot(k corev1.Node, asked corev1.ResourceList, avx *bool, need Need) string {
 	left := func(name corev1.ResourceName) resource.Quantity {
 		q := k.Status.Allocatable[name].DeepCopy()
 		q.Sub(asked[name])
@@ -117,6 +113,8 @@ func whyNot(k corev1.Node, asked corev1.ResourceList, need Need) string {
 		return "takes no workloads"
 	case need.Runs != nil && !need.Runs(k.Status.NodeInfo.Architecture):
 		return fmt.Sprintf("is %s, which the image isn't built for", k.Status.NodeInfo.Architecture)
+	case need.AVX && avx != nil && !*avx:
+		return "has a CPU without AVX, or a virtual machine that hides it, which it needs"
 	case cpu.MilliValue() < int64(need.CPU):
 		return fmt.Sprintf("has %d of the %d millicores it needs left", max(cpu.MilliValue(), 0), need.CPU)
 	case memory.Value() < int64(need.Memory)<<20:

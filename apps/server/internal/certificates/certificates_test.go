@@ -49,7 +49,7 @@ func TestFor(t *testing.T) {
 
 	// Two at once share one authority, by which a client checks both
 	var wg sync.WaitGroup
-	certs := make([]Certificate, 2)
+	certs := make([]*Certificate, 2)
 	for i, id := range []uuid.UUID{first, second} {
 		wg.Go(func() {
 			var made bool

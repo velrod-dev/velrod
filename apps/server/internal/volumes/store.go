@@ -129,6 +129,12 @@ func Has(ctx context.Context, tx pgx.Tx, service uuid.UUID, ids ...uuid.UUID) (b
 	return n == len(ids), err
 }
 
+// Made reports whether a deploy made any of the service's volumes, so its data may be there.
+func Made(ctx context.Context, tx pgx.Tx, service uuid.UUID) (made bool, err error) {
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM volumes WHERE service_id = $1 AND made_at IS NOT NULL)`, service).Scan(&made)
+	return made, err
+}
+
 // Add gives the service the volume n asks for in tx, a new one or one that was kept. What's wrong with n it reports under
 // prefix.
 func Add(ctx context.Context, tx pgx.Tx, t Taker, n New, prefix string, errs *validation.Errors) error {

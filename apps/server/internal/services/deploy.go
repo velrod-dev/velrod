@@ -432,7 +432,7 @@ func (d *Deployer) makeVolumes(ctx context.Context, conn *kube.Conn, cl clusters
 // certify has the target know the certificate of a service that has one, which it makes when that's due. A release that puts
 // another back keeps the one there is, as a new one would restart what may run as it should.
 func (d *Deployer) certify(ctx context.Context, cl clusters.Cluster, r *run, t *target, log logf) (err error) {
-	if from := r.release.Settings.Origin; from == nil || !from.Certificate {
+	if !r.release.Settings.runtime().Certificate {
 		return nil
 	}
 	if r.release.PutsBack {
@@ -445,18 +445,16 @@ func (d *Deployer) certify(ctx context.Context, cl clusters.Cluster, r *run, t *
 	for _, n := range cl.Nodes {
 		names = append(names, n.Address)
 	}
-	c, made, err := d.store.certificates.For(ctx, t.environment, t.service, names, d.now())
-	if made {
+	var made bool
+	if t.certificate, made, err = d.store.certificates.For(ctx, t.environment, t.service, names, d.now()); made {
 		log(runlog.Info, "Made it a TLS certificate, for its address in the project and the cluster's nodes.")
 	}
-	t.certificate = &c
 	return err
 }
 
 // needOf is what the release asks of the node its volumes are on.
 func needOf(rel Release) volumes.Need {
-	from := rel.Settings.Origin
-	return volumes.Need{CPU: rel.Settings.CPU, Memory: rel.Settings.Memory, Runs: images.Image{Platforms: rel.Platforms}.Builds, AVX: from != nil && from.AVX}
+	return volumes.Need{CPU: rel.Settings.CPU, Memory: rel.Settings.Memory, Runs: images.Image{Platforms: rel.Platforms}.Builds, AVX: rel.Settings.runtime().AVX}
 }
 
 // move is where the release has the service's volumes go, nil when they stay, are there already, or all that's left of the

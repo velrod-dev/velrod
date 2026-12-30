@@ -107,16 +107,16 @@ func destination(node *uuid.UUID, name *string) *Destination {
 // Create checks n and stores the service in the project's production environment, with its variables and login
 // sealed, and queues its first deploy when asked to. Invalid input returns a *validation.Error, a clash ErrNameTaken.
 func (s *Store) Create(ctx context.Context, projectID uuid.UUID, n New) (Service, error) {
-	list, err := s.create(ctx, projectID, func(func(string) bool) []New { return []New{n} })
+	list, err := s.create(ctx, projectID, func(*names) ([]New, error) { return []New{n}, nil })
 	if err != nil {
 		return Service{}, err
 	}
 	return list[0], nil
 }
 
-// create stores the services that pick returns, all or none, as Create does one. pick is told which names the project has
-// taken, itself or by the hostname they make, which stays so until they're stored.
-func (s *Store) create(ctx context.Context, projectID uuid.UUID, pick func(taken func(name string) bool) []New) ([]Service, error) {
+// create stores the services that pick returns, all or none, as Create does one. The names the project has, which pick is
+// told, stay the same until they're stored.
+func (s *Store) create(ctx context.Context, projectID uuid.UUID, pick func(has *names) ([]New, error)) ([]Service, error) {
 	ids := []uuid.UUID{}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// Before the project, as whatever changes volumes takes them
@@ -128,15 +128,15 @@ func (s *Store) create(ctx context.Context, projectID uuid.UUID, pick func(taken
 		if err != nil {
 			return err
 		}
-		rows, _ := tx.Query(ctx, `SELECT lower(name), hostname FROM services WHERE project_id = $1`, projectID)
-		type has struct{ Name, Hostname string }
-		others, err := pgx.CollectRows(rows, pgx.RowToStructByPos[has])
+		rows, _ := tx.Query(ctx, `SELECT unnest(ARRAY[lower(name), hostname]) FROM services WHERE project_id = $1`, projectID)
+		taken, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			return err
 		}
-		list := pick(func(name string) bool {
-			return slices.ContainsFunc(others, func(o has) bool { return o.Name == strings.ToLower(name) || o.Hostname == HostnameFor(name) })
-		})
+		list, err := pick(&names{taken})
+		if err != nil {
+			return err
+		}
 		for _, n := range list {
 			id, err := s.add(ctx, tx, home{projectID, envID, clusterID}, n)
 			if err != nil {
@@ -167,6 +167,19 @@ func (s *Store) create(ctx context.Context, projectID uuid.UUID, pick func(taken
 		}
 	}
 	return out, nil
+}
+
+// names are those a project's services have, in lower case, and the hostnames they made.
+type names struct{ taken []string }
+
+// free is the first name like the one given that nothing has, which is then taken.
+func (n *names) free(like string) string {
+	name := like
+	for i := 2; slices.Contains(n.taken, strings.ToLower(name)) || slices.Contains(n.taken, HostnameFor(name)); i++ {
+		name = fmt.Sprintf("%s %d", like, i)
+	}
+	n.taken = append(n.taken, strings.ToLower(name), HostnameFor(name))
+	return name
 }
 
 // home is where a new service goes.

@@ -34,7 +34,7 @@ export function DeleteServiceDialog({
   const held = s.volumes.filter((v) => v.made)
   const several = held.length > 1
   // Its data then opens only with a password that goes with the service, and a new database makes its own
-  const password = s.database && s.database.fixedVariables.includes(s.database.passwordVariable) ? s.database.passwordVariable : undefined
+  const needsPassword = (s.database?.fixedVariables ?? []).length > 0
   const { data: services = [] } = useQuery(servicesQuery(s.projectId))
   const users = usersOf(s, services).map((o) => o.name)
   const used = users.length > 0 ? ` ${nameList(users)} can't deploy until ${users.length === 1 ? 'its' : 'their'} variables no longer refer to it.` : ''
@@ -68,8 +68,8 @@ export function DeleteServiceDialog({
             {
               value: 'keep',
               label: several ? 'Keep them' : 'Keep it',
-              description: password
-                ? `Copy ${password} first: it's deleted with the service, and the data can't be read without it. A new database can't take the volume.`
+              description: needsPassword
+                ? "Copy its password first: it's deleted with the service, and the data can't be read without it. A new database can't take the volume."
                 : `Another service of the project can take ${several ? 'them' : 'it'}. The project's Settings list ${several ? 'them' : 'it'} meanwhile.`,
             },
             {

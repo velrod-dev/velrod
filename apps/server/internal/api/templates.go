@@ -65,28 +65,18 @@ func (s *server) RevealConnection(ctx context.Context, req RevealConnectionReque
 		return nil, err
 	}
 	out := DatabaseConnection{Host: c.Host, Port: c.Port, User: c.User, Password: c.Password, Name: omitEmpty(c.Name), URL: c.URL, Authority: omitEmpty(c.Authority)}
-	if c.NodePort != 0 {
-		svc, err := s.Services.Get(ctx, req.ServiceID)
-		if err != nil {
-			return nil, err
-		}
-		cl, err := s.Clusters.Get(ctx, svc.Environment.ClusterID)
-		if err != nil {
-			return nil, err
-		}
-		urls := make([]string, len(cl.Nodes))
-		for i, n := range cl.Nodes {
-			urls[i] = c.OutsideURL(n.Address)
-		}
-		out.Outside = &urls
+	if len(c.Outside) > 0 {
+		out.Outside = &c.Outside
 	}
 	return RevealConnection200JSONResponse(out), nil
 }
 
-func toAPIDatabase(d *services.Database) *ServiceDatabase {
+// toAPIDatabase is what a service with the settings is when it's a database Velrod made, nil otherwise.
+func toAPIDatabase(s services.Settings) *ServiceDatabase {
+	d := s.Database()
 	if d == nil {
 		return nil
 	}
-	return &ServiceDatabase{Template: d.Template, Kind: d.Kind, Version: d.Series, URLVariable: d.URLVariable, SecurePort: d.SecurePort,
-		PasswordVariable: d.PasswordVariable, FixedVariables: orEmpty(d.FixedVariables)}
+	t, _ := templates.Get(s.Origin.Template)
+	return &ServiceDatabase{Template: t.ID, Kind: t.Name, Version: s.Origin.Series, URLVariable: d.URL, SecurePort: d.Outside.Port, FixedVariables: orEmpty(d.Fixed)}
 }

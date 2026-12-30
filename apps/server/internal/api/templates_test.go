@@ -44,9 +44,29 @@ func TestRevealConnection(t *testing.T) {
 	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `"password":"secret"`) || strings.Contains(body, "outside") {
 		t.Errorf("status %d, body %s", rec.Code, body)
 	}
+	store.connection.Outside = []string{"postgresql://y"}
+	if rec := do(t, h, http.MethodPost, path, ""); !strings.Contains(rec.Body.String(), `"outside":["postgresql://y"]`) {
+		t.Errorf("open to nodes: body %s", rec.Body.String())
+	}
 	for err, want := range map[error]int{services.ErrNotFound: http.StatusNotFound, services.ErrNotDatabase: http.StatusConflict} {
 		store.err = err
 		if rec := do(t, h, http.MethodPost, path, ""); rec.Code != want {
+			t.Errorf("%v: status %d, want %d", err, rec.Code, want)
+		}
+	}
+}
+
+func TestSetVariable(t *testing.T) {
+	store := &fakeServices{}
+	h := handler(Stores{Services: store})
+	path := "/api/v1/services/" + testServiceID.String() + "/variables/"
+	if rec := do(t, h, http.MethodPut, path+"DATABASE_URL", `{"value":"x"}`); rec.Code != http.StatusNoContent || len(store.setVars) != 1 || store.setVars[0].Key != "DATABASE_URL" || *store.setVars[0].Value != "x" {
+		t.Errorf("status %d, store got %+v", rec.Code, store.setVars)
+	}
+	for err, want := range map[error]int{services.ErrNotFound: http.StatusNotFound, services.ErrDeleting: http.StatusConflict,
+		&validation.Error{Fields: []validation.FieldError{{Field: "variables.A", Message: "refers to itself"}}}: http.StatusBadRequest} {
+		store.err = err
+		if rec := do(t, h, http.MethodPut, path+"A", `{"value":"x"}`); rec.Code != want {
 			t.Errorf("%v: status %d, want %d", err, rec.Code, want)
 		}
 	}

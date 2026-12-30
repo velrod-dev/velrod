@@ -53,7 +53,7 @@ func keyLabel(service uuid.UUID) string           { return "certificate-key:" + 
 
 // For returns the service's certificate, making one when it has none, or the one it has is for other names or expires within
 // a year.
-func (s *Store) For(ctx context.Context, environment, service uuid.UUID, names []string, now time.Time) (c Certificate, made bool, err error) {
+func (s *Store) For(ctx context.Context, environment, service uuid.UUID, names []string, now time.Time) (c *Certificate, made bool, err error) {
 	names = tlscerts.Canonical(names)
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		authority, authorityPEM, authorityKey, err := s.authority(ctx, tx, environment, now)
@@ -69,8 +69,8 @@ func (s *Store) For(ctx context.Context, environment, service uuid.UUID, names [
 			if err != nil {
 				return err
 			}
-			if now.Before(leaf.NotAfter.Add(-renewBefore)) && slices.Equal(tlscerts.Names(leaf), names) && leaf.CheckSignatureFrom(authority) == nil {
-				c = *had
+			if now.Before(leaf.NotAfter.Add(-renewBefore)) && slices.Equal(tlscerts.Names(leaf), names) {
+				c = had
 				return nil
 			}
 		}
@@ -85,7 +85,7 @@ func (s *Store) For(ctx context.Context, environment, service uuid.UUID, names [
 		if err != nil {
 			return err
 		}
-		c, made = Certificate{Authority: authorityPEM, Certificate: cert, Key: key}, true
+		c, made = &Certificate{Authority: authorityPEM, Certificate: cert, Key: key}, true
 		_, err = tx.Exec(ctx, `INSERT INTO service_certificates (service_id, environment_id, certificate, key) VALUES ($1, $2, $3, $4)
 			ON CONFLICT (service_id) DO UPDATE SET certificate = EXCLUDED.certificate, key = EXCLUDED.key, created_at = now()`,
 			service, environment, string(cert), s.box.Seal(key, keyLabel(service)))

@@ -1618,9 +1618,7 @@ export interface ServiceDatabase {
   urlVariable: string;
   /** The port that takes TLS, the only one that can open to nodes. */
   securePort: number;
-  /** Its variable with its password. */
-  passwordVariable: string;
-  /** Its variables that it reads only as it first starts, so they can't change once it's been deployed. */
+  /** Its variables that it reads only as it first starts, its password among them, so they can't change once it's been deployed. Empty for one whose password can. */
   fixedVariables: string[];
 }
 
@@ -1976,6 +1974,10 @@ export interface Variable {
 export interface VariableList {
   /** @maxItems 200 */
   items: Variable[];
+}
+
+export interface VariableValue {
+  value: string;
 }
 
 export interface ProjectDeploy {
@@ -19212,6 +19214,124 @@ export const useSetVariables = <TError = ErrorType<BadRequestResponse | Unauthor
         TContext
       > => {
       return useMutation(getSetVariablesMutationOptions(options), queryClient);
+    }
+
+export type setVariableResponse204 = {
+  data: void
+  status: 204
+}
+
+export type setVariableResponse400 = {
+  data: BadRequestResponse
+  status: 400
+}
+
+export type setVariableResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type setVariableResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type setVariableResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type setVariableResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type setVariableResponseSuccess = (setVariableResponse204) & {
+  headers: Headers;
+};
+export type setVariableResponseError = (setVariableResponse400 | setVariableResponse401 | setVariableResponse403 | setVariableResponse404 | setVariableResponse409) & {
+  headers: Headers;
+};
+
+export type setVariableResponse = (setVariableResponseSuccess | setVariableResponseError)
+
+export const getSetVariableUrl = (serviceId: string,
+    key: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/variables/${key}`
+}
+
+/**
+ * Gives the service's draft the variable, in place of any of that name, and leaves its others as they are. Its replicas get it with its next deploy.
+ * @summary Set one of a service's variables
+ */
+export const setVariable = async (serviceId: string,
+    key: string,
+    variableValue: VariableValue, options?: Parameters<typeof apiFetch>[1]): Promise<setVariableResponse> => {
+
+  return apiFetch<setVariableResponse>(getSetVariableUrl(serviceId,key),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(variableValue)
+  }
+);}
+
+
+
+
+
+export const getSetVariableMutationKey = () => ['setVariable'] as const;
+
+export const getSetVariableMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setVariable>>, TError,SetVariableMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof setVariable>>, TError,SetVariableMutationVariables, TContext> => {
+
+const mutationKey = getSetVariableMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof setVariable>>, SetVariableMutationVariables> = (props) => {
+          const {serviceId,key,data} = props ?? {};
+
+          return  setVariable(serviceId,key,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SetVariableMutationResult = NonNullable<Awaited<ReturnType<typeof setVariable>>>
+    export type SetVariableMutationBody = VariableValue
+    export type SetVariableMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type SetVariableMutationVariables = {serviceId: string;key: string;data: VariableValue}
+
+    /**
+ * Gives the service's draft the variable, in place of any of that name, and leaves its others as they are. Its replicas get it with its next deploy.
+ * @summary Set one of a service's variables
+ */
+export const useSetVariable = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setVariable>>, TError,SetVariableMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof setVariable>>,
+        TError,
+        SetVariableMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSetVariableMutationOptions(options), queryClient);
     }
 
 export type revealVariablesResponse200 = {

@@ -60,6 +60,11 @@ func (f *fakeServices) CreateFrom(_ context.Context, projectID uuid.UUID, from s
 	return []services.Service{{ID: uuid.New(), ProjectID: projectID, Name: from.Name}}, f.err
 }
 
+func (f *fakeServices) SetVariable(_ context.Context, _ uuid.UUID, key, value string) error {
+	f.setVars = []services.Variable{{Key: key, Value: &value}}
+	return f.err
+}
+
 func (f *fakeServices) Connection(context.Context, uuid.UUID) (services.Connection, error) {
 	return f.connection, f.err
 }

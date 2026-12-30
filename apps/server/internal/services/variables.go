@@ -37,6 +37,25 @@ func (s *Store) Variables(ctx context.Context, id uuid.UUID) (map[string]string,
 // and each not given goes. Invalid input, such as a reference to what isn't there, returns a *validation.Error, and a service
 // being deleted ErrDeleting.
 func (s *Store) SetVariables(ctx context.Context, id uuid.UUID, items []Variable) (map[string]string, error) {
+	return s.changeVariables(ctx, id, func(current map[string]string, errs *validation.Errors) map[string]string {
+		return merged(current, items, errs)
+	})
+}
+
+// SetVariable gives the service's draft the one variable, in place of any of that name, and leaves the rest, as SetVariables
+// does.
+func (s *Store) SetVariable(ctx context.Context, id uuid.UUID, key, value string) error {
+	_, err := s.changeVariables(ctx, id, func(current map[string]string, errs *validation.Errors) map[string]string {
+		next := maps.Clone(current)
+		next[key] = value
+		checkVariables(next, errs)
+		return next
+	})
+	return err
+}
+
+// changeVariables makes the variables of the service's draft what change makes of them, checked, and returns them.
+func (s *Store) changeVariables(ctx context.Context, id uuid.UUID, change func(current map[string]string, errs *validation.Errors) map[string]string) (map[string]string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -46,28 +65,21 @@ func (s *Store) SetVariables(ctx context.Context, id uuid.UUID, items []Variable
 	if err := s.lockService(ctx, tx, id); err != nil {
 		return nil, err
 	}
-	current, err := s.draftVariables(ctx, tx, []uuid.UUID{id})
+	all, err := s.draftVariables(ctx, tx, []uuid.UUID{id})
 	if err != nil {
-		return nil, err
-	}
-	var errs validation.Errors
-	next := merged(current[id], items, &errs)
-	settings, err := draftSettings(ctx, tx, id)
-	if err != nil {
-		return nil, err
-	}
-	if d := settings.database(); d != nil {
-		var made bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM volumes WHERE service_id = $1 AND made_at IS NOT NULL)`, id).Scan(&made); err != nil {
-			return nil, err
-		}
-		checkFixed(d, made, current[id], next, &errs)
-	}
-	if err := errs.Err(); err != nil {
 		return nil, err
 	}
 	var envID uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT environment_id FROM service_settings WHERE service_id = $1`, id).Scan(&envID); err != nil {
+	var settings Settings
+	if err := tx.QueryRow(ctx, `SELECT environment_id, settings FROM service_settings WHERE service_id = $1`, id).Scan(&envID, &settings); err != nil {
+		return nil, err
+	}
+	var errs validation.Errors
+	next := change(all[id], &errs)
+	if err := checkDatabase(ctx, tx, id, settings, all[id], next, &errs); err != nil {
+		return nil, err
+	}
+	if err := errs.Err(); err != nil {
 		return nil, err
 	}
 	if err := s.replaceVariables(ctx, tx, id, envID, next); err != nil {

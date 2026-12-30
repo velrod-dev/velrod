@@ -1,7 +1,7 @@
 import { useNavigate } from '@tanstack/react-router'
 import { Trash2Icon } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
-import { useUpdateService, type NodeSummary, type Project, type Service } from '@/api/api.gen'
+import { useState, type ReactNode } from 'react'
+import { useUpdateService, type NodeSummary, type Project, type Service, type ServiceDatabase, type ServiceUpdate } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { DeleteServiceDialog } from '@/components/delete-service'
 import { CheckboxField, FormErrors, TextField } from '@/components/form-field'
@@ -29,20 +29,16 @@ const deleting = { id: 'settings-delete', title: 'Delete' }
  * the node its volumes tie it to, if any, and deleting it, for good.
  */
 export function ServiceSettingsForm({ project, service, nodes }: { project: Project; service: Service; nodes: NodeSummary[] }) {
-  // Kept here, as the form starts afresh once what it saved comes back
   const [saved, setSaved] = useState('')
   const refresh = useRefreshServices(project.id)
+  // The form starts afresh once what it saved comes back, so what it said is kept here
+  const version = JSON.stringify([service.name, service.settings, service.login])
+  const form = { project, service, nodes, onSaved: setSaved }
   const node = service.deleting ? undefined : tiedNode(service)
   return (
     <SettingsLayout sections={[...(service.database ? databaseSections : Object.values(sections)), ...(node ? [nodeSection] : []), deleting]}>
       <Notice message={saved} />
-      <SettingsForm
-        key={JSON.stringify([service.name, service.settings, service.login])}
-        project={project}
-        service={service}
-        nodes={nodes}
-        onSaved={setSaved}
-      />
+      {service.database ? <DatabaseSettings key={version} database={service.database} {...form} /> : <ImageSettings key={version} {...form} />}
       {node ? (
         <ServiceNode
           service={service}
@@ -58,44 +54,25 @@ export function ServiceSettingsForm({ project, service, nodes }: { project: Proj
   )
 }
 
-function SettingsForm({
-  project,
-  service,
-  nodes,
-  onSaved,
-}: {
-  project: Project
-  service: Service
-  nodes: NodeSummary[]
-  onSaved: (message: string) => void
-}) {
+type FormProps = { project: Project; service: Service; nodes: NodeSummary[]; onSaved: (message: string) => void }
+
+// What every service's settings form holds: its name and settings as they're edited, and saving them, with whatever else of
+// it is given
+function useSettingsForm({ project, service, onSaved }: Omit<FormProps, 'nodes'>) {
   const refresh = useRefreshServices(project.id)
   const update = useUpdateService()
   const [name, setName] = useState(service.name)
   const [draft, setDraft] = useState<SettingsDraft>(() => draftOf(service.settings))
-  const login = useRegistryLogin()
-  const [removeLogin, setRemoveLogin] = useState(false)
   const form = useApiForm({ ...settingsLabels, ...portLabels(draft.ports.length) })
-  const newLogin = login.given
-  // Read once it's changed, as each read counts against a registry's allowance, with the login its deploy would use
-  const changed = draft.image.trim() !== service.settings.image || newLogin !== undefined
-  const savedLogin = service.login && !removeLogin
-  const inspection = useImageInspection(changed ? draft.image : '', login, project.environment.clusterId, savedLogin ? service.id : undefined)
-  const [loginOpen, setLoginOpen] = useLoginFold(inspection.problem?.kind === 'unauthorized')
+  const change = (to: Partial<SettingsDraft>) => setDraft((d) => ({ ...d, ...to }))
 
-  const submit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
+  const save = (also: Pick<ServiceUpdate, 'login' | 'removeLogin'> = {}) => {
     if (update.isPending) return
     form.start()
     update.mutate(
       {
         serviceId: service.id,
-        data: {
-          name: name.trim() !== service.name ? name.trim() : undefined,
-          settings: settingsOf(draft),
-          login: newLogin,
-          removeLogin: removeLogin && !newLogin ? true : undefined,
-        },
+        data: { name: name.trim() !== service.name ? name.trim() : undefined, settings: settingsOf(draft), ...also },
       },
       {
         onSuccess: (res) => {
@@ -106,18 +83,31 @@ function SettingsForm({
       },
     )
   }
-
-  const clear = form.field('name').onEdit
-  const renamed = name.trim() !== '' && name.trim() !== service.name
   const fields = {
     id: 'settings',
     draft,
-    onChange: (change: Partial<SettingsDraft>) => setDraft((d) => ({ ...d, ...change })),
+    onChange: change,
     errors: Object.fromEntries(Object.keys(settingsLabels).map((k) => [k, form.field(k).serverError])),
-    onEdit: clear,
+    onEdit: form.field('name').onEdit,
   }
+  return { service, name, setName, draft, change, form, save, saving: update.isPending, fields }
+}
+
+type Editing = ReturnType<typeof useSettingsForm>
+
+// The form around its sections, with what went wrong above them, its name first, and Save in reach wherever it's scrolled to
+function SettingsForm({ editing: { service, name, setName, form, saving }, onSubmit, children }: { editing: Editing; onSubmit: () => void; children: ReactNode }) {
+  const renamed = name.trim() !== '' && name.trim() !== service.name
   return (
-    <form ref={form.formRef} aria-label={`${service.name}'s settings`} onSubmit={submit} className="flex flex-col gap-6">
+    <form
+      ref={form.formRef}
+      aria-label={`${service.name}'s settings`}
+      onSubmit={(e) => {
+        e.preventDefault()
+        onSubmit()
+      }}
+      className="flex flex-col gap-6"
+    >
       <FormErrors title="Couldn't save the settings" errors={form.errors} />
       <SettingsSection {...sections.general}>
         <TextField
@@ -142,62 +132,89 @@ function SettingsForm({
           {...form.field('name')}
         />
       </SettingsSection>
-      {service.database ? null : (
-        <SettingsSection {...sections.source} hint="The image it runs.">
-          <ImageField
-            id="settings-image"
-            value={draft.image}
-            onChange={(image) => setDraft((d) => ({ ...d, image }))}
-            inspection={inspection}
-            optional={service.settings.image === ''}
-            {...form.field('settings.image')}
-          />
-          <div className="flex flex-col gap-3">
-            <LoginFields id="settings-login" open={loginOpen} onOpenChange={setLoginOpen} login={login} saved={service.login} />
-            {service.login && !newLogin ? (
-              <CheckboxField
-                id="settings-remove-login"
-                name="removeLogin"
-                label="Remove the saved login"
-                hint="For an image that's public now."
-                checked={removeLogin}
-                onChange={setRemoveLogin}
-              />
-            ) : null}
-          </div>
-        </SettingsSection>
-      )}
-      {service.database ? (
-        <SettingsSection {...sections.network} hint="How it's reached from outside the project.">
-          <OutsideField database={service.database} ports={draft.ports} onChange={(ports) => setDraft((d) => ({ ...d, ports }))} />
-        </SettingsSection>
-      ) : (
-        <SettingsSection {...sections.network} hint="Its ports and health check.">
-          <PortsField
-            ports={draft.ports}
-            onChange={(ports) => setDraft((d) => ({ ...d, ports }))}
-            errors={Object.fromEntries(draft.ports.map((_, i) => [`settings.ports[${i}].number`, form.field(`settings.ports[${i}].number`).serverError]))}
-            onEdit={clear}
-          />
-          <HealthField {...fields} />
-        </SettingsSection>
-      )}
-      <SettingsSection {...sections.resources} hint="The size and number of its replicas.">
-        <ResourceFields {...fields} single={(service.settings.mounts ?? []).length > 0} node={largestNode(nodes)} />
-      </SettingsSection>
-      {service.database ? null : (
-        <SettingsSection {...sections.commands} hint="What runs at start, and before each deploy.">
-          <CommandFields {...fields} />
-        </SettingsSection>
-      )}
-      {/* In reach wherever the form is scrolled to */}
+      {children}
       <div className="sticky bottom-0 z-10 -mx-4 border-t bg-background px-4 py-3 @2xl:mx-0 @2xl:px-0">
-        <Button type="submit" aria-disabled={update.isPending} className="aria-disabled:opacity-50">
-          {update.isPending ? 'Saving…' : 'Save'}
+        <Button type="submit" aria-disabled={saving} className="aria-disabled:opacity-50">
+          {saving ? 'Saving…' : 'Save'}
         </Button>
       </div>
       <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
     </form>
+  )
+}
+
+function Resources({ editing: { service, fields }, nodes }: { editing: Editing; nodes: NodeSummary[] }) {
+  return (
+    <SettingsSection {...sections.resources} hint="The size and number of its replicas.">
+      <ResourceFields {...fields} single={(service.settings.mounts ?? []).length > 0} node={largestNode(nodes)} />
+    </SettingsSection>
+  )
+}
+
+// A database's, whose image, ports and commands are its template's
+function DatabaseSettings({ database, nodes, ...props }: FormProps & { database: ServiceDatabase }) {
+  const editing = useSettingsForm(props)
+  return (
+    <SettingsForm editing={editing} onSubmit={() => editing.save()}>
+      <SettingsSection {...sections.network} hint="How it's reached from outside the project.">
+        <OutsideField database={database} ports={editing.draft.ports} onChange={(ports) => editing.change({ ports })} />
+      </SettingsSection>
+      <Resources editing={editing} nodes={nodes} />
+    </SettingsForm>
+  )
+}
+
+function ImageSettings({ nodes, ...props }: FormProps) {
+  const { project, service } = props
+  const editing = useSettingsForm(props)
+  const { draft, change, form, fields } = editing
+  const login = useRegistryLogin()
+  const [removeLogin, setRemoveLogin] = useState(false)
+  const newLogin = login.given
+  // Read once it's changed, as each read counts against a registry's allowance, with the login its deploy would use
+  const changed = draft.image.trim() !== service.settings.image || newLogin !== undefined
+  const savedLogin = service.login && !removeLogin
+  const inspection = useImageInspection(changed ? draft.image : '', login, project.environment.clusterId, savedLogin ? service.id : undefined)
+  const [loginOpen, setLoginOpen] = useLoginFold(inspection.problem?.kind === 'unauthorized')
+  return (
+    <SettingsForm editing={editing} onSubmit={() => editing.save({ login: newLogin, removeLogin: removeLogin && !newLogin ? true : undefined })}>
+      <SettingsSection {...sections.source} hint="The image it runs.">
+        <ImageField
+          id="settings-image"
+          value={draft.image}
+          onChange={(image) => change({ image })}
+          inspection={inspection}
+          optional={service.settings.image === ''}
+          {...form.field('settings.image')}
+        />
+        <div className="flex flex-col gap-3">
+          <LoginFields id="settings-login" open={loginOpen} onOpenChange={setLoginOpen} login={login} saved={service.login} />
+          {service.login && !newLogin ? (
+            <CheckboxField
+              id="settings-remove-login"
+              name="removeLogin"
+              label="Remove the saved login"
+              hint="For an image that's public now."
+              checked={removeLogin}
+              onChange={setRemoveLogin}
+            />
+          ) : null}
+        </div>
+      </SettingsSection>
+      <SettingsSection {...sections.network} hint="Its ports and health check.">
+        <PortsField
+          ports={draft.ports}
+          onChange={(ports) => change({ ports })}
+          errors={Object.fromEntries(draft.ports.map((_, i) => [`settings.ports[${i}].number`, form.field(`settings.ports[${i}].number`).serverError]))}
+          onEdit={fields.onEdit}
+        />
+        <HealthField {...fields} />
+      </SettingsSection>
+      <Resources editing={editing} nodes={nodes} />
+      <SettingsSection {...sections.commands} hint="What runs at start, and before each deploy.">
+        <CommandFields {...fields} />
+      </SettingsSection>
+    </SettingsForm>
   )
 }
 

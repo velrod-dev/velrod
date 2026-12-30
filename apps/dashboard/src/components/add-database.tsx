@@ -7,8 +7,9 @@ import { ChoiceGroup } from '@/components/choice-group'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { TextField } from '@/components/form-field'
 import { NativeSelectOption } from '@/components/ui/native-select'
-import { Picker, VolumeFields, type FormField } from '@/components/volume-fields'
+import { Picker, VolumePlaceFields, type FormField } from '@/components/volume-fields'
 import { useApiForm } from '@/hooks/use-api-form'
+import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { hostnameFor } from '@/lib/services'
 import { databasesQuery, freeName } from '@/lib/templates'
 import { volumeLabels, volumePlaceOf } from '@/lib/volumes'
@@ -30,6 +31,7 @@ export function AddDatabase({
 }) {
   const { data: databases } = useSuspenseQuery(databasesQuery())
   const create = useCreateFromTemplate()
+  const refresh = useRefreshServices(project.id)
   const form = useApiForm<string>({ name: 'Name', version: 'The version', ...volumeLabels(volume) })
   const id = useId()
   // A new set of fields each time it's opened
@@ -58,7 +60,12 @@ export function AddDatabase({
           return successData(res).items[0]
         })
       }
-      onDone={onAdded}
+      onDone={(service) => {
+        refresh()
+        onAdded(service)
+        // Back to the canvas, for the next one, or to deploy them
+        document.getElementById('services-heading')?.focus()
+      }}
     >
       <form id={`${id}-form`} ref={form.formRef} aria-label="New database" onSubmit={(e) => e.preventDefault()}>
         {opened > 0 ? <DatabaseFields key={opened} id={id} databases={databases} projectId={project.id} services={services} field={form.field} /> : null}
@@ -125,7 +132,7 @@ function DatabaseFields({
         onChange={(e) => setTyped(e.currentTarget.value)}
         {...field('name')}
       />
-      <VolumeFields id={`${id}-volume`} prefix={volume} projectId={projectId} field={field} />
+      <VolumePlaceFields id={`${id}-volume`} prefix={volume} projectId={projectId} field={field} />
     </div>
   )
 }

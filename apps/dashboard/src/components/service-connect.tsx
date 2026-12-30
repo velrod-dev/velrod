@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { useSetVariables, type DatabaseConnection, type Project, type Service, type ServiceDatabase } from '@/api/api.gen'
+import { Announcement } from '@/components/announcement'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
 import { FormErrors, TextField } from '@/components/form-field'
@@ -14,6 +16,8 @@ import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { downloadText } from '@/lib/logs'
 import { identifierInput } from '@/lib/forms'
 import { servicesQuery } from '@/lib/services'
+import { settingsSections } from '@/lib/service-draft'
+import { textLink } from '@/lib/styles'
 import { connectionQuery } from '@/lib/templates'
 import { reference, variablesQuery } from '@/lib/variables'
 
@@ -51,16 +55,19 @@ export function ServiceConnect({ project, service: s, database }: { project: Pro
               }}
             />
           ) : null}
-          <Button type="button" size="sm" variant="outline" aria-expanded={shown} aria-controls={`${id}-details`} onClick={() => setShown((v) => !v)}>
+          <Button type="button" size="sm" variant="outline" onClick={() => setShown((v) => !v)}>
             {shown ? 'Hide details' : 'Show details'}
           </Button>
         </div>
       ) : null}
-      <div id={`${id}-details`} hidden={!shown}>
-        {shown && connection.isError ? <FormErrors title="Couldn't read how to connect" errors={[connection.error.message]} /> : null}
-        {shown && connection.isPending ? <p className="text-sm text-muted-foreground">Reading…</p> : null}
-        {shown && connection.data ? <Details project={project} service={s} database={database} connection={connection.data} /> : null}
-      </div>
+      <Announcement message={!shown ? '' : connection.data ? 'Showing how to connect.' : connection.isError ? '' : 'Reading how to connect.'} />
+      {!shown ? null : connection.data ? (
+        <Details project={project} service={s} database={database} connection={connection.data} />
+      ) : connection.isError ? (
+        <FormErrors title="Couldn't read how to connect" errors={[connection.error.message]} />
+      ) : (
+        <p className="text-sm text-muted-foreground">Reading…</p>
+      )}
     </section>
   )
 }
@@ -73,14 +80,24 @@ function Details({ project, service: s, database, connection: c }: { project: Pr
         <Detail term="URL in the project" value={c.url} />
         <Detail term="User" value={c.user} />
         <Detail term="Password" value={c.password} />
-        {c.name ? <Detail term="Database" value={c.name} /> : null}
+        {c.name ? <Detail term="Database name" value={c.name} /> : null}
         {c.outside?.[0] ? (
           <Detail term="URL from outside, encrypted" value={c.outside[0]} hint={c.outside.length > 1 ? "Any node's address works." : undefined} />
         ) : null}
       </dl>
       {c.outside ? null : (
         <p className="text-sm text-pretty text-muted-foreground">
-          To connect from outside, open port {database.securePort} in Settings, under Networking.
+          To connect from outside,{' '}
+          <Link
+            to="/projects/$projectId"
+            params={{ projectId: project.id }}
+            search={(prev) => ({ ...prev, tab: 'settings' as const })}
+            hash={settingsSections.network.id}
+            className={textLink(true)}
+          >
+            open port {database.securePort} in Settings
+          </Link>
+          .
         </p>
       )}
       {authority ? (
@@ -100,8 +117,8 @@ function Detail({ term, value, hint }: { term: string; value: string; hint?: Rea
     <div className="flex flex-col gap-0.5">
       <dt className="text-muted-foreground">{term}</dt>
       <dd className="flex min-w-0 items-start gap-2">
-        <span className="min-w-0 flex-1 self-center font-mono text-xs wrap-anywhere">{value}</span>
-        <CopyButton text={value} label={`Copy ${term.toLowerCase()}`} className="shrink-0" />
+        <span className="min-w-0 self-center font-mono text-xs wrap-anywhere">{value}</span>
+        <CopyButton text={value} label={`Copy ${term.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}`} className="shrink-0" />
       </dd>
       {hint ? <dd className="text-muted-foreground">{hint}</dd> : null}
     </div>
@@ -133,7 +150,6 @@ function UseInService({
   return (
     <ConfirmDialog
       label="Use in a service…"
-      variant="default"
       title={`Use ${s.name} in a service`}
       intro="Adds its URL as a variable, which follows it if it changes."
       confirm="Add variable"

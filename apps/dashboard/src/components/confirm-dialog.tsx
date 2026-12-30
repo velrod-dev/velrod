@@ -1,6 +1,7 @@
 import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
 import { FormErrors } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
+import { MAIN_CONTENT_ID } from '@/lib/landmarks'
 import { cn } from '@/lib/utils'
 
 // Opens the dialog from elsewhere, such as an item in a menu
@@ -10,6 +11,14 @@ export type ConfirmDialogHandle = { open: () => void }
 // where it sits, like a table cell's alignment and no wrapping.
 export const modalClass =
   'm-auto max-h-[min(52rem,calc(100dvh-2rem))] w-[min(34rem,calc(100%-2rem))] flex-col rounded-xl bg-popover text-start text-sm whitespace-normal text-popover-foreground ring-1 ring-foreground/10 border border-transparent backdrop:bg-black/50 open:flex'
+
+// What to focus once a dialog closes: whatever opened it, or for an item in a menu, which goes as the menu closes, the menu's
+// button. A context menu has none, so the page's content stands in
+function openerOf(from: Element | null) {
+  const menu = from?.closest('[role=menu]')
+  const opener = menu ? (document.getElementById(menu.getAttribute('aria-labelledby') ?? '') ?? document.getElementById(MAIN_CONTENT_ID)) : from
+  return opener instanceof HTMLElement ? opener : null
+}
 
 // A footer button, whose label can name something long, so it wraps inside the dialog rather than running past it
 const footerButton = 'h-auto min-h-8 max-w-full py-1.5 whitespace-normal aria-disabled:opacity-50'
@@ -62,12 +71,14 @@ export function ConfirmDialog<T>({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
+  const openerRef = useRef<HTMLElement>(null)
   const titleId = useId()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string>()
 
   const open = () => {
     setError(undefined)
+    openerRef.current = openerOf(document.activeElement)
     onOpen?.()
     dialogRef.current?.showModal()
     // React's autoFocus doesn't write the attribute showModal() looks for. A group of radios is entered at the one chosen
@@ -107,7 +118,12 @@ export function ConfirmDialog<T>({
       <dialog
         ref={dialogRef}
         aria-labelledby={titleId}
-        onClose={onClose}
+        onClose={() => {
+          onClose?.()
+          // The browser went back to what had focus, unless that's gone, which leaves it in here. Nobody else may have moved it
+          const at = document.activeElement
+          if (at === document.body || dialogRef.current?.contains(at)) openerRef.current?.focus()
+        }}
         // Clicking outside closes it too, where browsers support closedby; Esc does everywhere
         {...({ closedby: 'any' } as object)}
         className={modalClass}

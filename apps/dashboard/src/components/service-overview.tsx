@@ -37,7 +37,7 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
   const settings = runningSettings(s)
   const { data: services = [] } = useQuery(servicesQuery(project.id))
   const facts: { term: string; value: ReactNode }[] = [
-    ...(s.database ? [{ term: 'Database', value: `${s.database.kind} ${s.database.version}` }] : []),
+    ...(s.database ? [{ term: 'Database type', value: `${s.database.kind} ${s.database.version}` }] : []),
     {
       term: 'Address in the project',
       value: address ? (

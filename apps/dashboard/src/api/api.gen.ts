@@ -1618,6 +1618,10 @@ export interface ServiceDatabase {
   urlVariable: string;
   /** The port that takes TLS, the only one that can open to nodes. */
   securePort: number;
+  /** Its variable with its password. */
+  passwordVariable: string;
+  /** Its variables that it reads only as it first starts, so they can't change once it's been deployed. */
+  fixedVariables: string[];
 }
 
 /**

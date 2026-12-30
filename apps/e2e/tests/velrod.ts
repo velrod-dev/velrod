@@ -35,6 +35,7 @@ function api(request: APIRequestContext) {
     cluster: async () => (await call<ClusterList>('GET', '/clusters')).items[0],
     addProject: (project: NewProject) => call<Project>('POST', '/projects', project),
     deleteProject: (id: string) => call<void>('DELETE', `/projects/${id}`),
+    deleteService: (id: string) => call<Service>('DELETE', `/services/${id}`),
     services: async (project: Project) => (await call<ServiceList>('GET', `/projects/${project.id}/services`)).items,
     /** A service that asks for no replicas, so there's nothing to wait for but its card. */
     addIdleService: (project: Project, name: string) => addService(project, { name, settings: { ...settings, replicas: 0 } }),

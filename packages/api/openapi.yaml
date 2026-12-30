@@ -5648,7 +5648,7 @@ components:
     ServiceDatabase:
       type: object
       description: What a database made from a template is, for those who connect to it.
-      required: [template, kind, version, urlVariable, securePort]
+      required: [template, kind, version, urlVariable, securePort, passwordVariable, fixedVariables]
       properties:
         template:
           type: string
@@ -5668,6 +5668,15 @@ components:
         securePort:
           type: integer
           description: The port that takes TLS, the only one that can open to nodes.
+        passwordVariable:
+          type: string
+          description: Its variable with its password.
+          examples: [POSTGRES_PASSWORD]
+        fixedVariables:
+          type: array
+          description: Its variables that it reads only as it first starts, so they can't change once it's been deployed.
+          items:
+            type: string
 
     DatabaseConnection:
       type: object

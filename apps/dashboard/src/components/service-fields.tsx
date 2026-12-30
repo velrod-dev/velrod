@@ -273,7 +273,12 @@ export function OutsideField({
       id="settings-outside"
       name="outside"
       label={`Open port ${securePort} on every node's address`}
-      hint="Anyone who can reach a node can then try to sign in."
+      // One that takes both kinds of connection there can't tell who should encrypt theirs
+      hint={
+        Number(ports[0]?.number) === securePort
+          ? 'Anyone who can reach a node can then try to sign in, encrypted or not.'
+          : 'Anyone who can reach a node can then try to sign in. Connections are encrypted.'
+      }
       checked={ports.some((p) => p.onNodes)}
       onChange={(onNodes) => onChange(ports.map((p) => (Number(p.number) === securePort ? { ...p, onNodes } : p)))}
     />

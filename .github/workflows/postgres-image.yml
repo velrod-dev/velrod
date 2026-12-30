@@ -1,0 +1,80 @@
+name: Postgres image
+
+# The image Velrod's PostgreSQL databases run, one for each version its template has. It's built again every week, for the
+# fixes PostgreSQL, Debian and the extensions had since
+on:
+  pull_request:
+    paths: [images/postgres/**, .github/workflows/postgres-image.yml]
+  push:
+    branches: [main]
+    paths: [images/postgres/**, .github/workflows/postgres-image.yml]
+  schedule:
+    # Tuesdays at 04:41 UTC, away from the top of the hour, when scheduled runs pile up
+    - cron: "41 4 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    name: PostgreSQL ${{ matrix.series }}
+    # A fork has no package of its own to push to
+    if: github.repository == 'velrod-dev/velrod'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        series: ["17", "18", "19"]
+    permissions:
+      contents: read
+      packages: write # push the image to GHCR
+      id-token: write # sign its attestation with the run's OIDC token
+      attestations: write # store the attestation
+      artifact-metadata: write # list the image among the organization's artifacts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Packages install by running their own scripts, so arm64's are emulated
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build for amd64
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/postgres
+          build-args: SERIES=${{ matrix.series }}
+          pull: true
+          load: true
+          tags: velrod-postgres:ci
+      - name: Test
+        run: images/postgres/test.sh velrod-postgres:ci
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Images it replaces stay, untagged, as releases of services name them by their digests
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/postgres
+          build-args: SERIES=${{ matrix.series }}
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ghcr.io/velrod-dev/postgres:${{ matrix.series }}
+          provenance: mode=max
+          sbom: true
+      - name: Attest
+        if: github.event_name != 'pull_request'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/velrod-dev/postgres
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

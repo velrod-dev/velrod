@@ -35,6 +35,7 @@ type ServiceStore interface {
 	MoveVolumes(ctx context.Context, id, node uuid.UUID) (services.Service, error)
 	Variables(ctx context.Context, id uuid.UUID) (map[string]string, error)
 	SetVariables(ctx context.Context, id uuid.UUID, items []services.Variable) (map[string]string, error)
+	SetVariable(ctx context.Context, id uuid.UUID, key, value string) error
 	SharedVariables(ctx context.Context, projectID uuid.UUID) (map[string]string, error)
 	SetSharedVariables(ctx context.Context, projectID uuid.UUID, items []services.Variable) (map[string]string, error)
 	LoginFor(ctx context.Context, id uuid.UUID, image string) (*images.Login, error)
@@ -449,7 +450,7 @@ func toAPIService(svc services.Service) Service {
 		CreatedAt: svc.CreatedAt, CreatedBy: requestedBy(svc.CreatedBy), Deleting: svc.Deleting, Problem: omitEmpty(svc.Problem),
 		Settings: toAPISettings(svc.Settings), Login: svc.Login, Staged: svc.Staged, Changes: toAPIChanges(svc.Changes), StagedReason: omitEmpty(svc.StagedReason),
 		Uses: orEmpty(svc.Uses), VariablesProblem: omitEmpty(svc.VariablesProblem), Stopped: svc.Stopped, Domains: toAPIDomains(svc.Domains),
-		Volumes: toAPIVolumes(svc.Volumes), MoveTo: nameOf(svc.MoveTo), Database: toAPIDatabase(svc.Database()),
+		Volumes: toAPIVolumes(svc.Volumes), MoveTo: nameOf(svc.MoveTo), Database: toAPIDatabase(svc.Settings),
 	}
 	if svc.Live != nil {
 		live := toAPIRelease(*svc.Live)

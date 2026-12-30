@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -38,11 +39,11 @@ func TestCreateFrom(t *testing.T) {
 		if !svc.Staged || svc.Latest != nil || svc.VariablesProblem != "" || len(svc.Volumes) != 1 || len(svc.Settings.Mounts) != 1 || svc.Settings.Image != tpl.Versions[0].Image {
 			t.Errorf("%s: made %+v", tpl.ID, svc)
 		}
-		if d := svc.Database(); d == nil || d.Kind != tpl.Name || d.Series != tpl.Versions[0].Series {
-			t.Errorf("%s: is %+v", tpl.ID, d)
+		if o := svc.Settings.Origin; svc.Settings.Database() == nil || o.Template != tpl.ID || o.Series != tpl.Versions[0].Series {
+			t.Errorf("%s: is from %+v", tpl.ID, o)
 		}
 		c, err := store.Connection(ctx, svc.ID)
-		if err != nil || len(c.Password) != 32 || c.User == "" || !strings.Contains(c.URL, c.User+":"+c.Password+"@"+svc.Hostname+":") || c.Authority != "" || c.NodePort != 0 {
+		if err != nil || len(c.Password) != 32 || c.User == "" || !strings.Contains(c.URL, c.User+":"+c.Password+"@"+svc.Hostname+":") || c.Authority != "" || c.Outside != nil {
 			t.Errorf("%s: connection %+v, %v", tpl.ID, c, err)
 		}
 	}
@@ -71,12 +72,12 @@ func TestCreateFrom(t *testing.T) {
 func TestCreateTogether(t *testing.T) {
 	store, pool, ctx := newStore(t)
 	shop := project(t, pool, "shop")
-	if got := renamed("postgresql://x@${{db.VELROD_HOST}}/${{ NAME }}?a=${{shared.B}}", map[string]string{"db": "db-2"}); got != "postgresql://x@${{db-2.VELROD_HOST}}/${{NAME}}?a=${{shared.B}}" {
-		t.Errorf("renamed to %s", got)
+	if got, err := renamed("postgresql://x@${{db.VELROD_HOST}}/${{ NAME }}?a=${{shared.B}}", map[string]string{"db": "db-2"}); err != nil || got != "postgresql://x@${{db-2.VELROD_HOST}}/${{NAME}}?a=${{shared.B}}" {
+		t.Errorf("renamed to %s, %v", got, err)
 	}
 	app := New{Name: "App", Settings: web("nginx:1.29"), Variables: map[string]string{"DATABASE": "${{db.VELROD_HOST}}"}}
-	both := func(second New) func(func(string) bool) []New {
-		return func(func(string) bool) []New { return []New{app, second} }
+	both := func(second New) func(*names) ([]New, error) {
+		return func(*names) ([]New, error) { return []New{app, second}, nil }
 	}
 	if _, err := store.create(ctx, shop, both(New{Name: "", Settings: web("nginx:1.29")})); err == nil {
 		t.Error("made one of two")
@@ -189,9 +190,47 @@ func TestFixedVariables(t *testing.T) {
 	}
 }
 
-func TestOutsideURL(t *testing.T) {
-	c := Connection{NodePort: 30432, outside: "postgresql://u:p@${{ADDRESS}}/app"}
-	if got := c.OutsideURL("fd00::1"); got != "postgresql://u:p@[fd00::1]:30432/app" {
-		t.Errorf("got %s", got)
+// Once its port is open, it's reached at every node, whatever kind of address that has
+func TestConnectionOutside(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	list, err := store.CreateFrom(ctx, project(t, pool, "shop"), FromTemplate{Template: "postgres"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := list[0]
+	queued, err := store.Deploy(ctx, []uuid.UUID{svc.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]string{"POSTGRES_USER": "u", "POSTGRES_PASSWORD": "p", "POSTGRES_DB": "app"}
+	if _, err := pool.Exec(ctx, `UPDATE releases SET status = 'live', node_ports = '{"5432": 30432}', variables = $2 WHERE id = $1`,
+		queued[0].ID, store.sealAs(vars, releaseLabel(queued[0].ID, "variables"))); err != nil {
+		t.Fatal(err)
+	}
+	for address, want := range map[string]string{"db.example.com": "postgresql://u:p@db.example.com:30432/app?sslmode=require", "fd00::1": "postgresql://u:p@[fd00::1]:30432/app?sslmode=require"} {
+		if _, err := pool.Exec(ctx, `UPDATE nodes SET address = $1`, address); err != nil {
+			t.Fatal(err)
+		}
+		if c, err := store.Connection(ctx, svc.ID); err != nil || !slices.Equal(c.Outside, []string{want}) {
+			t.Errorf("at %s: %v, %v", address, c.Outside, err)
+		}
+	}
+}
+
+// Setting one variable leaves the others, and is checked like all of them
+func TestSetVariable(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "Web", Settings: web("nginx:1.29"), Variables: map[string]string{"A": "1", "B": "2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetVariable(ctx, svc.ID, "B", "3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetVariable(ctx, svc.ID, "C", "${{postgres.X}}"); !slices.Equal(fieldsOf(t, err), []string{"variables.C"}) {
+		t.Errorf("a reference to nothing: %v", err)
+	}
+	if got, err := store.Variables(ctx, svc.ID); err != nil || !maps.Equal(got, map[string]string{"A": "1", "B": "3"}) {
+		t.Errorf("it has %v, %v", got, err)
 	}
 }

@@ -3147,6 +3147,46 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /api/v1/services/{serviceId}/variables/{key}:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+      - name: key
+        in: path
+        required: true
+        description: The variable's name.
+        schema:
+          type: string
+          maxLength: 256
+          pattern: '^[A-Za-z_][A-Za-z0-9_]*$'
+    put:
+      operationId: setVariable
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Set one of a service's variables
+      description: >-
+        Gives the service's draft the variable, in place of any of that name, and leaves its others as
+        they are. Its replicas get it with its next deploy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VariableValue'
+      responses:
+        '204':
+          description: The variable is set.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /api/v1/services/{serviceId}/variables/reveal:
     parameters:
       - $ref: '#/components/parameters/ServiceID'
@@ -5648,7 +5688,7 @@ components:
     ServiceDatabase:
       type: object
       description: What a database made from a template is, for those who connect to it.
-      required: [template, kind, version, urlVariable, securePort, passwordVariable, fixedVariables]
+      required: [template, kind, version, urlVariable, securePort, fixedVariables]
       properties:
         template:
           type: string
@@ -5668,13 +5708,11 @@ components:
         securePort:
           type: integer
           description: The port that takes TLS, the only one that can open to nodes.
-        passwordVariable:
-          type: string
-          description: Its variable with its password.
-          examples: [POSTGRES_PASSWORD]
         fixedVariables:
           type: array
-          description: Its variables that it reads only as it first starts, so they can't change once it's been deployed.
+          description: >-
+            Its variables that it reads only as it first starts, its password among them, so they can't
+            change once it's been deployed. Empty for one whose password can.
           items:
             type: string
 
@@ -6359,6 +6397,15 @@ components:
             for another of the service's own; absent without any.
           items:
             type: string
+
+    VariableValue:
+      type: object
+      additionalProperties: false
+      required: [value]
+      properties:
+        value:
+          type: string
+          examples: ['${{postgres.DATABASE_URL}}']
 
     ProjectDeploy:
       type: object

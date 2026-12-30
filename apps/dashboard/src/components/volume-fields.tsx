@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import type { Volume } from '@/api/api.gen'
 import { ChoiceGroup, type Choice } from '@/components/choice-group'
 import { FieldErrorText, TextField } from '@/components/form-field'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
@@ -11,35 +12,63 @@ import { nodeOption, volumeOptionsQuery, volumesQuery, whereIs, type VolumePlace
 // What useApiForm gives a form's fields, by name
 export type FormField = (name: string) => { serverError?: string; onEdit?: (name: string) => void }
 
-/**
- * What a new volume is: the folder it's mounted at, and where its data goes. A node's disk is the usual place, so the
- * others are offered only where there are any: a storage class of the cluster, or a volume the project kept. The fields
- * are read as the form is submitted, with newVolumeOf. Without a path, as a template says where it's mounted, only where a
- * new one goes is asked, and volumePlaceOf reads it.
- */
-export function VolumeFields({
-  id,
-  prefix = '',
-  projectId,
-  path,
-  onPath,
-  pathHint = 'The folder inside the container, such as /data.',
-  field,
-}: {
+type PlaceProps = {
   id: string
   // Before each field's name, as the API names it, such as volumes[0].
   prefix?: string
   projectId: string
-  path?: string
-  onPath?: (path: string) => void
-  pathHint?: string
   field: FormField
+}
+
+/**
+ * What a new volume is: the folder it's mounted at, and where its data goes, which can be a volume the project kept. The fields
+ * are read as the form is submitted, with newVolumeOf.
+ */
+export function VolumeFields({
+  path,
+  onPath,
+  pathHint = 'The folder inside the container, such as /data.',
+  ...place
+}: PlaceProps & {
+  path: string
+  onPath: (path: string) => void
+  pathHint?: string
 }) {
-  const options = useQuery(volumeOptionsQuery(projectId))
+  const { id, prefix = '', projectId, field } = place
   const { data: kept = [] } = useQuery({
     ...volumesQuery(),
     select: (list) => list.filter((v) => v.projectId === projectId && !v.serviceId && !v.deleting),
   })
+  return (
+    <div className="flex flex-col gap-5">
+      <TextField
+        id={`${id}-path`}
+        name={`${prefix}path`}
+        label="Mount path"
+        hint={pathHint}
+        maxLength={256}
+        pattern="/.*[^\/].*"
+        {...identifierInput}
+        className="font-mono"
+        placeholder="/data"
+        constraintMessage="Enter a folder's full path, such as /data."
+        value={path}
+        onChange={(e) => onPath(e.currentTarget.value)}
+        {...field(`${prefix}path`)}
+      />
+      <VolumePlaceFields {...place} kept={kept} />
+    </div>
+  )
+}
+
+const none: Volume[] = []
+
+/**
+ * Where a volume's data goes. A node's disk is the usual place, so the others are offered only where there are any: a storage
+ * class of the cluster, or one of the kept volumes given. The fields are read with volumePlaceOf, but for a kept one.
+ */
+export function VolumePlaceFields({ id, prefix = '', projectId, field, kept = none }: PlaceProps & { kept?: Volume[] }) {
+  const options = useQuery(volumeOptionsQuery(projectId))
   const classes = options.data?.storageClasses ?? []
   const [chosen, setPlace] = useState<VolumePlace>('node')
   const choices: Choice<VolumePlace>[] = [
@@ -47,30 +76,13 @@ export function VolumeFields({
     ...(classes.length > 0
       ? [{ value: 'class' as const, label: 'On a disk of a storage class', description: 'A separate disk, of the size you choose.' }]
       : []),
-    ...(kept.length > 0 && path !== undefined
+    ...(kept.length > 0
       ? [{ value: 'kept' as const, label: 'In a volume the project kept', description: 'With the data of a service that was deleted.' }]
       : []),
   ]
   const place = choices.some((c) => c.value === chosen) ? chosen : 'node'
   return (
     <div className="flex flex-col gap-5">
-      {path === undefined ? null : (
-        <TextField
-          id={`${id}-path`}
-          name={`${prefix}path`}
-          label="Mount path"
-          hint={pathHint}
-          maxLength={256}
-          pattern="/.*[^\/].*"
-          {...identifierInput}
-          className="font-mono"
-          placeholder="/data"
-          constraintMessage="Enter a folder's full path, such as /data."
-          value={path}
-          onChange={(e) => onPath?.(e.currentTarget.value)}
-          {...field(`${prefix}path`)}
-        />
-      )}
       {choices.length > 1 ? (
         <ChoiceGroup<VolumePlace> id={`${id}-place`} name={`${prefix}place`} legend="Where its data goes" choices={choices} defaultValue="node" onChoose={setPlace} />
       ) : null}

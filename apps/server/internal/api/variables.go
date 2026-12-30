@@ -39,6 +39,23 @@ func (s *server) SetVariables(ctx context.Context, req SetVariablesRequestObject
 	return SetVariables200JSONResponse{Items: toAPIVariables(vars, false)}, nil
 }
 
+// SetVariable gives the service's draft one variable, and leaves the rest.
+func (s *server) SetVariable(ctx context.Context, req SetVariableRequestObject) (SetVariableResponseObject, error) {
+	err := s.Services.SetVariable(ctx, req.ServiceID, req.Key, req.Body.Value)
+	if p, ok := invalidProblem("Invalid variable", err); ok {
+		return SetVariable400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+	}
+	switch {
+	case errors.Is(err, services.ErrNotFound):
+		return SetVariable404ApplicationProblemPlusJSONResponse{serviceNotFound()}, nil
+	case errors.Is(err, services.ErrDeleting):
+		return SetVariable409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
+	case err != nil:
+		return nil, err
+	}
+	return SetVariable204Response{}, nil
+}
+
 // RevealVariables returns the service's variables with their values, for those who may deploy it.
 func (s *server) RevealVariables(ctx context.Context, req RevealVariablesRequestObject) (RevealVariablesResponseObject, error) {
 	vars, err := s.Services.Variables(ctx, req.ServiceID)

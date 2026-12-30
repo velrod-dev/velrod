@@ -32,7 +32,6 @@ import {
 } from '@/api/api.gen'
 import { ActionItems } from '@/components/action-items'
 import { AddDatabase } from '@/components/add-database'
-import type { ConfirmDialogHandle } from '@/components/confirm-dialog'
 import { FormErrors } from '@/components/form-field'
 import { useServiceActions, type Action } from '@/components/service-actions'
 import { ServiceCard } from '@/components/service-card'
@@ -47,6 +46,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { useAsking } from '@/hooks/use-asking'
 import { CanvasContext } from '@/hooks/use-canvas'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { useStaged } from '@/hooks/use-staged'
@@ -219,7 +219,7 @@ function CanvasBody({ project, services, open, added, canDeploy, onNotice, onAdd
       params: { projectId },
       search: (prev: ProjectSearch) => ({ ...prev, service: undefined, tab: undefined, release: undefined, add: from }),
     })
-  const databaseRef = useRef<ConfirmDialogHandle>(null)
+  const { ref: databaseDialog, ask: askDatabase } = useAsking<true>()
   const toCome = { run: () => {}, unavailable: 'Not yet available' }
   // What a project can have, by where it comes from, those still to come among them
   const additions: Action[] =
@@ -227,7 +227,7 @@ function CanvasBody({ project, services, open, added, canDeploy, onNotice, onAdd
       ? [
           { label: 'Image', icon: ContainerIcon, run: add('image') },
           { label: 'Empty service', icon: BoxIcon, run: add('empty') },
-          { label: 'Database', icon: DatabaseIcon, run: () => window.setTimeout(() => databaseRef.current?.open()) },
+          { label: 'Database', icon: DatabaseIcon, run: () => askDatabase(true) },
           { label: 'GitHub repository', icon: FolderGit2Icon, ...toCome },
           { label: 'Template', icon: LayoutTemplateIcon, ...toCome },
         ]
@@ -363,7 +363,7 @@ function CanvasBody({ project, services, open, added, canDeploy, onNotice, onAdd
         ) : null}
       </section>
       {actions.dialogs}
-      {additions.length > 0 ? <AddDatabase ref={databaseRef} project={project} services={services} onAdded={onAdded} /> : null}
+      {additions.length > 0 ? <AddDatabase ref={databaseDialog} project={project} services={services} onAdded={onAdded} /> : null}
     </CanvasContext>
   )
 }

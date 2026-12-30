@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/velrod-dev/velrod/apps/server/internal/templates"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
@@ -35,37 +36,20 @@ type Origin struct {
 	templates.Runtime
 }
 
-// database is how to connect to a service with the settings, nil when it isn't a database Velrod made.
-func (s Settings) database() *templates.Database {
+// runtime is what only a template says of how a service with the settings runs, nothing for one that isn't from any.
+func (s Settings) runtime() templates.Runtime {
+	if s.Origin == nil {
+		return templates.Runtime{}
+	}
+	return s.Origin.Runtime
+}
+
+// Database is how to connect to a service with the settings, nil when it isn't a database Velrod made.
+func (s Settings) Database() *templates.Database {
 	if s.Origin == nil {
 		return nil
 	}
 	return templates.DatabaseOf(s.Origin.Template, s.Origin.Service)
-}
-
-// Database is what a database is, for those who connect to it.
-type Database struct {
-	// Template is its template's ID, Kind its name, such as PostgreSQL, and Series its version
-	Template, Kind, Series string
-	// URLVariable is the variable to refer to for connecting to it, and SecurePort the port that takes TLS, the only one
-	// that can open to nodes
-	URLVariable string
-	SecurePort  int
-	// PasswordVariable is the one with its password, and FixedVariables those that can't change once it was deployed
-	PasswordVariable string
-	FixedVariables   []string
-}
-
-// Database is what the service is when it's a database Velrod made, nil otherwise.
-func (s Service) Database() *Database {
-	d := s.Settings.database()
-	if d == nil {
-		return nil
-	}
-	o := s.Settings.Origin
-	t, _ := templates.Get(o.Template)
-	return &Database{Template: t.ID, Kind: t.Name, Series: o.Series, URLVariable: d.URL, SecurePort: d.Outside.Port,
-		PasswordVariable: d.Password, FixedVariables: d.Fixed}
 }
 
 // FromTemplate is what to make of a template, as submitted.
@@ -97,26 +81,26 @@ func (s *Store) CreateFrom(ctx context.Context, projectID uuid.UUID, f FromTempl
 	if err := errs.Err(); err != nil {
 		return nil, err
 	}
-	return s.create(ctx, projectID, func(taken func(name string) bool) []New {
+	return s.create(ctx, projectID, func(has *names) ([]New, error) {
 		out := make([]New, len(t.Services))
 		hostnames := map[string]string{}
 		for i, svc := range t.Services {
 			name := strings.TrimSpace(f.Name)
 			if i > 0 || name == "" {
-				name = svc.Name
-				for n := 2; taken(name) || slices.ContainsFunc(out[:i], func(o New) bool { return HostnameFor(o.Name) == HostnameFor(name) }); n++ {
-					name = fmt.Sprintf("%s %d", svc.Name, n)
-				}
+				name = has.free(svc.Name)
 			}
 			hostnames[svc.Key] = HostnameFor(name)
 			out[i] = made(t, svc, version, name, f.Volume)
 		}
 		for _, n := range out {
 			for key, v := range n.Variables {
-				n.Variables[key] = renamed(v, hostnames)
+				var err error
+				if n.Variables[key], err = renamed(v, hostnames); err != nil {
+					return nil, fmt.Errorf("template %s: %s %w", t.ID, key, err)
+				}
 			}
 		}
-		return out
+		return out, nil
 	})
 }
 
@@ -138,18 +122,13 @@ func made(t templates.Template, svc templates.Service, v templates.Version, name
 }
 
 // renamed is the variable's value with its references to a template's services, by key, leading to their hostnames.
-func renamed(value string, hostnames map[string]string) string {
-	out, err := replaceReferences(value, func(r reference) (string, error) {
+func renamed(value string, hostnames map[string]string) (string, error) {
+	return replaceReferences(value, func(r reference) (string, error) {
 		if hostname, ok := hostnames[r.from]; ok {
 			r.from = hostname
 		}
 		return referenceStart + r.String() + referenceEnd, nil
 	})
-	if err != nil {
-		// Which the catalog's tests keep from being so
-		return value
-	}
-	return out
 }
 
 // keepOrigin has s, the settings of a service that had others, stay as its template made it, but for its size, whether it
@@ -171,7 +150,7 @@ func (s *Settings) keepOrigin(had Settings, prefix string, errs *validation.Erro
 	if !slices.EqualFunc(s.Ports, had.Ports, func(a, b Port) bool { return a.Number == b.Number }) {
 		errs.Add(prefix+"ports", "are its template's, so they can't change")
 	}
-	if d := had.database(); d != nil {
+	if d := had.Database(); d != nil {
 		for i, p := range s.Ports {
 			if p.OnNodes && p.Number != d.Outside.Port {
 				errs.Add(fmt.Sprintf("%sports[%d].number", prefix, i), fmt.Sprintf("isn't encrypted, so only %d can open to nodes", d.Outside.Port))
@@ -180,20 +159,27 @@ func (s *Settings) keepOrigin(had Settings, prefix string, errs *validation.Erro
 	}
 }
 
-// checkFixed reports the changes from had to vars that a database wouldn't follow: to those it reads only as it first starts,
-// once its volume was made, and at any time, to be without its password.
-func checkFixed(d *templates.Database, made bool, had, vars map[string]string, errs *validation.Errors) {
+// checkDatabase reports the changes from had to vars that the service, when it's a database with the settings, wouldn't
+// follow: to those it reads only as it first starts, once its volume was made, and at any time, to be without its password.
+func checkDatabase(ctx context.Context, tx pgx.Tx, id uuid.UUID, s Settings, had, vars map[string]string, errs *validation.Errors) error {
+	d := s.Database()
 	if d == nil {
-		return
+		return nil
+	}
+	if vars[d.Password] == "" {
+		errs.Add("variables."+d.Password, "is the database's password, so it needs a value")
+		return nil
+	}
+	made, err := volumes.Made(ctx, tx, id)
+	if err != nil || !made {
+		return err
 	}
 	for _, key := range d.Fixed {
-		if made && vars[key] != had[key] {
+		if vars[key] != had[key] {
 			errs.Add("variables."+key, "was set in the database as it first started, so changing it here wouldn't change it there")
 		}
 	}
-	if vars[d.Password] == "" && !(made && slices.Contains(d.Fixed, d.Password)) {
-		errs.Add("variables."+d.Password, "is the database's password, so it needs a value")
-	}
+	return nil
 }
 
 // Connection is how to connect to a database.
@@ -205,15 +191,8 @@ type Connection struct {
 	URL                  string
 	// Authority is what its certificate is signed by, as PEM, empty until its first deploy
 	Authority string
-	// NodePort is the port of every node it's reached at from outside, over TLS, 0 when it's not open there
-	NodePort int
-	// outside is its URL there, but for the address
-	outside string
-}
-
-// OutsideURL is its URL at the address of a node.
-func (c Connection) OutsideURL(address string) string {
-	return strings.ReplaceAll(c.outside, referenceStart+addressVariable+referenceEnd, net.JoinHostPort(address, strconv.Itoa(c.NodePort)))
+	// Outside are its URLs from outside the project, over TLS, one for each node, none while it isn't open there
+	Outside []string
 }
 
 // addressVariable is what stands for a node's address, with the port, in a template's URL for outside.
@@ -226,7 +205,7 @@ func (s *Store) Connection(ctx context.Context, id uuid.UUID) (Connection, error
 	if err != nil {
 		return Connection{}, err
 	}
-	d := svc.Settings.database()
+	d := svc.Settings.Database()
 	if d == nil {
 		return Connection{}, ErrNotDatabase
 	}
@@ -238,18 +217,23 @@ func (s *Store) Connection(ctx context.Context, id uuid.UUID) (Connection, error
 	if c.Authority, err = s.certificates.Authority(ctx, svc.Environment.ID); err != nil {
 		return Connection{}, err
 	}
-	if svc.Live != nil {
-		c.NodePort = svc.Live.NodePorts[d.Outside.Port]
+	if svc.Live == nil || svc.Live.NodePorts[d.Outside.Port] == 0 {
+		return c, nil
 	}
-	if c.NodePort != 0 {
-		c.outside, err = replaceReferences(d.Outside.URL, func(r reference) (string, error) {
-			if r.key == addressVariable {
-				return referenceStart + r.key + referenceEnd, nil
-			}
-			return vars[r.key], nil
-		})
+	rows, _ := s.pool.Query(ctx, `SELECT address FROM nodes WHERE cluster_id = $1 ORDER BY role, name`, svc.Environment.ClusterID)
+	addresses, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return Connection{}, err
 	}
-	return c, err
+	for _, address := range addresses {
+		vars[addressVariable] = net.JoinHostPort(address, strconv.Itoa(svc.Live.NodePorts[d.Outside.Port]))
+		url, err := replaceReferences(d.Outside.URL, func(r reference) (string, error) { return vars[r.key], nil })
+		if err != nil {
+			return Connection{}, err
+		}
+		c.Outside = append(c.Outside, url)
+	}
+	return c, nil
 }
 
 // runningVariables are the variables of the service's live release, or its draft's, as far as they can be filled in, until it

@@ -149,7 +149,7 @@ func render(t target, r spec) objects {
 	}
 	pod, container := podFor(t, r, t.hostname, env, pull)
 	mount(t, r, pod, container)
-	if certificate := equip(t, s.Origin, pod, container); certificate != nil {
+	if certificate := equip(t, s.runtime(), pod, container); certificate != nil {
 		o.secrets = append(o.secrets, certificate)
 	}
 	// In place of the image's command, but after its entrypoint, which may set things up first, or give up root. What's
@@ -229,8 +229,8 @@ func mount(t target, r spec, pod *corev1ac.PodSpecApplyConfiguration, container 
 		pod.WithVolumes(corev1ac.Volume().WithName(name).
 			WithPersistentVolumeClaim(corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(t.volumes[m.Volume].Claim)))
 		at := corev1ac.VolumeMount().WithName(name).WithMountPath(m.Path)
-		if from := r.settings.Origin; from != nil && from.Folder != "" {
-			at.WithSubPath(from.Folder)
+		if folder := r.settings.runtime().Folder; folder != "" {
+			at.WithSubPath(folder)
 		}
 		container.WithVolumeMounts(at)
 	}
@@ -238,19 +238,16 @@ func mount(t target, r spec, pod *corev1ac.PodSpecApplyConfiguration, container 
 
 // equip gives the replica of a service made from a template what that says it runs with: its certificate, in the Secret it
 // returns, which only root and the group its image runs as can read, and its shared memory, which counts as memory it uses.
-func equip(t target, from *Origin, pod *corev1ac.PodSpecApplyConfiguration, container *corev1ac.ContainerApplyConfiguration) *corev1ac.SecretApplyConfiguration {
-	if from == nil {
-		return nil
+func equip(t target, runs templates.Runtime, pod *corev1ac.PodSpecApplyConfiguration, container *corev1ac.ContainerApplyConfiguration) *corev1ac.SecretApplyConfiguration {
+	if runs.Group != 0 {
+		pod.SecurityContext.WithFSGroup(runs.Group).WithFSGroupChangePolicy(corev1.FSGroupChangeOnRootMismatch)
 	}
-	if from.Group != 0 {
-		pod.SecurityContext.WithFSGroup(from.Group).WithFSGroupChangePolicy(corev1.FSGroupChangeOnRootMismatch)
-	}
-	if from.SharedMemory > 0 {
+	if runs.SharedMemory > 0 {
 		pod.WithVolumes(corev1ac.Volume().WithName("shared-memory").
-			WithEmptyDir(corev1ac.EmptyDirVolumeSource().WithMedium(corev1.StorageMediumMemory).WithSizeLimit(mebibytes(from.SharedMemory))))
+			WithEmptyDir(corev1ac.EmptyDirVolumeSource().WithMedium(corev1.StorageMediumMemory).WithSizeLimit(mebibytes(runs.SharedMemory))))
 		container.WithVolumeMounts(corev1ac.VolumeMount().WithName("shared-memory").WithMountPath("/dev/shm"))
 	}
-	if !from.Certificate || t.certificate == nil {
+	if !runs.Certificate || t.certificate == nil {
 		return nil
 	}
 	c := t.certificate

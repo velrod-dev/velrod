@@ -26,6 +26,10 @@ func TestCatalog(t *testing.T) {
 						t.Errorf("%s has no variable %s", tpl.ID, key)
 					}
 				}
+				// Which the dashboard goes by, to say that its password can't change
+				if len(d.Fixed) > 0 && !slices.Contains(d.Fixed, d.Password) {
+					t.Errorf("%s fixes variables, but not its password", tpl.ID)
+				}
 				if d.Name != "" && vars[d.Name] == "" {
 					t.Errorf("%s has no variable %s", tpl.ID, d.Name)
 				}

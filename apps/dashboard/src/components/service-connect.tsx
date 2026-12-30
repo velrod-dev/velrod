@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useId, useRef, useState, type ReactNode } from 'react'
-import { useSetVariables, type DatabaseConnection, type Project, type Service, type ServiceDatabase } from '@/api/api.gen'
+import { useId, useState, type ReactNode } from 'react'
+import { useSetVariable, type DatabaseConnection, type Project, type Service, type ServiceDatabase } from '@/api/api.gen'
 import { Announcement } from '@/components/announcement'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
@@ -49,9 +49,9 @@ export function ServiceConnect({ project, service: s, database }: { project: Pro
               service={s}
               database={database}
               others={others}
-              onDone={(name, variable) => {
-                refresh()
-                setNotice(`${name} gets ${variable} once you deploy the changes.`)
+              onDone={({ service, variable }) => {
+                refresh(service.id)
+                setNotice(`${service.name} gets ${variable} once you deploy the changes.`)
               }}
             />
           ) : null}
@@ -135,18 +135,16 @@ function UseInService({
   service: Service
   database: ServiceDatabase
   others: Service[]
-  onDone: (name: string, variable: string) => void
+  onDone: (given: { service: Service; variable: string }) => void
 }) {
-  const save = useSetVariables()
+  const save = useSetVariable()
   const form = useApiForm({ service: 'The service', name: 'The variable' })
   const id = useId()
   const [chosen, setChosen] = useState<string>()
   const [name, setName] = useState(database.urlVariable)
   const target = others.find((o) => o.id === chosen) ?? others[0]
-  // What it has already, which stays as it is
-  const variables = useQuery(variablesQuery(target.id))
-  const replaced = variables.data?.some((v) => v.key === name.trim())
-  const given = useRef({ name: '', variable: '' })
+  const { data: variables = [] } = useQuery(variablesQuery(target.id))
+  const replaced = variables.some((v) => v.key === name.trim())
   return (
     <ConfirmDialog
       label="Use in a service…"
@@ -164,14 +162,11 @@ function UseInService({
       onConfirm={() =>
         form.submit(async () => {
           const key = name.trim()
-          // Read again, as saving takes away whatever isn't listed
-          const { data: has = [] } = await variables.refetch({ throwOnError: true })
-          const items = [...has.filter((v) => v.key !== key).map((v) => ({ key: v.key })), { key, value: reference(database.urlVariable, s.hostname) }]
-          given.current = { name: target.name, variable: key }
-          return save.mutateAsync({ serviceId: target.id, data: { items } })
+          await save.mutateAsync({ serviceId: target.id, key, data: { value: reference(database.urlVariable, s.hostname) } })
+          return { service: target, variable: key }
         })
       }
-      onDone={() => onDone(given.current.name, given.current.variable)}
+      onDone={onDone}
     >
       <form id={`${id}-form`} ref={form.formRef} aria-label={`Use ${s.name} in a service`} onSubmit={(e) => e.preventDefault()} className="flex flex-col gap-5">
         <Picker id={`${id}-service`} name="service" label="Service" hint="Gets the variable with its next deploy." value={target.id} onValue={setChosen} {...form.field('service')}>

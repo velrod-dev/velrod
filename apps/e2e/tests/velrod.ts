@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test as base, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test'
-import type { ClusterList, NewProject, NewService, Project, Service, ServiceList, ServiceSettings } from '../../dashboard/src/api/api.gen'
+import type { BucketConnection, ClusterList, NewFromTemplate, NewProject, NewService, Project, Service, ServiceList, ServiceSettings } from '../../dashboard/src/api/api.gen'
 
 export { expect }
 
@@ -42,6 +42,10 @@ function api(request: APIRequestContext) {
     /** podinfo, not deployed yet. */
     addDraft: (project: Project, name: string, variables?: Record<string, string>, volumes?: NewService['volumes']) =>
       addService(project, { name, settings, variables, volumes, deploy: false }),
+    /** A bucket, not deployed yet. */
+    addBucket: async (project: Project, name: string) =>
+      (await call<ServiceList>('POST', `/projects/${project.id}/templates`, { template: 'bucket', name } satisfies NewFromTemplate)).items[0],
+    bucketConnection: (bucket: Service) => call<BucketConnection>('POST', `/services/${bucket.id}/bucket/connection`),
     /** podinfo, once it runs, answering with message. */
     addRunningService: async (project: Project, name: string, message: string) => {
       const service = await addService(project, { name, settings, variables: { PODINFO_UI_MESSAGE: message } })

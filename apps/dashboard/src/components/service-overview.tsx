@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
 import type { NodeSummary, Project, ReplicaStop, Service } from '@/api/api.gen'
+import { BucketConnect } from '@/components/bucket-connect'
 import { CopyButton } from '@/components/copy-button'
 import {
   DataTable,
@@ -22,10 +23,12 @@ import { Button } from '@/components/ui/button'
 import { TableHead, TableRow } from '@/components/ui/table'
 import { useAllowed } from '@/hooks/use-allowed'
 import { useNotice } from '@/hooks/use-notice'
+import { bucketHolds } from '@/lib/buckets'
 import { ago, dayFormat } from '@/lib/format'
 import { privateAddress, runningSettings, serviceBusy, servicesQuery, serviceState, shortImage, stopped, usersOf } from '@/lib/services'
 import { formatCpu, formatMemory } from '@/lib/sizes'
 import { textLink } from '@/lib/styles'
+import { templated } from '@/lib/templates'
 import { cn } from '@/lib/utils'
 import { heldBy, volumeSection } from '@/lib/volumes'
 
@@ -38,6 +41,7 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
   const { data: services = [] } = useQuery(servicesQuery(project.id))
   const facts: { term: string; value: ReactNode }[] = [
     ...(s.database ? [{ term: 'Database type', value: `${s.database.kind} ${s.database.version}` }] : []),
+    ...(s.bucket ? [{ term: 'Holds', value: bucketHolds(s, s.bucket) }] : []),
     {
       term: 'Address in the project',
       value: address ? (
@@ -68,7 +72,7 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
       value: `${formatCpu(settings.cpu)}, ${formatMemory(settings.memory)}`,
     },
     ...volumes(s),
-    ...command('Start command', s.database ? undefined : settings.start),
+    ...command('Start command', templated(s) ? undefined : settings.start),
     ...command('Before each deploy', settings.preDeploy),
     {
       term: 'Created',
@@ -90,8 +94,10 @@ export function ServiceOverview({ project, service: s, nodes }: { project: Proje
         </p>
       ) : null}
       <VariablesProblem service={s} />
+      {s.database ? <ServiceConnect project={project} service={s} database={s.database} /> : null}
+      {s.bucket ? <BucketConnect project={project} service={s} bucket={s.bucket} /> : null}
       {/* Visitors reach domains over HTTP, which no database speaks */}
-      {s.database ? <ServiceConnect project={project} service={s} database={s.database} /> : <ServiceDomains project={project} service={s} />}
+      {s.database ? null : <ServiceDomains project={project} service={s} />}
       <Facts facts={facts} />
       {s.database ? null : <NodePorts service={s} nodes={nodes} />}
       <section aria-labelledby="replicas-heading" className="flex flex-col gap-3">

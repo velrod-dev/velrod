@@ -19,6 +19,7 @@ import { formatBytes } from '@/lib/format'
 import { identifierInput } from '@/lib/forms'
 import { rangeWords } from '@/lib/metrics'
 import { textLink } from '@/lib/styles'
+import { templated } from '@/lib/templates'
 import { historyRows, maxVolumes, mountsOf, mountsVolumes, moveText, nodeSection, tiedNode, volumeHistoryQuery, volumeOptionsQuery, volumeRanges, volumeSection } from '@/lib/volumes'
 import { cn } from '@/lib/utils'
 
@@ -32,8 +33,8 @@ const partOf = (v: Volume, part: keyof typeof parts) => ({ id: `${volumeSection(
  */
 export function ServiceVolumes({ project, service: s }: { project: Project; service: Service }) {
   const canDeploy = useAllowed('deploy') && !s.deleting && !project.deleting
-  // A database keeps its data where its template has it
-  const canMount = canDeploy && !s.database
+  // What's made from a template keeps its data where that has it
+  const canMount = canDeploy && !templated(s)
   const refresh = useRefreshServices(project.id)
   const [notice, setNotice] = useState('')
   const introRef = useRef<HTMLParagraphElement>(null)

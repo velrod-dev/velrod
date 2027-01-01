@@ -17,7 +17,7 @@ import { StagedLine } from '@/components/staged-changes'
 import { StateBadge } from '@/components/state-badge'
 import { useAllowed } from '@/hooks/use-allowed'
 import { metricsRanges, useLiveUpdates, workloadMetricsQuery } from '@/lib/metrics'
-import { serviceState, type ProjectSearch, type ServiceTab } from '@/lib/services'
+import { serviceState, tabsOf, type ProjectSearch, type ServiceTab } from '@/lib/services'
 
 // What closing the panel drops from the URL: everything about the service it showed
 const closed = (prev: ProjectSearch): ProjectSearch => ({ ...prev, service: undefined, tab: undefined, release: undefined, filter: undefined, wrap: undefined })
@@ -45,7 +45,8 @@ export function ServicePanel({
   const navigate = useNavigate()
   // Settings are only for those who may change them, whoever a link to them reaches
   const canDeploy = useAllowed('deploy')
-  const shown = tab === 'settings' && !canDeploy ? 'overview' : tab
+  const tabs = service ? tabsOf(service) : undefined
+  const shown = (tab === 'settings' && !canDeploy) || tabs?.includes(tab) === false ? 'overview' : tab
 
   const close = () => {
     void navigate({ to: '/projects/$projectId', params: { projectId: project.id }, search: closed, replace: false }).then(() =>
@@ -70,7 +71,7 @@ export function ServicePanel({
         ) : null
       }
       onClose={close}
-      nav={service ? <PanelTabs projectId={project.id} label={`${service.name}'s sections`} shown={shown} first="overview" /> : null}
+      nav={service ? <PanelTabs projectId={project.id} label={`${service.name}'s sections`} tabs={tabs} shown={shown} first="overview" /> : null}
     >
       {/* Each service's own, so nothing typed or revealed for one is there for the next */}
       <div key={serviceId} className="flex flex-1 flex-col">

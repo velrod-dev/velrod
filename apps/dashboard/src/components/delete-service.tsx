@@ -70,7 +70,9 @@ export function DeleteServiceDialog({
               label: several ? 'Keep them' : 'Keep it',
               description: needsPassword
                 ? "Copy its password first: it's deleted with the service, and the data can't be read without it. A new database can't take the volume."
-                : `Another service of the project can take ${several ? 'them' : 'it'}. The project's Settings list ${several ? 'them' : 'it'} meanwhile.`,
+                : s.bucket
+                  ? "Its files stay, in a form only their bucket could read. A new bucket can't take the volume."
+                  : `Another service of the project can take ${several ? 'them' : 'it'}. The project's Settings list ${several ? 'them' : 'it'} meanwhile.`,
             },
             {
               value: 'delete',

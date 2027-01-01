@@ -26,6 +26,7 @@
 - Releases with automatic rollback
 - Shared variables and references between services
 - PostgreSQL, MySQL, MariaDB, Redis, Valkey and MongoDB databases
+- Private S3-compatible buckets
 - Volumes, with their disk usage over time
 - Moving a service and its data to another node
 - Custom domains with automatic HTTPS

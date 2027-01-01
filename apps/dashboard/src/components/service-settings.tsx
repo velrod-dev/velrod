@@ -1,8 +1,9 @@
 import { useNavigate } from '@tanstack/react-router'
 import { Trash2Icon } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import { useUpdateService, type NodeSummary, type Project, type Service, type ServiceDatabase, type ServiceUpdate } from '@/api/api.gen'
+import { useUpdateService, type NodeSummary, type Project, type Service, type ServiceUpdate } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
+import { BucketKey } from '@/components/bucket-connect'
 import { DeleteServiceDialog } from '@/components/delete-service'
 import { CheckboxField, FormErrors, TextField } from '@/components/form-field'
 import { Notice } from '@/components/notice'
@@ -13,13 +14,16 @@ import { Button } from '@/components/ui/button'
 import { useApiForm } from '@/hooks/use-api-form'
 import { useImageInspection, useLoginFold, useRegistryLogin } from '@/hooks/use-image-inspection'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
+import { keySection } from '@/lib/buckets'
 import { draftOf, portLabels, settingsLabels, settingsOf, settingsSections as sections, type SettingsDraft } from '@/lib/service-draft'
 import { hostnameFor, type ProjectSearch } from '@/lib/services'
 import { largestNode } from '@/lib/sizes'
+import { templated } from '@/lib/templates'
 import { nodeSection, tiedNode } from '@/lib/volumes'
 
-// What of a database's settings its template leaves to people
-const databaseSections = [sections.general, sections.network, sections.resources]
+// What of its settings a service's template leaves to people
+const sectionsOf = (s: Service) =>
+  s.database ? [sections.general, sections.network, sections.resources] : s.bucket ? [sections.general, sections.resources, keySection] : Object.values(sections)
 
 const deleting = { id: 'settings-delete', title: 'Delete' }
 
@@ -36,9 +40,10 @@ export function ServiceSettingsForm({ project, service, nodes }: { project: Proj
   const form = { project, service, nodes, onSaved: setSaved }
   const node = service.deleting ? undefined : tiedNode(service)
   return (
-    <SettingsLayout sections={[...(service.database ? databaseSections : Object.values(sections)), ...(node ? [nodeSection] : []), deleting]}>
+    <SettingsLayout sections={[...sectionsOf(service), ...(node ? [nodeSection] : []), deleting]}>
       <Notice message={saved} />
-      {service.database ? <DatabaseSettings key={version} database={service.database} {...form} /> : <ImageSettings key={version} {...form} />}
+      {templated(service) ? <TemplateSettings key={version} {...form} /> : <ImageSettings key={version} {...form} />}
+      {service.bucket && !service.deleting ? <BucketKey service={service} onSaved={setSaved} /> : null}
       {node ? (
         <ServiceNode
           service={service}
@@ -151,14 +156,17 @@ function Resources({ editing: { service, fields }, nodes }: { editing: Editing; 
   )
 }
 
-// A database's, whose image, ports and commands are its template's
-function DatabaseSettings({ database, nodes, ...props }: FormProps & { database: ServiceDatabase }) {
+// Of one whose image, ports and commands are its template's
+function TemplateSettings({ nodes, ...props }: FormProps) {
   const editing = useSettingsForm(props)
+  const { database } = props.service
   return (
     <SettingsForm editing={editing} onSubmit={() => editing.save()}>
-      <SettingsSection {...sections.network} hint="How it's reached from outside the project.">
-        <OutsideField database={database} ports={editing.draft.ports} onChange={(ports) => editing.change({ ports })} />
-      </SettingsSection>
+      {database ? (
+        <SettingsSection {...sections.network} hint="How it's reached from outside the project.">
+          <OutsideField database={database} ports={editing.draft.ports} onChange={(ports) => editing.change({ ports })} />
+        </SettingsSection>
+      ) : null}
       <Resources editing={editing} nodes={nodes} />
     </SettingsForm>
   )

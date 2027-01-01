@@ -18,7 +18,19 @@ const tabLabels: Record<ServiceTab, string> = {
  * A service's tabs, the same while it's added as once it's there. They're links, so each is a URL to share. First is the one
  * that shows when the URL names none.
  */
-export function PanelTabs({ projectId, label, shown, first }: { projectId: string; label: string; shown: ServiceTab; first: ServiceTab }) {
+export function PanelTabs({
+  projectId,
+  label,
+  tabs = serviceTabs,
+  shown,
+  first,
+}: {
+  projectId: string
+  label: string
+  tabs?: readonly ServiceTab[]
+  shown: ServiceTab
+  first: ServiceTab
+}) {
   // Where they don't all fit, the one that shows may be past the edge, as from a link to it
   const listRef = useRef<HTMLUListElement>(null)
   useEffect(() => {
@@ -28,7 +40,7 @@ export function PanelTabs({ projectId, label, shown, first }: { projectId: strin
     <nav aria-label={label} className="border-b px-1">
       {/* Wider than a phone, so it scrolls, fading at each edge with more beyond, as the guide's tabs do */}
       <ul ref={listRef} className="scroll-fade-x flex scroll-px-10 overflow-x-auto supports-[animation-timeline:scroll()]:[scrollbar-width:none]">
-        {serviceTabs.map((t) => {
+        {tabs.map((t) => {
           const link = (
             <li key={t} className="shrink-0">
               <Link

@@ -188,22 +188,11 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 		if err := json.Unmarshal(settings, &was); err != nil {
 			return Release{}, err
 		}
-		from := *redeployOf
-		if was.Bucket() != nil {
-			// Its key may be revoked by now, which Garage wouldn't start with
-			live, _, err := s.currentReleases(ctx, tx, []uuid.UUID{serviceID})
-			if err != nil {
-				return Release{}, err
-			}
-			if r := live[serviceID]; r != nil {
-				from = r.ID
-			}
-		}
-		of, err := s.releaseSecrets(ctx, tx, []uuid.UUID{from})
+		again, err := s.secretsAgain(ctx, tx, serviceID, *redeployOf, was)
 		if err != nil {
 			return Release{}, err
 		}
-		has = of[from]
+		has = again
 		if has, err := volumes.Has(ctx, tx, serviceID, was.Mounts.IDs()...); err != nil {
 			return Release{}, err
 		} else if !has {
@@ -234,6 +223,23 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 		return Release{}, err
 	}
 	return release(ctx, tx, id)
+}
+
+// secretsAgain is what a release of the service gets of the earlier one's secrets, which had the settings: all of them, but for
+// a bucket, what it runs with now, if anything. Its key may be revoked since, which Garage wouldn't start with.
+func (s *Store) secretsAgain(ctx context.Context, tx pgx.Tx, serviceID, earlier uuid.UUID, settings Settings) (releaseSecrets, error) {
+	from := earlier
+	if settings.Bucket() != nil {
+		live, _, err := s.currentReleases(ctx, tx, []uuid.UUID{serviceID})
+		if err != nil {
+			return releaseSecrets{}, err
+		}
+		if r := live[serviceID]; r != nil {
+			from = r.ID
+		}
+	}
+	all, err := s.releaseSecrets(ctx, tx, []uuid.UUID{from})
+	return all[from], err
 }
 
 // enqueue queues the job in tx.

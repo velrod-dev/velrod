@@ -26,7 +26,7 @@ func TestRead(t *testing.T) {
 		asked = strings.Join(command, " ") + " < " + string(input)
 		return []byte(answer), []byte("INFO garage_net::netapp: Connected\n"), nil
 	}, "uploads")
-	if err != nil || b.Objects != 42 || b.Bytes != 1<<20 || !slices.Equal(b.Keys, []Key{{"GK8f2b5f7d11fc7da9f18d0e50"}, {"GKa0ba2c0b29cb747dbd96f77d"}}) {
+	if err != nil || b.Objects != 42 || b.Bytes != 1<<20 || !slices.Equal(b.Keys, []string{"GK8f2b5f7d11fc7da9f18d0e50", "GKa0ba2c0b29cb747dbd96f77d"}) {
 		t.Errorf("read %+v, %v", b, err)
 	}
 	if want := `/garage json-api GetBucketInfo - < {"globalAlias":"uploads"}`; asked != want {

@@ -29,7 +29,7 @@ export const stopsToDeploy = (services: Service[]) =>
 const none = 'None'
 
 // Each setting by the name a change has it by: what it's called, and what it is, in words
-const settings: Record<Exclude<StagedChange['what'], 'service' | 'login' | 'variable' | 'volume' | 'node'>, [string, (s: ServiceSettings) => string]> = {
+const settings: Record<Exclude<StagedChange['what'], 'service' | 'login' | 'variable' | 'key' | 'volume' | 'node'>, [string, (s: ServiceSettings) => string]> = {
   image: ['Image', (s) => s.image || none],
   ports: ['Ports', (s) => s.ports.map((p) => (p.onNodes ? `${p.number} (on every node too)` : p.number)).join(', ') || none],
   health: ['Health check', (s) => s.health || none],
@@ -55,6 +55,8 @@ export function describeChange(s: Service, c: StagedChange): { label: string; fr
       return { label: 'Registry login', to: kinds[c.kind] }
     case 'variable':
       return { label: c.name ?? 'Variable', to: kinds[c.kind] }
+    case 'key':
+      return { label: 'Access key', to: 'New key' }
     case 'volume': {
       const at = (of?: ServiceSettings) => of?.mounts?.find((m) => m.volumeId === c.volumeId)?.path ?? 'Not mounted'
       return { label: c.name ?? 'Volume', from: at(deployed), to: at(s.settings) }

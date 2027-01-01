@@ -20,7 +20,6 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
 	"github.com/velrod-dev/velrod/apps/server/internal/prose"
-	"github.com/velrod-dev/velrod/apps/server/internal/templates"
 	"github.com/velrod-dev/velrod/apps/server/internal/validation"
 )
 
@@ -30,14 +29,6 @@ var (
 	// ErrBucketVariables means the service is a bucket, whose variables are how it's reached, so only Velrod changes them.
 	ErrBucketVariables = errors.New("a bucket's variables are Velrod's to change")
 )
-
-// Bucket is how to connect to a service with the settings, nil when it isn't a bucket Velrod made.
-func (s Settings) Bucket() *templates.Bucket {
-	if s.Origin == nil {
-		return nil
-	}
-	return templates.ServiceOf(s.Origin.Template, s.Origin.Service).Bucket
-}
 
 // checkBucketName returns a *validation.Error for a hostname the S3 API doesn't take as a bucket's name too, which Garage
 // wouldn't start with. Hostnames keep to the rest of its rules already.
@@ -79,59 +70,51 @@ func bucketUsage(ctx context.Context, q querier, ids []uuid.UUID) (map[uuid.UUID
 	return out, err
 }
 
-// findOldKeys sets the bucket's old keys, and which services run with one, none while a release of it is on its way, as its
-// keys may be either's.
-func (s *Store) findOldKeys(ctx context.Context, q querier, svc *Service) error {
+// findOldKeys sets which of the keys a bucket takes are neither its draft's nor its live release's, whose variables these are,
+// and which services run with one. It finds none while a release is on its way, as its keys may be either's.
+func (s *Store) findOldKeys(ctx context.Context, q querier, svc *Service, draft, live map[string]string) error {
 	b, u := svc.Settings.Bucket(), svc.Bucket
-	// It always takes one
-	if b == nil || u == nil || len(u.keys) < 2 || svc.Live == nil || standing(svc.Live, svc.Latest) != svc.Live {
+	if b == nil || u == nil || svc.deploying() {
 		return nil
 	}
-	current, err := s.currentKeys(ctx, q, *svc, b)
-	if err != nil {
-		return err
-	}
-	if u.OldKeys = without(u.keys, current); len(u.OldKeys) == 0 {
+	if u.OldKeys = without(u.keys, draft[b.KeyID], live[b.KeyID]); len(u.OldKeys) == 0 {
 		return nil
 	}
 	rows, _ := q.Query(ctx, `SELECT r.id, r.service_id FROM releases r JOIN services s ON s.id = r.service_id
-		WHERE r.environment_id = $1 AND r.status = 'live' AND NOT s.deleting AND s.id <> $2`, svc.Environment.ID, svc.ID)
-	of := map[uuid.UUID]uuid.UUID{}
-	var release, service uuid.UUID
-	if _, err := pgx.ForEachRow(rows, []any{&release, &service}, func() error {
-		of[release] = service
-		return nil
-	}); err != nil {
-		return err
-	}
-	kept, err := s.releaseSecrets(ctx, q, slices.Collect(maps.Keys(of)))
+		WHERE r.environment_id = $1 AND r.status = 'live' AND NOT s.deleting AND s.id <> $2 ORDER BY r.service_id`, svc.Environment.ID, svc.ID)
+	type other struct{ Release, Service uuid.UUID }
+	others, err := pgx.CollectRows(rows, pgx.RowToStructByPos[other])
 	if err != nil {
 		return err
 	}
-	// By their values, which finds those pasted in, or taken through another service, as well
-	for release, has := range kept {
-		for _, v := range has.variables {
-			if slices.ContainsFunc(u.OldKeys, func(id string) bool { return strings.Contains(v, id) }) {
-				u.OldKeyUsers = append(u.OldKeyUsers, of[release])
-				break
-			}
+	ids := make([]uuid.UUID, len(others))
+	for i, o := range others {
+		ids[i] = o.Release
+	}
+	kept, err := s.releaseSecrets(ctx, q, ids)
+	if err != nil {
+		return err
+	}
+	for _, o := range others {
+		if takesAny(kept[o.Release].variables, u.OldKeys) {
+			u.OldKeyUsers = append(u.OldKeyUsers, o.Service)
 		}
 	}
-	slices.SortFunc(u.OldKeyUsers, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
 	return nil
 }
 
-// currentKeys are the IDs of the keys that the bucket's live release and its draft have.
-func (s *Store) currentKeys(ctx context.Context, q querier, svc Service, b *templates.Bucket) ([]string, error) {
-	draft, err := s.draftVariables(ctx, q, []uuid.UUID{svc.ID})
-	if err != nil {
-		return nil, err
+// takesAny is whether a variable has one of the keys in its value, which finds one that was pasted in, or taken through
+// another service, as well.
+func takesAny(vars map[string]string, keys []string) bool {
+	for _, v := range vars {
+		if slices.ContainsFunc(keys, func(id string) bool { return strings.Contains(v, id) }) {
+			return true
+		}
 	}
-	live, err := s.releaseSecrets(ctx, q, []uuid.UUID{svc.Live.ID})
-	return []string{draft[svc.ID][b.KeyID], live[svc.Live.ID].variables[b.KeyID]}, err
+	return false
 }
 
-func without(list, these []string) []string {
+func without(list []string, these ...string) []string {
 	return slices.DeleteFunc(slices.Clone(list), func(s string) bool { return slices.Contains(these, s) })
 }
 
@@ -176,7 +159,7 @@ func (s *Store) RotateKey(ctx context.Context, id uuid.UUID) (Service, error) {
 			return nil, ErrNotBucket
 		}
 		next := maps.Clone(current)
-		maps.Copy(next, templates.ServiceOf(settings.Origin.Template, settings.Origin.Service).NewKeys())
+		maps.Copy(next, settings.made().NewKeys())
 		return next, nil
 	}); err != nil {
 		return Service{}, err
@@ -185,20 +168,12 @@ func (s *Store) RotateKey(ctx context.Context, id uuid.UUID) (Service, error) {
 }
 
 // saveBucketUsage stores what was read of the bucket, unless it's gone by now.
-func saveBucketUsage(ctx context.Context, db execer, svc Service, read garage.Bucket, keys []string, at time.Time) error {
+func saveBucketUsage(ctx context.Context, db execer, svc Service, read garage.Bucket, at time.Time) error {
 	_, err := db.Exec(ctx, `INSERT INTO bucket_usage (service_id, environment_id, objects, bytes, keys, read_at)
 		SELECT $1, $2, $3, $4, $5, $6 WHERE EXISTS (SELECT 1 FROM services WHERE id = $1)
 		ON CONFLICT (service_id, environment_id) DO UPDATE SET objects = excluded.objects, bytes = excluded.bytes, keys = excluded.keys, read_at = excluded.read_at`,
-		svc.ID, svc.Environment.ID, read.Objects, read.Bytes, keys, at)
+		svc.ID, svc.Environment.ID, read.Objects, read.Bytes, read.Keys, at)
 	return err
-}
-
-func keyIDs(b garage.Bucket) []string {
-	ids := make([]string, len(b.Keys))
-	for i, k := range b.Keys {
-		ids[i] = k.ID
-	}
-	return ids
 }
 
 // inReplica runs commands in the bucket's one replica, over the connection.
@@ -218,38 +193,33 @@ func (d *Deployer) RevokeOldKeys(ctx context.Context, id uuid.UUID) (Service, er
 		switch {
 		case svc.Settings.Bucket() == nil:
 			return ErrNotBucket
-		case stoppedNow(svc):
+		case svc.idle():
 			return ErrStopped
 		}
 		return nil
 	}, func(ctx context.Context, conn *kube.Conn, tx pgx.Tx, svc Service) (bool, Event, error) {
 		run := d.inReplica(conn, svc)
 		read, err := garage.Read(ctx, run, svc.Hostname)
+		if err == nil {
+			err = saveBucketUsage(ctx, tx, svc, read, d.now())
+		}
+		if err == nil {
+			// With the old ones among those it takes now
+			svc, err = d.store.get(ctx, tx, id)
+		}
 		if err != nil {
 			return false, Event{}, err
 		}
-		current, err := d.store.currentKeys(ctx, tx, svc, svc.Settings.Bucket())
-		if err != nil {
-			return false, Event{}, err
-		}
-		old := without(keyIDs(read), current)
+		old := svc.Bucket.OldKeys
 		for _, key := range old {
 			if err := garage.DeleteKey(ctx, run, key); err != nil {
 				return false, Event{}, err
 			}
 		}
+		read.Keys = without(read.Keys, old...)
 		return false, Event{Kind: EventKeysRevoked, Message: fmt.Sprintf("Revoked %s.", prose.Plural(len(old), "old key", "old keys"))},
-			saveBucketUsage(ctx, tx, svc, read, without(keyIDs(read), old), d.now())
+			saveBucketUsage(ctx, tx, svc, read, d.now())
 	})
-}
-
-// stoppedNow is whether none of the replicas of a service with a live release run on purpose.
-func stoppedNow(svc Service) bool { return svc.Stopped || svc.Live.Settings.Replicas == 0 }
-
-// runningBucket is whether the service is a bucket with a replica to ask about it, and no deploy on its way, which has it
-// read once that's over.
-func (s Service) runningBucket() bool {
-	return s.Settings.Bucket() != nil && !s.Deleting && s.Live != nil && standing(s.Live, s.Latest) == s.Live && !stoppedNow(s)
 }
 
 // lookAtBuckets reads what the cluster's buckets hold, all of them running there.
@@ -262,7 +232,7 @@ func (d *Deployer) lookAtBuckets(ctx context.Context, cl clusters.Cluster, bucke
 	for _, svc := range buckets {
 		read, one := garage.Read(ctx, d.inReplica(conn, svc), svc.Hostname)
 		if one == nil {
-			one = saveBucketUsage(ctx, d.store.pool, svc, read, keyIDs(read), d.now())
+			one = saveBucketUsage(ctx, d.store.pool, svc, read, d.now())
 		}
 		if one != nil {
 			err = errors.Join(err, fmt.Errorf("%s: %w", svc.ID, one))
@@ -277,32 +247,34 @@ const (
 	bucketsTimeout = 2 * time.Minute
 )
 
-// LookArgs is the periodic job that reads what every running bucket holds.
-type LookArgs struct{}
+// LookAtBucketsArgs is the periodic job that reads what every running bucket holds.
+type LookAtBucketsArgs struct{}
 
-func (LookArgs) Kind() string { return "look_at_buckets" }
+func (LookAtBucketsArgs) Kind() string { return "look_at_buckets" }
 
 // InsertOpts tries once, since the next comes soon.
-func (LookArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 1} }
+func (LookAtBucketsArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 1} }
 
-// Periodic reads what buckets hold every few minutes, and when the worker starts.
-func Periodic() *river.PeriodicJob {
-	return river.NewPeriodicJob(river.PeriodicInterval(bucketsEvery), func() (river.JobArgs, *river.InsertOpts) { return LookArgs{}, nil },
-		&river.PeriodicJobOpts{ID: LookArgs{}.Kind(), RunOnStart: true})
+// BucketsPeriodic reads what buckets hold every few minutes, and when the worker starts.
+func BucketsPeriodic() *river.PeriodicJob {
+	return river.NewPeriodicJob(river.PeriodicInterval(bucketsEvery), func() (river.JobArgs, *river.InsertOpts) { return LookAtBucketsArgs{}, nil },
+		&river.PeriodicJobOpts{ID: LookAtBucketsArgs{}.Kind(), RunOnStart: true})
 }
 
-// LookWorker reads what buckets hold.
-type LookWorker struct {
-	river.WorkerDefaults[LookArgs]
+// BucketsWorker reads what buckets hold.
+type BucketsWorker struct {
+	river.WorkerDefaults[LookAtBucketsArgs]
 	deployer *Deployer
 }
 
-// NewLookWorker returns a LookWorker that reads buckets as d does.
-func NewLookWorker(d *Deployer) *LookWorker { return &LookWorker{deployer: d} }
+// NewBucketsWorker returns a BucketsWorker that reads buckets as d does.
+func NewBucketsWorker(d *Deployer) *BucketsWorker { return &BucketsWorker{deployer: d} }
 
-func (w *LookWorker) Timeout(*river.Job[LookArgs]) time.Duration { return bucketsTimeout + time.Minute }
+func (w *BucketsWorker) Timeout(*river.Job[LookAtBucketsArgs]) time.Duration {
+	return bucketsTimeout + time.Minute
+}
 
-func (w *LookWorker) Work(ctx context.Context, _ *river.Job[LookArgs]) (err error) {
+func (w *BucketsWorker) Work(ctx context.Context, _ *river.Job[LookAtBucketsArgs]) (err error) {
 	defer jobs.Recover(&err)
 	list, err := w.deployer.store.All(ctx)
 	if err != nil {
@@ -310,7 +282,8 @@ func (w *LookWorker) Work(ctx context.Context, _ *river.Job[LookArgs]) (err erro
 	}
 	on := map[uuid.UUID][]Service{}
 	for _, svc := range list {
-		if svc.runningBucket() {
+		// One with a replica to ask, and no deploy on its way, which has it read once that's over
+		if svc.Settings.Bucket() != nil && !svc.Deleting && svc.Live != nil && !svc.deploying() && !svc.idle() {
 			on[svc.Environment.ClusterID] = append(on[svc.Environment.ClusterID], svc)
 		}
 	}

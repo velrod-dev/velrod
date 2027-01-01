@@ -17,9 +17,9 @@ import { volumeLabels, volumePlaceOf } from '@/lib/volumes'
 // Before the names of the fields that say where its data goes, as the API has them
 const volume = 'volume.'
 
-const words: Record<TemplateCategory, { one: string; intro: string }> = {
-  databases: { one: 'database', intro: 'It comes with a password, encryption and a volume for its data.' },
-  buckets: { one: 'bucket', intro: 'Private files for your services, over the S3 API. It comes with a key and a volume.' },
+const words: Record<TemplateCategory, { one: string; legend: string; intro: string }> = {
+  databases: { one: 'database', legend: 'Database', intro: 'It comes with a password, encryption and a volume for its data.' },
+  buckets: { one: 'bucket', legend: 'Bucket', intro: 'Private files for your services, over the S3 API. It comes with a key and a volume.' },
 }
 
 /**
@@ -40,7 +40,7 @@ export function AddTemplate({
   onAdded: (service: Service) => void
 }) {
   const { data: templates } = useSuspenseQuery(templatesQuery(category))
-  const { one, intro } = words[category]
+  const { one, legend, intro } = words[category]
   const create = useCreateFromTemplate()
   const refresh = useRefreshServices(project.id)
   const form = useApiForm<string>({ name: 'Name', version: 'The version', ...volumeLabels(volume) })
@@ -66,6 +66,7 @@ export function AddTemplate({
           const text = (name: string) => String(values.get(name) ?? '').trim()
           const res = await create.mutateAsync({
             projectId: project.id,
+            // A category's only template is the one it makes, with nothing to pick
             data: { template: text('template') || templates[0].id, version: text('version') || undefined, name: text('name'), volume: volumePlaceOf(values, volume) },
           })
           return successData(res).items[0]
@@ -79,7 +80,7 @@ export function AddTemplate({
       }}
     >
       <form id={`${id}-form`} ref={form.formRef} aria-label={`New ${one}`} onSubmit={(e) => e.preventDefault()}>
-        {opened > 0 ? <TemplateFields key={opened} id={id} legend={one} templates={templates} projectId={project.id} services={services} field={form.field} /> : null}
+        {opened > 0 ? <TemplateFields key={opened} id={id} legend={legend} templates={templates} projectId={project.id} services={services} field={form.field} /> : null}
         <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
       </form>
     </ConfirmDialog>
@@ -113,7 +114,7 @@ function TemplateFields({
           <ChoiceGroup
             id={`${id}-template`}
             name="template"
-            legend={legend[0].toUpperCase() + legend.slice(1)}
+            legend={legend}
             choices={templates.map((t) => ({ value: t.id, label: t.name, description: t.summary }))}
             defaultValue={chosen}
             onChoose={setChosen}

@@ -536,7 +536,7 @@ func TestStagedChangesAreInTheContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	known := spec.Components.Schemas["StagedChange"].Value.Properties["what"].Value.Enum
-	want := []string{services.ChangedService, services.ChangedLogin, services.ChangedVariable, services.ChangedVolume, services.ChangedNode}
+	want := []string{services.ChangedService, services.ChangedLogin, services.ChangedVariable, services.ChangedKey, services.ChangedVolume, services.ChangedNode}
 	for name := range spec.Components.Schemas["ServiceSettings"].Value.Properties {
 		if name != "mounts" {
 			want = append(want, name)

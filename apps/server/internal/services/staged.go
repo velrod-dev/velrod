@@ -32,8 +32,10 @@ const (
 	ChangedService  = "service"
 	ChangedLogin    = "login"
 	ChangedVariable = "variable"
-	ChangedVolume   = "volume"
-	ChangedNode     = "node"
+	// ChangedKey is a bucket's key, its ID and secret together, which are all that changes of its variables
+	ChangedKey    = "key"
+	ChangedVolume = "volume"
+	ChangedNode   = "node"
 )
 
 // ChangeKind is how it's otherwise. A setting is always changed, and a volume is where the service mounts it elsewhere.
@@ -105,16 +107,12 @@ func (c content) since(was content, held []volumes.Volume) (out []StagedChange) 
 	if !c.movedFrom(was) && !reflect.DeepEqual(c.login, was.login) {
 		out = append(out, StagedChange{What: ChangedLogin, Kind: kindOf(was.login != nil, c.login != nil)})
 	}
-	keys := maps.Clone(was.variables)
-	if keys == nil {
-		keys = map[string]string{}
-	}
-	maps.Copy(keys, c.variables)
-	for _, key := range slices.Sorted(maps.Keys(keys)) {
-		now, has := c.variables[key]
-		if before, had := was.variables[key]; had != has || now != before {
-			out = append(out, StagedChange{What: ChangedVariable, Name: key, Kind: kindOf(had, has)})
+	if c.settings.Bucket() != nil {
+		if !maps.Equal(c.variables, was.variables) {
+			out = append(out, StagedChange{What: ChangedKey, Kind: Changed})
 		}
+	} else {
+		out = append(out, variablesSince(c.variables, was.variables)...)
 	}
 	for _, v := range held {
 		now, has := c.settings.Mounts.Path(v.ID)
@@ -124,6 +122,22 @@ func (c content) since(was content, held []volumes.Volume) (out []StagedChange) 
 	}
 	if c.moveTo != nil && (was.moveTo == nil || was.moveTo.Node != c.moveTo.Node) {
 		out = append(out, StagedChange{What: ChangedNode, Name: c.moveTo.Name, Kind: Changed})
+	}
+	return out
+}
+
+// variablesSince is what variables now are otherwise than they were, by name.
+func variablesSince(now, were map[string]string) (out []StagedChange) {
+	keys := maps.Clone(were)
+	if keys == nil {
+		keys = map[string]string{}
+	}
+	maps.Copy(keys, now)
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		value, has := now[key]
+		if before, had := were[key]; had != has || value != before {
+			out = append(out, StagedChange{What: ChangedVariable, Name: key, Kind: kindOf(had, has)})
+		}
 	}
 	return out
 }
@@ -149,6 +163,8 @@ func (c content) back(was content, changes []StagedChange) (content, error) {
 			} else {
 				delete(c.variables, ch.Name)
 			}
+		case ChangedKey:
+			c.variables = maps.Clone(was.variables)
 		case ChangedNode:
 			c.moveTo = was.moveTo
 		case ChangedVolume:
@@ -245,11 +261,9 @@ func (s *Store) discard(ctx context.Context, tx pgx.Tx, d Discard) error {
 	if err != nil {
 		return err
 	}
-	wanted := func(c StagedChange) bool { return d.Changes == nil || slices.Contains(d.Changes, c.ID()) }
-	// Of a bucket's variables only its key changes, whose ID and secret go together
-	key := func(c StagedChange) bool { return c.What == ChangedVariable && svc.Settings.Bucket() != nil }
-	withKey := slices.ContainsFunc(svc.Changes, func(c StagedChange) bool { return key(c) && wanted(c) })
-	changes := slices.DeleteFunc(slices.Clone(svc.Changes), func(c StagedChange) bool { return !wanted(c) && (!withKey || !key(c)) })
+	changes := slices.DeleteFunc(slices.Clone(svc.Changes), func(c StagedChange) bool {
+		return d.Changes != nil && !slices.Contains(d.Changes, c.ID())
+	})
 	if len(changes) == 0 {
 		return nil
 	}

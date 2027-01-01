@@ -16,19 +16,28 @@ type Run func(ctx context.Context, command []string, input []byte) (out, errs []
 
 // Bucket is what the server says of a bucket.
 type Bucket struct {
-	Objects int64 `json:"objects"`
-	Bytes   int64 `json:"bytes"`
-	Keys    []Key `json:"keys"`
-}
-
-// Key is a key the bucket can be used with.
-type Key struct {
-	ID string `json:"accessKeyId"`
+	Objects, Bytes int64
+	// Keys are the IDs of those it can be used with
+	Keys []string
 }
 
 // Read returns what the server says of the bucket of the name.
-func Read(ctx context.Context, run Run, name string) (b Bucket, err error) {
-	return b, call(ctx, run, "GetBucketInfo", map[string]string{"globalAlias": name}, &b)
+func Read(ctx context.Context, run Run, name string) (Bucket, error) {
+	var says struct {
+		Objects int64 `json:"objects"`
+		Bytes   int64 `json:"bytes"`
+		Keys    []struct {
+			ID string `json:"accessKeyId"`
+		} `json:"keys"`
+	}
+	if err := call(ctx, run, "GetBucketInfo", map[string]string{"globalAlias": name}, &says); err != nil {
+		return Bucket{}, err
+	}
+	b := Bucket{Objects: says.Objects, Bytes: says.Bytes, Keys: make([]string, len(says.Keys))}
+	for i, k := range says.Keys {
+		b.Keys[i] = k.ID
+	}
+	return b, nil
 }
 
 // DeleteKey has the server take the key no more, for good: it never starts with a key it once deleted.

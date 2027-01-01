@@ -119,8 +119,8 @@ type Deployer struct {
 
 // NewDeployer returns a Deployer of the releases and services in store.
 func NewDeployer(store *Store, clusters ClusterGetter, namespaces Namespaces, connect Connector, images ImageReader, domains Domains, volumes Volumes) *Deployer {
-	return &Deployer{store: store, clusters: clusters, namespaces: namespaces, connect: connect, images: images, domains: domains, volumes: volumes, poll: 2 * time.Second, tryFor: tryTimeout, backFor: backTimeout,
-		inReplica: inReplica, now: time.Now}
+	return &Deployer{store: store, clusters: clusters, namespaces: namespaces, connect: connect, images: images, domains: domains, volumes: volumes,
+		poll: 2 * time.Second, tryFor: tryTimeout, backFor: backTimeout, inReplica: inReplica, now: time.Now}
 }
 
 // DeployWorker deploys releases.
@@ -226,8 +226,8 @@ func (d *Deployer) look(ctx context.Context, r *run) {
 	if err == nil && r.release.MoveTo != nil {
 		err = d.volumes.Sweep(ctx, cl)
 	}
-	if svc, read := d.store.Get(ctx, r.service.ID); err == nil && read == nil && svc.runningBucket() {
-		err = d.lookAtBuckets(ctx, cl, []Service{svc})
+	if err == nil && r.release.Settings.Bucket() != nil {
+		err = d.lookAtBuckets(ctx, cl, []Service{r.service})
 	}
 	if err != nil {
 		slog.Debug("couldn't read what a service holds after its deploy", "service", r.service.ID, "err", err)
@@ -244,10 +244,8 @@ func (r *run) intro(log logf) {
 		log(runlog.Info, "Putting v%d of %s back, as v%d, since the cluster may not have it.", rel.RedeployOfNumber, r.service.Name, rel.Number)
 	case r.resumed:
 		log(runlog.Info, "Carrying on with v%d of %s.", rel.Number, r.service.Name)
-	case rel.RedeployOfNumber > 0 && rel.Settings.Bucket() != nil:
-		log(runlog.Info, "Deploying v%d of %s, with the settings and image of v%d, and the key it has now.", rel.Number, r.service.Name, rel.RedeployOfNumber)
 	case rel.RedeployOfNumber > 0:
-		log(runlog.Info, "Deploying v%d of %s, with the settings, variables and image of v%d.", rel.Number, r.service.Name, rel.RedeployOfNumber)
+		log(runlog.Info, "Deploying v%d of %s, from v%d.", rel.Number, r.service.Name, rel.RedeployOfNumber)
 	default:
 		log(runlog.Info, "Deploying v%d of %s.", rel.Number, r.service.Name)
 	}

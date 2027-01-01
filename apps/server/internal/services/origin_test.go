@@ -246,19 +246,20 @@ func TestConnectionOutside(t *testing.T) {
 }
 
 // Setting one variable leaves the others, and is checked like all of them
-func TestSetVariable(t *testing.T) {
+func TestAddVariables(t *testing.T) {
 	store, pool, ctx := newStore(t)
 	svc, err := store.Create(ctx, project(t, pool, "shop"), New{Name: "Web", Settings: web("nginx:1.29"), Variables: map[string]string{"A": "1", "B": "2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetVariable(ctx, svc.ID, "B", "3"); err != nil {
+	three, four, gone := "3", "4", "${{postgres.X}}"
+	if _, err := store.AddVariables(ctx, svc.ID, []Variable{{"B", &three}, {"D", &four}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetVariable(ctx, svc.ID, "C", "${{postgres.X}}"); !slices.Equal(fieldsOf(t, err), []string{"variables.C"}) {
+	if _, err := store.AddVariables(ctx, svc.ID, []Variable{{"D", &three}, {"C", &gone}}); !slices.Equal(fieldsOf(t, err), []string{"variables.C"}) {
 		t.Errorf("a reference to nothing: %v", err)
 	}
-	if got, err := store.Variables(ctx, svc.ID); err != nil || !maps.Equal(got, map[string]string{"A": "1", "B": "3"}) {
+	if got, err := store.Variables(ctx, svc.ID); err != nil || !maps.Equal(got, map[string]string{"A": "1", "B": "3", "D": "4"}) {
 		t.Errorf("it has %v, %v", got, err)
 	}
 }

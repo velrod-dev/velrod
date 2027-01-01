@@ -1,0 +1,55 @@
+id: bucket
+category: buckets
+name: Bucket
+summary: Private files over the S3 API
+versions:
+  # Not past 2 without reading how it upgrades, as its data can't go back
+  - { series: "2", image: "dxflrs/garage:v2.6.0" }
+services:
+  - key: bucket
+    name: Bucket
+    ports: [3900]
+    cpu: 250
+    memory: 256
+    start: /garage server --single-node --default-bucket
+    volume: /var/lib/garage
+    # The forms Garage makes its own keys in
+    keys:
+      ACCESS_KEY_ID: { prefix: GK, bytes: 12 }
+      SECRET_ACCESS_KEY: { bytes: 32 }
+    variables:
+      BUCKET: ${{VELROD_HOST}}
+      ENDPOINT: http://${{VELROD_HOST}}:${{VELROD_PORT}}
+      REGION: auto
+    runtime:
+      user: 1000
+      readOnly: true
+      folder: data
+      environment:
+        GARAGE_DEFAULT_BUCKET: BUCKET
+        GARAGE_DEFAULT_ACCESS_KEY: ACCESS_KEY_ID
+        GARAGE_DEFAULT_SECRET_KEY: SECRET_ACCESS_KEY
+        # It has to have one that can't be guessed, though nothing outside its Pod reaches what it's for
+        GARAGE_RPC_SECRET: SECRET_ACCESS_KEY
+      files:
+        /etc/garage.toml: |
+          metadata_dir = "/var/lib/garage/meta"
+          data_dir = "/var/lib/garage/data"
+          db_engine = "sqlite"
+          metadata_fsync = true
+          # Nothing else has a copy
+          data_fsync = true
+          metadata_auto_snapshot_interval = "6h"
+          replication_factor = 1
+          rpc_bind_addr = "127.0.0.1:3901"
+          rpc_public_addr = "127.0.0.1:3901"
+
+          [s3_api]
+          s3_region = "auto"
+          api_bind_addr = "[::]:3900"
+    bucket:
+      name: BUCKET
+      endpoint: ENDPOINT
+      region: REGION
+      keyID: ACCESS_KEY_ID
+      secret: SECRET_ACCESS_KEY

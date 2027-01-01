@@ -118,8 +118,8 @@ func (s *Store) DeployProject(ctx context.Context, projectID uuid.UUID, only []u
 }
 
 // Redeploy queues a release of the service of an earlier one's settings, variables and login, pinned again to the
-// image it had, as when rolling back, and returns it. ErrReleaseNotFound is an unknown release, and ErrVolumeGone one with a
-// volume the service doesn't have any more.
+// image it had, as when rolling back, and returns it. A bucket keeps the variables it runs with. ErrReleaseNotFound is an
+// unknown release, and ErrVolumeGone one with a volume the service doesn't have any more.
 func (s *Store) Redeploy(ctx context.Context, releaseID uuid.UUID) (Release, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -184,15 +184,26 @@ func (s *Store) queue(ctx context.Context, tx pgx.Tx, serviceID uuid.UUID, redep
 		} else if err != nil {
 			return Release{}, err
 		}
-		of, err := s.releaseSecrets(ctx, tx, []uuid.UUID{*redeployOf})
-		if err != nil {
-			return Release{}, err
-		}
-		has = of[*redeployOf]
 		var was Settings
 		if err := json.Unmarshal(settings, &was); err != nil {
 			return Release{}, err
 		}
+		from := *redeployOf
+		if was.Bucket() != nil {
+			// Its key may be revoked by now, which Garage wouldn't start with
+			live, _, err := s.currentReleases(ctx, tx, []uuid.UUID{serviceID})
+			if err != nil {
+				return Release{}, err
+			}
+			if r := live[serviceID]; r != nil {
+				from = r.ID
+			}
+		}
+		of, err := s.releaseSecrets(ctx, tx, []uuid.UUID{from})
+		if err != nil {
+			return Release{}, err
+		}
+		has = of[from]
 		if has, err := volumes.Has(ctx, tx, serviceID, was.Mounts.IDs()...); err != nil {
 			return Release{}, err
 		} else if !has {

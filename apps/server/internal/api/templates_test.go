@@ -56,18 +56,21 @@ func TestRevealConnection(t *testing.T) {
 	}
 }
 
-func TestSetVariable(t *testing.T) {
-	store := &fakeServices{}
+func TestAddVariables(t *testing.T) {
+	store := &fakeServices{vars: map[string]string{"A": "1", "DATABASE_URL": "x"}}
 	h := handler(Stores{Services: store})
-	path := "/api/v1/services/" + testServiceID.String() + "/variables/"
-	if rec := do(t, h, http.MethodPut, path+"DATABASE_URL", `{"value":"x"}`); rec.Code != http.StatusNoContent || len(store.setVars) != 1 || store.setVars[0].Key != "DATABASE_URL" || *store.setVars[0].Value != "x" {
-		t.Errorf("status %d, store got %+v", rec.Code, store.setVars)
+	path := "/api/v1/services/" + testServiceID.String() + "/variables"
+	rec := do(t, h, http.MethodPatch, path, `{"items":[{"key":"DATABASE_URL","value":"x"}]}`)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || len(store.setVars) != 1 || *store.setVars[0].Value != "x" || !strings.Contains(body, `"key":"A"`) || strings.Contains(body, "value") {
+		t.Errorf("status %d, body %s, store got %+v", rec.Code, body, store.setVars)
 	}
-	for err, want := range map[error]int{services.ErrNotFound: http.StatusNotFound, services.ErrDeleting: http.StatusConflict,
+	for err, want := range map[error]int{services.ErrNotFound: http.StatusNotFound, services.ErrDeleting: http.StatusConflict, services.ErrBucketVariables: http.StatusConflict,
 		&validation.Error{Fields: []validation.FieldError{{Field: "variables.A", Message: "refers to itself"}}}: http.StatusBadRequest} {
 		store.err = err
-		if rec := do(t, h, http.MethodPut, path+"A", `{"value":"x"}`); rec.Code != want {
-			t.Errorf("%v: status %d, want %d", err, rec.Code, want)
+		for _, method := range []string{http.MethodPatch, http.MethodPut} {
+			if rec := do(t, h, method, path, `{"items":[{"key":"A","value":"x"}]}`); rec.Code != want {
+				t.Errorf("%s, %v: status %d, want %d", method, err, rec.Code, want)
+			}
 		}
 	}
 }

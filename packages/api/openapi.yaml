@@ -3146,36 +3146,28 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
-
-  /api/v1/services/{serviceId}/variables/{key}:
-    parameters:
-      - $ref: '#/components/parameters/ServiceID'
-      - name: key
-        in: path
-        required: true
-        description: The variable's name.
-        schema:
-          type: string
-          maxLength: 256
-          pattern: '^[A-Za-z_][A-Za-z0-9_]*$'
-    put:
-      operationId: setVariable
+    patch:
+      operationId: addVariables
       security:
         - session: [deploy]
       tags: [services]
-      summary: Set one of a service's variables
+      summary: Add to a service's variables
       description: >-
-        Gives the service's draft the variable, in place of any of that name, and leaves its others as
-        they are. Its replicas get it with its next deploy.
+        Gives the service's draft the variables listed, in place of any of their names, and leaves its
+        others as they are, all or none. Its replicas get them with its next deploy.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/VariableValue'
+              $ref: '#/components/schemas/VariableList'
       responses:
-        '204':
-          description: The variable is set.
+        '200':
+          description: All the service's variables, without their values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VariableList'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -3237,6 +3229,93 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /api/v1/services/{serviceId}/bucket/connection:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    post:
+      operationId: revealBucketConnection
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Read how to connect to a bucket
+      description: >-
+        How to connect to a bucket over the S3 API, its secret access key included, as its live release
+        has it, or its draft until it has one.
+      responses:
+        '200':
+          description: How to connect to it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BucketConnection'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/services/{serviceId}/bucket/rotate-key:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    post:
+      operationId: rotateBucketKey
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Give a bucket a new key
+      description: >-
+        Gives the bucket's draft a new access key, which it and the services that refer to it get with
+        their next deploy. The one before works until it's revoked.
+      responses:
+        '200':
+          description: The service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/services/{serviceId}/bucket/revoke-old-keys:
+    parameters:
+      - $ref: '#/components/parameters/ServiceID'
+    post:
+      operationId: revokeOldBucketKeys
+      security:
+        - session: [deploy]
+      tags: [services]
+      summary: Revoke a bucket's old keys
+      description: >-
+        Has the bucket take its current access key alone, for good: what still uses an old one fails.
+        409 while a release of it is on its way, before it has a live release, while it's stopped, or
+        while its cluster is being upgraded or rolled back.
+      responses:
+        '200':
+          description: The service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Service'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ClusterUnchanged'
 
   /api/v1/services/{serviceId}/releases:
     parameters:
@@ -5684,6 +5763,65 @@ components:
           examples: [worker-2]
         database:
           $ref: '#/components/schemas/ServiceDatabase'
+        bucket:
+          $ref: '#/components/schemas/ServiceBucket'
+
+    ServiceBucket:
+      type: object
+      description: What a bucket holds, for a service that is one.
+      required: [oldKeys, oldKeyUsers]
+      properties:
+        usage:
+          $ref: '#/components/schemas/BucketUsage'
+        oldKeys:
+          type: integer
+          description: >-
+            How many keys from before its current one it still takes, until they're revoked. 0 while a
+            release of it is on its way.
+        oldKeyUsers:
+          type: array
+          description: The project's services that run with one of those.
+          items:
+            type: string
+            format: uuid
+
+    BucketUsage:
+      type: object
+      description: What a bucket held when Velrod last read it, absent until it has.
+      required: [objects, bytes, readAt]
+      properties:
+        objects:
+          type: integer
+          format: int64
+        bytes:
+          type: integer
+          format: int64
+        readAt:
+          type: string
+          format: date-time
+
+    BucketConnection:
+      type: object
+      required: [bucket, endpoint, region, accessKeyId, secretAccessKey]
+      properties:
+        bucket:
+          type: string
+          examples: [uploads]
+        endpoint:
+          type: string
+          description: Where the project's services reach it.
+          examples: ['http://uploads:3900']
+        publicEndpoint:
+          type: string
+          description: Where it's reached from outside the project, absent while it has no domain.
+          examples: ['https://files.example.com']
+        region:
+          type: string
+          examples: [auto]
+        accessKeyId:
+          type: string
+        secretAccessKey:
+          type: string
 
     ServiceDatabase:
       type: object
@@ -5746,8 +5884,8 @@ components:
 
     TemplateCategory:
       type: string
-      enum: [databases]
-      x-enum-varnames: [TemplateDatabases]
+      enum: [databases, buckets]
+      x-enum-varnames: [TemplateDatabases, TemplateBuckets]
 
     TemplateList:
       type: object
@@ -5864,8 +6002,9 @@ components:
       type: string
       description: >-
         What happened: a deploy that went live, failed or was cancelled; a restart, stop or
-        start; or a replica that stopped on its own and was started again, or ran out of memory.
-      enum: [deployed, deploy_failed, deploy_cancelled, restarted, stopped, started, replica_crashed, replica_out_of_memory]
+        start; a replica that stopped on its own and was started again, or ran out of memory; or a
+        bucket's old keys revoked.
+      enum: [deployed, deploy_failed, deploy_cancelled, restarted, stopped, started, replica_crashed, replica_out_of_memory, keys_revoked]
 
     ServiceEvent:
       type: object
@@ -6397,15 +6536,6 @@ components:
             for another of the service's own; absent without any.
           items:
             type: string
-
-    VariableValue:
-      type: object
-      additionalProperties: false
-      required: [value]
-      properties:
-        value:
-          type: string
-          examples: ['${{postgres.DATABASE_URL}}']
 
     ProjectDeploy:
       type: object

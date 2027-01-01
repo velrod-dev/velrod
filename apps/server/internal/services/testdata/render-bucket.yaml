@@ -1,0 +1,160 @@
+apiVersion: v1
+data:
+  GARAGE_DEFAULT_ACCESS_KEY: R0swMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc=
+  GARAGE_DEFAULT_BUCKET: dXBsb2Fkcw==
+  GARAGE_DEFAULT_SECRET_KEY: Y2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZA==
+  GARAGE_RPC_SECRET: Y2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZA==
+immutable: true
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/instance: uploads
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: uploads
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: uploads-env-6b88d222
+  namespace: acme-store-production
+type: Opaque
+---
+apiVersion: v1
+data:
+  garage.toml: bWV0YWRhdGFfZGlyID0gIi92YXIvbGliL2dhcmFnZS9tZXRhIgpkYXRhX2RpciA9ICIvdmFyL2xpYi9nYXJhZ2UvZGF0YSIKZGJfZW5naW5lID0gInNxbGl0ZSIKbWV0YWRhdGFfZnN5bmMgPSB0cnVlCiMgTm90aGluZyBlbHNlIGhhcyBhIGNvcHkKZGF0YV9mc3luYyA9IHRydWUKbWV0YWRhdGFfYXV0b19zbmFwc2hvdF9pbnRlcnZhbCA9ICI2aCIKcmVwbGljYXRpb25fZmFjdG9yID0gMQpycGNfYmluZF9hZGRyID0gIjEyNy4wLjAuMTozOTAxIgpycGNfcHVibGljX2FkZHIgPSAiMTI3LjAuMC4xOjM5MDEiCgpbczNfYXBpXQpzM19yZWdpb24gPSAiYXV0byIKYXBpX2JpbmRfYWRkciA9ICJbOjpdOjM5MDAiCg==
+immutable: true
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/instance: uploads
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: uploads
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: uploads-files-f6cc5cf7
+  namespace: acme-store-production
+type: Opaque
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: uploads
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: uploads
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: uploads
+  namespace: acme-store-production
+spec:
+  ports:
+  - name: port-3900
+    port: 3900
+    protocol: TCP
+    targetPort: port-3900
+  selector:
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  annotations:
+    velrod.dev/release: "1"
+  labels:
+    app.kubernetes.io/instance: uploads
+    app.kubernetes.io/managed-by: velrod
+    app.kubernetes.io/name: uploads
+    velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+    velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+    velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  name: uploads
+  namespace: acme-store-production
+spec:
+  minReadySeconds: 5
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+  serviceName: uploads
+  template:
+    metadata:
+      annotations:
+        velrod.dev/release: "1"
+      labels:
+        app.kubernetes.io/instance: uploads
+        app.kubernetes.io/managed-by: velrod
+        app.kubernetes.io/name: uploads
+        app.kubernetes.io/version: v2.6.0
+        velrod.dev/environment: 01a294e5-e3bd-75b4-898b-89e9c23170a2
+        velrod.dev/project: 01a294e5-e3bc-7e21-a325-412d8105d661
+        velrod.dev/service: 01a29500-0000-7000-8000-000000000001
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - /garage
+        - server
+        - --single-node
+        - --default-bucket
+        envFrom:
+        - secretRef:
+            name: uploads-env-6b88d222
+        image: docker.io/dxflrs/garage:v2.6.0@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+        name: uploads
+        ports:
+        - containerPort: 3900
+          name: port-3900
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          periodSeconds: 5
+          tcpSocket:
+            port: 3900
+          timeoutSeconds: 3
+        resources:
+          limits:
+            memory: 256Mi
+          requests:
+            cpu: 250m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsGroup: 1000
+          runAsNonRoot: true
+          runAsUser: 1000
+        startupProbe:
+          failureThreshold: 480
+          periodSeconds: 5
+          tcpSocket:
+            port: 3900
+          timeoutSeconds: 3
+        volumeMounts:
+        - mountPath: /var/lib/garage
+          name: volume-1
+          subPath: data
+        - mountPath: /etc/garage.toml
+          name: files
+          readOnly: true
+          subPath: garage.toml
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 120
+      volumes:
+      - name: volume-1
+        persistentVolumeClaim:
+          claimName: uploads-0000000c
+      - name: files
+        secret:
+          defaultMode: 288
+          secretName: uploads-files-f6cc5cf7

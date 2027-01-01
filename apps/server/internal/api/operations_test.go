@@ -41,6 +41,9 @@ func (f *fakeOperator) Stop(_ context.Context, id uuid.UUID) (services.Service, 
 func (f *fakeOperator) Start(_ context.Context, id uuid.UUID) (services.Service, error) {
 	return f.act("start", id)
 }
+func (f *fakeOperator) RevokeOldKeys(_ context.Context, id uuid.UUID) (services.Service, error) {
+	return f.act("revoke", id)
+}
 
 func TestOperateServices(t *testing.T) {
 	op := &fakeOperator{}

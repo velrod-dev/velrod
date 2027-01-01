@@ -245,9 +245,11 @@ func (s *Store) discard(ctx context.Context, tx pgx.Tx, d Discard) error {
 	if err != nil {
 		return err
 	}
-	changes := slices.DeleteFunc(slices.Clone(svc.Changes), func(c StagedChange) bool {
-		return d.Changes != nil && !slices.Contains(d.Changes, c.ID())
-	})
+	wanted := func(c StagedChange) bool { return d.Changes == nil || slices.Contains(d.Changes, c.ID()) }
+	// Of a bucket's variables only its key changes, whose ID and secret go together
+	key := func(c StagedChange) bool { return c.What == ChangedVariable && svc.Settings.Bucket() != nil }
+	withKey := slices.ContainsFunc(svc.Changes, func(c StagedChange) bool { return key(c) && wanted(c) })
+	changes := slices.DeleteFunc(slices.Clone(svc.Changes), func(c StagedChange) bool { return !wanted(c) && (!withKey || !key(c)) })
 	if len(changes) == 0 {
 		return nil
 	}

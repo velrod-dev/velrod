@@ -50,6 +50,7 @@ func manifest(t *testing.T, o objects) string {
 }
 
 func TestRender(t *testing.T) {
+	bucket := templates.ServiceOf("bucket", "bucket")
 	base := target{
 		project:     uuid.MustParse("01a294e5-e3bc-7e21-a325-412d8105d661"),
 		environment: uuid.MustParse("01a294e5-e3bd-75b4-898b-89e9c23170a2"),
@@ -114,6 +115,20 @@ func TestRender(t *testing.T) {
 					Mounts: []volumes.Mount{{Volume: uuid.MustParse("01a29500-0000-7000-8000-00000000000b"), Path: "/var/lib/postgresql"}},
 					Origin: &Origin{Template: "postgres", Service: "postgres", Series: "18",
 						Runtime: templates.Runtime{Certificate: true, Group: 999, SharedMemory: 128, Folder: "data"}}}},
+		},
+		// Of an image that would run as root, as its template has it
+		"bucket": {
+			target: func(t target) target {
+				t.hostname = "uploads"
+				t.volumes = map[uuid.UUID]volumes.Volume{uuid.MustParse("01a29500-0000-7000-8000-00000000000c"): {Claim: "uploads-0000000c"}}
+				return t
+			},
+			spec: spec{number: 1, image: "docker.io/dxflrs/garage:v2.6.0@sha256:" + strings.Repeat("f", 64),
+				variables: map[string]string{"BUCKET": "uploads", "ENDPOINT": "http://uploads:3900", "REGION": "auto",
+					"ACCESS_KEY_ID": "GK0123456789abcdef01234567", "SECRET_ACCESS_KEY": strings.Repeat("cd", 32)},
+				settings: Settings{Image: "dxflrs/garage:v2.6.0", Ports: []Port{{Number: 3900}}, CPU: 250, Memory: 256, Replicas: 1, Start: bucket.Start,
+					Mounts: []volumes.Mount{{Volume: uuid.MustParse("01a29500-0000-7000-8000-00000000000c"), Path: bucket.Volume}},
+					Origin: &Origin{Template: "bucket", Service: "bucket", Series: "2", Runtime: bucket.Runtime}}},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useId, useState, type ReactNode } from 'react'
-import { useSetVariable, type DatabaseConnection, type Project, type Service, type ServiceDatabase } from '@/api/api.gen'
+import { useAddVariables, type DatabaseConnection, type Project, type Service, type ServiceDatabase } from '@/api/api.gen'
 import { Announcement } from '@/components/announcement'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
@@ -148,7 +148,7 @@ function UseInService({
   others: Service[]
   onDone: (given: { service: Service; variable: string }) => void
 }) {
-  const save = useSetVariable()
+  const add = useAddVariables()
   const form = useApiForm({ service: 'The service', name: 'The variable' })
   const id = useId()
   const [chosen, setChosen] = useState<string>()
@@ -173,7 +173,7 @@ function UseInService({
       onConfirm={() =>
         form.submit(async () => {
           const key = name.trim()
-          await save.mutateAsync({ serviceId: target.id, key, data: { value: reference(database.urlVariable, s.hostname) } })
+          await add.mutateAsync({ serviceId: target.id, data: { items: [{ key, value: reference(database.urlVariable, s.hostname) }] } })
           return { service: target, variable: key }
         })
       }

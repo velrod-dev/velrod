@@ -24,6 +24,8 @@ const (
 	hostVariable   = "VELROD_HOST"
 	portVariable   = "VELROD_PORT"
 	domainVariable = "VELROD_DOMAIN"
+	// Of a bucket alone: its endpoint at its first domain, named as its others are
+	publicEndpointVariable = "PUBLIC_ENDPOINT"
 )
 
 // reference is a variable that another's value takes in, written ${{from.key}}: from is a service's hostname, ofProject, or
@@ -112,6 +114,7 @@ type source struct {
 	// port is its first, and domain its first, 0 and empty without any
 	port   int
 	domain string
+	bucket bool
 	// written are its variables as they were written, and variables their values, nil until they're filled in
 	written, variables map[string]string
 	// release is the one it goes by, nil for a draft
@@ -138,6 +141,12 @@ func (s *source) given(key string) (string, error) {
 			return "", fmt.Errorf("but %s has no domain", s.name)
 		}
 		return s.domain, nil
+	case publicEndpointVariable:
+		if !s.bucket {
+			break
+		}
+		domain, err := s.given(domainVariable)
+		return publicEndpoint(domain), err
 	}
 	return "", fmt.Errorf("which %s doesn't have", s.name)
 }

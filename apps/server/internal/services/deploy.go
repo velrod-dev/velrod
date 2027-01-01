@@ -21,6 +21,7 @@ import (
 	"github.com/velrod-dev/velrod/apps/server/internal/actor"
 	"github.com/velrod-dev/velrod/apps/server/internal/clusters"
 	"github.com/velrod-dev/velrod/apps/server/internal/domains"
+	"github.com/velrod-dev/velrod/apps/server/internal/garage"
 	"github.com/velrod-dev/velrod/apps/server/internal/images"
 	"github.com/velrod-dev/velrod/apps/server/internal/jobs"
 	"github.com/velrod-dev/velrod/apps/server/internal/kube"
@@ -111,12 +112,15 @@ type Deployer struct {
 	poll       time.Duration
 	// tryFor is tryTimeout, and backFor backTimeout, but in tests
 	tryFor, backFor time.Duration
-	now             func() time.Time
+	// inReplica is inReplica, but in tests
+	inReplica func(conn *kube.Conn, svc Service) garage.Run
+	now       func() time.Time
 }
 
 // NewDeployer returns a Deployer of the releases and services in store.
 func NewDeployer(store *Store, clusters ClusterGetter, namespaces Namespaces, connect Connector, images ImageReader, domains Domains, volumes Volumes) *Deployer {
-	return &Deployer{store: store, clusters: clusters, namespaces: namespaces, connect: connect, images: images, domains: domains, volumes: volumes, poll: 2 * time.Second, tryFor: tryTimeout, backFor: backTimeout, now: time.Now}
+	return &Deployer{store: store, clusters: clusters, namespaces: namespaces, connect: connect, images: images, domains: domains, volumes: volumes, poll: 2 * time.Second, tryFor: tryTimeout, backFor: backTimeout,
+		inReplica: inReplica, now: time.Now}
 }
 
 // DeployWorker deploys releases.
@@ -207,8 +211,8 @@ func (d *Deployer) deploy(ctx context.Context, id uuid.UUID) error {
 	}
 }
 
-// look reads what the release's volumes hold, now that it's over, rather than leave them unread for a while, has Velrod
-// remember a disk that a StorageClass made for it, and deletes what moving them left behind.
+// look reads what the release's volumes hold, and a bucket's files, now that it's over, rather than leave them unread for a
+// while, has Velrod remember a disk that a StorageClass made for it, and deletes what moving them left behind.
 func (d *Deployer) look(ctx context.Context, r *run) {
 	if len(r.release.Settings.Mounts) == 0 && r.release.MoveTo == nil {
 		return
@@ -222,8 +226,11 @@ func (d *Deployer) look(ctx context.Context, r *run) {
 	if err == nil && r.release.MoveTo != nil {
 		err = d.volumes.Sweep(ctx, cl)
 	}
+	if svc, read := d.store.Get(ctx, r.service.ID); err == nil && read == nil && svc.runningBucket() {
+		err = d.lookAtBuckets(ctx, cl, []Service{svc})
+	}
 	if err != nil {
-		slog.Debug("couldn't read what a service's volumes hold after its deploy", "service", r.service.ID, "err", err)
+		slog.Debug("couldn't read what a service holds after its deploy", "service", r.service.ID, "err", err)
 	}
 }
 
@@ -237,6 +244,8 @@ func (r *run) intro(log logf) {
 		log(runlog.Info, "Putting v%d of %s back, as v%d, since the cluster may not have it.", rel.RedeployOfNumber, r.service.Name, rel.Number)
 	case r.resumed:
 		log(runlog.Info, "Carrying on with v%d of %s.", rel.Number, r.service.Name)
+	case rel.RedeployOfNumber > 0 && rel.Settings.Bucket() != nil:
+		log(runlog.Info, "Deploying v%d of %s, with the settings and image of v%d, and the key it has now.", rel.Number, r.service.Name, rel.RedeployOfNumber)
 	case rel.RedeployOfNumber > 0:
 		log(runlog.Info, "Deploying v%d of %s, with the settings, variables and image of v%d.", rel.Number, r.service.Name, rel.RedeployOfNumber)
 	default:

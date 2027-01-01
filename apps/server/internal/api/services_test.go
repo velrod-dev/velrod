@@ -34,6 +34,8 @@ type fakeServices struct {
 	created    services.New
 	from       services.FromTemplate
 	connection services.Connection
+	bucket     services.BucketConnection
+	rotated    uuid.UUID
 	changed    services.Change
 	setVars    []services.Variable
 	deployed   []uuid.UUID
@@ -60,9 +62,18 @@ func (f *fakeServices) CreateFrom(_ context.Context, projectID uuid.UUID, from s
 	return []services.Service{{ID: uuid.New(), ProjectID: projectID, Name: from.Name}}, f.err
 }
 
-func (f *fakeServices) SetVariable(_ context.Context, _ uuid.UUID, key, value string) error {
-	f.setVars = []services.Variable{{Key: key, Value: &value}}
-	return f.err
+func (f *fakeServices) AddVariables(_ context.Context, _ uuid.UUID, items []services.Variable) (map[string]string, error) {
+	f.setVars = items
+	return f.vars, f.err
+}
+
+func (f *fakeServices) BucketConnection(context.Context, uuid.UUID) (services.BucketConnection, error) {
+	return f.bucket, f.err
+}
+
+func (f *fakeServices) RotateKey(_ context.Context, id uuid.UUID) (services.Service, error) {
+	f.rotated = id
+	return testBucket, f.err
 }
 
 func (f *fakeServices) Connection(context.Context, uuid.UUID) (services.Connection, error) {

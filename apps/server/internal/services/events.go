@@ -26,6 +26,8 @@ const (
 	// that used all its memory and was stopped for it
 	EventReplicaCrashed     EventKind = "replica_crashed"
 	EventReplicaOutOfMemory EventKind = "replica_out_of_memory"
+	// EventKeysRevoked is a bucket's old keys revoked
+	EventKeysRevoked EventKind = "keys_revoked"
 )
 
 // Event is something that happened to a service: what someone did, how a deploy ended, or what a replica did.

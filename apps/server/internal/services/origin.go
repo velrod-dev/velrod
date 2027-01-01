@@ -50,7 +50,7 @@ func (s Settings) Database() *templates.Database {
 	if s.Origin == nil {
 		return nil
 	}
-	return templates.DatabaseOf(s.Origin.Template, s.Origin.Service)
+	return templates.ServiceOf(s.Origin.Template, s.Origin.Service).Database
 }
 
 // FromTemplate is what to make of a template, as submitted.
@@ -91,6 +91,11 @@ func (s *Store) CreateFrom(ctx context.Context, projectID uuid.UUID, f FromTempl
 				name = has.free(svc.Name)
 			}
 			hostnames[svc.Key] = HostnameFor(name)
+			if svc.Bucket != nil {
+				if err := checkBucketName(hostnames[svc.Key]); err != nil {
+					return nil, err
+				}
+			}
 			out[i] = made(t, svc, version, name, f.Volume)
 		}
 		for _, n := range out {
@@ -160,11 +165,15 @@ func (s *Settings) keepOrigin(had Settings, prefix string, errs *validation.Erro
 	if !slices.EqualFunc(s.Ports, had.Ports, func(a, b Port) bool { return a.Number == b.Number }) {
 		errs.Add(prefix+"ports", "are its template's, so they can't change")
 	}
-	if d := had.Database(); d != nil {
-		for i, p := range s.Ports {
-			if p.OnNodes && p.Number != d.Outside.Port {
-				errs.Add(fmt.Sprintf("%sports[%d].number", prefix, i), fmt.Sprintf("isn't encrypted, so only %d can open to nodes", d.Outside.Port))
-			}
+	database, bucket := had.Database(), had.Bucket()
+	for i, p := range s.Ports {
+		field := fmt.Sprintf("%sports[%d].number", prefix, i)
+		switch {
+		case !p.OnNodes:
+		case database != nil && p.Number != database.Outside.Port:
+			errs.Add(field, fmt.Sprintf("isn't encrypted, so only %d can open to nodes", database.Outside.Port))
+		case bucket != nil:
+			errs.Add(field, "isn't encrypted, so it can't open to nodes. Give the bucket a domain instead")
 		}
 	}
 }

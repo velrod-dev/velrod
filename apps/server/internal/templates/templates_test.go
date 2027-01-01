@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -40,6 +41,29 @@ func TestCatalog(t *testing.T) {
 					t.Errorf("%s keeps no data", tpl.ID)
 				}
 			}
+			if b := s.Bucket; b != nil {
+				for _, key := range []string{b.Name, b.Endpoint, b.Region, b.KeyID, b.Secret} {
+					if vars[key] == "" {
+						t.Errorf("%s has no variable %s", tpl.ID, key)
+					}
+				}
+				if s.Keys[b.KeyID].Bytes == 0 || s.Keys[b.Secret].Bytes == 0 {
+					t.Errorf("%s makes no key of its own", tpl.ID)
+				}
+			}
+			for name, from := range s.Runtime.Environment {
+				if vars[from] == "" {
+					t.Errorf("%s gets %s from %s, which it doesn't have", tpl.ID, name, from)
+				}
+			}
+			// A Secret holds them by these
+			files := map[string]bool{}
+			for at := range s.Runtime.Files {
+				if !path.IsAbs(at) || files[path.Base(at)] {
+					t.Errorf("%s can't have a file at %s", tpl.ID, at)
+				}
+				files[path.Base(at)] = true
+			}
 			for _, m := range regexp.MustCompile(`\$([A-Z_]+)`).FindAllStringSubmatch(s.Start, -1) {
 				if vars[m[1]] == "" {
 					t.Errorf("%s starts with $%s, which it doesn't have", tpl.ID, m[1])
@@ -50,7 +74,7 @@ func TestCatalog(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"postgres", "mysql", "mariadb", "redis", "valkey", "mongodb"}; !slices.Equal(ids, want) {
+	if want := []string{"bucket", "postgres", "mysql", "mariadb", "redis", "valkey", "mongodb"}; !slices.Equal(ids, want) {
 		t.Errorf("templates %v, want %v", ids, want)
 	}
 }
@@ -63,6 +87,21 @@ func TestPasswords(t *testing.T) {
 	}
 	if _, ok := pg.Services[0].Variables["POSTGRES_PASSWORD"]; ok {
 		t.Error("a password was kept in the catalog")
+	}
+}
+
+// A bucket's key is of the form Garage makes its own in, and each new one differs
+func TestKeys(t *testing.T) {
+	s := ServiceOf("bucket", "bucket")
+	one, other := s.NewVariables(), s.NewKeys()
+	if len(other) != 2 || one["ACCESS_KEY_ID"] == other["ACCESS_KEY_ID"] || one["SECRET_ACCESS_KEY"] == other["SECRET_ACCESS_KEY"] {
+		t.Errorf("keys %v and %v", one, other)
+	}
+	if !regexp.MustCompile(`^GK[0-9a-f]{24}$`).MatchString(one["ACCESS_KEY_ID"]) || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(one["SECRET_ACCESS_KEY"]) {
+		t.Errorf("keys %v", one)
+	}
+	if s := ServiceOf("bucket", "other"); s.Bucket != nil || s.Database != nil {
+		t.Errorf("made up %+v", s)
 	}
 }
 

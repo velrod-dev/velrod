@@ -1623,6 +1623,26 @@ export interface ServiceDatabase {
 }
 
 /**
+ * What a bucket held when Velrod last read it, absent until it has.
+ */
+export interface BucketUsage {
+  objects: number;
+  bytes: number;
+  readAt: string;
+}
+
+/**
+ * What a bucket holds, for a service that is one.
+ */
+export interface ServiceBucket {
+  usage?: BucketUsage;
+  /** How many keys from before its current one it still takes, until they're revoked. 0 while a release of it is on its way. */
+  oldKeys: number;
+  /** The project's services that run with one of those. */
+  oldKeyUsers: string[];
+}
+
+/**
  * One image with its settings, running in its project's environment: its draft, which a deploy copies into a release, with its releases and replicas.
  */
 export interface Service {
@@ -1665,10 +1685,22 @@ export interface Service {
   /** The node its next deploy moves those of its volumes to that are on another's disk, absent when they stay. */
   moveTo?: string;
   database?: ServiceDatabase;
+  bucket?: ServiceBucket;
 }
 
 export interface ServiceList {
   items: Service[];
+}
+
+export interface BucketConnection {
+  bucket: string;
+  /** Where the project's services reach it. */
+  endpoint: string;
+  /** Where it's reached from outside the project, absent while it has no domain. */
+  publicEndpoint?: string;
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
 }
 
 export interface DatabaseConnection {
@@ -1692,6 +1724,7 @@ export type TemplateCategory = typeof TemplateCategory[keyof typeof TemplateCate
 
 export const TemplateCategory = {
   TemplateDatabases: 'databases',
+  TemplateBuckets: 'buckets',
 } as const;
 
 export interface Template {
@@ -1741,7 +1774,7 @@ export interface NewFromTemplate {
 }
 
 /**
- * What happened: a deploy that went live, failed or was cancelled; a restart, stop or start; or a replica that stopped on its own and was started again, or ran out of memory.
+ * What happened: a deploy that went live, failed or was cancelled; a restart, stop or start; a replica that stopped on its own and was started again, or ran out of memory; or a bucket's old keys revoked.
  */
 export type ServiceEventKind = typeof ServiceEventKind[keyof typeof ServiceEventKind];
 
@@ -1755,6 +1788,7 @@ export const ServiceEventKind = {
   started: 'started',
   replica_crashed: 'replica_crashed',
   replica_out_of_memory: 'replica_out_of_memory',
+  keys_revoked: 'keys_revoked',
 } as const;
 
 /**
@@ -1974,10 +2008,6 @@ export interface Variable {
 export interface VariableList {
   /** @maxItems 200 */
   items: Variable[];
-}
-
-export interface VariableValue {
-  value: string;
 }
 
 export interface ProjectDeploy {
@@ -19216,68 +19246,66 @@ export const useSetVariables = <TError = ErrorType<BadRequestResponse | Unauthor
       return useMutation(getSetVariablesMutationOptions(options), queryClient);
     }
 
-export type setVariableResponse204 = {
-  data: void
-  status: 204
+export type addVariablesResponse200 = {
+  data: VariableList
+  status: 200
 }
 
-export type setVariableResponse400 = {
+export type addVariablesResponse400 = {
   data: BadRequestResponse
   status: 400
 }
 
-export type setVariableResponse401 = {
+export type addVariablesResponse401 = {
   data: UnauthorizedResponse
   status: 401
 }
 
-export type setVariableResponse403 = {
+export type addVariablesResponse403 = {
   data: ForbiddenResponse
   status: 403
 }
 
-export type setVariableResponse404 = {
+export type addVariablesResponse404 = {
   data: NotFoundResponse
   status: 404
 }
 
-export type setVariableResponse409 = {
+export type addVariablesResponse409 = {
   data: ConflictResponse
   status: 409
 }
 
-export type setVariableResponseSuccess = (setVariableResponse204) & {
+export type addVariablesResponseSuccess = (addVariablesResponse200) & {
   headers: Headers;
 };
-export type setVariableResponseError = (setVariableResponse400 | setVariableResponse401 | setVariableResponse403 | setVariableResponse404 | setVariableResponse409) & {
+export type addVariablesResponseError = (addVariablesResponse400 | addVariablesResponse401 | addVariablesResponse403 | addVariablesResponse404 | addVariablesResponse409) & {
   headers: Headers;
 };
 
-export type setVariableResponse = (setVariableResponseSuccess | setVariableResponseError)
+export type addVariablesResponse = (addVariablesResponseSuccess | addVariablesResponseError)
 
-export const getSetVariableUrl = (serviceId: string,
-    key: string,) => {
-
+export const getAddVariablesUrl = (serviceId: string,) => {
 
 
 
-  return `/api/v1/services/${serviceId}/variables/${key}`
+
+  return `/api/v1/services/${serviceId}/variables`
 }
 
 /**
- * Gives the service's draft the variable, in place of any of that name, and leaves its others as they are. Its replicas get it with its next deploy.
- * @summary Set one of a service's variables
+ * Gives the service's draft the variables listed, in place of any of their names, and leaves its others as they are, all or none. Its replicas get them with its next deploy.
+ * @summary Add to a service's variables
  */
-export const setVariable = async (serviceId: string,
-    key: string,
-    variableValue: VariableValue, options?: Parameters<typeof apiFetch>[1]): Promise<setVariableResponse> => {
+export const addVariables = async (serviceId: string,
+    variableList: NonReadonly<VariableList>, options?: Parameters<typeof apiFetch>[1]): Promise<addVariablesResponse> => {
 
-  return apiFetch<setVariableResponse>(getSetVariableUrl(serviceId,key),
+  return apiFetch<addVariablesResponse>(getAddVariablesUrl(serviceId),
   {
     ...options,
-    method: 'PUT',
+    method: 'PATCH',
     headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
-    body: JSON.stringify(variableValue)
+    body: JSON.stringify(variableList)
   }
 );}
 
@@ -19285,13 +19313,13 @@ export const setVariable = async (serviceId: string,
 
 
 
-export const getSetVariableMutationKey = () => ['setVariable'] as const;
+export const getAddVariablesMutationKey = () => ['addVariables'] as const;
 
-export const getSetVariableMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setVariable>>, TError,SetVariableMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
-): UseMutationOptions<Awaited<ReturnType<typeof setVariable>>, TError,SetVariableMutationVariables, TContext> => {
+export const getAddVariablesMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addVariables>>, TError,AddVariablesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof addVariables>>, TError,AddVariablesMutationVariables, TContext> => {
 
-const mutationKey = getSetVariableMutationKey();
+const mutationKey = getAddVariablesMutationKey();
 const {mutation: mutationOptions, request: requestOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -19301,10 +19329,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof setVariable>>, SetVariableMutationVariables> = (props) => {
-          const {serviceId,key,data} = props ?? {};
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof addVariables>>, AddVariablesMutationVariables> = (props) => {
+          const {serviceId,data} = props ?? {};
 
-          return  setVariable(serviceId,key,data,requestOptions)
+          return  addVariables(serviceId,data,requestOptions)
         }
 
 
@@ -19314,24 +19342,24 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
   return  { mutationFn, ...mutationOptions }}
 
-    export type SetVariableMutationResult = NonNullable<Awaited<ReturnType<typeof setVariable>>>
-    export type SetVariableMutationBody = VariableValue
-    export type SetVariableMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
-    export type SetVariableMutationVariables = {serviceId: string;key: string;data: VariableValue}
+    export type AddVariablesMutationResult = NonNullable<Awaited<ReturnType<typeof addVariables>>>
+    export type AddVariablesMutationBody = NonReadonly<VariableList>
+    export type AddVariablesMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type AddVariablesMutationVariables = {serviceId: string;data: NonReadonly<VariableList>}
 
     /**
- * Gives the service's draft the variable, in place of any of that name, and leaves its others as they are. Its replicas get it with its next deploy.
- * @summary Set one of a service's variables
+ * Gives the service's draft the variables listed, in place of any of their names, and leaves its others as they are, all or none. Its replicas get them with its next deploy.
+ * @summary Add to a service's variables
  */
-export const useSetVariable = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setVariable>>, TError,SetVariableMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+export const useAddVariables = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addVariables>>, TError,AddVariablesMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
-        Awaited<ReturnType<typeof setVariable>>,
+        Awaited<ReturnType<typeof addVariables>>,
         TError,
-        SetVariableMutationVariables,
+        AddVariablesMutationVariables,
         TContext
       > => {
-      return useMutation(getSetVariableMutationOptions(options), queryClient);
+      return useMutation(getAddVariablesMutationOptions(options), queryClient);
     }
 
 export type revealVariablesResponse200 = {
@@ -19543,6 +19571,341 @@ export const useRevealConnection = <TError = ErrorType<UnauthorizedResponse | Fo
         TContext
       > => {
       return useMutation(getRevealConnectionMutationOptions(options), queryClient);
+    }
+
+export type revealBucketConnectionResponse200 = {
+  data: BucketConnection
+  status: 200
+}
+
+export type revealBucketConnectionResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type revealBucketConnectionResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type revealBucketConnectionResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type revealBucketConnectionResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type revealBucketConnectionResponseSuccess = (revealBucketConnectionResponse200) & {
+  headers: Headers;
+};
+export type revealBucketConnectionResponseError = (revealBucketConnectionResponse401 | revealBucketConnectionResponse403 | revealBucketConnectionResponse404 | revealBucketConnectionResponse409) & {
+  headers: Headers;
+};
+
+export type revealBucketConnectionResponse = (revealBucketConnectionResponseSuccess | revealBucketConnectionResponseError)
+
+export const getRevealBucketConnectionUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/bucket/connection`
+}
+
+/**
+ * How to connect to a bucket over the S3 API, its secret access key included, as its live release has it, or its draft until it has one.
+ * @summary Read how to connect to a bucket
+ */
+export const revealBucketConnection = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<revealBucketConnectionResponse> => {
+
+  return apiFetch<revealBucketConnectionResponse>(getRevealBucketConnectionUrl(serviceId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getRevealBucketConnectionMutationKey = () => ['revealBucketConnection'] as const;
+
+export const getRevealBucketConnectionMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revealBucketConnection>>, TError,RevealBucketConnectionMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof revealBucketConnection>>, TError,RevealBucketConnectionMutationVariables, TContext> => {
+
+const mutationKey = getRevealBucketConnectionMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof revealBucketConnection>>, RevealBucketConnectionMutationVariables> = (props) => {
+          const {serviceId} = props ?? {};
+
+          return  revealBucketConnection(serviceId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RevealBucketConnectionMutationResult = NonNullable<Awaited<ReturnType<typeof revealBucketConnection>>>
+
+    export type RevealBucketConnectionMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type RevealBucketConnectionMutationVariables = {serviceId: string}
+
+    /**
+ * How to connect to a bucket over the S3 API, its secret access key included, as its live release has it, or its draft until it has one.
+ * @summary Read how to connect to a bucket
+ */
+export const useRevealBucketConnection = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revealBucketConnection>>, TError,RevealBucketConnectionMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof revealBucketConnection>>,
+        TError,
+        RevealBucketConnectionMutationVariables,
+        TContext
+      > => {
+      return useMutation(getRevealBucketConnectionMutationOptions(options), queryClient);
+    }
+
+export type rotateBucketKeyResponse200 = {
+  data: Service
+  status: 200
+}
+
+export type rotateBucketKeyResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type rotateBucketKeyResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type rotateBucketKeyResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type rotateBucketKeyResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type rotateBucketKeyResponseSuccess = (rotateBucketKeyResponse200) & {
+  headers: Headers;
+};
+export type rotateBucketKeyResponseError = (rotateBucketKeyResponse401 | rotateBucketKeyResponse403 | rotateBucketKeyResponse404 | rotateBucketKeyResponse409) & {
+  headers: Headers;
+};
+
+export type rotateBucketKeyResponse = (rotateBucketKeyResponseSuccess | rotateBucketKeyResponseError)
+
+export const getRotateBucketKeyUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/bucket/rotate-key`
+}
+
+/**
+ * Gives the bucket's draft a new access key, which it and the services that refer to it get with their next deploy. The one before works until it's revoked.
+ * @summary Give a bucket a new key
+ */
+export const rotateBucketKey = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<rotateBucketKeyResponse> => {
+
+  return apiFetch<rotateBucketKeyResponse>(getRotateBucketKeyUrl(serviceId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getRotateBucketKeyMutationKey = () => ['rotateBucketKey'] as const;
+
+export const getRotateBucketKeyMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof rotateBucketKey>>, TError,RotateBucketKeyMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof rotateBucketKey>>, TError,RotateBucketKeyMutationVariables, TContext> => {
+
+const mutationKey = getRotateBucketKeyMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof rotateBucketKey>>, RotateBucketKeyMutationVariables> = (props) => {
+          const {serviceId} = props ?? {};
+
+          return  rotateBucketKey(serviceId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RotateBucketKeyMutationResult = NonNullable<Awaited<ReturnType<typeof rotateBucketKey>>>
+
+    export type RotateBucketKeyMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+    export type RotateBucketKeyMutationVariables = {serviceId: string}
+
+    /**
+ * Gives the bucket's draft a new access key, which it and the services that refer to it get with their next deploy. The one before works until it's revoked.
+ * @summary Give a bucket a new key
+ */
+export const useRotateBucketKey = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof rotateBucketKey>>, TError,RotateBucketKeyMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof rotateBucketKey>>,
+        TError,
+        RotateBucketKeyMutationVariables,
+        TContext
+      > => {
+      return useMutation(getRotateBucketKeyMutationOptions(options), queryClient);
+    }
+
+export type revokeOldBucketKeysResponse200 = {
+  data: Service
+  status: 200
+}
+
+export type revokeOldBucketKeysResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type revokeOldBucketKeysResponse403 = {
+  data: ForbiddenResponse
+  status: 403
+}
+
+export type revokeOldBucketKeysResponse404 = {
+  data: NotFoundResponse
+  status: 404
+}
+
+export type revokeOldBucketKeysResponse409 = {
+  data: ConflictResponse
+  status: 409
+}
+
+export type revokeOldBucketKeysResponse422 = {
+  data: ClusterUnchangedResponse
+  status: 422
+}
+
+export type revokeOldBucketKeysResponseSuccess = (revokeOldBucketKeysResponse200) & {
+  headers: Headers;
+};
+export type revokeOldBucketKeysResponseError = (revokeOldBucketKeysResponse401 | revokeOldBucketKeysResponse403 | revokeOldBucketKeysResponse404 | revokeOldBucketKeysResponse409 | revokeOldBucketKeysResponse422) & {
+  headers: Headers;
+};
+
+export type revokeOldBucketKeysResponse = (revokeOldBucketKeysResponseSuccess | revokeOldBucketKeysResponseError)
+
+export const getRevokeOldBucketKeysUrl = (serviceId: string,) => {
+
+
+
+
+  return `/api/v1/services/${serviceId}/bucket/revoke-old-keys`
+}
+
+/**
+ * Has the bucket take its current access key alone, for good: what still uses an old one fails. 409 while a release of it is on its way, before it has a live release, while it's stopped, or while its cluster is being upgraded or rolled back.
+ * @summary Revoke a bucket's old keys
+ */
+export const revokeOldBucketKeys = async (serviceId: string, options?: Parameters<typeof apiFetch>[1]): Promise<revokeOldBucketKeysResponse> => {
+
+  return apiFetch<revokeOldBucketKeysResponse>(getRevokeOldBucketKeysUrl(serviceId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getRevokeOldBucketKeysMutationKey = () => ['revokeOldBucketKeys'] as const;
+
+export const getRevokeOldBucketKeysMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revokeOldBucketKeys>>, TError,RevokeOldBucketKeysMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof revokeOldBucketKeys>>, TError,RevokeOldBucketKeysMutationVariables, TContext> => {
+
+const mutationKey = getRevokeOldBucketKeysMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof revokeOldBucketKeys>>, RevokeOldBucketKeysMutationVariables> = (props) => {
+          const {serviceId} = props ?? {};
+
+          return  revokeOldBucketKeys(serviceId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RevokeOldBucketKeysMutationResult = NonNullable<Awaited<ReturnType<typeof revokeOldBucketKeys>>>
+
+    export type RevokeOldBucketKeysMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>
+    export type RevokeOldBucketKeysMutationVariables = {serviceId: string}
+
+    /**
+ * Has the bucket take its current access key alone, for good: what still uses an old one fails. 409 while a release of it is on its way, before it has a live release, while it's stopped, or while its cluster is being upgraded or rolled back.
+ * @summary Revoke a bucket's old keys
+ */
+export const useRevokeOldBucketKeys = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | ClusterUnchangedResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revokeOldBucketKeys>>, TError,RevokeOldBucketKeysMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof revokeOldBucketKeys>>,
+        TError,
+        RevokeOldBucketKeysMutationVariables,
+        TContext
+      > => {
+      return useMutation(getRevokeOldBucketKeysMutationOptions(options), queryClient);
     }
 
 export type listReleasesResponse200 = {

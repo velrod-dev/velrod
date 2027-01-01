@@ -22,7 +22,7 @@ var (
 	ErrNotDeployed = errors.New("the service has no live release")
 	// ErrDeploying means a release of the service is queued or deploying, which an action waits for.
 	ErrDeploying = errors.New("a release of the service is on its way")
-	// ErrStopped means the service runs no replicas, so there are none to restart.
+	// ErrStopped means the service runs no replicas, so there are none to act on.
 	ErrStopped = errors.New("the service is stopped")
 	// ErrReleaseDone means the release has finished, so there's nothing to cancel.
 	ErrReleaseDone = errors.New("the release has finished")
@@ -45,29 +45,29 @@ const (
 // old keep serving until the new are ready, but for one with volumes, which stops first.
 func (d *Deployer) Restart(ctx context.Context, id uuid.UUID) (Service, error) {
 	return d.operate(ctx, id, func(svc Service) error {
-		if svc.Stopped || svc.Live.Settings.Replicas == 0 {
+		if stoppedNow(svc) {
 			return ErrStopped
 		}
 		return nil
-	}, func(ctx context.Context, c kubernetes.Interface, svc Service) (bool, Event, error) {
-		err := restart(ctx, c, svc.Live.Settings.runsAs(), svc.Environment.Namespace, svc.Hostname, svc.ID, d.now())
+	}, func(ctx context.Context, conn *kube.Conn, _ pgx.Tx, svc Service) (bool, Event, error) {
+		err := restart(ctx, conn.Clients, svc.Live.Settings.runsAs(), svc.Environment.Namespace, svc.Hostname, svc.ID, d.now())
 		return svc.Stopped, Event{Kind: EventRestarted, Message: "Restarted its replicas.", Release: svc.Live.Number}, err
 	})
 }
 
 // Stop stops every replica of the service, until it's started or deployed again.
 func (d *Deployer) Stop(ctx context.Context, id uuid.UUID) (Service, error) {
-	return d.operate(ctx, id, nil, func(ctx context.Context, c kubernetes.Interface, svc Service) (bool, Event, error) {
-		return true, Event{Kind: EventStopped, Message: "Stopped its replicas.", Release: svc.Live.Number}, scaleLive(ctx, c, svc, 0)
+	return d.operate(ctx, id, nil, func(ctx context.Context, conn *kube.Conn, _ pgx.Tx, svc Service) (bool, Event, error) {
+		return true, Event{Kind: EventStopped, Message: "Stopped its replicas.", Release: svc.Live.Number}, scaleLive(ctx, conn.Clients, svc, 0)
 	})
 }
 
 // Start runs the replicas of the service's live release again, after it was stopped.
 func (d *Deployer) Start(ctx context.Context, id uuid.UUID) (Service, error) {
-	return d.operate(ctx, id, nil, func(ctx context.Context, c kubernetes.Interface, svc Service) (bool, Event, error) {
+	return d.operate(ctx, id, nil, func(ctx context.Context, conn *kube.Conn, _ pgx.Tx, svc Service) (bool, Event, error) {
 		replicas := svc.Live.Settings.Replicas
 		return false, Event{Kind: EventStarted, Message: fmt.Sprintf("Started %s of v%d.", prose.Plural(replicas, "replica", "replicas"), svc.Live.Number),
-			Release: svc.Live.Number}, scaleLive(ctx, c, svc, replicas)
+			Release: svc.Live.Number}, scaleLive(ctx, conn.Clients, svc, replicas)
 	})
 }
 
@@ -81,7 +81,7 @@ func scaleLive(ctx context.Context, c kubernetes.Interface, svc Service, replica
 // ErrDeleting, ErrNotDeployed and ErrDeploying when it can't act, scope's errors while its cluster is upgraded or rolled
 // back, and check's error when the service isn't in a state to.
 func (d *Deployer) operate(ctx context.Context, id uuid.UUID, check func(Service) error,
-	act func(context.Context, kubernetes.Interface, Service) (stopped bool, e Event, err error)) (Service, error) {
+	act func(ctx context.Context, conn *kube.Conn, tx pgx.Tx, svc Service) (stopped bool, e Event, err error)) (Service, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operateTimeout)
 	defer cancel()
 	read := func(q querier) (Service, error) {
@@ -137,7 +137,7 @@ func (d *Deployer) operate(ctx context.Context, id uuid.UUID, check func(Service
 	if svc, err = read(tx); err != nil {
 		return Service{}, err
 	}
-	stopped, e, err := act(ctx, conn.Clients, svc)
+	stopped, e, err := act(ctx, conn, tx, svc)
 	if err != nil {
 		return Service{}, refused(err)
 	}

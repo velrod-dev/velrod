@@ -33,27 +33,31 @@ func (s *server) SetVariables(ctx context.Context, req SetVariablesRequestObject
 		return SetVariables404ApplicationProblemPlusJSONResponse{serviceNotFound()}, nil
 	case errors.Is(err, services.ErrDeleting):
 		return SetVariables409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
+	case errors.Is(err, services.ErrBucketVariables):
+		return SetVariables409ApplicationProblemPlusJSONResponse{bucketVariables()}, nil
 	case err != nil:
 		return nil, err
 	}
 	return SetVariables200JSONResponse{Items: toAPIVariables(vars, false)}, nil
 }
 
-// SetVariable gives the service's draft one variable, and leaves the rest.
-func (s *server) SetVariable(ctx context.Context, req SetVariableRequestObject) (SetVariableResponseObject, error) {
-	err := s.Services.SetVariable(ctx, req.ServiceID, req.Key, req.Body.Value)
-	if p, ok := invalidProblem("Invalid variable", err); ok {
-		return SetVariable400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
+// AddVariables gives the service's draft the variables, and leaves the rest.
+func (s *server) AddVariables(ctx context.Context, req AddVariablesRequestObject) (AddVariablesResponseObject, error) {
+	vars, err := s.Services.AddVariables(ctx, req.ServiceID, fromAPIVariables(*req.Body))
+	if p, ok := invalidProblem("Invalid variables", err); ok {
+		return AddVariables400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(p)}, nil
 	}
 	switch {
 	case errors.Is(err, services.ErrNotFound):
-		return SetVariable404ApplicationProblemPlusJSONResponse{serviceNotFound()}, nil
+		return AddVariables404ApplicationProblemPlusJSONResponse{serviceNotFound()}, nil
 	case errors.Is(err, services.ErrDeleting):
-		return SetVariable409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
+		return AddVariables409ApplicationProblemPlusJSONResponse{serviceDeleting()}, nil
+	case errors.Is(err, services.ErrBucketVariables):
+		return AddVariables409ApplicationProblemPlusJSONResponse{bucketVariables()}, nil
 	case err != nil:
 		return nil, err
 	}
-	return SetVariable204Response{}, nil
+	return AddVariables200JSONResponse{Items: toAPIVariables(vars, false)}, nil
 }
 
 // RevealVariables returns the service's variables with their values, for those who may deploy it.

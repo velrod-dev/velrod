@@ -322,9 +322,16 @@ func (s *Store) read(ctx context.Context, q querier, where string, args ...any) 
 	if err != nil {
 		return nil, err
 	}
+	buckets, err := bucketUsage(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
 	for i := range drafts {
 		d := &drafts[i]
-		d.Live, d.Latest, d.Status, d.Domains, d.Volumes = live[d.ID], latest[d.ID], status[d.ID], names[d.ID], held[d.ID]
+		d.Live, d.Latest, d.Status, d.Domains, d.Volumes, d.Bucket = live[d.ID], latest[d.ID], status[d.ID], names[d.ID], held[d.ID], buckets[d.ID]
+		if err := s.findOldKeys(ctx, q, &d.Service); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.assess(ctx, q, drafts); err != nil {
 		return nil, err

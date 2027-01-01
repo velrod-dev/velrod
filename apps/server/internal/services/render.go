@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -137,9 +138,13 @@ func (t target) selector() map[string]string {
 func render(t target, r spec) objects {
 	s := r.settings
 	o := objects{runsAs: s.runsAs()}
+	runs := s.runtime()
+	if runs.User != 0 {
+		r.user = strconv.FormatInt(runs.User, 10)
+	}
 	var env, pull string
-	if len(r.variables) > 0 {
-		secret := hashed(t, t.hostname+"-env", corev1.SecretTypeOpaque, variableData(r.variables))
+	if vars := environment(runs, r.variables); len(vars) > 0 {
+		secret := hashed(t, t.hostname+"-env", corev1.SecretTypeOpaque, textData(vars))
 		o.secrets = append(o.secrets, secret)
 		env = *secret.Name
 	}
@@ -151,9 +156,7 @@ func render(t target, r spec) objects {
 	}
 	pod, container := podFor(t, r, t.hostname, env, pull)
 	mount(t, r, pod, container)
-	if certificate := equip(t, s.runtime(), pod, container); certificate != nil {
-		o.secrets = append(o.secrets, certificate)
-	}
+	o.secrets = append(o.secrets, equip(t, runs, pod, container)...)
 	// In place of the image's command, but after its entrypoint, which may set things up first, or give up root. What's
 	// invalid was never saved
 	args, _ := startArgs(s.Start)
@@ -238,9 +241,28 @@ func mount(t target, r spec, pod *corev1ac.PodSpecApplyConfiguration, container 
 	}
 }
 
-// equip gives the replica of a service made from a template what that says it runs with: its certificate, in the Secret it
-// returns, which only root and the group its image runs as can read, and its shared memory, which counts as memory it uses.
-func equip(t target, runs templates.Runtime, pod *corev1ac.PodSpecApplyConfiguration, container *corev1ac.ContainerApplyConfiguration) *corev1ac.SecretApplyConfiguration {
+// environment is what the container of a service gets of its variables, which its template may have it get by other names.
+func environment(runs templates.Runtime, variables map[string]string) map[string]string {
+	if len(runs.Environment) == 0 {
+		return variables
+	}
+	out := make(map[string]string, len(runs.Environment))
+	for name, from := range runs.Environment {
+		out[name] = variables[from]
+	}
+	return out
+}
+
+// equip gives the replica of a service made from a template what that says it runs with: its user, its shared memory, which
+// counts as memory it uses, and its certificate and files, in the Secrets it returns, which only root and the group its image
+// runs as can read.
+func equip(t target, runs templates.Runtime, pod *corev1ac.PodSpecApplyConfiguration, container *corev1ac.ContainerApplyConfiguration) (secrets []*corev1ac.SecretApplyConfiguration) {
+	if runs.User != 0 {
+		container.SecurityContext.WithRunAsUser(runs.User).WithRunAsGroup(runs.User)
+	}
+	if runs.ReadOnly {
+		container.SecurityContext.WithReadOnlyRootFilesystem(true)
+	}
 	if runs.Group != 0 {
 		pod.SecurityContext.WithFSGroup(runs.Group).WithFSGroupChangePolicy(corev1.FSGroupChangeOnRootMismatch)
 	}
@@ -249,17 +271,27 @@ func equip(t target, runs templates.Runtime, pod *corev1ac.PodSpecApplyConfigura
 			WithEmptyDir(corev1ac.EmptyDirVolumeSource().WithMedium(corev1.StorageMediumMemory).WithSizeLimit(mebibytes(runs.SharedMemory))))
 		container.WithVolumeMounts(corev1ac.VolumeMount().WithName("shared-memory").WithMountPath("/dev/shm"))
 	}
-	if !runs.Certificate || t.certificate == nil {
-		return nil
+	attach := func(volume, suffix string, data map[string][]byte) {
+		secret := hashed(t, t.hostname+suffix, corev1.SecretTypeOpaque, data)
+		secrets = append(secrets, secret)
+		pod.WithVolumes(corev1ac.Volume().WithName(volume).
+			WithSecret(corev1ac.SecretVolumeSource().WithSecretName(*secret.Name).WithDefaultMode(0o440)))
 	}
-	c := t.certificate
-	secret := hashed(t, t.hostname+"-tls", corev1.SecretTypeOpaque, map[string][]byte{
-		"ca.crt": c.Authority, "tls.crt": c.Certificate, "tls.key": c.Key, "tls.pem": slices.Concat(c.Certificate, c.Key),
-	})
-	pod.WithVolumes(corev1ac.Volume().WithName("certificate").
-		WithSecret(corev1ac.SecretVolumeSource().WithSecretName(*secret.Name).WithDefaultMode(0o440)))
-	container.WithVolumeMounts(corev1ac.VolumeMount().WithName("certificate").WithMountPath(templates.CertificateFolder).WithReadOnly(true))
-	return secret
+	if c := t.certificate; runs.Certificate && c != nil {
+		attach("certificate", "-tls", map[string][]byte{
+			"ca.crt": c.Authority, "tls.crt": c.Certificate, "tls.key": c.Key, "tls.pem": slices.Concat(c.Certificate, c.Key),
+		})
+		container.WithVolumeMounts(corev1ac.VolumeMount().WithName("certificate").WithMountPath(templates.CertificateFolder).WithReadOnly(true))
+	}
+	if len(runs.Files) > 0 {
+		files := make(map[string]string, len(runs.Files))
+		for _, at := range slices.Sorted(maps.Keys(runs.Files)) {
+			files[path.Base(at)] = runs.Files[at]
+			container.WithVolumeMounts(corev1ac.VolumeMount().WithName("files").WithMountPath(at).WithSubPath(path.Base(at)).WithReadOnly(true))
+		}
+		attach("files", "-files", textData(files))
+	}
+	return secrets
 }
 
 // reach is how the ports are reached: a Service for the project's own Pods, and for those open on every node, another
@@ -430,7 +462,7 @@ func hashed(t target, prefix string, kind corev1.SecretType, data map[string][]b
 	return corev1ac.Secret(name, t.namespace).WithLabels(t.labels()).WithImmutable(true).WithType(kind).WithData(data)
 }
 
-func variableData(vars map[string]string) map[string][]byte {
+func textData(vars map[string]string) map[string][]byte {
 	data := make(map[string][]byte, len(vars))
 	for k, v := range vars {
 		data[k] = []byte(v)

@@ -22,6 +22,7 @@ func (s *Store) lookups(ctx context.Context, q querier, projectIDs []uuid.UUID) 
 		var settings Settings
 		err := row.Scan(&src.project, &src.id, &src.name, &src.hostname, &src.deleting, &settings, &src.domain)
 		src.port = mainPort(settings.Ports)
+		src.bucket = settings.Bucket() != nil
 		return &src, err
 	})
 	if err != nil {

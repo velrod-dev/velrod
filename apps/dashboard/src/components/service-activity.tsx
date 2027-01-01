@@ -4,6 +4,7 @@ import {
   CirclePlayIcon,
   CircleStopIcon,
   CircleXIcon,
+  KeyRoundIcon,
   RefreshCwIcon,
   RocketIcon,
   TriangleAlertIcon,
@@ -32,6 +33,7 @@ const kinds: Record<ServiceEventKind, { title: string; icon: LucideIcon; trouble
   started: { title: 'Started', icon: CirclePlayIcon },
   replica_crashed: { title: 'Replica crashed', icon: TriangleAlertIcon, trouble: true },
   replica_out_of_memory: { title: 'Replica ran out of memory', icon: TriangleAlertIcon, trouble: true },
+  keys_revoked: { title: 'Old keys revoked', icon: KeyRoundIcon },
 }
 
 const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })

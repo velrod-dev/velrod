@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"path"
@@ -14,8 +15,11 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// Databases is the category of databases.
-const Databases = "databases"
+// The categories of templates
+const (
+	Databases = "databases"
+	Buckets   = "buckets"
+)
 
 // Template is a recipe for one or more services.
 type Template struct {
@@ -51,11 +55,20 @@ type Service struct {
 	// Volume is where it keeps its data, empty for one that keeps none
 	Volume string `json:"volume"`
 	// Secrets are the variables it gets a password of its own for
-	Secrets   []string          `json:"secrets"`
+	Secrets []string `json:"secrets"`
+	// Keys are the variables it gets a key of its own for, for an image that takes only ones of a form
+	Keys      map[string]Key    `json:"keys"`
 	Variables map[string]string `json:"variables"`
 	Runtime   Runtime           `json:"runtime"`
-	// Database is how to connect to it, nil for one that isn't a database
+	// Database is how to connect to it, nil for one that isn't a database, and Bucket for one that isn't a bucket
 	Database *Database `json:"database"`
+	Bucket   *Bucket   `json:"bucket"`
+}
+
+// Key is the form of a key: random bytes in hex, after the prefix.
+type Key struct {
+	Prefix string `json:"prefix"`
+	Bytes  int    `json:"bytes"`
 }
 
 // Runtime is what only templates say of how a service runs, which its releases keep.
@@ -69,6 +82,15 @@ type Runtime struct {
 	Folder string `json:"folder,omitempty"`
 	// AVX is whether it runs only on CPUs with AVX, where they're x86
 	AVX bool `json:"avx,omitempty"`
+	// User is the user it runs as, for an image that would run as root, 0 for the image's own
+	User int64 `json:"user,omitempty"`
+	// ReadOnly is whether it writes to its volume alone
+	ReadOnly bool `json:"readOnly,omitempty"`
+	// Environment is the variables its container gets, each from the one of the service's it names, which are all it gets.
+	// Without any, it gets the service's as they are
+	Environment map[string]string `json:"environment,omitempty"`
+	// Files are what it finds beside what its image has, by path
+	Files map[string]string `json:"files,omitempty"`
 }
 
 // CertificateFolder is where a service with a certificate has it: ca.crt, tls.crt and tls.key, and the last two in tls.pem.
@@ -93,6 +115,15 @@ type Database struct {
 type Outside struct {
 	Port int    `json:"port"`
 	URL  string `json:"url"`
+}
+
+// Bucket is how to connect to a bucket over the S3 API, by the names of its variables.
+type Bucket struct {
+	Name     string `json:"name"`
+	Endpoint string `json:"endpoint"`
+	Region   string `json:"region"`
+	KeyID    string `json:"keyID"`
+	Secret   string `json:"secret"`
 }
 
 //go:embed catalog
@@ -156,19 +187,18 @@ func (t Template) Version(series string) (Version, bool) {
 	return t.Versions[i], true
 }
 
-// DatabaseOf is how to connect to the template's service with the key, nil when it isn't a database, or the catalog has it no
-// more.
-func DatabaseOf(template, key string) *Database {
+// ServiceOf is the template's service with the key, empty when the catalog has it no more.
+func ServiceOf(template, key string) Service {
 	t, _ := Get(template)
 	for _, s := range t.Services {
 		if s.Key == key {
-			return s.Database
+			return s
 		}
 	}
-	return nil
+	return Service{}
 }
 
-// NewVariables are the variables a new one of the service starts with, its passwords made for it.
+// NewVariables are the variables a new one of the service starts with, its passwords and keys made for it.
 func (s Service) NewVariables() map[string]string {
 	vars := maps.Clone(s.Variables)
 	if vars == nil {
@@ -177,7 +207,20 @@ func (s Service) NewVariables() map[string]string {
 	for _, key := range s.Secrets {
 		vars[key] = password()
 	}
+	maps.Copy(vars, s.NewKeys())
 	return vars
+}
+
+// NewKeys are new keys for the variables that have one.
+func (s Service) NewKeys() map[string]string {
+	keys := make(map[string]string, len(s.Keys))
+	for name, k := range s.Keys {
+		b := make([]byte, k.Bytes)
+		// Never fails
+		_, _ = rand.Read(b)
+		keys[name] = k.Prefix + hex.EncodeToString(b)
+	}
+	return keys
 }
 
 const passwordLength = 32

@@ -15,6 +15,7 @@ type ServiceOperator interface {
 	Restart(ctx context.Context, id uuid.UUID) (services.Service, error)
 	Stop(ctx context.Context, id uuid.UUID) (services.Service, error)
 	Start(ctx context.Context, id uuid.UUID) (services.Service, error)
+	RevokeOldKeys(ctx context.Context, id uuid.UUID) (services.Service, error)
 }
 
 // eventsShown is how many of a service's events its list gives, newest first.
@@ -85,7 +86,7 @@ func operationProblem(err error) (operationRefused, bool) {
 	case errors.Is(err, services.ErrNotDeployed):
 		return refuse(http.StatusConflict, "Not deployed", "The service has no live release yet. Deploy it first.")
 	case errors.Is(err, services.ErrStopped):
-		return refuse(http.StatusConflict, "Stopped", "The service is stopped, so it has no replicas to restart. Start it instead.")
+		return refuse(http.StatusConflict, "Stopped", "The service is stopped, so none of its replicas run. Start it first.")
 	case isClusterErr:
 		return refuse(http.StatusUnprocessableEntity, "Couldn't change the cluster", clusterErr.Reason)
 	}

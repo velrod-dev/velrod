@@ -104,6 +104,8 @@ type Service struct {
 	Volumes []volumes.Volume
 	// MoveTo is the node its next deploy moves those on another's disk to, nil when they stay
 	MoveTo *Destination
+	// Bucket is what Velrod last read of it, nil until it has, and for one that isn't a bucket
+	Bucket *BucketUsage
 }
 
 // Destination is a node a service's volumes move to.

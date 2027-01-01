@@ -30,6 +30,7 @@ type Conn struct {
 	// Clients reach the API server through the login, and Dynamic does for the types of what's installed in the cluster
 	Clients kubernetes.Interface
 	Dynamic dynamic.Interface
+	config  *rest.Config
 
 	mu     sync.Mutex
 	login  *remote.RootLogin
@@ -66,6 +67,7 @@ func (p *ControlPlanes) Connect(ctx context.Context, cl clusters.Cluster, a Acco
 		WarningHandlerWithContext: warnings{cluster: cl.Name},
 	}
 	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return bearer{next: rt, conn: c} })
+	c.config = cfg
 	if c.Clients, err = kubernetes.NewForConfig(cfg); err == nil {
 		c.Dynamic, err = dynamic.NewForConfig(cfg)
 	}

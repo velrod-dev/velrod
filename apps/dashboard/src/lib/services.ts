@@ -144,7 +144,7 @@ export const runningSettings = (s: Pick<Service, 'settings' | 'live'>) => s.live
 export const stopped = (s: Service) => s.stopped || s.live?.settings.replicas === 0
 
 // What a service's image is, by its name, for the glyph it shows: never a brand's logo, which many images' are
-export type ServiceKind = 'database' | 'cache' | 'queue' | 'search' | 'web' | 'worker' | 'app'
+export type ServiceKind = 'bucket' | 'database' | 'cache' | 'queue' | 'search' | 'web' | 'worker' | 'app'
 
 const kindsByName: [RegExp, ServiceKind][] = [
   [/(postgres|mysql|mariadb|mongo|cockroach|clickhouse|cassandra|scylla|couchdb|timescale|influx|questdb)/, 'database'],
@@ -155,7 +155,8 @@ const kindsByName: [RegExp, ServiceKind][] = [
 ]
 
 // What the service is, from its image, or a worker when it listens on no port
-export function serviceKind(s: Pick<Service, 'settings' | 'live'>): ServiceKind {
+export function serviceKind(s: Pick<Service, 'settings' | 'live' | 'bucket'>): ServiceKind {
+  if (s.bucket) return 'bucket'
   const { image, ports } = runningSettings(s)
   const name = repositoryName(image)
   return kindsByName.find(([pattern]) => pattern.test(name))?.[1] ?? (ports.length === 0 ? 'worker' : 'app')
@@ -255,6 +256,9 @@ export type NewServiceFrom = (typeof newServiceFrom)[number]
 // The service panel's tabs, in order, for a new service as for one that's there
 export const serviceTabs = ['overview', 'releases', 'metrics', 'logs', 'variables', 'volumes', 'settings'] as const
 export type ServiceTab = (typeof serviceTabs)[number]
+
+// Those a service has: a bucket's variables are Velrod's to change, and how to connect to it is on its Overview
+export const tabsOf = (s: Service) => serviceTabs.filter((t) => t !== 'variables' || !s.bucket)
 
 /**
  * What a project's page keeps in its URL, so an open service is a link to share: the service, its tab, the release

@@ -1,7 +1,7 @@
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { useId, useState, type Ref } from 'react'
 import { flushSync } from 'react-dom'
-import { useCreateFromTemplate, type Project, type Service, type Template } from '@/api/api.gen'
+import { useCreateFromTemplate, type Project, type Service, type Template, type TemplateCategory } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { ChoiceGroup } from '@/components/choice-group'
 import { ConfirmDialog, type ConfirmDialogHandle } from '@/components/confirm-dialog'
@@ -11,25 +11,36 @@ import { Picker, VolumePlaceFields, type FormField } from '@/components/volume-f
 import { useApiForm } from '@/hooks/use-api-form'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { hostnameFor } from '@/lib/services'
-import { databasesQuery, freeName } from '@/lib/templates'
+import { freeName, templatesQuery } from '@/lib/templates'
 import { volumeLabels, volumePlaceOf } from '@/lib/volumes'
 
 // Before the names of the fields that say where its data goes, as the API has them
 const volume = 'volume.'
 
-/** The dialog that adds a database to the project: which one, its version and name, and where its data goes. It's staged. */
-export function AddDatabase({
+const words: Record<TemplateCategory, { one: string; intro: string }> = {
+  databases: { one: 'database', intro: 'It comes with a password, encryption and a volume for its data.' },
+  buckets: { one: 'bucket', intro: 'Private files for your services, over the S3 API. It comes with a key and a volume.' },
+}
+
+/**
+ * The dialog that adds a service made from a template of the category to the project: which one and its version, where there's
+ * a choice, its name, and where its data goes. It's staged.
+ */
+export function AddTemplate({
   ref,
+  category,
   project,
   services,
   onAdded,
 }: {
   ref: Ref<ConfirmDialogHandle>
+  category: TemplateCategory
   project: Project
   services: Service[]
   onAdded: (service: Service) => void
 }) {
-  const { data: databases } = useSuspenseQuery(databasesQuery())
+  const { data: templates } = useSuspenseQuery(templatesQuery(category))
+  const { one, intro } = words[category]
   const create = useCreateFromTemplate()
   const refresh = useRefreshServices(project.id)
   const form = useApiForm<string>({ name: 'Name', version: 'The version', ...volumeLabels(volume) })
@@ -39,9 +50,9 @@ export function AddDatabase({
   return (
     <ConfirmDialog
       ref={ref}
-      title="Add a database"
-      intro="It comes with a password, encryption and a volume for its data."
-      confirm="Add database"
+      title={`Add a ${one}`}
+      intro={intro}
+      confirm={`Add ${one}`}
       pendingLabel="Adding…"
       errorTitle="It wasn't added."
       formId={`${id}-form`}
@@ -55,7 +66,7 @@ export function AddDatabase({
           const text = (name: string) => String(values.get(name) ?? '').trim()
           const res = await create.mutateAsync({
             projectId: project.id,
-            data: { template: text('template'), version: text('version'), name: text('name'), volume: volumePlaceOf(values, volume) },
+            data: { template: text('template') || templates[0].id, version: text('version') || undefined, name: text('name'), volume: volumePlaceOf(values, volume) },
           })
           return successData(res).items[0]
         })
@@ -67,51 +78,57 @@ export function AddDatabase({
         document.getElementById('services-heading')?.focus()
       }}
     >
-      <form id={`${id}-form`} ref={form.formRef} aria-label="New database" onSubmit={(e) => e.preventDefault()}>
-        {opened > 0 ? <DatabaseFields key={opened} id={id} databases={databases} projectId={project.id} services={services} field={form.field} /> : null}
+      <form id={`${id}-form`} ref={form.formRef} aria-label={`New ${one}`} onSubmit={(e) => e.preventDefault()}>
+        {opened > 0 ? <TemplateFields key={opened} id={id} legend={one} templates={templates} projectId={project.id} services={services} field={form.field} /> : null}
         <div ref={form.announcerRef} aria-live="polite" className="sr-only" />
       </form>
     </ConfirmDialog>
   )
 }
 
-function DatabaseFields({
+function TemplateFields({
   id,
-  databases,
+  legend,
+  templates,
   projectId,
   services,
   field,
 }: {
   id: string
-  databases: Template[]
+  legend: string
+  templates: Template[]
   projectId: string
   services: Service[]
   field: FormField
 }) {
-  const [chosen, setChosen] = useState(databases[0].id)
-  const database = databases.find((d) => d.id === chosen)!
-  // Follows the database until someone types their own
+  const [chosen, setChosen] = useState(templates[0].id)
+  const template = templates.find((t) => t.id === chosen)!
+  // Follows the template until someone types their own
   const [typed, setTyped] = useState<string>()
-  const name = typed ?? freeName(database.serviceName, services)
+  const name = typed ?? freeName(template.serviceName, services)
   return (
     <div className="flex flex-col gap-5">
-      <ChoiceGroup
-        id={`${id}-template`}
-        name="template"
-        legend="Database"
-        choices={databases.map((d) => ({ value: d.id, label: d.name, description: d.summary }))}
-        defaultValue={chosen}
-        onChoose={setChosen}
-        className="sm:grid-cols-2"
-      />
-      <Picker key={database.id} id={`${id}-version`} name="version" label="Version" hint="It can't change later." {...field('version')}>
-        {database.versions.map((v, i) => (
-          <NativeSelectOption key={v} value={v}>
-            {database.name} {v}
-            {i === 0 && database.versions.length > 1 ? ', recommended' : ''}
-          </NativeSelectOption>
-        ))}
-      </Picker>
+      {templates.length > 1 ? (
+        <>
+          <ChoiceGroup
+            id={`${id}-template`}
+            name="template"
+            legend={legend[0].toUpperCase() + legend.slice(1)}
+            choices={templates.map((t) => ({ value: t.id, label: t.name, description: t.summary }))}
+            defaultValue={chosen}
+            onChoose={setChosen}
+            className="sm:grid-cols-2"
+          />
+          <Picker key={template.id} id={`${id}-version`} name="version" label="Version" hint="It can't change later." {...field('version')}>
+            {template.versions.map((v, i) => (
+              <NativeSelectOption key={v} value={v}>
+                {template.name} {v}
+                {i === 0 && template.versions.length > 1 ? ', recommended' : ''}
+              </NativeSelectOption>
+            ))}
+          </Picker>
+        </>
+      ) : null}
       <TextField
         id={`${id}-name`}
         name="name"

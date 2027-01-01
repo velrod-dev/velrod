@@ -14,7 +14,7 @@ import { useNotice } from '@/hooks/use-notice'
 import { nodesQuery, useLiveUpdates } from '@/lib/metrics'
 import { projectQuery, projectState } from '@/lib/projects'
 import { serviceBusy, servicesQuery, validateProjectSearch } from '@/lib/services'
-import { databasesQuery } from '@/lib/templates'
+import { templatesQuery } from '@/lib/templates'
 import { cn } from '@/lib/utils'
 
 // The project's home: its services on a canvas, with the open one or a new one docked beside them
@@ -27,7 +27,8 @@ export const Route = createFileRoute('/_signed-in/projects/$projectId/')({
       queryClient.query(getGetClusterSuspenseQueryOptions(project.environment.clusterId)),
       queryClient.query(nodesQuery()),
       queryClient.query(servicesQuery(projectId)),
-      queryClient.query(databasesQuery()),
+      queryClient.query(templatesQuery('databases')),
+      queryClient.query(templatesQuery('buckets')),
     ])
   },
   component: ProjectPage,

@@ -11,6 +11,7 @@ import { StateBadge, ToneIcon } from '@/components/state-badge'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useCanvas } from '@/hooks/use-canvas'
+import { bucketHolds } from '@/lib/buckets'
 import { cardHeight, cardWidth, heightWith, volumeRow, volumeRows, type CardNode } from '@/lib/canvas'
 import { plural } from '@/lib/clusters'
 import { domainState, domainUrl } from '@/lib/domains'
@@ -103,10 +104,19 @@ export function ServiceCard({ data, positionAbsoluteX, positionAbsoluteY }: Node
               </dd>
             </>
           ) : null}
-          <dt className="text-muted-foreground">Image</dt>
-          <dd className="truncate font-mono" title={image}>
-            {shortImage(image) || <span className="font-sans text-muted-foreground">None yet</span>}
-          </dd>
+          {s.bucket ? (
+            <>
+              <dt className="text-muted-foreground">Holds</dt>
+              <dd className="truncate tabular-nums">{bucketHolds(s, s.bucket)}</dd>
+            </>
+          ) : (
+            <>
+              <dt className="text-muted-foreground">Image</dt>
+              <dd className="truncate font-mono" title={image}>
+                {shortImage(image) || <span className="font-sans text-muted-foreground">None yet</span>}
+              </dd>
+            </>
+          )}
           <dt className="text-muted-foreground">Address</dt>
           <dd className="truncate font-mono">{address ?? <span className="font-sans text-muted-foreground">No ports</span>}</dd>
           {s.uses.length > 0 || s.variablesProblem ? (

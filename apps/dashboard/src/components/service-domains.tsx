@@ -122,7 +122,8 @@ function Hint({
   } else if (count > 0) {
     return null
   } else if (service.settings.ports.length > 0) {
-    text = `None: only the project reaches it.${canAdd ? ' Add a domain for visitors to reach it over HTTPS.' : ''}`
+    const why = service.bucket ? 'for signed links to its files. They stay private otherwise.' : 'for visitors to reach it over HTTPS.'
+    text = `None: only the project reaches it.${canAdd ? ` Add a domain ${why}` : ''}`
   } else {
     text = 'None. It listens on no port, so there is nothing for visitors to reach.'
   }

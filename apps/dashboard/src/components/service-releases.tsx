@@ -171,7 +171,7 @@ function ReleaseRow({
       <ConfirmDialog
         ref={backRef}
         title={ran ? `Roll back to v${r.number}?` : `Redeploy v${r.number}?`}
-        intro={`Deploys v${r.number}'s image, settings and variables as a new release. Volumes keep their data.`}
+        intro={`Deploys v${r.number}'s image${service.bucket ? ' and settings as a new release. Its key and files stay as they are.' : ', settings and variables as a new release. Volumes keep their data.'}`}
         confirm={ran ? `Roll back to v${r.number}` : `Redeploy v${r.number}`}
         errorTitle="It wasn't deployed."
         onConfirm={() => deploy.deploy(service, r)}

@@ -61,6 +61,18 @@ for (const colorScheme of ['light', 'dark'] as const) {
         const [{ id }] = (await api.services(project)).filter((s) => s.name === 'Postgres')
         await api.deleteService(id)
       })
+      await test.step('a bucket', async () => {
+        const bucket = await api.addBucket(project, 'Files')
+        await page.goto(`${at}?service=${bucket.id}`)
+        const connecting = page.getByRole('region', { name: 'Connect' })
+        await connecting.getByRole('button', { name: 'Show details' }).click()
+        await expect(connecting.getByRole('combobox', { name: 'Language' })).toBeVisible()
+        expect.soft(await findings(page), 'connecting to it').toEqual([])
+        await connecting.getByRole('button', { name: 'Use in a service…' }).click()
+        await expect(page.getByRole('dialog', { name: 'Use Files in a service' })).toBeVisible()
+        expect.soft(await findings(page), 'using it').toEqual([])
+        await api.deleteService(bucket.id)
+      })
       await test.step('the changes to deploy', async () => {
         const worker = await api.addDraft(project, 'Worker', undefined, [{ path: '/data' }])
         await page.goto(`${at}?service=${worker.id}&tab=volumes`)

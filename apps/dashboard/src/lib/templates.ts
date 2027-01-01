@@ -1,15 +1,18 @@
 import { queryOptions } from '@tanstack/react-query'
-import { getListTemplatesQueryKey, listTemplates, revealConnection, type Service } from '@/api/api.gen'
+import { getListTemplatesQueryKey, listTemplates, revealConnection, type Service, type TemplateCategory } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
 import { hostnameFor } from '@/lib/services'
 
-// The databases a project can add, which change only with Velrod itself
-export const databasesQuery = () =>
+// What a project can add of a category, which changes only with Velrod itself
+export const templatesQuery = (category: TemplateCategory) =>
   queryOptions({
-    queryKey: getListTemplatesQueryKey({ category: 'databases' }),
-    queryFn: async ({ signal }) => successData(await listTemplates({ category: 'databases' }, { signal })).items,
+    queryKey: getListTemplatesQueryKey({ category }),
+    queryFn: async ({ signal }) => successData(await listTemplates({ category }, { signal })).items,
     staleTime: Infinity,
   })
+
+// Whether a service is one Velrod made and knows, so its image, ports, commands and volume are its template's
+export const templated = (s: Service) => s.database !== undefined || s.bucket !== undefined
 
 // How to connect to a database, its password included. It's kept only while it shows, and read again once what runs changes
 export const connectionQuery = (s: Service) =>

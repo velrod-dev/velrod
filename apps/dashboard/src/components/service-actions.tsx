@@ -27,7 +27,8 @@ import { useAsking } from '@/hooks/use-asking'
 import { useCancelDeploy, useDeployRelease } from '@/hooks/use-deploys'
 import { useRefreshServices } from '@/hooks/use-refresh-services'
 import { useStaged } from '@/hooks/use-staged'
-import { privateAddress, releaseOver, replicasText, stopped, type ProjectSearch, type ServiceTab } from '@/lib/services'
+import { privateAddress, releaseOver, replicasText, stopped, tabsOf, type ProjectSearch, type ServiceTab } from '@/lib/services'
+import { templated } from '@/lib/templates'
 import { maxVolumes, mountsVolumes } from '@/lib/volumes'
 
 // One thing a menu or a row of buttons does; a group of them reads together, between separators
@@ -82,7 +83,7 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
     { label: 'Releases', icon: HistoryIcon, run: () => show(s, 'releases') },
     { label: 'Metrics', icon: ActivityIcon, run: () => show(s, 'metrics') },
     { label: 'Logs', icon: ScrollTextIcon, run: () => show(s, 'logs') },
-    { label: 'Variables', icon: KeyRoundIcon, run: () => show(s, 'variables') },
+    ...(tabsOf(s).includes('variables') ? [{ label: 'Variables', icon: KeyRoundIcon, run: () => show(s, 'variables') }] : []),
     { label: 'Volumes', icon: HardDriveIcon, run: () => show(s, 'volumes') },
     ...(canDeploy ? [{ label: 'Settings', icon: SettingsIcon, run: () => show(s, 'settings') }] : []),
   ]
@@ -162,7 +163,7 @@ export function useServiceActions(project: Project, canDeploy: boolean, onNotice
   }
 
   const volume = (s: Service): Action[] =>
-    changes(s) && !s.database && s.volumes.length < maxVolumes ? [{ label: 'Add volume…', icon: PlusIcon, run: () => ask({ what: 'volume', service: s }) }] : []
+    changes(s) && !templated(s) && s.volumes.length < maxVolumes ? [{ label: 'Add volume…', icon: PlusIcon, run: () => ask({ what: 'volume', service: s }) }] : []
   const removal = (s: Service): Action[] =>
     changes(s) ? [{ label: `Delete ${s.name}…`, icon: Trash2Icon, destructive: true, run: () => ask({ what: 'delete', service: s }) }] : []
 

@@ -26,10 +26,10 @@ export const sharedVariablesQuery = (projectId: string) =>
 export const shared = 'shared'
 
 // The variables Velrod has for a service, for others and itself to refer to
-export const givenVariables = (s: Pick<Service, 'settings' | 'domains'>) => [
+export const givenVariables = (s: Pick<Service, 'settings' | 'domains' | 'bucket'>) => [
   'VELROD_HOST',
   ...(s.settings.ports.length > 0 ? ['VELROD_PORT'] : []),
-  ...(s.domains.length > 0 ? ['VELROD_DOMAIN'] : []),
+  ...(s.domains.length > 0 ? ['VELROD_DOMAIN', ...(s.bucket ? ['PUBLIC_ENDPOINT'] : [])] : []),
 ]
 
 // A reference as a variable's value has it: to a service's by its hostname, to a shared one, or to one of the service's own

@@ -391,9 +391,7 @@ func (s *Store) assess(ctx context.Context, q querier, drafts []draft) error {
 			return err
 		}
 		was := deployed[r.ID]
-		if err := s.findOldKeys(ctx, q, &d.Service, own.written, was.variables); err != nil {
-			return err
-		}
+		d.findOldKeys(own.written, was.variables)
 		d.Changes = content{d.Settings, own.written, login, d.MoveTo}.since(was.content(*r), d.Volumes)
 		d.Staged = len(d.Changes) > 0
 		// A release that waits has none filled in to compare
@@ -402,7 +400,7 @@ func (s *Store) assess(ctx context.Context, q querier, drafts []draft) error {
 			d.Staged = d.StagedReason != ""
 		}
 	}
-	return nil
+	return s.findOldKeyUsers(ctx, q, drafts)
 }
 
 // draftVariables reads the variables of the services' drafts, by service, as they were written.

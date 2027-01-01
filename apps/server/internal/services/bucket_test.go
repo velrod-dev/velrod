@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
@@ -20,6 +22,8 @@ import (
 type server struct {
 	keys, deleted []string
 	err           error
+	// told runs once, after it's read and before what it said is stored
+	told func()
 }
 
 func (s *server) run(_ context.Context, command []string, input []byte) ([]byte, []byte, error) {
@@ -35,6 +39,10 @@ func (s *server) run(_ context.Context, command []string, input []byte) ([]byte,
 	keys := []map[string]string{}
 	for _, id := range s.keys {
 		keys = append(keys, map[string]string{"accessKeyId": id})
+	}
+	if told := s.told; told != nil {
+		s.told = nil
+		told()
 	}
 	out, err := json.Marshal(map[string]any{"objects": 3, "bytes": 2048, "keys": keys})
 	return out, nil, err
@@ -147,6 +155,12 @@ func TestBucketKeys(t *testing.T) {
 		}
 		return c.KeyID
 	}
+	look := func() {
+		t.Helper()
+		if err := (&BucketsWorker{deployer: d}).Work(ctx, &river.Job[LookAtBucketsArgs]{}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Runs a release, as its deploy does, failing once it's started with reason
 	run := func(r Release, reason string) {
 		t.Helper()
@@ -167,9 +181,7 @@ func TestBucketKeys(t *testing.T) {
 		if err := store.finish(ctx, r.ID, o); err != nil {
 			t.Fatal(err)
 		}
-		if err := (&BucketsWorker{deployer: d}).Work(ctx, &river.Job[LookAtBucketsArgs]{}); err != nil {
-			t.Fatal(err)
-		}
+		look()
 	}
 	deploy := func(id uuid.UUID, reason string) Release {
 		t.Helper()
@@ -220,7 +232,14 @@ func TestBucketKeys(t *testing.T) {
 	if key() != second || len(g.keys) != 3 {
 		t.Fatalf("runs with %s of %v", key(), g.keys)
 	}
-	svc, err := d.RevokeOldKeys(ctx, b.ID)
+	// Even while it's being read, which then doesn't bring back what was there before
+	var svc Service
+	var err error
+	g.told = func() { svc, err = d.RevokeOldKeys(ctx, b.ID) }
+	look()
+	if u := get(b.ID).Bucket; len(u.OldKeys) != 0 {
+		t.Errorf("a read from before they were revoked brought back %v", u.OldKeys)
+	}
 	if err != nil || len(svc.Bucket.OldKeys) != 0 || !slices.Equal(g.deleted, []string{first}) {
 		t.Fatalf("revoked %v, left %+v, %v", g.deleted, svc.Bucket, err)
 	}
@@ -261,5 +280,68 @@ func TestBucketKeys(t *testing.T) {
 	}
 	if _, err := d.RevokeOldKeys(ctx, web); !errors.Is(err, ErrNotBucket) {
 		t.Errorf("revoked a web service's: %v", err)
+	}
+}
+
+// Buckets are read side by side, so one that doesn't answer holds up none of the others, and each has its own users
+func TestSeveralBuckets(t *testing.T) {
+	store, pool, ctx := newStore(t)
+	shop, blog := project(t, pool, "shop"), project(t, pool, "blog")
+	buckets := []Service{makeBucket(t, store, shop, "One"), makeBucket(t, store, shop, "Two"), makeBucket(t, store, blog, "One")}
+	d := NewDeployer(store, setUp{}, nil, connected{fake.NewClientset()}, nil, nil, nil)
+	// Each answers once all are asked on its cluster, with an old key of its own that one service of each project runs with
+	var asked sync.WaitGroup
+	asked.Add(2)
+	d.inReplica = func(_ *kube.Conn, svc Service) garage.Run {
+		return func(ctx context.Context, _ []string, _ []byte) ([]byte, []byte, error) {
+			if svc.ProjectID == shop {
+				asked.Done()
+				all := make(chan struct{})
+				go func() { asked.Wait(); close(all) }()
+				select {
+				case <-all:
+				case <-time.After(10 * time.Second):
+					return nil, nil, errors.New("asked one after another")
+				}
+			}
+			return []byte(`{"objects":1,"bytes":1,"keys":[{"accessKeyId":"GK` + svc.Name + `"}]}`), nil, nil
+		}
+	}
+	users := map[uuid.UUID]uuid.UUID{}
+	for _, at := range []uuid.UUID{shop, blog} {
+		web, old := createWeb(t, store, at), "GKOne"
+		if _, err := store.AddVariables(ctx, web, []Variable{{"KEY", &old}}); err != nil {
+			t.Fatal(err)
+		}
+		users[at] = web
+		list, err := store.DeployProject(ctx, at, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range list {
+			if _, err := store.begin(ctx, r.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.finish(ctx, r.ID, outcome{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := (&BucketsWorker{deployer: d}).Work(ctx, &river.Job[LookAtBucketsArgs]{}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := store.All(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range buckets {
+		i := slices.IndexFunc(all, func(svc Service) bool { return svc.ID == b.ID })
+		var want []uuid.UUID
+		if b.Name == "One" {
+			want = []uuid.UUID{users[b.ProjectID]}
+		}
+		if u := all[i].Bucket; u == nil || !slices.Equal(u.OldKeys, []string{"GK" + b.Name}) || !slices.Equal(u.OldKeyUsers, want) {
+			t.Errorf("%s of %s: read %+v, want its key used by %v", b.Name, b.ProjectID, u, want)
+		}
 	}
 }

@@ -1445,6 +1445,7 @@ export const StagedChangeWhat = {
   StagedStart: 'start',
   StagedLogin: 'login',
   StagedVariable: 'variable',
+  StagedKey: 'key',
   StagedVolume: 'volume',
   StagedNode: 'node',
 } as const;

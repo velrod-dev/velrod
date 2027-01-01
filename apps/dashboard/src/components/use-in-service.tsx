@@ -17,8 +17,9 @@ export type Given = {
   label: string
   // What the other service reads it by, unless it's told otherwise
   name: string
-  // For one it can do without, whose name can be left empty
   hint?: string
+  // For one it can do without, which goes without a name
+  optional?: boolean
 }
 
 /** Gives another service variables that refer to this one's, in place of any it has of those names. */
@@ -44,15 +45,15 @@ export function UseInService({
   const { data: variables = [] } = useQuery(variablesQuery(target.id))
   const named = given.filter((g) => nameOf(g))
   const replaced = named.map(nameOf).filter((name) => variables.some((v) => v.key === name))
-  const lone = given.length === 1
+  const what = given.length === 1 ? 'variable' : 'variables'
   return (
     <ConfirmDialog
       label="Use in a service…"
       title={`Use ${s.name} in a service`}
-      intro={lone ? 'Adds its URL as a variable, which follows it if it changes.' : 'Adds these as variables, which follow it if it changes.'}
-      confirm={lone ? 'Add variable' : 'Add variables'}
+      intro={`Adds a reference to ${s.name}, which follows it if it changes.`}
+      confirm={`Add ${what}`}
       pendingLabel="Adding…"
-      errorTitle={lone ? "It wasn't added." : "They weren't added."}
+      errorTitle="Nothing was added."
       formId={`${id}-form`}
       onOpen={() => {
         form.reset()
@@ -73,7 +74,7 @@ export function UseInService({
           id={`${id}-service`}
           name="service"
           label="Service"
-          hint={lone ? 'Gets the variable with its next deploy.' : 'Gets the variables with its next deploy.'}
+          hint={`Gets the ${what} with its next deploy.`}
           value={target.id}
           onValue={setChosen}
           {...form.field('service')}
@@ -84,15 +85,15 @@ export function UseInService({
             </NativeSelectOption>
           ))}
         </Picker>
-        <div className={cn('grid items-start gap-5', !lone && 'sm:grid-cols-2')}>
+        <div className={cn('grid items-start gap-5', given.length > 1 && 'sm:grid-cols-2')}>
           {given.map((g) => (
             <TextField
               key={g.key}
               id={`${id}-${g.key}`}
               name={g.key}
               label={g.label}
-              hint={g.hint ?? (lone ? 'The name the service reads it by.' : undefined)}
-              optional={g.hint !== undefined}
+              hint={g.hint}
+              optional={g.optional}
               maxLength={256}
               pattern="[A-Za-z_][A-Za-z0-9_]*"
               {...identifierInput}

@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { KeyRoundIcon } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useState } from 'react'
 import { useRevokeOldBucketKeys, useRotateBucketKey, type Project, type Service, type ServiceBucket } from '@/api/api.gen'
 import { successData } from '@/api/fetch'
+import { CodeBlock } from '@/components/command-block'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ConnectCard, Connection, Detail, Ref } from '@/components/connect-card'
 import { CopyButton } from '@/components/copy-button'
@@ -25,7 +26,7 @@ const given: Given[] = [
   { key: 'ACCESS_KEY_ID', label: 'Access key ID', name: 'AWS_ACCESS_KEY_ID' },
   { key: 'SECRET_ACCESS_KEY', label: 'Secret access key', name: 'AWS_SECRET_ACCESS_KEY' },
 ]
-const publicly: Given = { key: 'PUBLIC_ENDPOINT', label: 'Public endpoint', name: 'S3_PUBLIC_ENDPOINT', hint: 'For signing links that browsers open.' }
+const publicly: Given = { key: 'PUBLIC_ENDPOINT', label: 'Public endpoint', name: 'S3_PUBLIC_ENDPOINT', hint: 'For signing links that browsers open.', optional: true }
 
 type Props = { project: Project; service: Service; bucket: ServiceBucket }
 
@@ -67,24 +68,22 @@ export function BucketConnect({ project, service: s, bucket }: Props) {
 function ClientCode() {
   const [language, setLanguage] = useState(clients[0].language)
   const { code } = clients.find((c) => c.language === language)!
-  const id = useId()
   return (
-    <figure aria-labelledby={`${id}-caption`} className="overflow-hidden rounded-lg border">
-      <figcaption className="flex flex-wrap items-center gap-2 border-b bg-muted py-1.5 ps-3 pe-1.5">
-        <span id={`${id}-caption`} className="me-auto text-sm">
-          Client setup
-        </span>
-        <NativeSelect aria-label="Language" size="sm" value={language} onChange={(e) => setLanguage(e.currentTarget.value)}>
-          {clients.map((c) => (
-            <NativeSelectOption key={c.language}>{c.language}</NativeSelectOption>
-          ))}
-        </NativeSelect>
-        <CopyButton text={code} label="Copy the code" />
-      </figcaption>
-      <pre className="bg-terminal px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap text-terminal-foreground wrap-anywhere">
-        <code>{code}</code>
-      </pre>
-    </figure>
+    <CodeBlock
+      caption={
+        <>
+          <span className="me-auto min-w-0 text-sm">Client setup</span>
+          <NativeSelect aria-label="Language" size="sm" value={language} onChange={(e) => setLanguage(e.currentTarget.value)}>
+            {clients.map((c) => (
+              <NativeSelectOption key={c.language}>{c.language}</NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <CopyButton text={code} label="Copy the code" />
+        </>
+      }
+    >
+      {code}
+    </CodeBlock>
   )
 }
 

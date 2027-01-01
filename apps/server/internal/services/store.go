@@ -329,9 +329,6 @@ func (s *Store) read(ctx context.Context, q querier, where string, args ...any) 
 	for i := range drafts {
 		d := &drafts[i]
 		d.Live, d.Latest, d.Status, d.Domains, d.Volumes, d.Bucket = live[d.ID], latest[d.ID], status[d.ID], names[d.ID], held[d.ID], buckets[d.ID]
-		if err := s.findOldKeys(ctx, q, &d.Service); err != nil {
-			return nil, err
-		}
 	}
 	if err := s.assess(ctx, q, drafts); err != nil {
 		return nil, err
@@ -344,10 +341,10 @@ func (s *Store) read(ctx context.Context, q querier, where string, args ...any) 
 }
 
 // assess sets what follows from each draft: which services its variables refer to, why they can't be filled in, and whether
-// it differs from what's deployed, its release on the way, or else its live one: what it changes of that in its settings, its
-// login, its volumes' node, or its variables as they were written, and else whether what those refer to comes to something
-// else. A service with neither has everything to deploy. It reads the variables of every draft of their projects, and every
-// such release's secrets, in a query each.
+// it differs from what's deployed, its release on the way, or else its live one: what it changes of that in its settings,
+// its login, its volumes' node, or its variables as they were written, and else whether what those refer to comes to
+// something else. A service with neither has everything to deploy. Of a bucket it finds the old keys too. It reads the
+// variables of every draft of their projects, and every such release's secrets, in a query each.
 func (s *Store) assess(ctx context.Context, q querier, drafts []draft) error {
 	var projectIDs, releaseIDs []uuid.UUID
 	for _, d := range drafts {
@@ -394,6 +391,9 @@ func (s *Store) assess(ctx context.Context, q querier, drafts []draft) error {
 			return err
 		}
 		was := deployed[r.ID]
+		if err := s.findOldKeys(ctx, q, &d.Service, own.written, was.variables); err != nil {
+			return err
+		}
 		d.Changes = content{d.Settings, own.written, login, d.MoveTo}.since(was.content(*r), d.Volumes)
 		d.Staged = len(d.Changes) > 0
 		// A release that waits has none filled in to compare

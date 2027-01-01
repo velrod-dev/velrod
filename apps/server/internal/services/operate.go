@@ -45,7 +45,7 @@ const (
 // old keep serving until the new are ready, but for one with volumes, which stops first.
 func (d *Deployer) Restart(ctx context.Context, id uuid.UUID) (Service, error) {
 	return d.operate(ctx, id, func(svc Service) error {
-		if stoppedNow(svc) {
+		if svc.idle() {
 			return ErrStopped
 		}
 		return nil
@@ -71,6 +71,12 @@ func (d *Deployer) Start(ctx context.Context, id uuid.UUID) (Service, error) {
 	})
 }
 
+// deploying is whether a release of the service is on its way.
+func (s Service) deploying() bool { return s.Latest != nil && !s.Latest.Status.Done() }
+
+// idle is whether none of the replicas of the service's live release run, on purpose.
+func (s Service) idle() bool { return s.Stopped || s.Live.Settings.Replicas == 0 }
+
 // scaleLive sets how many replicas run of the service's live release.
 func scaleLive(ctx context.Context, c kubernetes.Interface, svc Service, replicas int) error {
 	return scale(ctx, c, svc.Live.Settings.runsAs(), svc.Environment.Namespace, svc.Hostname, replicas)
@@ -91,7 +97,7 @@ func (d *Deployer) operate(ctx context.Context, id uuid.UUID, check func(Service
 			return svc, err
 		case svc.Deleting:
 			return svc, ErrDeleting
-		case svc.Latest != nil && !svc.Latest.Status.Done():
+		case svc.deploying():
 			return svc, ErrDeploying
 		case svc.Live == nil:
 			return svc, ErrNotDeployed

@@ -37,39 +37,35 @@ func (s *Store) Variables(ctx context.Context, id uuid.UUID) (map[string]string,
 // and each not given goes. Invalid input, such as a reference to what isn't there, returns a *validation.Error, a service
 // being deleted ErrDeleting, and a bucket ErrBucketVariables.
 func (s *Store) SetVariables(ctx context.Context, id uuid.UUID, items []Variable) (map[string]string, error) {
-	return s.changeVariables(ctx, id, byHand(func(current map[string]string, errs *validation.Errors) map[string]string {
-		return merged(current, items, errs)
-	}))
+	return s.changeVariables(ctx, id, func(settings Settings, current map[string]string, errs *validation.Errors) (map[string]string, error) {
+		return edited(settings, current, items, errs)
+	})
 }
 
 // AddVariables gives the service's draft the variables, in place of any of their names, and leaves the rest, as SetVariables
 // does, and returns all it then has.
 func (s *Store) AddVariables(ctx context.Context, id uuid.UUID, items []Variable) (map[string]string, error) {
-	return s.changeVariables(ctx, id, byHand(func(current map[string]string, errs *validation.Errors) map[string]string {
+	return s.changeVariables(ctx, id, func(settings Settings, current map[string]string, errs *validation.Errors) (map[string]string, error) {
 		for key := range current {
 			if !slices.ContainsFunc(items, func(v Variable) bool { return v.Key == key }) {
 				items = append(items, Variable{Key: key})
 			}
 		}
-		return merged(current, items, errs)
-	}))
+		return edited(settings, current, items, errs)
+	})
 }
 
-// variablesChange is what becomes of the current variables of a service's draft, which has the settings.
-type variablesChange func(settings Settings, current map[string]string, errs *validation.Errors) (map[string]string, error)
-
-// byHand is a change people make, which a bucket takes none of.
-func byHand(change func(current map[string]string, errs *validation.Errors) map[string]string) variablesChange {
-	return func(settings Settings, current map[string]string, errs *validation.Errors) (map[string]string, error) {
-		if settings.Bucket() != nil {
-			return nil, ErrBucketVariables
-		}
-		return change(current, errs), nil
+// edited are the variables people make of the current ones of a service with the settings, which a bucket's aren't theirs to.
+func edited(settings Settings, current map[string]string, items []Variable, errs *validation.Errors) (map[string]string, error) {
+	if settings.Bucket() != nil {
+		return nil, ErrBucketVariables
 	}
+	return merged(current, items, errs), nil
 }
 
 // changeVariables makes the variables of the service's draft what change makes of them, checked, and returns them.
-func (s *Store) changeVariables(ctx context.Context, id uuid.UUID, change variablesChange) (map[string]string, error) {
+func (s *Store) changeVariables(ctx context.Context, id uuid.UUID,
+	change func(settings Settings, current map[string]string, errs *validation.Errors) (map[string]string, error)) (map[string]string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err

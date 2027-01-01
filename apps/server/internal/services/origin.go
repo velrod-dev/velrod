@@ -45,13 +45,19 @@ func (s Settings) runtime() templates.Runtime {
 	return s.Origin.Runtime
 }
 
-// Database is how to connect to a service with the settings, nil when it isn't a database Velrod made.
-func (s Settings) Database() *templates.Database {
+// made is what the catalog says of a service with the settings, nothing for one that isn't from any template.
+func (s Settings) made() templates.Service {
 	if s.Origin == nil {
-		return nil
+		return templates.Service{}
 	}
-	return templates.ServiceOf(s.Origin.Template, s.Origin.Service).Database
+	return templates.ServiceOf(s.Origin.Template, s.Origin.Service)
 }
+
+// Database is how to connect to a service with the settings, nil when it isn't a database Velrod made, and Bucket when it
+// isn't a bucket.
+func (s Settings) Database() *templates.Database { return s.made().Database }
+
+func (s Settings) Bucket() *templates.Bucket { return s.made().Bucket }
 
 // FromTemplate is what to make of a template, as submitted.
 type FromTemplate struct {

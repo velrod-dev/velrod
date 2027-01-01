@@ -5973,8 +5973,8 @@ components:
         what:
           type: string
           description: The setting that changed, by its name there, or what else did.
-          enum: [service, image, ports, health, cpu, memory, replicas, preDeploy, start, login, variable, volume, node]
-          x-enum-varnames: [StagedService, StagedImage, StagedPorts, StagedHealth, StagedCPU, StagedMemory, StagedReplicas, StagedPreDeploy, StagedStart, StagedLogin, StagedVariable, StagedVolume, StagedNode]
+          enum: [service, image, ports, health, cpu, memory, replicas, preDeploy, start, login, variable, key, volume, node]
+          x-enum-varnames: [StagedService, StagedImage, StagedPorts, StagedHealth, StagedCPU, StagedMemory, StagedReplicas, StagedPreDeploy, StagedStart, StagedLogin, StagedVariable, StagedKey, StagedVolume, StagedNode]
         name:
           type: string
           description: The variable's name, the volume's, or that of the node its volumes move to.

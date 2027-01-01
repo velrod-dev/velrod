@@ -29,14 +29,14 @@ func (s *server) run(_ context.Context, command []string, input []byte) ([]byte,
 	var asked struct{ ID string }
 	_ = json.Unmarshal(input, &asked)
 	if command[2] == "DeleteKey" {
-		s.keys, s.deleted = without(s.keys, []string{asked.ID}), append(s.deleted, asked.ID)
+		s.keys, s.deleted = without(s.keys, asked.ID), append(s.deleted, asked.ID)
 		return []byte("null"), nil, nil
 	}
-	b := garage.Bucket{Objects: 3, Bytes: 2048}
+	keys := []map[string]string{}
 	for _, id := range s.keys {
-		b.Keys = append(b.Keys, garage.Key{ID: id})
+		keys = append(keys, map[string]string{"accessKeyId": id})
 	}
-	out, err := json.Marshal(b)
+	out, err := json.Marshal(map[string]any{"objects": 3, "bytes": 2048, "keys": keys})
 	return out, nil, err
 }
 
@@ -167,7 +167,7 @@ func TestBucketKeys(t *testing.T) {
 		if err := store.finish(ctx, r.ID, o); err != nil {
 			t.Fatal(err)
 		}
-		if err := (&LookWorker{deployer: d}).Work(ctx, &river.Job[LookArgs]{}); err != nil {
+		if err := (&BucketsWorker{deployer: d}).Work(ctx, &river.Job[LookAtBucketsArgs]{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -182,7 +182,7 @@ func TestBucketKeys(t *testing.T) {
 	}
 	rotate := func() {
 		t.Helper()
-		if svc, err := store.RotateKey(ctx, b.ID); err != nil || !svc.Staged || len(svc.Changes) != 2 {
+		if svc, err := store.RotateKey(ctx, b.ID); err != nil || !svc.Staged || !slices.Equal(svc.Changes, []StagedChange{{What: ChangedKey, Kind: Changed}}) {
 			t.Fatalf("rotated to %+v, %v", svc.Changes, err)
 		}
 	}
@@ -243,18 +243,12 @@ func TestBucketKeys(t *testing.T) {
 		t.Errorf("an earlier release runs with %s, staged: %+v", key(), get(b.ID).Changes)
 	}
 
-	// Its ID and secret go back together, whichever was discarded
 	rotate()
-	for _, c := range get(b.ID).Changes {
-		if c.Name != "ACCESS_KEY_ID" {
-			continue
-		}
-		if _, err := store.Discard(ctx, shop, []Discard{{Service: b.ID, Changes: []string{c.ID()}}}); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := store.Discard(ctx, shop, []Discard{{Service: b.ID, Changes: []string{ChangedKey}}}); err != nil {
+		t.Fatal(err)
 	}
 	if svc := get(b.ID); svc.Staged {
-		t.Errorf("half a key is left: %+v", svc.Changes)
+		t.Errorf("after discarding a new key: %+v", svc.Changes)
 	}
 
 	events, err := store.Events(ctx, b.ID, 20)

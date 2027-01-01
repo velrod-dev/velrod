@@ -68,6 +68,7 @@ test('keeps an app files in a bucket, and changes its key', async ({ page, proje
     await uploads.getByRole('button', { name: 'Rotate key…' }).click()
     await confirm(page, "Rotate Uploads's key?", 'Rotate key')
     await expect(uploads.getByText('New key staged. Deploy to apply it.')).toBeVisible()
+    await expect(card(page, 'Uploads')).toContainText('1 change')
   }
   await rotate()
   await deploy('v2')

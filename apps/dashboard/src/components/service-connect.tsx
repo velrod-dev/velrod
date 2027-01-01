@@ -22,7 +22,7 @@ export function ServiceConnect(props: Props) {
           Other services use <Ref>{reference(database.urlVariable, s.hostname)}</Ref>.
         </>
       }
-      given={[{ key: database.urlVariable, label: 'Variable', name: database.urlVariable }]}
+      given={[{ key: database.urlVariable, label: 'Variable', name: database.urlVariable, hint: 'The name the service reads it by.' }]}
       details={<Connection query={connectionQuery(s)}>{(c) => <Details {...props} connection={c} />}</Connection>}
     />
   )

@@ -13,6 +13,11 @@ test('keeps an app files in a bucket, and changes its key', async ({ page, proje
   await api.addDraft(project, 'App')
   await page.goto(`/projects/${project.id}`)
 
+  // Changing one's mind, from a database to a bucket
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Database' }).click()
+  await expect(page.getByRole('dialog', { name: 'Add a database' })).toBeVisible()
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Bucket' }).click()
   const adding = page.getByRole('dialog', { name: 'Add a bucket' })

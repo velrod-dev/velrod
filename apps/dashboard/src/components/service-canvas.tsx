@@ -366,7 +366,7 @@ function CanvasBody({ project, services, open, added, canDeploy, onNotice, onAdd
         ) : null}
       </section>
       {actions.dialogs}
-      {additions.length > 0 ? <AddTemplate ref={templateDialog} category={category} project={project} services={services} onAdded={onAdded} /> : null}
+      {additions.length > 0 ? <AddTemplate key={category} ref={templateDialog} category={category} project={project} services={services} onAdded={onAdded} /> : null}
     </CanvasContext>
   )
 }

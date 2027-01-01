@@ -70,34 +70,49 @@ func bucketUsage(ctx context.Context, q querier, ids []uuid.UUID) (map[uuid.UUID
 	return out, err
 }
 
-// findOldKeys sets which of the keys a bucket takes are neither its draft's nor its live release's, whose variables these are,
-// and which services run with one. It finds none while a release is on its way, as its keys may be either's.
-func (s *Store) findOldKeys(ctx context.Context, q querier, svc *Service, draft, live map[string]string) error {
-	b, u := svc.Settings.Bucket(), svc.Bucket
-	if b == nil || u == nil || svc.deploying() {
+// findOldKeys sets which of the keys a bucket takes are neither its draft's nor its live release's, whose variables these are.
+// It finds none while a release is on its way, as its keys may be either's.
+func (s *Service) findOldKeys(draft, live map[string]string) {
+	if b := s.Settings.Bucket(); b != nil && s.Bucket != nil && !s.deploying() {
+		s.Bucket.OldKeys = without(s.Bucket.keys, draft[b.KeyID], live[b.KeyID])
+	}
+}
+
+// findOldKeyUsers sets which services of its project run with an old key, of each bucket that takes any. It reads what runs
+// in those projects once, however many buckets they have.
+func (s *Store) findOldKeyUsers(ctx context.Context, q querier, drafts []draft) error {
+	var environments []uuid.UUID
+	for _, d := range drafts {
+		if d.Bucket != nil && len(d.Bucket.OldKeys) > 0 {
+			environments = append(environments, d.Environment.ID)
+		}
+	}
+	if len(environments) == 0 {
 		return nil
 	}
-	if u.OldKeys = without(u.keys, draft[b.KeyID], live[b.KeyID]); len(u.OldKeys) == 0 {
-		return nil
-	}
-	rows, _ := q.Query(ctx, `SELECT r.id, r.service_id FROM releases r JOIN services s ON s.id = r.service_id
-		WHERE r.environment_id = $1 AND r.status = 'live' AND NOT s.deleting AND s.id <> $2 ORDER BY r.service_id`, svc.Environment.ID, svc.ID)
-	type other struct{ Release, Service uuid.UUID }
-	others, err := pgx.CollectRows(rows, pgx.RowToStructByPos[other])
+	rows, _ := q.Query(ctx, `SELECT r.id, r.service_id, r.environment_id FROM releases r JOIN services s ON s.id = r.service_id
+		WHERE r.environment_id = ANY($1) AND r.status = 'live' AND NOT s.deleting ORDER BY r.service_id`, environments)
+	type running struct{ Release, Service, Environment uuid.UUID }
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[running])
 	if err != nil {
 		return err
 	}
-	ids := make([]uuid.UUID, len(others))
-	for i, o := range others {
-		ids[i] = o.Release
+	ids := make([]uuid.UUID, len(list))
+	for i, r := range list {
+		ids[i] = r.Release
 	}
 	kept, err := s.releaseSecrets(ctx, q, ids)
 	if err != nil {
 		return err
 	}
-	for _, o := range others {
-		if takesAny(kept[o.Release].variables, u.OldKeys) {
-			u.OldKeyUsers = append(u.OldKeyUsers, o.Service)
+	for _, d := range drafts {
+		if d.Bucket == nil {
+			continue
+		}
+		for _, r := range list {
+			if r.Environment == d.Environment.ID && takesAny(kept[r.Release].variables, d.Bucket.OldKeys) {
+				d.Bucket.OldKeyUsers = append(d.Bucket.OldKeyUsers, r.Service)
+			}
 		}
 	}
 	return nil
@@ -167,11 +182,13 @@ func (s *Store) RotateKey(ctx context.Context, id uuid.UUID) (Service, error) {
 	return s.Get(ctx, id)
 }
 
-// saveBucketUsage stores what was read of the bucket, unless it's gone by now.
+// saveBucketUsage stores what was read of the bucket from the time at on, unless it's gone by now, or something read later
+// was stored first, as when its old keys were revoked meanwhile.
 func saveBucketUsage(ctx context.Context, db execer, svc Service, read garage.Bucket, at time.Time) error {
 	_, err := db.Exec(ctx, `INSERT INTO bucket_usage (service_id, environment_id, objects, bytes, keys, read_at)
 		SELECT $1, $2, $3, $4, $5, $6 WHERE EXISTS (SELECT 1 FROM services WHERE id = $1)
-		ON CONFLICT (service_id, environment_id) DO UPDATE SET objects = excluded.objects, bytes = excluded.bytes, keys = excluded.keys, read_at = excluded.read_at`,
+		ON CONFLICT (service_id, environment_id) DO UPDATE SET objects = excluded.objects, bytes = excluded.bytes, keys = excluded.keys, read_at = excluded.read_at
+		WHERE bucket_usage.read_at <= excluded.read_at`,
 		svc.ID, svc.Environment.ID, read.Objects, read.Bytes, read.Keys, at)
 	return err
 }
@@ -198,10 +215,10 @@ func (d *Deployer) RevokeOldKeys(ctx context.Context, id uuid.UUID) (Service, er
 		}
 		return nil
 	}, func(ctx context.Context, conn *kube.Conn, tx pgx.Tx, svc Service) (bool, Event, error) {
-		run := d.inReplica(conn, svc)
+		run, at := d.inReplica(conn, svc), d.now()
 		read, err := garage.Read(ctx, run, svc.Hostname)
 		if err == nil {
-			err = saveBucketUsage(ctx, tx, svc, read, d.now())
+			err = saveBucketUsage(ctx, tx, svc, read, at)
 		}
 		if err == nil {
 			// With the old ones among those it takes now
@@ -222,30 +239,43 @@ func (d *Deployer) RevokeOldKeys(ctx context.Context, id uuid.UUID) (Service, er
 	})
 }
 
-// lookAtBuckets reads what the cluster's buckets hold, all of them running there.
+const (
+	// bucketsEvery is how often Velrod reads what buckets hold, bucketsTimeout bounds reading a cluster's, logging in
+	// included, and bucketTimeout reading one
+	bucketsEvery   = 5 * time.Minute
+	bucketsTimeout = 2 * time.Minute
+	bucketTimeout  = 30 * time.Second
+)
+
+// lookAtBuckets reads what the cluster's buckets hold, all of them running there. What it can't read keeps what it last read.
 func (d *Deployer) lookAtBuckets(ctx context.Context, cl clusters.Cluster, buckets []Service) error {
 	conn, err := d.connect.Connect(ctx, cl, kube.Deployer)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	// All at once, so one that doesn't answer holds up none of the others
+	var each jobs.Group
 	for _, svc := range buckets {
-		read, one := garage.Read(ctx, d.inReplica(conn, svc), svc.Hostname)
-		if one == nil {
-			one = saveBucketUsage(ctx, d.store.pool, svc, read, d.now())
-		}
-		if one != nil {
-			err = errors.Join(err, fmt.Errorf("%s: %w", svc.ID, one))
-		}
+		each.Go(func() {
+			if err := d.lookAtBucket(ctx, conn, svc); err != nil {
+				slog.Debug("couldn't read what a bucket holds", "service", svc.ID, "err", err)
+			}
+		})
 	}
-	return err
+	return each.Wait()
 }
 
-const (
-	// bucketsEvery is how often Velrod reads what buckets hold, and bucketsTimeout bounds reading those of a cluster
-	bucketsEvery   = 5 * time.Minute
-	bucketsTimeout = 2 * time.Minute
-)
+func (d *Deployer) lookAtBucket(ctx context.Context, conn *kube.Conn, svc Service) error {
+	ctx, cancel := context.WithTimeout(ctx, bucketTimeout)
+	defer cancel()
+	at := d.now()
+	read, err := garage.Read(ctx, d.inReplica(conn, svc), svc.Hostname)
+	if err != nil {
+		return err
+	}
+	return saveBucketUsage(ctx, d.store.pool, svc, read, at)
+}
 
 // LookAtBucketsArgs is the periodic job that reads what every running bucket holds.
 type LookAtBucketsArgs struct{}
